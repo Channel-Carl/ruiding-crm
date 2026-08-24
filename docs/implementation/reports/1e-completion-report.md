@@ -48,3 +48,9 @@
 - 额外提供 `GET /contacts/:id/merge-preview` 以返回一次性 `previewHash`，未改表
 - 前端新增任职仍用机构 ID 输入；列表筛选 `topicId`/`ownerAccountId` 已在 API 支持，页面以 URL 中的 q/机构/职称/含下级为主
 - Preview/production 仍待授权
+
+## Git
+
+- 上一子任务提交：`198b73a75988b1174383e136eb894af608fafecc`（1D）；docs `ea470ce`
+- 当前提交：`f481dab842fab6b353f5dd0df5e9877238fbcd32`
+- 工作区：干净
