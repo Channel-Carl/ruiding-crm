@@ -1,0 +1,483 @@
+# 瑞顶科研仪器 CRM：全局技术架构
+
+- 日期：2026-08-24
+- 版本：v1
+- 状态：实施基线
+- 上游业务设计：`docs/superpowers/specs/2026-08-24-crm-design.md`
+- 下游物理模型：`docs/architecture/2026-08-24-physical-data-model.md`
+
+## 1. 架构目标
+
+本架构服务于 4 人内部团队，优先级依次为：
+
+1. 业务数据正确且可追溯。
+2. 维护和部署简单，一个人也能完成日常运维。
+3. 权限、合同、回款和售后关键操作不能只靠前端约束。
+4. 为未来增加 AI 信息提取、数据导入和更多员工保留扩展点，但 V1 不提前建设复杂基础设施。
+5. 编码 AI 可以依据明确边界独立实现，不自行解释或改变业务规则。
+
+## 2. 已冻结的架构决策
+
+| 编号 | 决策 | 结论 |
+|---|---|---|
+| ADR-001 | 部署形态 | 单个 Cloudflare Worker 同时承载 SPA 静态资产和 `/api/*` |
+| ADR-002 | 前端 | Vue 3 + TypeScript + Vite + Vue Router + Pinia + Element Plus |
+| ADR-003 | 服务端状态 | `@tanstack/vue-query`；Pinia 只保存认证和纯客户端 UI 状态 |
+| ADR-004 | API | Hono REST API，统一挂载在 `/api/v1` |
+| ADR-005 | 校验 | Zod；请求、响应 DTO 和枚举放在 `shared/` |
+| ADR-006 | 数据库 | 单个 Cloudflare D1；V1 不分库、不使用 KV、R2、Durable Objects 或 Queues |
+| ADR-007 | 数据访问 | Drizzle ORM 负责类型化普通 CRUD；事务关键路径允许直接使用 D1 prepared statement 与 `batch()` |
+| ADR-008 | 数据迁移 | Drizzle schema 是类型来源，提交并人工审查生成的 SQL migration；生产环境只运行已提交 migration |
+| ADR-009 | 身份认证 | 用户名和密码 + D1 持久会话；浏览器 Cookie 保存随机令牌，D1 只存令牌哈希 |
+| ADR-010 | 权限 | 服务端模块级 RBAC；查看/编辑/归档，永久删除仅管理员 |
+| ADR-011 | 删除策略 | 主业务数据归档，关系表按明确外键策略处理；关键业务记录禁止无痕删除 |
+| ADR-012 | 时间 | 时间点存 UTC ISO 8601；业务日期和定时规则按 Asia/Shanghai |
+| ADR-013 | 定时任务 | 同一 Worker 的 `scheduled()` 每日执行；所有任务幂等 |
+| ADR-014 | API 兼容 | V1 路径固定 `/api/v1`；破坏性修改通过新版本路径或明确迁移完成 |
+| ADR-015 | 交付流程 | 设计基线 → 切片任务包 → 编码 AI 实施 → Codex 评审 → 验收后合入 |
+
+任何编码实现若要改变以上决策，必须先提交“设计变更请求”，由架构设计方修改本文后才能实施。
+
+## 3. 系统上下文
+
+```mermaid
+flowchart LR
+    U[瑞顶内部用户] -->|HTTPS| CF[Cloudflare Worker]
+    CF --> SPA[Vue SPA 静态资产]
+    CF --> API[Hono /api/v1]
+    API --> D1[(Cloudflare D1)]
+    CRON[Cloudflare Cron Trigger] --> CF
+    DEV[编码与运维人员] -->|Git push| GH[GitHub 私密仓库]
+    DEV -->|wrangler deploy / migrations| CF
+```
+
+系统没有公开注册、客户门户或第三方业务集成。除 Cloudflare 和 GitHub 外，不依赖长期在线的外部服务。
+
+## 4. 部署拓扑
+
+### 4.1 单 Worker 部署
+
+```text
+请求
+├─ /api/*  ───────────────→ Worker 脚本 → Hono → D1
+├─ 已存在的静态文件 ─────→ Workers Static Assets
+└─ 其他前端路由 ─────────→ SPA index.html
+```
+
+Wrangler 的目标配置原则：
+
+```jsonc
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "ruiding-crm",
+  "main": "api/src/index.ts",
+  "compatibility_date": "2026-08-24",
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ruiding-crm-prod",
+      "database_id": "<由部署环境填写>",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 23 * * *"]
+  },
+  "observability": {
+    "enabled": true
+  }
+}
+```
+
+Cloudflare Static Assets 支持为 `/api/*` 单独配置 Worker-first，并为其他未知路径返回 SPA 入口；不应设置全局 `run_worker_first: true`，避免每个静态资源请求都调用 Worker。[官方 SPA 路由说明](https://developers.cloudflare.com/workers/static-assets/routing/single-page-application/)
+
+### 4.2 环境
+
+| 环境 | 数据库 | 用途 | 数据要求 |
+|---|---|---|---|
+| local | Wrangler 本地 D1 | 日常开发和自动测试 | 仅测试数据 |
+| preview | 独立远端 D1 | 部署前真实平台验收 | 脱敏样例数据 |
+| production | 生产 D1 | 正式使用 | 公司业务数据 |
+
+- Preview 与 production 必须使用不同 D1 database ID。
+- 所有非继承 binding 在对应 Wrangler environment 中显式声明。
+- `.dev.vars`、`.env*`、导出备份和本地 D1 文件必须被 `.gitignore` 排除。
+- GitHub 仓库不得保存 Cloudflare API Token、会话令牌、初始化令牌或数据库导出文件。
+
+## 5. 代码仓库结构
+
+```text
+ruiding-crm/
+├─ api/
+│  └─ src/
+│     ├─ index.ts                 # fetch/scheduled 入口
+│     ├─ app.ts                   # Hono app 组装
+│     ├─ env.ts                   # Env 类型
+│     ├─ middleware/              # request-id、认证、权限、Origin、错误处理
+│     ├─ modules/
+│     │  ├─ auth/
+│     │  ├─ customer-map/
+│     │  ├─ research/
+│     │  ├─ opportunities/
+│     │  ├─ work/
+│     │  ├─ contracts/
+│     │  ├─ assets/
+│     │  ├─ service/
+│     │  ├─ dashboard/
+│     │  └─ system/
+│     ├─ db/
+│     │  ├─ schema/               # Drizzle table定义
+│     │  ├─ repositories/         # 只负责数据库读写
+│     │  └─ transaction/          # 合同号、组织合并等原子操作
+│     ├─ jobs/                    # Cron 作业
+│     └─ lib/                     # hash、time、pagination、errors
+├─ web/
+│  ├─ src/
+│  │  ├─ app/
+│  │  ├─ router/
+│  │  ├─ layouts/
+│  │  ├─ modules/                 # 与后端业务模块对齐
+│  │  ├─ components/
+│  │  ├─ api/                     # fetch client 和 Vue Query
+│  │  ├─ stores/                  # auth/UI only
+│  │  └─ styles/
+│  └─ public/_headers
+├─ shared/
+│  └─ src/
+│     ├─ schemas/                 # Zod DTO
+│     ├─ enums/
+│     ├─ permissions/
+│     └─ api-contract/
+├─ migrations/                    # 只增不改的 SQL migration
+├─ tests/
+│  ├─ integration/
+│  ├─ e2e/
+│  └─ fixtures/
+├─ docs/
+│  ├─ architecture/
+│  ├─ implementation/
+│  └─ superpowers/specs/
+├─ wrangler.jsonc
+├─ drizzle.config.ts
+├─ package.json
+└─ pnpm-workspace.yaml
+```
+
+包管理器统一使用 pnpm。编码 AI 不得建立第二套后端入口、第二个数据库客户端或绕过 `shared/` 复制业务枚举。
+
+## 6. 后端分层
+
+每个业务模块遵循：
+
+```text
+route → validator/DTO → service → repository → D1
+                           ├→ audit service
+                           └→ notification/task service
+```
+
+### 6.1 Route
+
+- 负责路径、HTTP 方法、解析输入和返回响应。
+- 不写 SQL，不实现跨实体业务规则。
+- 使用统一认证、权限和错误处理中间件。
+
+### 6.2 Service
+
+- 实现状态机、金额校验、阶段联动和归档规则。
+- 显式接收当前用户和当前 UTC 时间，方便测试。
+- 跨表写入必须调用命名清楚的事务函数。
+
+### 6.3 Repository
+
+- 封装 Drizzle/D1 查询。
+- 默认排除 `archived_at IS NOT NULL`，管理端归档查询必须显式启用。
+- 列表查询必须分页，不允许无上限返回活动、审计、通知等增长型表。
+- 禁止在循环内逐条查询关联记录；使用 JOIN、聚合或 batch。
+
+### 6.4 Transaction
+
+以下操作必须原子完成：
+
+- 合同号/售后编号递增并插入主记录。
+- 合同签署状态变更、校验结果和审计日志。
+- 回款登记/冲正与审计。
+- 组织、联系人或设备合并及关联迁移。
+- 商机阶段变化、阶段历史和最近推进时间更新。
+- 通知生成与幂等键登记。
+
+D1 的 `batch()` 会顺序、非并发地执行语句，任一语句失败时回滚整个 batch。[官方 D1 batch 文档](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch)
+
+## 7. API 规范
+
+### 7.1 路径与方法
+
+- 根路径：`/api/v1`。
+- 资源名使用复数 kebab-case，例如 `/organization-units`。
+- `GET /resources`：列表；`POST /resources`：新建。
+- `GET /resources/:id`：详情；`PATCH /resources/:id`：部分更新。
+- 业务动作使用明确子路径，例如 `POST /contracts/:id/sign`、`POST /opportunities/:id/change-stage`。
+- 归档与恢复使用 `POST /resources/:id/archive` 和 `POST /resources/:id/restore`，不伪装成普通字段修改。
+- 永久删除仅提供管理员专用 `DELETE`，且只在设计允许的资源开放。
+
+### 7.2 响应信封
+
+成功详情：
+
+```json
+{"data": {"id": 1}, "requestId": "req_..."}
+```
+
+成功列表：
+
+```json
+{
+  "data": [],
+  "page": {"cursor": null, "nextCursor": null, "limit": 25},
+  "requestId": "req_..."
+}
+```
+
+失败：
+
+```json
+{
+  "error": {
+    "code": "CONTRACT_AMOUNT_MISMATCH",
+    "message": "合同明细金额合计与合同总额不一致",
+    "fields": {"amountCents": "..."}
+  },
+  "requestId": "req_..."
+}
+```
+
+### 7.3 状态码
+
+| 状态码 | 使用场景 |
+|---:|---|
+| 200 | 查询、修改和业务动作成功 |
+| 201 | 新建成功 |
+| 204 | 无响应体的成功操作 |
+| 400 | JSON、分页或查询参数格式错误 |
+| 401 | 未登录、会话过期或撤销 |
+| 403 | 已登录但无模块权限 |
+| 404 | 对象不存在或已归档且当前接口不包含归档数据 |
+| 409 | 唯一冲突、状态冲突、版本冲突 |
+| 422 | 业务校验不通过 |
+| 429 | 登录限流或平台限流 |
+| 500 | 未预期错误；响应不得泄露 SQL 和堆栈 |
+
+### 7.4 分页和搜索
+
+- 默认 `limit=25`，最大 `limit=100`。
+- 增长型列表使用 cursor pagination，游标至少包含稳定排序字段和 `id`。
+- 管理型小字典允许 offset pagination，但 API 外观仍统一返回 page 对象。
+- 搜索词去除首尾空格，最大 100 字符；LIKE 中的 `%` 和 `_` 按字面值转义。
+- 排序字段使用白名单映射，绝不直接拼接用户输入到 SQL。
+
+### 7.5 并发更新
+
+核心主表包含单调递增的 `row_version`。更新请求必须携带客户端最后看到的 `rowVersion`，不能只依赖毫秒时间戳。更新 SQL 使用：
+
+```sql
+UPDATE ...
+SET ..., updated_at = ?, row_version = row_version + 1
+WHERE id = ? AND row_version = ?;
+```
+
+受影响行为 0 时返回 `409 STALE_WRITE`，前端提示用户刷新后比较，不静默覆盖他人修改。
+
+## 8. 身份认证与安全
+
+### 8.1 初始化
+
+- `/api/v1/setup/status` 只返回是否需要初始化，不返回账号数量等信息。
+- `/api/v1/setup/admin` 仅在账号表为空时有效，并要求请求头中的一次性初始化令牌与 Cloudflare Secret `BOOTSTRAP_TOKEN` 匹配。
+- 初始化成功后运维人员删除该 Secret；普通账号只能由管理员创建。
+
+### 8.2 密码
+
+- PBKDF2-SHA-256，用户独立 16 字节随机盐。
+- 保存算法、迭代次数、盐和派生结果，不把参数写死在单一字段外。
+- 迭代次数由部署前在 Worker 环境基准测试确定，目标是明显增加暴力破解成本但不超出运行时 CPU 预算。
+- 密码长度 12–128 字符；不设置复杂字符组合规则，不记录明文。
+
+### 8.3 会话
+
+- 登录成功生成 32 字节随机令牌。
+- Cookie 名 `__Host-rd_session`，属性：`Path=/; HttpOnly; Secure; SameSite=Lax`，不设置 Domain。
+- D1 只存 `SHA-256(token)`；会话默认 7 天，活跃续期最多延长至登录后 30 天。
+- 修改密码、停用账号和管理员重置密码时撤销该账号全部会话。
+- 每次认证同时检查账号 `is_active=1`。
+
+### 8.4 CSRF、Origin 与请求安全
+
+- 所有 POST/PATCH/PUT/DELETE 校验 `Origin` 与允许的站点 Origin 完全一致。
+- API 只接受 `Content-Type: application/json`，明确需要表单的接口另行设计。
+- 响应设置 `Cache-Control: no-store`；静态资源按内容哈希长缓存，`index.html` 不长期缓存。
+- 静态资产 `_headers` 至少设置 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `frame-ancestors 'none'`。
+
+### 8.5 登录防护
+
+- 使用 D1 `login_attempt` 记录账号规范名 + IP 哈希的短时失败次数。
+- 同一账号或 IP 哈希在 15 分钟内连续失败 5 次后，后续请求返回 429，冷却 15 分钟。
+- 日志和审计只保存加盐 IP 哈希，不保存完整 IP。
+- 登录成功清理对应失败窗口并写登录审计。
+
+## 9. 权限执行
+
+请求链：
+
+```text
+request-id → 安全头/Origin → session → active account → module permission → route
+```
+
+- 管理员可以绕过模块权限，但不能绕过业务完整性校验和审计。
+- `can_edit` 包含新建和修改；归档要求 `can_archive`。
+- 活动/待办工作台由 `work` 模块控制；跳转到合同、设备等关联详情仍需对应模块查看权限。
+- Dashboard API 按调用者权限裁剪各指标，不能先返回全部数据再由前端隐藏。
+- 返回 403 时不得在错误信息中泄露无权限对象的具体字段。
+
+## 10. D1 数据访问与一致性
+
+- 所有外键显式声明；D1 默认执行外键约束，不需要也不允许在普通查询中关闭。[官方外键说明](https://developers.cloudflare.com/d1/sql-api/foreign-keys/)
+- 主业务父记录使用 `ON DELETE RESTRICT`；纯关系表在父对象永久删除时可使用 `ON DELETE CASCADE`。
+- SQLite 布尔值统一为 INTEGER 0/1，并带 CHECK。
+- 枚举使用 TEXT + CHECK；共享枚举由 `shared/` 生成或测试其与 SQL 一致。
+- 金额为非负 INTEGER 分；不得经过 JavaScript 浮点乘法后直接落库，比例运算先按整数规则舍入。
+- 所有用户输入使用 bind 参数；动态排序、列名和 IN 条件由白名单构建。
+- 大列表禁止 `SELECT *`，只选择页面需要字段。
+- 索引以真实查询为依据；使用 `EXPLAIN QUERY PLAN` 验证，优先为活跃数据建立 partial index。[官方索引建议](https://developers.cloudflare.com/d1/best-practices/use-indexes/)
+- 不启用 FTS5 V1：当前规模使用规范名和前缀/包含搜索足够，同时避免虚拟表给导出恢复增加复杂度。
+
+## 11. 定时任务
+
+Cloudflare Cron 使用 UTC，因此北京时间每日 07:00 配置为 `0 23 * * *`。[官方 Cron 文档](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+
+`scheduled()` 只负责调度以下独立 job：
+
+1. `warranty_expiry`：未来 30 天保修到期。
+2. `payment_overdue`：未结清且已过到期日的回款期次。
+3. `task_due`：今日到期或已逾期待办。
+4. `opportunity_stale`：达到当前阶段停滞阈值或缺少下一步。
+5. `service_schedule`：次日售后预约。
+6. `maintenance_cleanup`：清理过期会话和超过保留期的登录失败记录。
+
+每个 job：
+
+- 使用 `job_run(job_name, scheduled_for)` 唯一键保证同一计划时间只执行一次。
+- 通知使用接收人 + 条件批次构成唯一 `dedup_key`。
+- 单个对象失败不阻断其他对象，记录结构化错误；job 最终状态区分 success/partial/failed。
+- 扫描按主键或到期日分页，每批不超过 200 条，避免一次调用读完整张表。
+- 本地测试使用 Wrangler 提供的 scheduled 测试入口，不在生产环境自建公开 Cron 测试路由。
+
+## 12. 前端架构
+
+### 12.1 状态边界
+
+- Vue Query：列表、详情、字典、Dashboard 等服务器状态。
+- Pinia：当前账号、权限快照、导航折叠、用户界面偏好。
+- URL query：可分享和可恢复的筛选、分页、排序。
+- 表单局部状态：组件内部，不复制到 Pinia。
+
+### 12.2 模块约束
+
+- 每个模块拥有 routes、pages、components、queries、forms。
+- 页面不能直接调用 `fetch`；统一走类型化 API client。
+- 表格筛选写入 URL；返回列表时恢复筛选和滚动位置。
+- 详情页中的时间轴使用统一组件和统一事件 DTO，不由各模块自行定义视觉格式。
+- 金额输入使用元显示、分提交；格式化和舍入函数来自共享工具。
+- 日期组件提交业务日期字符串，日期时间组件转换为 UTC。
+
+### 12.3 错误体验
+
+- 401：清理本地认证状态并跳转登录，保留原目标地址。
+- 403：显示无权限页面，不当成 404。
+- 409 STALE_WRITE：展示“服务端最新值”和“我的修改”，由用户决定重新编辑。
+- 422：字段错误就近显示；跨字段业务错误显示在表单顶部。
+- 500/网络错误：保留用户未提交表单内容并提供重试。
+
+## 13. 可观测性
+
+每个请求生成 `requestId`，响应头和 JSON 均返回。结构化日志包含：
+
+- requestId、route、method、status、durationMs
+- accountId（已登录时）
+- D1 rows_read、rows_written（关键查询）
+- jobName、scheduledFor、processed、created、resolved、failed（Cron）
+- errorCode 和错误类别，不记录密码、Cookie、令牌、完整电话/邮箱或业务正文
+
+生产环境启用 Workers Logs；初期可 100% 收集错误日志，成功请求按需要采样。告警至少覆盖：连续 5xx、Cron failed、D1 限额错误、登录异常峰值和迁移失败。[Workers Observability](https://developers.cloudflare.com/workers/observability/)
+
+## 14. 构建、迁移与发布
+
+### 14.1 必须命令
+
+项目根目录统一提供：
+
+```text
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm test:integration
+pnpm test:e2e
+pnpm build
+pnpm db:migrate:local
+pnpm db:migrate:preview
+pnpm db:migrate:prod
+pnpm deploy:preview
+pnpm deploy:prod
+```
+
+编码 AI 不得要求操作者记忆散落的子目录命令。
+
+### 14.2 发布顺序
+
+1. 工作区干净，设计变更和 migration 已评审。
+2. 本地运行 lint、typecheck、unit、integration、build。
+3. 对 Preview D1 应用 migration。
+4. 部署 preview，运行 E2E 和切片验收。
+5. 获取生产 D1 Time Travel 当前 bookmark 并记录部署日志。
+6. 对 production 应用同一组 migration。
+7. 部署 Worker production。
+8. 执行登录、核心读写和 Cron 冒烟测试。
+9. 观察日志；失败时优先回滚 Worker。数据库需要恢复时必须先评估部署后的合法新数据，不能机械覆盖。
+
+D1 migration 文件一旦在任何共享环境应用，就禁止修改或重新编号；后续修正创建新 migration。[D1 migrations 官方说明](https://developers.cloudflare.com/d1/reference/migrations/)
+
+## 15. 测试金字塔与验收门禁
+
+| 层级 | 目标 | 门禁 |
+|---|---|---|
+| 单元测试 | 枚举、状态机、金额、时间、权限纯逻辑 | 全部通过 |
+| D1 集成测试 | 外键、索引、事务、仓储和 API | 全部通过 |
+| E2E 冒烟 | 关键用户旅程 | 全部通过 |
+| 人工验收 | 业务可用性和信息表达 | 验收人签字确认 |
+
+每个切片的 Definition of Done：
+
+- 设计范围内功能全部实现，无未批准偏差。
+- migration 可在空库和前一版本数据库上成功运行。
+- 权限至少覆盖管理员、有权限普通用户、无权限普通用户。
+- 列表具备分页、加载、空态、错误态。
+- 关键写操作具备审计和并发冲突处理。
+- 自动测试通过，Preview 环境人工验收通过。
+- 文档、API 契约和实现保持一致。
+
+## 16. 设计变更流程
+
+编码 AI 遇到以下情况必须停止相关实现并提交问题，不得自行决定：
+
+- 需要新增/删除表或改变外键。
+- 需要改变商机、合同、回款、设备或售后状态机。
+- 需要降低权限、审计、归档或金额校验要求。
+- API 契约无法实现或需要破坏性修改。
+- Cloudflare 平台限制与设计冲突。
+- 验收标准互相矛盾。
+
+变更记录必须说明：背景、现有规则、建议、影响的表/API/页面/测试、数据迁移方案。架构设计方更新基线后，编码工作才能继续。

@@ -1,0 +1,1064 @@
+# 瑞顶科研仪器 CRM：物理数据库设计
+
+- 日期：2026-08-24
+- 版本：v1
+- 状态：实施基线
+- 数据库：Cloudflare D1（SQLite 语义）
+- 上游：`docs/superpowers/specs/2026-08-24-crm-design.md`
+- 架构：`docs/architecture/2026-08-24-system-architecture.md`
+
+## 1. 本文权威范围
+
+本文冻结 V1 的物理表名、列名、类型、空值规则、外键、唯一约束和主要索引。Drizzle schema、SQL migration、DTO 和测试必须与本文一致。
+
+若实现发现本文缺少字段或约束，必须提出设计变更，不得在 migration 中私自补表或改变字段语义。
+
+## 2. 全局约定
+
+### 2.1 类型
+
+| 语义 | D1 类型 | 规则 |
+|---|---|---|
+| 主键/外键 | INTEGER | 主键 `INTEGER PRIMARY KEY AUTOINCREMENT`；外键 INTEGER |
+| 布尔 | INTEGER | `NOT NULL CHECK(value IN (0,1))` |
+| 金额 | INTEGER | 人民币分，`CHECK(value >= 0)`；冲正金额仍为正数，通过关联关系表达 |
+| 数量 | INTEGER | `CHECK(value > 0)` |
+| 百分比 | INTEGER | 0–100 |
+| 业务日期 | TEXT | `YYYY-MM-DD`，由 Zod 严格校验 |
+| 时间点 | TEXT | UTC ISO 8601，例如 `2026-08-24T09:30:00.123Z` |
+| 枚举 | TEXT | `NOT NULL` + `CHECK`；枚举集合与 `shared/` 测试一致 |
+| JSON | TEXT | 仅 `system_setting.value_json` 和审计快照允许；写入前必须验证可序列化 |
+
+### 2.2 通用列
+
+可修改主表包含：
+
+```text
+id                  INTEGER PRIMARY KEY AUTOINCREMENT
+row_version         INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1)
+created_at          TEXT NOT NULL
+updated_at          TEXT NOT NULL
+```
+
+可归档主表另外包含：
+
+```text
+archived_at             TEXT NULL
+archived_by_account_id  INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
+```
+
+- `created_at` 创建后不修改。
+- 每次成功业务更新执行 `row_version = row_version + 1`。
+- `updated_at` 由服务端写入，不依赖数据库触发器。
+- 归档是一次业务更新，必须同时更新 `row_version`、`updated_at` 并写审计。
+
+### 2.3 删除策略
+
+- 主业务对象之间默认 `ON DELETE RESTRICT`。
+- 纯多对多关系、阶段历史以外的临时关联可 `ON DELETE CASCADE`。
+- 历史、合同、回款、设备、售后和审计不得因删除父对象被级联清除。
+- `SET NULL` 只用于“保留历史但操作者/可选联系人已被永久删除”的引用。
+- V1 API 不向普通用户暴露永久删除。
+
+### 2.4 规范化字段
+
+- `username_normalized`：Unicode NFKC、去首尾空格、小写。
+- `normalized_name`：Unicode NFKC、去空白及常见中英文标点、小写；仅用于预警，不用于强制合并。
+- `phone_normalized`：仅保留前导 `+` 和数字。
+- `email_normalized`：去首尾空格并小写。
+- `serial_no_normalized`：Unicode NFKC、去空白和连字符、大写。
+- 规范化必须在 API service 中统一完成，禁止各页面自行实现。
+
+## 3. 账号、权限与运行支撑
+
+### 3.1 account
+
+| 列 | 类型/约束 | 说明 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT | |
+| username | TEXT NOT NULL | 登录显示值，1–64 字符 |
+| username_normalized | TEXT NOT NULL UNIQUE | 规范化登录名 |
+| password_algorithm | TEXT NOT NULL CHECK=`pbkdf2-sha256` | |
+| password_iterations | INTEGER NOT NULL CHECK > 0 | |
+| password_salt | TEXT NOT NULL | Base64url |
+| password_hash | TEXT NOT NULL | Base64url |
+| display_name | TEXT NOT NULL | 1–100 字符 |
+| is_admin | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 | |
+| is_active | INTEGER NOT NULL DEFAULT 1 CHECK 0/1 | |
+| password_changed_at | TEXT NOT NULL | UTC |
+| last_login_at | TEXT NULL | UTC |
+| row_version | INTEGER NOT NULL DEFAULT 1 | |
+| created_at、updated_at | TEXT NOT NULL | UTC |
+
+索引：`idx_account_active(is_active, id)`。
+
+### 3.2 account_permission
+
+| 列 | 类型/约束 |
+|---|---|
+| account_id | INTEGER NOT NULL FK account RESTRICT |
+| module | TEXT NOT NULL CHECK IN (`customer_map`,`research`,`opportunity`,`work`,`contract`,`asset`,`service`,`dashboard`,`system`) |
+| can_view | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| can_edit | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| can_archive | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| updated_at | TEXT NOT NULL |
+| updated_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+
+主键：`PRIMARY KEY(account_id, module)`。
+
+业务约束：`can_edit=1` 或 `can_archive=1` 时必须同时 `can_view=1`；由 DB CHECK 和 service 双重保证。
+
+### 3.3 session
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| account_id | INTEGER NOT NULL FK account CASCADE |
+| token_hash | TEXT NOT NULL UNIQUE |
+| expires_at | TEXT NOT NULL |
+| absolute_expires_at | TEXT NOT NULL |
+| revoked_at | TEXT NULL |
+| revoke_reason | TEXT NULL |
+| created_at | TEXT NOT NULL |
+| last_seen_at | TEXT NOT NULL |
+
+索引：
+
+- `idx_session_account_active(account_id, revoked_at, expires_at)`。
+- `idx_session_expiry(expires_at)`。
+
+### 3.4 login_attempt
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| username_normalized | TEXT NOT NULL |
+| ip_hash | TEXT NOT NULL |
+| succeeded | INTEGER NOT NULL CHECK 0/1 |
+| attempted_at | TEXT NOT NULL |
+
+索引：
+
+- `idx_login_attempt_user_time(username_normalized, attempted_at DESC)`。
+- `idx_login_attempt_ip_time(ip_hash, attempted_at DESC)`。
+
+保留期：30 天；成功记录可在 7 天后清理。
+
+### 3.5 system_setting
+
+| 列 | 类型/约束 |
+|---|---|
+| key | TEXT PRIMARY KEY |
+| value_json | TEXT NOT NULL CHECK json_valid(value_json) |
+| description | TEXT NOT NULL |
+| updated_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| updated_at | TEXT NOT NULL |
+
+允许 key 使用白名单，V1 至少包括：
+
+- `opportunity.stale_days_by_stage`
+- `notification.warranty_days`
+- `notification.task_due_days`
+- `security.session_days`
+- `company.internal_organization_unit_id`
+
+### 3.6 job_run
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| job_name | TEXT NOT NULL |
+| scheduled_for | TEXT NOT NULL |
+| status | TEXT NOT NULL CHECK IN (`running`,`success`,`partial`,`failed`) |
+| processed_count | INTEGER NOT NULL DEFAULT 0 CHECK >= 0 |
+| created_count | INTEGER NOT NULL DEFAULT 0 CHECK >= 0 |
+| resolved_count | INTEGER NOT NULL DEFAULT 0 CHECK >= 0 |
+| failed_count | INTEGER NOT NULL DEFAULT 0 CHECK >= 0 |
+| error_summary | TEXT NULL |
+| started_at | TEXT NOT NULL |
+| finished_at | TEXT NULL |
+
+唯一：`UNIQUE(job_name, scheduled_for)`。
+
+索引：`idx_job_run_started(started_at DESC)`。
+
+## 4. 客户地图与联系人
+
+### 4.1 organization_unit
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| parent_id | INTEGER NULL FK organization_unit RESTRICT |
+| type | TEXT NOT NULL CHECK IN (`university`,`research_institute`,`college`,`department`,`laboratory`,`research_group`,`station`,`enterprise`,`government`,`other`) |
+| name | TEXT NOT NULL |
+| short_name | TEXT NULL |
+| normalized_name | TEXT NOT NULL |
+| province | TEXT NULL |
+| city | TEXT NULL |
+| address | TEXT NULL |
+| website | TEXT NULL |
+| importance | TEXT NOT NULL DEFAULT `normal` CHECK IN (`key`,`normal`,`low`) |
+| is_internal | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| owner_account_id | INTEGER NULL FK account SET NULL |
+| remark | TEXT NULL |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+业务约束：
+
+- `parent_id != id`；更深层循环由 service 使用递归 CTE 检查。
+- 内部节点不能位于客户节点之下。
+- 归档父节点前必须处理所有未归档子节点。
+
+索引：
+
+- `idx_org_parent_active(parent_id, archived_at, name)`。
+- `idx_org_normalized_active(normalized_name, archived_at)`。
+- `idx_org_type_region_active(type, province, city, archived_at)`。
+- `idx_org_owner_active(owner_account_id, archived_at)`。
+- `idx_org_importance_active(importance, archived_at)` WHERE `archived_at IS NULL`。
+
+### 4.2 organization_alias
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| organization_unit_id | INTEGER NOT NULL FK organization_unit CASCADE |
+| alias | TEXT NOT NULL |
+| normalized_alias | TEXT NOT NULL |
+| created_at | TEXT NOT NULL |
+
+唯一：`UNIQUE(organization_unit_id, normalized_alias)`。
+
+索引：`idx_org_alias_normalized(normalized_alias)`。
+
+### 4.3 contact
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| name | TEXT NOT NULL |
+| title | TEXT NULL |
+| phone | TEXT NULL |
+| phone_normalized | TEXT NULL |
+| email | TEXT NULL |
+| email_normalized | TEXT NULL |
+| wechat | TEXT NULL |
+| office_address | TEXT NULL |
+| profile_summary | TEXT NULL |
+| owner_account_id | INTEGER NULL FK account SET NULL |
+| last_contact_at | TEXT NULL |
+| remark | TEXT NULL |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+索引：
+
+- `idx_contact_name_active(name, archived_at)`。
+- `idx_contact_phone_active(phone_normalized, archived_at)` WHERE `phone_normalized IS NOT NULL`。
+- `idx_contact_email_active(email_normalized, archived_at)` WHERE `email_normalized IS NOT NULL`。
+- `idx_contact_owner_last(owner_account_id, last_contact_at, archived_at)`。
+
+手机号、邮箱和微信只做重复预警，不设唯一约束。
+
+### 4.4 contact_affiliation
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| contact_id | INTEGER NOT NULL FK contact RESTRICT |
+| organization_unit_id | INTEGER NOT NULL FK organization_unit RESTRICT |
+| position | TEXT NULL |
+| is_primary | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| start_date | TEXT NULL |
+| end_date | TEXT NULL |
+| created_at、updated_at | TEXT NOT NULL |
+
+约束：`end_date IS NULL OR start_date IS NULL OR end_date >= start_date`。
+
+唯一/索引：
+
+- `UNIQUE(contact_id, organization_unit_id, start_date)`。
+- Partial UNIQUE `uq_contact_current_primary(contact_id) WHERE is_primary=1 AND end_date IS NULL`。
+- `idx_affiliation_org_current(organization_unit_id, end_date, contact_id)`。
+- `idx_affiliation_contact_current(contact_id, end_date)`。
+
+### 4.5 entity_merge_map
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| entity_type | TEXT NOT NULL CHECK IN (`organization_unit`,`contact`,`asset`) |
+| source_id | INTEGER NOT NULL |
+| target_id | INTEGER NOT NULL |
+| reason | TEXT NOT NULL |
+| merged_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| merged_at | TEXT NOT NULL |
+
+唯一：`UNIQUE(entity_type, source_id)`。
+
+弱引用原因：三种实体共享映射表；service 必须验证 source/target 存在、类型一致且不能形成合并链循环。
+
+## 5. 研究方向、科研项目与采购需求
+
+### 5.1 research_topic
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| parent_id | INTEGER NULL FK research_topic RESTRICT |
+| name | TEXT NOT NULL |
+| normalized_name | TEXT NOT NULL UNIQUE |
+| is_active | INTEGER NOT NULL DEFAULT 1 CHECK 0/1 |
+| sort_order | INTEGER NOT NULL DEFAULT 0 |
+| row_version、created_at、updated_at | 通用列 |
+
+索引：`idx_topic_parent_active(parent_id, is_active, sort_order, name)`。
+
+### 5.2 研究方向关系表
+
+以下四张表结构相同，均使用复合主键：
+
+| 表 | 左侧 FK | 删除规则 |
+|---|---|---|
+| organization_topic | organization_unit_id | 双侧 CASCADE |
+| contact_topic | contact_id | 双侧 CASCADE |
+| research_project_topic | research_project_id | 双侧 CASCADE |
+| procurement_need_topic | procurement_need_id | 双侧 CASCADE |
+
+共同列：左侧实体 ID、`research_topic_id`、`created_at`、`created_by_account_id`。主键为 `(左侧ID, research_topic_id)`，并为 `research_topic_id` 建反向索引。
+
+### 5.3 research_project
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| organization_unit_id | INTEGER NOT NULL FK organization_unit RESTRICT |
+| leader_contact_id | INTEGER NULL FK contact SET NULL |
+| name | TEXT NOT NULL |
+| project_type | TEXT NOT NULL CHECK IN (`fund`,`key_laboratory`,`platform`,`research`,`other`) |
+| funding_source | TEXT NULL |
+| project_code | TEXT NULL |
+| status | TEXT NOT NULL CHECK IN (`planning`,`applying`,`approved`,`active`,`completed`,`cancelled`) |
+| budget_cents | INTEGER NULL CHECK >= 0 |
+| start_date | TEXT NULL |
+| end_date | TEXT NULL |
+| owner_account_id | INTEGER NOT NULL FK account RESTRICT |
+| description | TEXT NULL |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+约束：`end_date IS NULL OR start_date IS NULL OR end_date >= start_date`。
+
+索引：
+
+- `idx_project_org_active(organization_unit_id, status, archived_at)`。
+- `idx_project_owner_status(owner_account_id, status, archived_at)`。
+- `idx_project_code(project_code)` WHERE `project_code IS NOT NULL`。
+
+### 5.4 procurement_need
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| research_project_id | INTEGER NULL FK research_project RESTRICT |
+| organization_unit_id | INTEGER NOT NULL FK organization_unit RESTRICT |
+| primary_contact_id | INTEGER NULL FK contact SET NULL |
+| title | TEXT NOT NULL |
+| research_purpose | TEXT NULL |
+| technical_requirements | TEXT NULL |
+| budget_source | TEXT NULL |
+| budget_status | TEXT NOT NULL DEFAULT `unknown` CHECK IN (`unknown`,`applying`,`pending`,`approved`,`available`,`insufficient`,`cancelled`) |
+| budget_cents | INTEGER NULL CHECK >= 0 |
+| budget_expected_date | TEXT NULL |
+| expected_purchase_date | TEXT NULL |
+| procurement_method | TEXT NOT NULL DEFAULT `undecided` CHECK IN (`undecided`,`direct`,`inquiry`,`competitive`,`tender`,`other`) |
+| status | TEXT NOT NULL DEFAULT `identified` CHECK IN (`identified`,`validating`,`active`,`fulfilled`,`cancelled`) |
+| fulfillment_result | TEXT NULL CHECK IN (`our_win`,`competitor_win`,`no_purchase`,`other`) |
+| fulfilled_date | TEXT NULL |
+| current_blocker | TEXT NULL |
+| owner_account_id | INTEGER NOT NULL FK account RESTRICT |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+状态 CHECK：
+
+- `status='fulfilled'` 时 `fulfillment_result` 和 `fulfilled_date` 必填。
+- 非 fulfilled 时二者必须为空。
+
+索引：
+
+- `idx_need_org_status(organization_unit_id, status, archived_at)`。
+- `idx_need_owner_status(owner_account_id, status, archived_at)`。
+- `idx_need_budget_purchase(budget_status, expected_purchase_date, archived_at)`。
+- Partial `idx_need_active_purchase(expected_purchase_date, owner_account_id) WHERE archived_at IS NULL AND status IN ('identified','validating','active')`。
+
+## 6. 产品与销售机会
+
+### 6.1 product
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| brand | TEXT NOT NULL |
+| brand_normalized | TEXT NOT NULL |
+| model | TEXT NOT NULL |
+| model_normalized | TEXT NOT NULL |
+| name | TEXT NOT NULL |
+| category | TEXT NOT NULL |
+| description | TEXT NULL |
+| is_active | INTEGER NOT NULL DEFAULT 1 CHECK 0/1 |
+| row_version、created_at、updated_at | 通用列 |
+
+唯一：`UNIQUE(brand_normalized, model_normalized)`。
+
+索引：`idx_product_active_category(is_active, category, brand, model)`。
+
+### 6.2 opportunity
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| previous_opportunity_id | INTEGER NULL FK opportunity RESTRICT |
+| procurement_need_id | INTEGER NULL FK procurement_need RESTRICT |
+| organization_unit_id | INTEGER NOT NULL FK organization_unit RESTRICT |
+| title | TEXT NOT NULL |
+| owner_account_id | INTEGER NOT NULL FK account RESTRICT |
+| status | TEXT NOT NULL DEFAULT `open` CHECK IN (`open`,`on_hold`,`won`,`lost`) |
+| stage | TEXT NOT NULL DEFAULT `lead` CHECK IN (`lead`,`need_confirmed`,`project_formed`,`budget_confirmed`,`solution_proposed`,`spec_aligned`,`procurement`,`commercial`) |
+| amount_cents | INTEGER NOT NULL DEFAULT 0 CHECK >= 0 |
+| amount_override_reason | TEXT NULL |
+| expected_close_date | TEXT NULL |
+| win_probability | INTEGER NOT NULL CHECK BETWEEN 0 AND 100 |
+| probability_override_reason | TEXT NULL |
+| parameter_influence | TEXT NOT NULL DEFAULT `none` CHECK IN (`none`,`discussing`,`partially_adopted`,`strongly_aligned`,`confirmed`) |
+| current_blocker | TEXT NULL |
+| next_action_summary | TEXT NULL |
+| next_action_due_date | TEXT NULL |
+| last_meaningful_activity_at | TEXT NULL |
+| won_date | TEXT NULL |
+| lost_date | TEXT NULL |
+| lost_reason | TEXT NULL CHECK IN (`no_budget`,`project_cancelled`,`competitor`,`technical_mismatch`,`price`,`relationship`,`timing`,`other`) |
+| hold_reason | TEXT NULL |
+| resume_date | TEXT NULL |
+| source | TEXT NOT NULL CHECK IN (`exhibition`,`referral`,`outbound`,`existing_customer`,`website`,`other`) |
+| remark | TEXT NULL |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+状态 CHECK：
+
+- won：`won_date` 非空，lost/hold 字段为空。
+- lost：`lost_date`、`lost_reason` 非空，won/hold 字段为空。
+- on_hold：`hold_reason` 非空，won/lost 字段为空。
+- open：won/lost/hold 字段为空。
+- `stage != 'lead'` 时 `procurement_need_id` 必填。
+- `previous_opportunity_id != id`。
+
+索引：
+
+- `idx_opp_pipeline(status, stage, expected_close_date, id)`。
+- `idx_opp_owner_pipeline(owner_account_id, status, stage, expected_close_date)`。
+- `idx_opp_org_active(organization_unit_id, status, archived_at)`。
+- `idx_opp_need(procurement_need_id)`。
+- Partial `idx_opp_stale(owner_account_id, stage, last_meaningful_activity_at) WHERE archived_at IS NULL AND status='open'`。
+- Partial `idx_opp_next_action(owner_account_id, next_action_due_date) WHERE archived_at IS NULL AND status='open'`。
+
+### 6.3 opportunity_product
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| opportunity_id | INTEGER NOT NULL FK opportunity CASCADE |
+| product_id | INTEGER NOT NULL FK product RESTRICT |
+| quantity | INTEGER NOT NULL CHECK > 0 |
+| estimated_unit_price_cents | INTEGER NOT NULL CHECK >= 0 |
+| solution_role | TEXT NULL |
+| remark | TEXT NULL |
+| created_at、updated_at | TEXT NOT NULL |
+
+唯一：`UNIQUE(opportunity_id, product_id)`。
+
+索引：`idx_opp_product_product(product_id, opportunity_id)`。
+
+### 6.4 opportunity_stakeholder
+
+| 列 | 类型/约束 |
+|---|---|
+| opportunity_id | INTEGER NOT NULL FK opportunity CASCADE |
+| contact_id | INTEGER NOT NULL FK contact RESTRICT |
+| role | TEXT NOT NULL CHECK IN (`user`,`technical_selector`,`project_leader`,`budget_owner`,`procurement`,`decision_maker`,`tender_agent`,`other`) |
+| influence_level | TEXT NOT NULL DEFAULT `unknown` CHECK IN (`low`,`medium`,`high`,`unknown`) |
+| attitude | TEXT NOT NULL DEFAULT `unknown` CHECK IN (`supportive`,`neutral`,`opposed`,`unknown`) |
+| remark | TEXT NULL |
+| created_at、updated_at | TEXT NOT NULL |
+
+主键：`PRIMARY KEY(opportunity_id, contact_id, role)`。
+
+索引：`idx_stakeholder_contact(contact_id, opportunity_id)`。
+
+### 6.5 opportunity_competitor
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| opportunity_id | INTEGER NOT NULL FK opportunity CASCADE |
+| competitor_name | TEXT NOT NULL |
+| product_text | TEXT NULL |
+| status | TEXT NOT NULL DEFAULT `active` CHECK IN (`active`,`withdrawn`,`won`,`lost`,`unknown`) |
+| strengths | TEXT NULL |
+| weaknesses | TEXT NULL |
+| remark | TEXT NULL |
+| created_at、updated_at | TEXT NOT NULL |
+
+索引：`idx_competitor_opportunity(opportunity_id, status)`。
+
+### 6.6 opportunity_stage_history
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| opportunity_id | INTEGER NOT NULL FK opportunity RESTRICT |
+| from_stage | TEXT NULL |
+| to_stage | TEXT NOT NULL |
+| reason | TEXT NULL |
+| changed_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| changed_at | TEXT NOT NULL |
+
+`from_stage`/`to_stage` 使用与 opportunity.stage 相同枚举；首条历史允许 `from_stage` 为空。
+
+索引：`idx_opp_stage_history(opportunity_id, changed_at DESC, id DESC)`。
+
+## 7. 跟进、时间轴与待办
+
+### 7.1 activity
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| type | TEXT NOT NULL CHECK IN (`phone`,`wechat`,`email`,`visit`,`demo`,`proposal`,`meeting`,`tender`,`contract`,`delivery`,`service`,`note`) |
+| occurred_at | TEXT NOT NULL |
+| organization_unit_id | INTEGER NULL FK organization_unit RESTRICT |
+| contact_id | INTEGER NULL FK contact RESTRICT |
+| research_project_id | INTEGER NULL FK research_project RESTRICT |
+| procurement_need_id | INTEGER NULL FK procurement_need RESTRICT |
+| opportunity_id | INTEGER NULL FK opportunity RESTRICT |
+| subject | TEXT NOT NULL |
+| content | TEXT NOT NULL |
+| outcome | TEXT NULL |
+| is_meaningful_progress | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| created_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+CHECK：五个业务对象 FK 至少一个非空；`is_meaningful_progress=1` 时 `opportunity_id` 必须非空。
+
+索引：
+
+- `idx_activity_opportunity(opportunity_id, occurred_at DESC, id DESC)`。
+- `idx_activity_org(organization_unit_id, occurred_at DESC, id DESC)`。
+- `idx_activity_contact(contact_id, occurred_at DESC, id DESC)`。
+- `idx_activity_project(research_project_id, occurred_at DESC, id DESC)`。
+- `idx_activity_need(procurement_need_id, occurred_at DESC, id DESC)`。
+- `idx_activity_creator(created_by_account_id, occurred_at DESC)`。
+
+### 7.2 task
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| title | TEXT NOT NULL |
+| description | TEXT NULL |
+| assignee_account_id | INTEGER NOT NULL FK account RESTRICT |
+| due_at | TEXT NOT NULL |
+| priority | TEXT NOT NULL DEFAULT `normal` CHECK IN (`low`,`normal`,`high`,`urgent`) |
+| status | TEXT NOT NULL DEFAULT `pending` CHECK IN (`pending`,`completed`,`cancelled`) |
+| completed_at | TEXT NULL |
+| organization_unit_id | INTEGER NULL FK organization_unit RESTRICT |
+| contact_id | INTEGER NULL FK contact RESTRICT |
+| procurement_need_id | INTEGER NULL FK procurement_need RESTRICT |
+| opportunity_id | INTEGER NULL FK opportunity RESTRICT |
+| service_case_id | INTEGER NULL FK service_case RESTRICT |
+| source_activity_id | INTEGER NULL FK activity SET NULL |
+| created_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+CHECK：
+
+- 五个业务对象 FK 至少一个非空。
+- `status='completed'` 时 `completed_at` 必填；其他状态必须为空。
+
+索引：
+
+- Partial `idx_task_assignee_open(assignee_account_id, due_at, priority, id) WHERE archived_at IS NULL AND status='pending'`。
+- `idx_task_opportunity(opportunity_id, status, due_at)`。
+- `idx_task_service(service_case_id, status, due_at)`。
+
+迁移注意：`task.service_case_id` 引用后定义的 service_case。首个 migration 必须先创建不含该 FK 的 task 或调整建表顺序为 service_case 之后创建 task；推荐将 task 表放到 service_case 后实际执行，本文按业务阅读顺序展示。
+
+## 8. 合同与回款
+
+### 8.1 business_number_counter
+
+| 列 | 类型/约束 |
+|---|---|
+| document_type | TEXT NOT NULL CHECK IN (`contract`,`service_case`) |
+| business_date | TEXT NOT NULL |
+| last_seq | INTEGER NOT NULL CHECK BETWEEN 1 AND 999 |
+| updated_at | TEXT NOT NULL |
+
+主键：`PRIMARY KEY(document_type, business_date)`。
+
+编号生成 batch：
+
+1. UPSERT 当日计数器；已存在则 `last_seq = last_seq + 1`，并用 WHERE 阻止超过 999。
+2. 后续 INSERT 通过子查询读取同一类型、同一日期的 `last_seq`，在数据库内使用 `printf('%03d', last_seq)` 拼接编号。
+3. 两条语句必须在同一个 D1 `batch()` 中执行。
+
+### 8.2 contract
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| contract_no | TEXT NOT NULL UNIQUE；CHECK 长度 11、前缀 `RD`、其后 9 位均为数字 | 例如 `RD260824001` |
+| title | TEXT NOT NULL |
+| status | TEXT NOT NULL DEFAULT `draft` CHECK IN (`draft`,`signed`,`performing`,`completed`,`cancelled`) |
+| sign_date | TEXT NULL |
+| effective_date | TEXT NULL |
+| amount_cents | INTEGER NOT NULL CHECK >= 0 |
+| owner_account_id | INTEGER NOT NULL FK account RESTRICT |
+| payment_terms | TEXT NULL |
+| delivery_requirement | TEXT NULL |
+| acceptance_requirement | TEXT NULL |
+| completion_note | TEXT NULL |
+| cancelled_reason | TEXT NULL |
+| created_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+状态 CHECK：
+
+- draft：`sign_date` 可空。
+- signed/performing/completed：`sign_date` 必填，`cancelled_reason` 为空。
+- cancelled：`cancelled_reason` 必填。
+
+索引：
+
+- `idx_contract_sign_date(sign_date DESC, id DESC)`。
+- `idx_contract_owner_status(owner_account_id, status, sign_date DESC)`。
+- Partial `idx_contract_active(status, sign_date DESC) WHERE archived_at IS NULL AND status IN ('signed','performing')`。
+
+### 8.3 contract_opportunity
+
+| 列 | 类型/约束 |
+|---|---|
+| contract_id | INTEGER NOT NULL FK contract RESTRICT |
+| opportunity_id | INTEGER NOT NULL FK opportunity RESTRICT |
+| created_at | TEXT NOT NULL |
+| created_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+
+主键：`PRIMARY KEY(contract_id, opportunity_id)`；反向索引 `idx_contract_opp_opp(opportunity_id, contract_id)`。
+
+### 8.4 contract_party
+
+| 列 | 类型/约束 |
+|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| contract_id | INTEGER NOT NULL FK contract RESTRICT |
+| organization_unit_id | INTEGER NOT NULL FK organization_unit RESTRICT |
+| role | TEXT NOT NULL CHECK IN (`seller`,`buyer`,`payer`,`invoice_party`,`end_user`,`receiver`) |
+| name_snapshot | TEXT NOT NULL |
+| address_snapshot | TEXT NULL |
+| contact_snapshot | TEXT NULL |
+| created_at、updated_at | TEXT NOT NULL |
+
+唯一：`UNIQUE(contract_id, organization_unit_id, role)`。
+
+索引：
+
+- `idx_contract_party_contract_role(contract_id, role)`。
+- `idx_contract_party_org(organization_unit_id, role, contract_id)`。
+
+销售方、购买方和最终用户至少各一条由签署 service 强校验。
+
+### 8.5 contract_item
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| contract_id | INTEGER NOT NULL FK contract RESTRICT |
+| seq_no | INTEGER NOT NULL CHECK > 0 |
+| product_id | INTEGER NULL FK product RESTRICT |
+| brand_snapshot | TEXT NOT NULL |
+| model_snapshot | TEXT NOT NULL |
+| description | TEXT NOT NULL |
+| quantity | INTEGER NOT NULL CHECK > 0 |
+| unit_price_cents | INTEGER NOT NULL CHECK >= 0 |
+| amount_cents | INTEGER NOT NULL CHECK >= 0 |
+| warranty_months | INTEGER NOT NULL DEFAULT 0 CHECK BETWEEN 0 AND 240 |
+| warranty_start_rule | TEXT NOT NULL DEFAULT `installation` CHECK IN (`delivery`,`installation`,`acceptance`,`specified`) |
+| specified_warranty_start_date | TEXT NULL |
+| created_at、updated_at | TEXT NOT NULL |
+
+CHECK：`warranty_start_rule='specified'` 当且仅当 `specified_warranty_start_date` 非空。
+
+唯一：`UNIQUE(contract_id, seq_no)`。
+
+索引：`idx_contract_item_product(product_id, contract_id)`。
+
+签署前校验 `amount_cents = quantity × unit_price_cents`。如确需整行折扣，`unit_price_cents` 保存折后单价，不能让行金额和单价数量不一致。
+
+### 8.6 payment_installment
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| contract_id | INTEGER NOT NULL FK contract RESTRICT |
+| seq_no | INTEGER NOT NULL CHECK > 0 |
+| name | TEXT NOT NULL |
+| due_date | TEXT NOT NULL |
+| amount_cents | INTEGER NOT NULL CHECK > 0 |
+| condition_text | TEXT NULL |
+| cancelled_at | TEXT NULL |
+| cancelled_by_account_id | INTEGER NULL FK account RESTRICT |
+| cancel_reason | TEXT NULL |
+| row_version、created_at、updated_at | 通用列 |
+
+CHECK：`cancelled_at`、`cancelled_by_account_id`、`cancel_reason` 要么全部为空，要么全部非空。
+
+唯一：`UNIQUE(contract_id, seq_no)`。
+
+索引：
+
+- `idx_installment_contract(contract_id, seq_no)`。
+- Partial `idx_installment_due(due_date, contract_id) WHERE cancelled_at IS NULL`。
+
+### 8.7 payment_receipt
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| payment_installment_id | INTEGER NOT NULL FK payment_installment RESTRICT |
+| received_date | TEXT NOT NULL |
+| amount_cents | INTEGER NOT NULL CHECK > 0 |
+| method | TEXT NOT NULL CHECK IN (`bank_transfer`,`cash`,`other`) |
+| reference_no | TEXT NULL |
+| remark | TEXT NULL |
+| reversal_of_receipt_id | INTEGER NULL FK payment_receipt RESTRICT |
+| voided_at | TEXT NULL |
+| voided_by_account_id | INTEGER NULL FK account RESTRICT |
+| void_reason | TEXT NULL |
+| created_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| created_at | TEXT NOT NULL |
+
+CHECK：
+
+- `reversal_of_receipt_id != id`。
+- void 三字段要么全部为空，要么全部非空。
+- 冲正记录必须与原回款属于同一期次、金额相同，且原记录未被其他有效冲正；service 校验。
+
+有效实收口径：未作废、且不存在有效冲正记录的原始回款；冲正记录本身不计入实收。
+
+索引：
+
+- `idx_receipt_installment(payment_installment_id, received_date, id)`。
+- `idx_receipt_reversal(reversal_of_receipt_id)` WHERE `reversal_of_receipt_id IS NOT NULL`。
+
+## 9. 设备台账与售后
+
+### 9.1 asset
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| source_type | TEXT NOT NULL CHECK IN (`our_contract`,`competitor`,`customer_reported`,`unknown`) |
+| contract_item_id | INTEGER NULL FK contract_item RESTRICT |
+| product_id | INTEGER NULL FK product RESTRICT |
+| brand | TEXT NOT NULL |
+| brand_normalized | TEXT NOT NULL |
+| model | TEXT NOT NULL |
+| model_normalized | TEXT NOT NULL |
+| serial_no | TEXT NULL |
+| serial_no_normalized | TEXT NULL |
+| owner_organization_unit_id | INTEGER NOT NULL FK organization_unit RESTRICT |
+| installed_organization_unit_id | INTEGER NOT NULL FK organization_unit RESTRICT |
+| custodian_contact_id | INTEGER NULL FK contact SET NULL |
+| quantity | INTEGER NOT NULL DEFAULT 1 CHECK > 0 |
+| purchase_date | TEXT NULL |
+| delivery_date | TEXT NULL |
+| install_date | TEXT NULL |
+| acceptance_date | TEXT NULL |
+| warranty_start_date | TEXT NULL |
+| warranty_until | TEXT NULL |
+| lifecycle_status | TEXT NOT NULL DEFAULT `active` CHECK IN (`planned`,`delivering`,`installing`,`active`,`repairing`,`idle`,`transferred`,`retired`) |
+| service_owner_account_id | INTEGER NULL FK account SET NULL |
+| last_service_date | TEXT NULL |
+| next_service_due_date | TEXT NULL |
+| condition_note | TEXT NULL |
+| remark | TEXT NULL |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+CHECK：
+
+- `source_type='our_contract'` 时 `contract_item_id` 必填。
+- `serial_no_normalized IS NOT NULL` 时 `quantity=1`。
+- `warranty_until IS NULL OR warranty_start_date IS NOT NULL`。
+- `warranty_until IS NULL OR warranty_until >= warranty_start_date`。
+
+唯一/索引：
+
+- Partial UNIQUE `uq_asset_serial(brand_normalized, serial_no_normalized) WHERE serial_no_normalized IS NOT NULL AND archived_at IS NULL`。
+- `idx_asset_installed_org(installed_organization_unit_id, lifecycle_status, archived_at)`。
+- `idx_asset_owner_org(owner_organization_unit_id, lifecycle_status, archived_at)`。
+- `idx_asset_product(product_id, lifecycle_status, archived_at)`。
+- Partial `idx_asset_warranty(warranty_until, service_owner_account_id) WHERE archived_at IS NULL AND warranty_until IS NOT NULL AND lifecycle_status != 'retired'`。
+- Partial `idx_asset_service_due(next_service_due_date, service_owner_account_id) WHERE archived_at IS NULL AND next_service_due_date IS NOT NULL`。
+
+### 9.2 asset_history
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| asset_id | INTEGER NOT NULL FK asset RESTRICT |
+| event_type | TEXT NOT NULL CHECK IN (`created`,`delivery`,`installation`,`acceptance`,`transfer`,`status_change`,`service_summary`,`retirement`,`correction`) |
+| event_date | TEXT NOT NULL |
+| from_organization_unit_id | INTEGER NULL FK organization_unit RESTRICT |
+| to_organization_unit_id | INTEGER NULL FK organization_unit RESTRICT |
+| from_status | TEXT NULL |
+| to_status | TEXT NULL |
+| description | TEXT NOT NULL |
+| created_by_account_id | INTEGER NOT NULL FK account RESTRICT |
+| created_at | TEXT NOT NULL |
+
+索引：`idx_asset_history_asset(asset_id, event_date DESC, id DESC)`。
+
+### 9.3 service_case
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| case_no | TEXT NOT NULL UNIQUE；CHECK 长度 11、前缀 `SV`、其后 9 位均为数字 | 例如 `SV260824001` |
+| asset_id | INTEGER NOT NULL FK asset RESTRICT |
+| related_case_id | INTEGER NULL FK service_case RESTRICT |
+| reported_by_contact_id | INTEGER NULL FK contact SET NULL |
+| type | TEXT NOT NULL CHECK IN (`repair`,`maintenance`,`calibration`,`consumable`,`installation`,`training`,`inspection`,`other`) |
+| priority | TEXT NOT NULL DEFAULT `normal` CHECK IN (`low`,`normal`,`high`,`urgent`) |
+| status | TEXT NOT NULL DEFAULT `new` CHECK IN (`new`,`diagnosing`,`waiting_customer`,`waiting_part`,`scheduled`,`in_progress`,`resolved`,`closed`,`cancelled`) |
+| subject | TEXT NOT NULL |
+| problem_description | TEXT NOT NULL |
+| owner_account_id | INTEGER NOT NULL FK account RESTRICT |
+| reported_at | TEXT NOT NULL |
+| scheduled_at | TEXT NULL |
+| resolved_at | TEXT NULL |
+| closed_at | TEXT NULL |
+| charge_type | TEXT NOT NULL DEFAULT `undecided` CHECK IN (`warranty`,`paid`,`free_service`,`undecided`) |
+| estimated_fee_cents | INTEGER NULL CHECK >= 0 |
+| actual_fee_cents | INTEGER NULL CHECK >= 0 |
+| resolution | TEXT NULL |
+| cancel_reason | TEXT NULL |
+| row_version、created_at、updated_at | 通用列 |
+| archived_at、archived_by_account_id | 归档列 |
+
+状态 CHECK：
+
+- resolved：`resolved_at` 和 `resolution` 必填，`closed_at` 为空。
+- closed：`resolved_at`、`closed_at`、`resolution` 必填。
+- cancelled：`cancel_reason` 必填。
+- 其他状态：`closed_at` 为空。
+- `related_case_id != id`。
+
+索引：
+
+- `idx_case_asset(asset_id, reported_at DESC, id DESC)`。
+- Partial `idx_case_open_owner(owner_account_id, status, priority, reported_at) WHERE archived_at IS NULL AND status NOT IN ('closed','cancelled')`。
+- Partial `idx_case_schedule(owner_account_id, scheduled_at) WHERE archived_at IS NULL AND scheduled_at IS NOT NULL AND status NOT IN ('closed','cancelled')`。
+
+### 9.4 service_action
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| service_case_id | INTEGER NOT NULL FK service_case RESTRICT |
+| action_at | TEXT NOT NULL |
+| handler_account_id | INTEGER NOT NULL FK account RESTRICT |
+| action_type | TEXT NOT NULL CHECK IN (`diagnosis`,`communication`,`onsite`,`remote`,`repair`,`calibration`,`training`,`shipment`,`note`,`other`) |
+| description | TEXT NOT NULL |
+| result | TEXT NULL |
+| next_action | TEXT NULL |
+| voided_at | TEXT NULL |
+| voided_by_account_id | INTEGER NULL FK account RESTRICT |
+| void_reason | TEXT NULL |
+| created_at | TEXT NOT NULL |
+
+CHECK：void 三字段要么全部为空，要么全部非空。
+
+索引：`idx_service_action_case(service_case_id, action_at DESC, id DESC)`。
+
+### 9.5 service_part
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| service_case_id | INTEGER NOT NULL FK service_case RESTRICT |
+| product_id | INTEGER NULL FK product RESTRICT |
+| part_name | TEXT NOT NULL |
+| quantity | INTEGER NOT NULL CHECK > 0 |
+| unit_price_cents | INTEGER NOT NULL DEFAULT 0 CHECK >= 0 |
+| amount_cents | INTEGER NOT NULL DEFAULT 0 CHECK >= 0 |
+| remark | TEXT NULL |
+| created_at、updated_at | TEXT NOT NULL |
+
+CHECK：`amount_cents = quantity * unit_price_cents`。
+
+索引：`idx_service_part_case(service_case_id, id)`。
+
+## 10. 通知与审计
+
+### 10.1 notification
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| recipient_account_id | INTEGER NOT NULL FK account RESTRICT |
+| type | TEXT NOT NULL CHECK IN (`warranty_expiry`,`payment_overdue`,`task_due`,`opportunity_stale`,`opportunity_no_next_action`,`service_schedule`,`system`) |
+| title | TEXT NOT NULL |
+| message | TEXT NOT NULL |
+| entity_type | TEXT NOT NULL CHECK IN (`asset`,`payment_installment`,`task`,`opportunity`,`service_case`,`system`) |
+| entity_id | INTEGER NULL |
+| dedup_key | TEXT NOT NULL |
+| remind_at | TEXT NOT NULL |
+| read_at | TEXT NULL |
+| resolved_at | TEXT NULL |
+| created_at | TEXT NOT NULL |
+
+唯一：`UNIQUE(recipient_account_id, dedup_key)`。
+
+索引：
+
+- Partial `idx_notification_unread(recipient_account_id, remind_at DESC, id DESC) WHERE read_at IS NULL AND resolved_at IS NULL`。
+- `idx_notification_recipient(recipient_account_id, created_at DESC, id DESC)`。
+- `idx_notification_entity(entity_type, entity_id)`。
+
+弱引用由 type + id 表达；创建和跳转时 service 必须验证对象。`entity_type='system'` 时 `entity_id` 可空，其余必填。
+
+### 10.2 audit_log
+
+| 列 | 类型/约束 |
+|---|---|---|
+| id | INTEGER PK AUTOINCREMENT |
+| account_id | INTEGER NULL FK account SET NULL |
+| action | TEXT NOT NULL |
+| entity_type | TEXT NOT NULL |
+| entity_id | INTEGER NULL |
+| before_json | TEXT NULL CHECK json_valid 或 NULL |
+| after_json | TEXT NULL CHECK json_valid 或 NULL |
+| reason | TEXT NULL |
+| request_id | TEXT NOT NULL |
+| ip_hash | TEXT NULL |
+| created_at | TEXT NOT NULL |
+
+索引：
+
+- `idx_audit_entity(entity_type, entity_id, created_at DESC, id DESC)`。
+- `idx_audit_account(account_id, created_at DESC, id DESC)`。
+- `idx_audit_request(request_id)`。
+
+审计只追加，不提供 UPDATE API。审计快照必须剔除密码、盐、哈希、会话令牌、初始化令牌及无关大文本。
+
+## 11. 建表与迁移顺序
+
+首个 schema migration 按以下顺序创建，避免前向外键：
+
+1. account
+2. account_permission、session、login_attempt、system_setting、job_run
+3. organization_unit、organization_alias、contact、contact_affiliation、entity_merge_map
+4. research_topic、organization_topic、contact_topic
+5. research_project、research_project_topic
+6. procurement_need、procurement_need_topic
+7. product
+8. opportunity、opportunity_product、opportunity_stakeholder、opportunity_competitor、opportunity_stage_history
+9. activity
+10. business_number_counter、contract、contract_opportunity、contract_party、contract_item、payment_installment、payment_receipt
+11. asset、asset_history
+12. service_case、service_action、service_part
+13. task
+14. notification、audit_log
+15. 全部非隐式索引
+
+D1 默认强制外键。重建有关联的表时使用 `PRAGMA defer_foreign_keys = on`，迁移结束前必须恢复一致，否则整个迁移失败。禁止使用 `PRAGMA foreign_keys = off`。[D1 外键文档](https://developers.cloudflare.com/d1/sql-api/foreign-keys/)
+
+## 12. 强校验与服务层校验边界
+
+### 12.1 必须由数据库保证
+
+- 主键、外键、复合主键。
+- 布尔值、枚举、金额非负、数量为正。
+- 登录名、产品品牌型号、合同号、售后编号、按接收人通知幂等键唯一。
+- 同一联系人只有一个当前主要任职。
+- 非空序列号设备不能重复，且数量必须为 1。
+- 回款/处理记录的作废字段成组出现。
+- 主表 `row_version >= 1`。
+
+### 12.2 必须由 service 保证并测试
+
+- 组织树、研究方向树、合并映射无循环。
+- 联系人与机会/项目组织关系是否合理。
+- 商机阶段跳跃、退回、暂停、成交和失败规则。
+- 商机产品合计与预计金额覆盖原因。
+- 合同签署前合同方、明细、计划金额三方校验。
+- 回款不得超过期次余额，冲正关系有效。
+- 保修起算日期和截止日期计算。
+- 设备转移同时写 asset 当前值、asset_history 和 audit_log。
+- 售后状态变化及结案必填信息。
+- 通知弱引用对象存在且接收人正确。
+- 乐观锁 `row_version` 冲突。
+
+## 13. 关键查询与索引验收
+
+编码 AI 必须为以下查询提交 `EXPLAIN QUERY PLAN` 测试或记录，确认没有对增长型表做无条件全表扫描：
+
+1. 按父节点加载未归档组织子节点。
+2. 按名称/别名搜索组织。
+3. 联系人按单位和研究方向筛选。
+4. 商机按负责人、状态、阶段、预计日期查询。
+5. 查找达到停滞阈值和缺少下一步的活跃商机。
+6. 合同按合同号、合同方、签约日期查询。
+7. 查找逾期且未结清的回款期次。
+8. 设备按安装单位、品牌型号、序列号和保修日期查询。
+9. 未关闭售后事件和次日预约。
+10. 用户未读未解决通知。
+11. 任一实体按时间倒序查询活动/历史/审计。
+
+允许小型字典表全表读取；任何列表接口仍必须有 LIMIT。
+
+## 14. 数据保留与容量
+
+| 数据 | 策略 |
+|---|---|
+| 主业务数据 | 长期保留，归档不删除 |
+| 活动、阶段、设备、售后历史 | 长期保留 |
+| 审计日志 | 至少 5 年，容量达到预警后再设计归档库 |
+| 通知 | 解决后保留 1 年；清理前写 job_run 摘要 |
+| 会话 | 过期/撤销 30 天后清理 |
+| 登录尝试 | 失败最长 30 天，成功最长 7 天 |
+| job_run | 保留 1 年 |
+
+D1 免费计划单库上限为 500MB、账号总存储 5GB。生产库达到 350MB 或日写入接近免费限额 70% 时触发升级评估，不以删除业务历史作为第一选择。[D1 平台限制](https://developers.cloudflare.com/d1/platform/limits/)
+
+## 15. 数据库验收标准
+
+物理模型完成实现后必须满足：
+
+1. 空库 migration 一次成功，重复检查显示无待应用 migration。
+2. 所有外键通过 `PRAGMA foreign_key_check`。
+3. 每张表的 `PRAGMA table_info`、`foreign_key_list` 和 `index_list` 与本文一致。
+4. 枚举非法值、负金额、重复合同号、重复当前主要任职、重复设备序列号均被数据库拒绝。
+5. 组织循环、合同金额不一致、超额回款和非法状态转换被 service 拒绝并返回确定错误码。
+6. 合同号和售后编号 20 个并发创建无重复，失败 batch 不留下计数器空耗。
+7. 关键查询通过索引计划验收。
+8. 乐观锁可以稳定复现并返回 409，不能覆盖较新的修改。
+9. 生产级敏感字段不进入 audit JSON 和日志。
+10. 导出备份可以在独立测试数据库恢复，并通过核心行数及外键校验。

@@ -4,6 +4,8 @@
 - 版本：v2
 - 状态：业务设计已重构，待用户终审
 - 项目根目录：`D:\RD业务\CRM系统`
+- 技术架构：`docs/architecture/2026-08-24-system-architecture.md`
+- 物理数据模型：`docs/architecture/2026-08-24-physical-data-model.md`
 
 ## 1. 产品定位
 
