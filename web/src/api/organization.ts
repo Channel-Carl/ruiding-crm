@@ -94,3 +94,11 @@ export async function mergeOrg(sourceId: number, input: Record<string, unknown>)
     body: JSON.stringify(input),
   });
 }
+
+export async function putOrgTopics(id: number, topicIds: number[], rowVersion: number) {
+  return apiRequest(`/api/v1/organization-units/${id}/topics`, {
+    method: 'PUT',
+    body: JSON.stringify({ topicIds, rowVersion }),
+  });
+}
+

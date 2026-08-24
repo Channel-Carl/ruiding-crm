@@ -372,29 +372,4 @@ export class AccountService {
     const updated = await repo.findById(input.id);
     return toPublicAccount(updated ?? current, await repo.permissions(input.id));
   }
-
-  async listAuditLogs(limit = 25) {
-    const rows = await this.db
-      .prepare(
-        `SELECT id, account_id, action, entity_type, entity_id, before_json, after_json, reason, request_id, created_at
-         FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?`,
-      )
-      .bind(Math.min(limit, 100))
-      .all();
-    return rows.results.map((row) => {
-      const record = row as Record<string, unknown>;
-      return {
-        id: record.id,
-        accountId: record.account_id,
-        action: record.action,
-        entityType: record.entity_type,
-        entityId: record.entity_id,
-        before: record.before_json ? JSON.parse(String(record.before_json)) : null,
-        after: record.after_json ? JSON.parse(String(record.after_json)) : null,
-        reason: record.reason,
-        requestId: record.request_id,
-        createdAt: record.created_at,
-      };
-    });
-  }
 }

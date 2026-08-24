@@ -7,5 +7,7 @@ export * from './schemas/auth';
 export * from './schemas/catalog';
 export * from './schemas/organization';
 export * from './schemas/contact';
+export * from './schemas/foundation';
+export * from './schemas/foundation';
 export * from './lib/normalize';
 export * from './permissions/modules';

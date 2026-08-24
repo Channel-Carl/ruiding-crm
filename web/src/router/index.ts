@@ -11,6 +11,8 @@ import ProductsPage from '../modules/system/ProductsPage.vue';
 import TopicsPage from '../modules/system/TopicsPage.vue';
 import OrganizationMapPage from '../modules/organization/OrganizationMapPage.vue';
 import ContactsPage from '../modules/contact/ContactsPage.vue';
+import DataQualityPage from '../modules/foundation/DataQualityPage.vue';
+import AuditLogsPage from '../modules/system/AuditLogsPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -29,8 +31,11 @@ export const router = createRouter({
         { path: 'system/topics', name: 'topics', component: TopicsPage },
         { path: 'customer-map', name: 'customer-map', component: OrganizationMapPage, meta: { module: 'customer_map' } },
         { path: 'contacts', name: 'contacts', component: ContactsPage, meta: { module: 'customer_map' } },
+        { path: 'data-quality', name: 'data-quality', component: DataQualityPage, meta: { module: 'customer_map' } },
+        { path: 'system/audit', name: 'audit', component: AuditLogsPage, meta: { module: 'system' } },
       ],
     },
+    { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 });
 

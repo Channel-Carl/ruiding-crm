@@ -37,16 +37,16 @@ async function onSubmit() {
     <template #header>修改临时密码</template>
     <el-form label-position="top" @submit.prevent="onSubmit">
       <el-form-item label="当前密码">
-        <el-input v-model="currentPassword" type="password" show-password />
+        <el-input v-model="currentPassword" type="password" show-password data-testid="change-current" />
       </el-form-item>
       <el-form-item label="新密码">
-        <el-input v-model="newPassword" type="password" show-password />
+        <el-input v-model="newPassword" type="password" show-password data-testid="change-new" />
       </el-form-item>
       <el-form-item label="确认新密码">
-        <el-input v-model="confirmPassword" type="password" show-password />
+        <el-input v-model="confirmPassword" type="password" show-password data-testid="change-confirm" />
       </el-form-item>
       <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-      <el-button type="primary" native-type="submit" :loading="loading">保存</el-button>
+      <el-button type="primary" native-type="submit" :loading="loading" data-testid="change-submit">保存</el-button>
     </el-form>
   </el-card>
 </template>

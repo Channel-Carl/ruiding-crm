@@ -2,7 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import type { OrganizationUnitPublic } from '@ruiding/shared';
+import type { OrganizationUnitPublic, ResearchTopicPublic } from '@ruiding/shared';
+import { ORGANIZATION_TYPES } from '@ruiding/shared';
 import {
   archiveOrg,
   createOrg,
@@ -12,9 +13,11 @@ import {
   mergeOrg,
   moveOrg,
   previewOrgMerge,
+  putOrgTopics,
   restoreOrg,
   searchOrgs,
 } from '../../api/organization';
+import { getTopicTree } from '../../api/catalog';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -61,6 +64,34 @@ const form = ref({ name: '', type: 'university' as OrganizationUnitPublic['type'
 const selectedId = computed(() => Number(route.query.id || 0) || null);
 const q = computed(() => String(route.query.q ?? ''));
 const searchHits = ref<OrganizationUnitPublic[]>([]);
+const topics = ref<ResearchTopicPublic[]>([]);
+
+function flattenTopics(nodes: ResearchTopicPublic[]): ResearchTopicPublic[] {
+  return nodes.flatMap((node) => [node, ...flattenTopics(node.children)]);
+}
+const topicOptions = computed(() => flattenTopics(topics.value));
+
+function findNode(nodes: TreeNode[], id: number): TreeNode | null {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    if (node.children) {
+      const found = findNode(node.children, id);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+async function refreshChildren(parentId: number) {
+  const parent = findNode(tree.value, parentId);
+  if (!parent) return;
+  const children = await listOrgChildren(parentId);
+  parent.hasChildren = children.length > 0;
+  parent.children = children.map((item) => ({
+    ...item,
+    children: item.hasChildren ? [placeholderChild(item.id, item.type, item.importance)] : [],
+  }));
+}
 
 function openCreate() {
   form.value = {
@@ -116,6 +147,11 @@ async function openDetail(id: number) {
 }
 
 onMounted(async () => {
+  try {
+    topics.value = await getTopicTree();
+  } catch {
+    topics.value = [];
+  }
   await loadRoots();
   if (selectedId.value) {
     await openDetail(selectedId.value);
@@ -133,13 +169,17 @@ watch(q, async (value) => {
 
 async function onCreate() {
   try {
-    await createOrg({
+    const created = await createOrg({
       ...form.value,
       parentId: form.value.parentId && form.value.parentId > 0 ? form.value.parentId : null,
       confirmSimilar: false,
     });
     createOpen.value = false;
     await loadRoots();
+    if (created.parentId) {
+      await refreshChildren(created.parentId);
+    }
+    await openDetail(created.id);
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmSimilar) {
       try {
@@ -147,9 +187,13 @@ async function onCreate() {
           `同级已有：${error.envelope.error.fields.similarNames}。仍要保存吗？`,
           '近似名称',
         );
-        await createOrg({ ...form.value, confirmSimilar: true });
+        const created = await createOrg({ ...form.value, confirmSimilar: true });
         createOpen.value = false;
         await loadRoots();
+        if (created.parentId) {
+          await refreshChildren(created.parentId);
+        }
+        await openDetail(created.id);
       } catch {
         /* cancelled */
       }
@@ -208,6 +252,12 @@ async function onMerge() {
   await loadRoots();
   await openDetail(targetId);
 }
+
+async function onTopics(topicIds: number[]) {
+  if (!detail.value) return;
+  await putOrgTopics(detail.value.id, topicIds, detail.value.rowVersion);
+  await openDetail(detail.value.id);
+}
 </script>
 
 <template>
@@ -230,14 +280,14 @@ async function onMerge() {
         @node-click="openDetailFromTree"
         @node-expand="onExpand"
       />
-      <el-button v-if="canEdit" class="create" type="primary" @click="openCreate">新建机构</el-button>
+      <el-button v-if="canEdit" class="create" type="primary" data-testid="org-create" @click="openCreate">新建机构</el-button>
     </el-aside>
     <el-main>
       <el-empty v-if="!detail" description="选择左侧机构查看详情" />
       <el-card v-else>
         <template #header>{{ detail.path.join(' / ') }}</template>
         <el-descriptions :column="1" border>
-          <el-descriptions-item label="类型">{{ detail.type }}</el-descriptions-item>
+          <el-descriptions-item label="类型"><span data-testid="org-detail-type">{{ detail.type }}</span></el-descriptions-item>
           <el-descriptions-item label="重要性">{{ detail.importance }}</el-descriptions-item>
           <el-descriptions-item label="地区">{{ detail.province }} {{ detail.city }}</el-descriptions-item>
           <el-descriptions-item label="归档">{{ detail.archivedAt ? '已归档' : '有效' }}</el-descriptions-item>
@@ -245,6 +295,18 @@ async function onMerge() {
           <el-descriptions-item label="别名">{{ detail.aliases.map((item) => item.alias).join('、') || '—' }}</el-descriptions-item>
           <el-descriptions-item label="子节点">{{ detail.children.map((item) => item.name).join('、') || '—' }}</el-descriptions-item>
         </el-descriptions>
+        <h4>研究方向</h4>
+        <el-select
+          :model-value="detail.topicIds ?? []"
+          multiple
+          filterable
+          :disabled="!canEdit"
+          placeholder="选择研究方向"
+          data-testid="org-topics"
+          @update:model-value="onTopics"
+        >
+          <el-option v-for="topic in topicOptions" :key="topic.id" :label="topic.path.join(' / ')" :value="topic.id" />
+        </el-select>
         <div class="actions">
           <el-button
             v-if="canEdit"
@@ -261,13 +323,17 @@ async function onMerge() {
     </el-main>
     <el-dialog v-model="createOpen" title="新建机构">
       <el-form label-position="top">
-        <el-form-item label="名称"><el-input v-model="form.name" /></el-form-item>
-        <el-form-item label="类型"><el-input v-model="form.type" /></el-form-item>
-        <el-form-item label="父节点 ID"><el-input v-model.number="form.parentId" /></el-form-item>
+        <el-form-item label="名称"><el-input v-model="form.name" data-testid="org-name" /></el-form-item>
+        <el-form-item label="类型">
+          <el-select v-model="form.type" data-testid="org-type">
+            <el-option v-for="item in ORGANIZATION_TYPES" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="父节点 ID"><el-input v-model.number="form.parentId" data-testid="org-parent-id" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createOpen = false">取消</el-button>
-        <el-button type="primary" @click="onCreate">保存</el-button>
+        <el-button type="primary" data-testid="org-save" @click="onCreate">保存</el-button>
       </template>
     </el-dialog>
   </el-container>

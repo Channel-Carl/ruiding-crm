@@ -46,24 +46,25 @@ async function onSubmit() {
 <template>
   <el-card class="auth-card">
     <template #header>初始化管理员</template>
+    <p class="brand">瑞顶科研仪器 CRM</p>
     <el-form label-position="top" @submit.prevent="onSubmit">
       <el-form-item label="初始化令牌">
-        <el-input v-model="bootstrapToken" type="password" show-password />
+        <el-input v-model="bootstrapToken" type="password" show-password data-testid="setup-token" />
       </el-form-item>
       <el-form-item label="用户名">
-        <el-input v-model="username" />
+        <el-input v-model="username" data-testid="setup-username" autocomplete="username" />
       </el-form-item>
       <el-form-item label="姓名">
-        <el-input v-model="displayName" />
+        <el-input v-model="displayName" data-testid="setup-display-name" />
       </el-form-item>
       <el-form-item label="密码">
-        <el-input v-model="password" type="password" show-password />
+        <el-input v-model="password" type="password" show-password data-testid="setup-password" autocomplete="new-password" />
       </el-form-item>
       <el-form-item label="确认密码">
-        <el-input v-model="confirmPassword" type="password" show-password />
+        <el-input v-model="confirmPassword" type="password" show-password data-testid="setup-confirm" autocomplete="new-password" />
       </el-form-item>
       <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-      <el-button type="primary" native-type="submit" :loading="loading">创建管理员</el-button>
+      <el-button type="primary" native-type="submit" :loading="loading" data-testid="setup-submit">创建管理员</el-button>
     </el-form>
   </el-card>
 </template>

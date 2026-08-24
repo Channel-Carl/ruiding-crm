@@ -5,15 +5,17 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
+  workers: 1,
   use: {
-    baseURL: 'http://127.0.0.1:8787',
+    baseURL: 'http://127.0.0.1:8788',
     trace: 'on-first-retry',
+    viewport: { width: 1280, height: 800 },
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: 'pnpm build && pnpm exec wrangler dev --port 8787 --ip 127.0.0.1',
-    url: 'http://127.0.0.1:8787/api/v1/health',
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
+    command: 'node scripts/e2e-webserver.mjs',
+    url: 'http://127.0.0.1:8788/api/v1/health',
+    reuseExistingServer: false,
+    timeout: 180_000,
   },
 });

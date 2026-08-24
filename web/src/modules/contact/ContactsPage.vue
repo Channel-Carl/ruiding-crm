@@ -29,6 +29,7 @@ const canArchive = computed(() =>
   Boolean(auth.account?.isAdmin || auth.account?.permissions.some((item) => item.module === 'customer_map' && item.canArchive)),
 );
 const items = ref<ContactPublic[]>([]);
+const nextCursor = ref<string | null>(null);
 const loading = ref(false);
 const errorMessage = ref('');
 const detail = ref<ContactDetail | null>(null);
@@ -64,7 +65,7 @@ function setQuery(next: Record<string, string | undefined>) {
   void router.replace({ query });
 }
 
-async function load() {
+async function load(cursor?: string) {
   loading.value = true;
   errorMessage.value = '';
   try {
@@ -74,8 +75,10 @@ async function load() {
       includeDescendants: includeDescendants.value ? 'true' : undefined,
       title: title.value || undefined,
       includeArchived: includeArchived.value ? 'true' : undefined,
+      cursor,
     });
-    items.value = data.items;
+    items.value = cursor ? [...items.value, ...data.items] : data.items;
+    nextCursor.value = data.page.nextCursor;
   } catch (error) {
     errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载联系人';
   } finally {
@@ -228,6 +231,7 @@ async function onMerge() {
         <el-table-column prop="phone" label="电话" />
         <el-table-column prop="email" label="邮箱" />
       </el-table>
+      <el-button v-if="nextCursor" :loading="loading" @click="load(nextCursor)">加载更多</el-button>
     </el-aside>
     <el-main>
       <el-empty v-if="!detail" description="选择联系人查看详情" />

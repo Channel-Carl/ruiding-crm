@@ -19,3 +19,9 @@ body,
   max-width: 420px;
   margin: 10vh auto;
 }
+
+.auth-card .brand {
+  margin: 0 0 12px;
+  color: #143c5a;
+  font-weight: 600;
+}

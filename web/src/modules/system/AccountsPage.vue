@@ -115,7 +115,7 @@ async function savePermissions() {
     <template #header>
       <div class="header-row">
         <span>账号管理</span>
-        <el-button type="primary" @click="createVisible = true">新建账号</el-button>
+        <el-button type="primary" data-testid="account-create" @click="createVisible = true">新建账号</el-button>
       </div>
     </template>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
@@ -142,14 +142,14 @@ async function savePermissions() {
 
     <el-dialog v-model="createVisible" title="新建账号">
       <el-form label-position="top">
-        <el-form-item label="用户名"><el-input v-model="createForm.username" /></el-form-item>
-        <el-form-item label="姓名"><el-input v-model="createForm.displayName" /></el-form-item>
-        <el-form-item label="临时密码"><el-input v-model="createForm.temporaryPassword" type="password" show-password /></el-form-item>
+        <el-form-item label="用户名"><el-input v-model="createForm.username" data-testid="account-username" /></el-form-item>
+        <el-form-item label="姓名"><el-input v-model="createForm.displayName" data-testid="account-display-name" /></el-form-item>
+        <el-form-item label="临时密码"><el-input v-model="createForm.temporaryPassword" type="password" show-password data-testid="account-temp-password" /></el-form-item>
         <el-form-item label="管理员"><el-switch v-model="createForm.isAdmin" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" @click="onCreate">保存</el-button>
+        <el-button type="primary" data-testid="account-save" @click="onCreate">保存</el-button>
       </template>
     </el-dialog>
 
@@ -157,18 +157,18 @@ async function savePermissions() {
       <el-table v-if="permissionTarget" :data="permissionTarget.permissions">
         <el-table-column prop="module" label="模块" />
         <el-table-column label="查看">
-          <template #default="{ row }"><el-switch v-model="row.canView" /></template>
+          <template #default="{ row }"><el-switch v-model="row.canView" :data-testid="`perm-${row.module}-view`" /></template>
         </el-table-column>
         <el-table-column label="编辑">
-          <template #default="{ row }"><el-switch v-model="row.canEdit" :disabled="!row.canView" /></template>
+          <template #default="{ row }"><el-switch v-model="row.canEdit" :disabled="!row.canView" :data-testid="`perm-${row.module}-edit`" /></template>
         </el-table-column>
         <el-table-column label="归档">
-          <template #default="{ row }"><el-switch v-model="row.canArchive" :disabled="!row.canView" /></template>
+          <template #default="{ row }"><el-switch v-model="row.canArchive" :disabled="!row.canView" :data-testid="`perm-${row.module}-archive`" /></template>
         </el-table-column>
       </el-table>
       <template #footer>
         <el-button @click="permissionTarget = null">取消</el-button>
-        <el-button type="primary" @click="savePermissions">保存完整矩阵</el-button>
+        <el-button type="primary" data-testid="permission-save" @click="savePermissions">保存完整矩阵</el-button>
       </template>
     </el-dialog>
   </el-card>

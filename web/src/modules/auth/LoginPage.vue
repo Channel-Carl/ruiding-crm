@@ -42,15 +42,16 @@ async function onSubmit() {
 <template>
   <el-card class="auth-card">
     <template #header>登录</template>
+    <p class="brand">瑞顶科研仪器 CRM</p>
     <el-form label-position="top" @submit.prevent="onSubmit">
       <el-form-item label="用户名">
-        <el-input v-model="username" />
+        <el-input v-model="username" data-testid="login-username" autocomplete="username" />
       </el-form-item>
       <el-form-item label="密码">
-        <el-input v-model="password" type="password" show-password />
+        <el-input v-model="password" type="password" show-password data-testid="login-password" autocomplete="current-password" />
       </el-form-item>
       <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-      <el-button type="primary" native-type="submit" :loading="loading">登录</el-button>
+      <el-button type="primary" native-type="submit" :loading="loading" data-testid="login-submit">登录</el-button>
     </el-form>
   </el-card>
 </template>

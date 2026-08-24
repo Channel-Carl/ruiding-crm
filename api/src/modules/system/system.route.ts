@@ -15,6 +15,8 @@ import { AppError } from '../../lib/errors';
 import { requireAdmin, requireAuth, requireModule } from '../../middleware/session';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
 import { AccountService } from './account.service';
+import { AuditService } from './audit.service';
+import { queryInt } from '../../lib/query';
 
 export const systemRoutes = new Hono<AppBindings>();
 
@@ -89,7 +91,27 @@ systemRoutes.put('/system/accounts/:id/permissions', requireAdmin, async (c) => 
 });
 
 systemRoutes.get('/system/audit-logs', requireModule('system', 'view'), async (c) => {
-  const data = await new AccountService(c.env.DB).listAuditLogs(50);
+  const cursorRaw = c.req.query('cursor');
+  let cursorCreatedAt: string | undefined;
+  let cursorId: number | undefined;
+  if (cursorRaw) {
+    const [createdAt, id] = cursorRaw.split('\t');
+    const parsed = Number(id);
+    if (createdAt && Number.isFinite(parsed)) {
+      cursorCreatedAt = createdAt;
+      cursorId = parsed;
+    }
+  }
+  const data = await new AuditService(c.env.DB).list({
+    entityType: c.req.query('entityType') || undefined,
+    accountId: c.req.query('accountId') ? Number(c.req.query('accountId')) : undefined,
+    action: c.req.query('action') || undefined,
+    from: c.req.query('from') || undefined,
+    to: c.req.query('to') || undefined,
+    cursorCreatedAt,
+    cursorId,
+    limit: queryInt(c.req.query('limit'), 20, 1, 100),
+  });
   return c.json(success(data, c.get('requestId')));
 });
 

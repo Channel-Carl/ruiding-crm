@@ -21,9 +21,11 @@ async function onLogout() {
         <el-menu-item index="/">首页</el-menu-item>
         <el-menu-item v-if="auth.canView('customer_map')" index="/customer-map">客户地图</el-menu-item>
         <el-menu-item v-if="auth.canView('customer_map')" index="/contacts">联系人</el-menu-item>
+        <el-menu-item v-if="auth.canView('customer_map')" index="/data-quality">数据质量</el-menu-item>
         <el-menu-item index="/system/products">产品型号</el-menu-item>
         <el-menu-item index="/system/topics">研究方向</el-menu-item>
         <el-menu-item v-if="auth.canView('system')" index="/system/accounts">账号管理</el-menu-item>
+        <el-menu-item v-if="auth.canView('system')" index="/system/audit">系统审计</el-menu-item>
       </el-menu>
     </el-aside>
     <el-container>
@@ -50,11 +52,9 @@ async function onLogout() {
   padding: 16px;
   font-weight: 600;
 }
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  background: #fff;
+@media (max-width: 800px) {
+  .aside {
+    width: 160px !important;
+  }
 }
 </style>

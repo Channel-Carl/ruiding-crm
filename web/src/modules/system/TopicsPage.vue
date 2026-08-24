@@ -144,7 +144,7 @@ async function onMove() {
     <template #header>
       <div class="header-row">
         <span>研究方向</span>
-        <el-button v-if="canEdit" type="primary" @click="createOpen = true">新建</el-button>
+        <el-button v-if="canEdit" type="primary" data-testid="topic-create" @click="createOpen = true">新建</el-button>
       </div>
     </template>
     <el-input v-model="keyword" placeholder="搜索研究方向" class="search" />
@@ -173,7 +173,7 @@ async function onMove() {
 
     <el-dialog v-model="createOpen" title="新建研究方向">
       <el-form label-position="top">
-        <el-form-item label="名称"><el-input v-model="createForm.name" /></el-form-item>
+        <el-form-item label="名称"><el-input v-model="createForm.name" data-testid="topic-name" /></el-form-item>
         <el-form-item label="父节点">
           <el-select v-model="createForm.parentId" clearable filterable placeholder="根节点（仅启用项）">
             <el-option
@@ -187,7 +187,7 @@ async function onMove() {
       </el-form>
       <template #footer>
         <el-button @click="createOpen = false">取消</el-button>
-        <el-button type="primary" @click="onCreate">保存</el-button>
+        <el-button type="primary" data-testid="topic-save" @click="onCreate">保存</el-button>
       </template>
     </el-dialog>
 
