@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+
+# Builds
+dist/
+build/
+.output/
+.vite/
+web/dist/
+
+# Wrangler / Cloudflare
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local databases and backups
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlitedb
+*.db
+*.db-wal
+*.db-shm
+d1-export*.sql
+*.sql.gz
+backups/
+*.bak
+
+# Tests
+coverage/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Tooling
+.turbo/
+.eslintcache
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Generated seed (contains derived hashes, still not for production)
+tests/fixtures/.generated-seed.sql
+drizzle/

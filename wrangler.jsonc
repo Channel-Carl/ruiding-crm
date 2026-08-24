@@ -1,0 +1,70 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "ruiding-crm",
+  "main": "api/src/index.ts",
+  "compatibility_date": "2026-08-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "ENVIRONMENT": "local",
+    "APP_VERSION": "0.1.0",
+    "APP_ORIGIN": "http://localhost:8787"
+  },
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      // Local/dev placeholder only. Replace with a real D1 ID before remote deploy.
+      // This nil UUID is not a Cloudflare database identifier.
+      "database_name": "ruiding-crm-local",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 23 * * *"]
+  },
+  "observability": {
+    "enabled": true
+  },
+  "env": {
+    "preview": {
+      "name": "ruiding-crm-preview",
+      "vars": {
+        "ENVIRONMENT": "preview",
+        "APP_VERSION": "0.1.0",
+        "APP_ORIGIN": "https://preview.example.invalid"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "ruiding-crm-preview",
+          // Preview placeholder. Replace with the real preview D1 ID at deploy time.
+          "database_id": "00000000-0000-0000-0000-000000000002",
+          "migrations_dir": "migrations"
+        }
+      ]
+    },
+    "production": {
+      "name": "ruiding-crm",
+      "vars": {
+        "ENVIRONMENT": "production",
+        "APP_VERSION": "0.1.0",
+        "APP_ORIGIN": "https://crm.example.invalid"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "ruiding-crm-prod",
+          // Production placeholder. Replace with the real production D1 ID at deploy time.
+          "database_id": "00000000-0000-0000-0000-000000000003",
+          "migrations_dir": "migrations"
+        }
+      ]
+    }
+  }
+}

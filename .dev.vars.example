@@ -1,0 +1,5 @@
+# Copy this file to `.dev.vars` for local Worker secrets.
+# Never commit `.dev.vars` or real token values.
+
+# One-time admin bootstrap token used by POST /api/v1/setup/admin (slice 1B).
+# BOOTSTRAP_TOKEN=

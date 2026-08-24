@@ -1,0 +1,10 @@
+packages:
+  - api
+  - web
+  - shared
+
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+  - vue-demi
+

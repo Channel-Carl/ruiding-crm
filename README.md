@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-项目处于架构与实施设计阶段，尚未开始业务代码开发。
+切片 1A 已建立工程脚手架、Worker 入口、D1 基础表和健康检查。业务登录、客户地图和后续模块按 1B–5F 顺序实施。
 
 ## 设计基线
 
@@ -20,10 +20,90 @@
 10. [Codex 最终审查清单](docs/implementation/final-codex-review-checklist.md)
 11. [项目记忆](对话精华.md)
 
+## 技术栈
+
+- 单个 Cloudflare Worker：Static Assets + Hono `/api/v1`
+- Vue 3 + TypeScript + Vite + Vue Router + Pinia + Element Plus + Vue Query
+- Cloudflare D1 + Drizzle ORM
+- 共享 DTO / Zod / 枚举：`shared/`
+
+## 环境要求
+
+- Node.js 22 或更高
+- pnpm 10 或更高
+- 无需真实 Cloudflare 账号即可完成本地开发、迁移、seed 和测试
+
+## 本地开发
+
+```text
+pnpm install --frozen-lockfile
+pnpm db:migrate:local
+pnpm db:seed:local
+pnpm dev
+```
+
+浏览器打开 `http://localhost:8787`。`pnpm dev` 会先构建前端，再由 Wrangler 同时提供 SPA 和 `/api/*`。
+
+仅调试前端时可另开：
+
+```text
+pnpm exec wrangler dev
+pnpm dev:web
+```
+
+Vite 开发服务器会把 `/api` 代理到 `http://127.0.0.1:8787`。
+
+## 本地 seed
+
+seed 只写入虚构数据：1 个管理员、2 个普通账号、2 所机构及子节点、3 位联系人、3 个研究方向、2 个产品。
+
+默认本地密码为 `LocalDevPassw0rd!`。管理员用户名为 `admin`。生产环境不得使用该 seed，管理员通过 setup API 初始化。
+
+## 常用命令
+
+```text
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm test:integration
+pnpm test:e2e
+pnpm build
+pnpm db:migrate:local
+pnpm db:seed:local
+pnpm deploy:dry-run
+```
+
+首次运行 Playwright 前执行 `pnpm exec playwright install chromium`。
+
+## 数据库
+
+- 已提交的 SQL 位于 `migrations/`，只增不改。
+- Drizzle schema 位于 `api/src/db/schema/`，必须与 migration 和物理模型一致。
+- 本地 D1 由 Wrangler 管理，数据文件在 `.wrangler/`，已被 git 忽略。
+- Preview / production 的 `database_id` 目前是占位 UUID，远程部署前必须替换为真实 D1 ID，且 Preview 与 production 不得共用数据库。
+
+```text
+pnpm db:migrate:preview
+pnpm db:migrate:prod
+```
+
+生产迁移和部署必须在获得明确授权后执行。`pnpm deploy:prod` 默认拒绝执行。
+
+## 密钥
+
+1. 复制 `.dev.vars.example` 为 `.dev.vars`。
+2. 将 `BOOTSTRAP_TOKEN` 等 Secret 写在本地 `.dev.vars` 或 Cloudflare dashboard，不要提交仓库。
+3. 不要把真实客户数据、D1 导出、备份或 sqlite 文件加入 git。
+
+## 故障排查
+
+- `GET /api/v1/health` 返回 `DATABASE_UNAVAILABLE`：先运行 `pnpm db:migrate:local`，确认 Wrangler 本地 D1 可访问。
+- 未知 `/api/*` 应返回 JSON `NOT_FOUND`；未知前端路由应回到 SPA。
+- 前端页面不要直接 `fetch`；统一使用 `web/src/api` 中的类型化 client。
+- 迁移失败时不要改写已提交的 SQL，新建后续 migration。
+
 ## 协作方式
 
 - Codex 负责业务和技术架构、详细设计、任务拆分和最终独立审查。
 - 编码 AI 按总调度从 1A 到 5F 连续实施，每个子任务自行执行质量闸门、报告和提交，不自行改变业务模型、状态机、权限或数据库结构。
 - 发现设计歧义时先提出设计变更请求，设计基线更新后再继续编码。
-
-开发命令、部署说明和环境配置将在切片 1 脚手架建立后补充。
