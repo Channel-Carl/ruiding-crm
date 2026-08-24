@@ -597,7 +597,7 @@ CHECK：
 - `idx_task_opportunity(opportunity_id, status, due_at)`。
 - `idx_task_service(service_case_id, status, due_at)`。
 
-迁移注意：`task.service_case_id` 引用后定义的 service_case。首个 migration 必须先创建不含该 FK 的 task 或调整建表顺序为 service_case 之后创建 task；推荐将 task 表放到 service_case 后实际执行，本文按业务阅读顺序展示。
+迁移注意：`task.service_case_id` 引用后定义的 service_case。V1 分切片实施时，切片 2 先创建不含 `service_case_id` 的过渡版 task；切片 4 创建 service_case 后重建 task、复制全部旧数据并补该列、FK 和索引。最终结构必须与本节一致，迁移前后需做行级一致性和外键检查。具体步骤以 `docs/implementation/00-coding-ai-master-plan.md` 为准。
 
 ## 8. 合同与回款
 
@@ -971,7 +971,7 @@ CHECK：`amount_cents = quantity * unit_price_cents`。
 
 ## 11. 建表与迁移顺序
 
-首个 schema migration 按以下顺序创建，避免前向外键：
+下列是完整 schema 的逻辑依赖顺序。实际按切片拆为 0001–0004；task 采用上一节批准的两阶段迁移，避免前向外键：
 
 1. account
 2. account_permission、session、login_attempt、system_setting、job_run
