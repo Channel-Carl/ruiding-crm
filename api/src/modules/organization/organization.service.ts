@@ -1,0 +1,822 @@
+import {
+  normalizeName,
+  type OrganizationImportance,
+  type OrganizationType,
+} from '@ruiding/shared';
+import { AppError } from '../../lib/errors';
+import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
+import { sha256Hex } from '../../lib/crypto';
+import { auditStatement } from '../../db/transaction/audit-and-settings';
+import type { AccountRow } from '../../db/repositories/account.repository';
+import {
+  OrganizationRepository,
+  type OrganizationUnitRow,
+} from '../../db/repositories/organization.repository';
+
+export function toPublicOrganization(
+  row: OrganizationUnitRow,
+  path: string[],
+  extras?: { currentAffiliationCount?: number },
+) {
+  return {
+    id: row.id,
+    parentId: row.parent_id,
+    type: row.type as OrganizationType,
+    name: row.name,
+    shortName: row.short_name,
+    province: row.province,
+    city: row.city,
+    address: row.address,
+    website: row.website,
+    importance: row.importance as OrganizationImportance,
+    isInternal: row.is_internal === 1,
+    ownerAccountId: row.owner_account_id,
+    remark: row.remark,
+    rowVersion: row.row_version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+    path,
+    hasChildren: row.has_children === 1,
+    ...extras,
+  };
+}
+
+export class OrganizationService {
+  constructor(private readonly db: D1Database) {}
+
+  private async maps() {
+    const rows = await new OrganizationRepository(this.db).listParents();
+    return {
+      parentOf: new Map(rows.map((row) => [row.id, row.parent_id])),
+      nameOf: new Map(rows.map((row) => [row.id, row.name])),
+    };
+  }
+
+  private async withPath(rows: OrganizationUnitRow[]) {
+    const { parentOf, nameOf } = await this.maps();
+    return rows.map((row) => toPublicOrganization(row, ancestorPath(row.id, parentOf, nameOf)));
+  }
+
+  async roots(includeArchived: boolean) {
+    return this.withPath(await new OrganizationRepository(this.db).roots(includeArchived));
+  }
+
+  async children(parentId: number, includeArchived: boolean) {
+    const parent = await new OrganizationRepository(this.db).findById(parentId);
+    if (!parent) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    return this.withPath(await new OrganizationRepository(this.db).children(parentId, includeArchived));
+  }
+
+  async search(input: Parameters<OrganizationRepository['search']>[0] & { limit: number }) {
+    const rows = await new OrganizationRepository(this.db).search(input);
+    const hasMore = rows.length > input.limit;
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
+    const items = await this.withPath(pageRows);
+    const last = pageRows.at(-1);
+    return {
+      items,
+      page: {
+        cursor: input.cursorId && input.cursorName ? `${input.cursorName}\t${input.cursorId}` : null,
+        nextCursor: hasMore && last ? `${last.name}\t${last.id}` : null,
+        limit: input.limit,
+      },
+    };
+  }
+
+  async get(id: number) {
+    const repo = new OrganizationRepository(this.db);
+    const row = await repo.findById(id);
+    if (!row) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    const { parentOf, nameOf } = await this.maps();
+    const [children, aliases, topicIds, currentAffiliationCount] = await Promise.all([
+      repo.children(id, false),
+      repo.aliases(id),
+      repo.topicIds(id),
+      repo.countCurrentAffiliations(id),
+    ]);
+    return {
+      ...toPublicOrganization(row, ancestorPath(id, parentOf, nameOf), { currentAffiliationCount }),
+      aliases: aliases.map((item) => ({ id: item.id, alias: item.alias, createdAt: item.created_at })),
+      topicIds,
+      children: children.map((child) =>
+        toPublicOrganization(child, ancestorPath(child.id, parentOf, nameOf)),
+      ),
+    };
+  }
+
+  private async assertSimilar(
+    parentId: number | null,
+    normalizedName: string,
+    confirmSimilar: boolean | undefined,
+    exceptId?: number,
+  ) {
+    const similar = await new OrganizationRepository(this.db).similarSiblings(
+      parentId,
+      normalizedName,
+      exceptId,
+    );
+    if (similar.length > 0 && !confirmSimilar) {
+      throw new AppError('VALIDATION_ERROR', '同级存在近似名称，请确认后保存', {
+        confirmSimilar: 'true',
+        similarNames: similar.map((item) => item.name).join('、'),
+        similarIds: similar.map((item) => String(item.id)).join(','),
+      });
+    }
+  }
+
+  async create(input: {
+    actor: AccountRow;
+    parentId?: number | null;
+    type: OrganizationType;
+    name: string;
+    shortName?: string | null;
+    province?: string | null;
+    city?: string | null;
+    address?: string | null;
+    website?: string | null;
+    importance?: OrganizationImportance;
+    isInternal?: boolean;
+    ownerAccountId?: number | null;
+    remark?: string | null;
+    confirmSimilar?: boolean;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const repo = new OrganizationRepository(this.db);
+    const parentId = input.parentId ?? null;
+    if (parentId !== null) {
+      const parent = await repo.findById(parentId);
+      if (!parent) {
+        throw new AppError('NOT_FOUND', '父节点不存在');
+      }
+    }
+    const normalizedName = normalizeName(input.name);
+    if (!normalizedName) {
+      throw new AppError('VALIDATION_ERROR', '名称规范化后为空', { name: '名称无效' });
+    }
+    await this.assertSimilar(parentId, normalizedName, input.confirmSimilar);
+    const inserted = await this.db
+      .prepare(
+        `INSERT INTO organization_unit (
+          parent_id, type, name, short_name, normalized_name, province, city, address, website,
+          importance, is_internal, owner_account_id, remark, row_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      )
+      .bind(
+        parentId,
+        input.type,
+        input.name.trim(),
+        input.shortName?.trim() || null,
+        normalizedName,
+        input.province?.trim() || null,
+        input.city?.trim() || null,
+        input.address?.trim() || null,
+        input.website?.trim() || null,
+        input.importance ?? 'normal',
+        input.isInternal ? 1 : 0,
+        input.ownerAccountId ?? input.actor.id,
+        input.remark?.trim() || null,
+        input.now,
+        input.now,
+      )
+      .run();
+    const created = await repo.findById(Number(inserted.meta.last_row_id));
+    if (!created) {
+      throw new AppError('INTERNAL_ERROR', '创建机构失败');
+    }
+    await this.db
+      .prepare(
+        auditStatement({
+          accountId: input.actor.id,
+          action: 'organization.create',
+          entityType: 'organization_unit',
+          entityId: created.id,
+          after: { name: created.name, parentId, type: created.type },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).sql,
+      )
+      .bind(
+        ...auditStatement({
+          accountId: input.actor.id,
+          action: 'organization.create',
+          entityType: 'organization_unit',
+          entityId: created.id,
+          after: { name: created.name, parentId, type: created.type },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).params,
+      )
+      .run();
+    const { parentOf, nameOf } = await this.maps();
+    return toPublicOrganization(created, ancestorPath(created.id, parentOf, nameOf));
+  }
+
+  async patch(input: {
+    actor: AccountRow;
+    id: number;
+    parentId?: number | null;
+    type?: OrganizationType;
+    name?: string;
+    shortName?: string | null;
+    province?: string | null;
+    city?: string | null;
+    address?: string | null;
+    website?: string | null;
+    importance?: OrganizationImportance;
+    isInternal?: boolean;
+    ownerAccountId?: number | null;
+    remark?: string | null;
+    confirmSimilar?: boolean;
+    rowVersion: number;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const repo = new OrganizationRepository(this.db);
+    const current = await repo.findById(input.id);
+    if (!current) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    const name = input.name?.trim() ?? current.name;
+    const normalizedName = normalizeName(name);
+    if (!normalizedName) {
+      throw new AppError('VALIDATION_ERROR', '名称规范化后为空', { name: '名称无效' });
+    }
+    await this.assertSimilar(current.parent_id, normalizedName, input.confirmSimilar, current.id);
+    const result = await this.db
+      .prepare(
+        `UPDATE organization_unit SET
+           type = ?, name = ?, short_name = ?, normalized_name = ?, province = ?, city = ?,
+           address = ?, website = ?, importance = ?, is_internal = ?, owner_account_id = ?,
+           remark = ?, updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+      )
+      .bind(
+        input.type ?? current.type,
+        name,
+        input.shortName === undefined ? current.short_name : input.shortName?.trim() || null,
+        normalizedName,
+        input.province === undefined ? current.province : input.province?.trim() || null,
+        input.city === undefined ? current.city : input.city?.trim() || null,
+        input.address === undefined ? current.address : input.address?.trim() || null,
+        input.website === undefined ? current.website : input.website?.trim() || null,
+        input.importance ?? current.importance,
+        input.isInternal === undefined ? current.is_internal : input.isInternal ? 1 : 0,
+        input.ownerAccountId === undefined ? current.owner_account_id : input.ownerAccountId,
+        input.remark === undefined ? current.remark : input.remark?.trim() || null,
+        input.now,
+        input.id,
+        input.rowVersion,
+      )
+      .run();
+    if ((result.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    await this.db
+      .prepare(
+        auditStatement({
+          accountId: input.actor.id,
+          action: 'organization.update',
+          entityType: 'organization_unit',
+          entityId: current.id,
+          before: { name: current.name },
+          after: { name },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).sql,
+      )
+      .bind(
+        ...auditStatement({
+          accountId: input.actor.id,
+          action: 'organization.update',
+          entityType: 'organization_unit',
+          entityId: current.id,
+          before: { name: current.name },
+          after: { name },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).params,
+      )
+      .run();
+    return this.get(input.id);
+  }
+
+  async move(input: {
+    actor: AccountRow;
+    id: number;
+    parentId: number | null;
+    rowVersion: number;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const repo = new OrganizationRepository(this.db);
+    const current = await repo.findById(input.id);
+    if (!current) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if (input.parentId !== null) {
+      const parent = await repo.findById(input.parentId);
+      if (!parent) {
+        throw new AppError('NOT_FOUND', '父节点不存在');
+      }
+    }
+    const { parentOf, nameOf } = await this.maps();
+    if (wouldCreateParentCycle(input.id, input.parentId, parentOf)) {
+      throw new AppError('TREE_CYCLE', '不能将节点移动到自身或后代下面');
+    }
+    const fromPath = ancestorPath(input.id, parentOf, nameOf);
+    const result = await this.db
+      .prepare(
+        `UPDATE organization_unit SET parent_id = ?, updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+      )
+      .bind(input.parentId, input.now, input.id, input.rowVersion)
+      .run();
+    if ((result.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    await this.db
+      .prepare(
+        auditStatement({
+          accountId: input.actor.id,
+          action: 'organization.move',
+          entityType: 'organization_unit',
+          entityId: current.id,
+          before: { parentId: current.parent_id, path: fromPath },
+          after: { parentId: input.parentId },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).sql,
+      )
+      .bind(
+        ...auditStatement({
+          accountId: input.actor.id,
+          action: 'organization.move',
+          entityType: 'organization_unit',
+          entityId: current.id,
+          before: { parentId: current.parent_id, path: fromPath },
+          after: { parentId: input.parentId },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).params,
+      )
+      .run();
+    return this.get(input.id);
+  }
+
+  async archive(input: {
+    actor: AccountRow;
+    id: number;
+    rowVersion: number;
+    confirmAffiliations?: boolean;
+    restore: boolean;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const repo = new OrganizationRepository(this.db);
+    const current = await repo.findById(input.id);
+    if (!current) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if (!input.restore) {
+      const childCount = await repo.countUnarchivedChildren(input.id);
+      if (childCount > 0) {
+        throw new AppError('ACTIVE_CHILDREN_EXIST', `存在 ${childCount} 个未归档子节点，不能归档`, {
+          childCount: String(childCount),
+        });
+      }
+      const affiliations = await repo.countCurrentAffiliations(input.id);
+      if (affiliations > 0 && !input.confirmAffiliations) {
+        throw new AppError('VALIDATION_ERROR', '仍有未结束任职，确认后才能归档', {
+          confirmAffiliations: 'true',
+          affiliationCount: String(affiliations),
+        });
+      }
+    }
+    const result = await this.db
+      .prepare(
+        `UPDATE organization_unit SET
+           archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+      )
+      .bind(
+        input.restore ? null : input.now,
+        input.restore ? null : input.actor.id,
+        input.now,
+        input.id,
+        input.rowVersion,
+      )
+      .run();
+    if ((result.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    const action = input.restore ? 'organization.restore' : 'organization.archive';
+    await this.db
+      .prepare(
+        auditStatement({
+          accountId: input.actor.id,
+          action,
+          entityType: 'organization_unit',
+          entityId: current.id,
+          before: { archivedAt: current.archived_at },
+          after: { archivedAt: input.restore ? null : input.now },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).sql,
+      )
+      .bind(
+        ...auditStatement({
+          accountId: input.actor.id,
+          action,
+          entityType: 'organization_unit',
+          entityId: current.id,
+          before: { archivedAt: current.archived_at },
+          after: { archivedAt: input.restore ? null : input.now },
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          createdAt: input.now,
+        }).params,
+      )
+      .run();
+    return this.get(input.id);
+  }
+
+  async addAlias(input: {
+    actor: AccountRow;
+    id: number;
+    alias: string;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const current = await new OrganizationRepository(this.db).findById(input.id);
+    if (!current) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    const normalized = normalizeName(input.alias);
+    if (!normalized) {
+      throw new AppError('VALIDATION_ERROR', '别名规范化后为空');
+    }
+    try {
+      await this.db.batch([
+        this.db
+          .prepare(
+            `INSERT INTO organization_alias (organization_unit_id, alias, normalized_alias, created_at)
+             VALUES (?, ?, ?, ?)`,
+          )
+          .bind(input.id, input.alias.trim(), normalized, input.now),
+        this.db
+          .prepare(
+            auditStatement({
+              accountId: input.actor.id,
+              action: 'organization.alias_add',
+              entityType: 'organization_unit',
+              entityId: input.id,
+              after: { alias: input.alias.trim() },
+              requestId: input.requestId,
+              ipHash: input.ipHash,
+              createdAt: input.now,
+            }).sql,
+          )
+          .bind(
+            ...auditStatement({
+              accountId: input.actor.id,
+              action: 'organization.alias_add',
+              entityType: 'organization_unit',
+              entityId: input.id,
+              after: { alias: input.alias.trim() },
+              requestId: input.requestId,
+              ipHash: input.ipHash,
+              createdAt: input.now,
+            }).params,
+          ),
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.toLowerCase().includes('unique')) {
+        throw new AppError('VALIDATION_ERROR', '别名已存在');
+      }
+      throw error;
+    }
+    return this.get(input.id);
+  }
+
+  async removeAlias(input: {
+    actor: AccountRow;
+    id: number;
+    aliasId: number;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const existing = await this.db
+      .prepare('SELECT * FROM organization_alias WHERE id = ? AND organization_unit_id = ?')
+      .bind(input.aliasId, input.id)
+      .first<{ alias: string }>();
+    if (!existing) {
+      throw new AppError('NOT_FOUND', '别名不存在');
+    }
+    await this.db.batch([
+      this.db.prepare('DELETE FROM organization_alias WHERE id = ?').bind(input.aliasId),
+      this.db
+        .prepare(
+          auditStatement({
+            accountId: input.actor.id,
+            action: 'organization.alias_remove',
+            entityType: 'organization_unit',
+            entityId: input.id,
+            before: { alias: existing.alias },
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).sql,
+        )
+        .bind(
+          ...auditStatement({
+            accountId: input.actor.id,
+            action: 'organization.alias_remove',
+            entityType: 'organization_unit',
+            entityId: input.id,
+            before: { alias: existing.alias },
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).params,
+        ),
+    ]);
+    return this.get(input.id);
+  }
+
+  async replaceTopics(input: {
+    actor: AccountRow;
+    id: number;
+    topicIds: number[];
+    rowVersion: number;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const current = await new OrganizationRepository(this.db).findById(input.id);
+    if (!current) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    const uniqueIds = [...new Set(input.topicIds)];
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare('DELETE FROM organization_topic WHERE organization_unit_id = ?').bind(input.id),
+    ];
+    for (const topicId of uniqueIds) {
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO organization_topic (organization_unit_id, research_topic_id, created_at, created_by_account_id)
+             VALUES (?, ?, ?, ?)`,
+          )
+          .bind(input.id, topicId, input.now, input.actor.id),
+      );
+    }
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE organization_unit SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?`,
+        )
+        .bind(input.now, input.id, input.rowVersion),
+    );
+    statements.push(
+      this.db
+        .prepare(
+          auditStatement({
+            accountId: input.actor.id,
+            action: 'organization.topics',
+            entityType: 'organization_unit',
+            entityId: input.id,
+            after: { topicIds: uniqueIds },
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).sql,
+        )
+        .bind(
+          ...auditStatement({
+            accountId: input.actor.id,
+            action: 'organization.topics',
+            entityType: 'organization_unit',
+            entityId: input.id,
+            after: { topicIds: uniqueIds },
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).params,
+        ),
+    );
+    const results = await this.db.batch(statements);
+    const versionUpdate = results[results.length - 2];
+    if ((versionUpdate?.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    return this.get(input.id);
+  }
+
+  async mergePreview(sourceId: number, targetId: number) {
+    const repo = new OrganizationRepository(this.db);
+    const source = await repo.findById(sourceId);
+    const target = await repo.findById(targetId);
+    if (!source || !target) {
+      throw new AppError('NOT_FOUND', '机构不存在');
+    }
+    if (sourceId === targetId) {
+      throw new AppError('VALIDATION_ERROR', '不能与自身合并');
+    }
+    const [aliasCount, affiliationCount, topicCount, childCount] = await Promise.all([
+      this.db
+        .prepare('SELECT COUNT(*) AS count FROM organization_alias WHERE organization_unit_id = ?')
+        .bind(sourceId)
+        .first<{ count: number }>(),
+      this.db
+        .prepare('SELECT COUNT(*) AS count FROM contact_affiliation WHERE organization_unit_id = ?')
+        .bind(sourceId)
+        .first<{ count: number }>(),
+      this.db
+        .prepare('SELECT COUNT(*) AS count FROM organization_topic WHERE organization_unit_id = ?')
+        .bind(sourceId)
+        .first<{ count: number }>(),
+      repo.countUnarchivedChildren(sourceId),
+    ]);
+    const summary = {
+      sourceId,
+      targetId,
+      sourceRowVersion: source.row_version,
+      targetRowVersion: target.row_version,
+      aliasCount: aliasCount?.count ?? 0,
+      affiliationCount: affiliationCount?.count ?? 0,
+      topicCount: topicCount?.count ?? 0,
+      childCount: childCount,
+    };
+    const previewHash = await sha256Hex(JSON.stringify(summary));
+    return { ...summary, previewHash, sourceName: source.name, targetName: target.name };
+  }
+
+  async merge(input: {
+    actor: AccountRow;
+    sourceId: number;
+    targetId: number;
+    rowVersion: number;
+    targetRowVersion: number;
+    previewHash: string;
+    reason: string;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const preview = await this.mergePreview(input.sourceId, input.targetId);
+    if (
+      preview.previewHash !== input.previewHash ||
+      preview.sourceRowVersion !== input.rowVersion ||
+      preview.targetRowVersion !== input.targetRowVersion
+    ) {
+      throw new AppError('STALE_WRITE', '合并预览已过期，请重新预览后再合并');
+    }
+    const statements: D1PreparedStatement[] = [
+      this.db
+        .prepare(
+          `SELECT 1 / (SELECT COUNT(*) FROM organization_unit WHERE id = ? AND row_version = ?)`,
+        )
+        .bind(input.sourceId, input.rowVersion),
+      this.db
+        .prepare(
+          `SELECT 1 / (SELECT COUNT(*) FROM organization_unit WHERE id = ? AND row_version = ?)`,
+        )
+        .bind(input.targetId, input.targetRowVersion),
+      this.db
+        .prepare(
+          `DELETE FROM organization_alias WHERE id IN (
+             SELECT s.id FROM organization_alias s
+             WHERE s.organization_unit_id = ?
+               AND s.normalized_alias IN (
+                 SELECT t.normalized_alias FROM organization_alias t WHERE t.organization_unit_id = ?
+               )
+           )`,
+        )
+        .bind(input.sourceId, input.targetId),
+      this.db
+        .prepare('UPDATE organization_alias SET organization_unit_id = ? WHERE organization_unit_id = ?')
+        .bind(input.targetId, input.sourceId),
+      this.db
+        .prepare(
+          `DELETE FROM organization_topic WHERE organization_unit_id = ? AND research_topic_id IN (
+             SELECT research_topic_id FROM (
+               SELECT research_topic_id FROM organization_topic WHERE organization_unit_id = ?
+             )
+           )`,
+        )
+        .bind(input.sourceId, input.targetId),
+      this.db
+        .prepare('UPDATE organization_topic SET organization_unit_id = ? WHERE organization_unit_id = ?')
+        .bind(input.targetId, input.sourceId),
+      this.db
+        .prepare(
+          `DELETE FROM contact_affiliation WHERE id IN (
+             SELECT s.id FROM contact_affiliation s
+             JOIN contact_affiliation t
+               ON t.organization_unit_id = ?
+              AND t.contact_id = s.contact_id
+              AND IFNULL(t.start_date, '') = IFNULL(s.start_date, '')
+             WHERE s.organization_unit_id = ?
+           )`,
+        )
+        .bind(input.targetId, input.sourceId),
+      this.db
+        .prepare('UPDATE contact_affiliation SET organization_unit_id = ? WHERE organization_unit_id = ?')
+        .bind(input.targetId, input.sourceId),
+      this.db
+        .prepare('UPDATE organization_unit SET parent_id = ? WHERE parent_id = ?')
+        .bind(input.targetId, input.sourceId),
+      this.db
+        .prepare(
+          `UPDATE organization_unit SET
+             archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ?`,
+        )
+        .bind(input.now, input.actor.id, input.now, input.sourceId, input.rowVersion),
+      this.db
+        .prepare(
+          `UPDATE organization_unit SET updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ?`,
+        )
+        .bind(input.now, input.targetId, input.targetRowVersion),
+      this.db
+        .prepare(
+          `INSERT INTO entity_merge_map (
+             entity_type, source_id, target_id, reason, merged_by_account_id, merged_at
+           ) VALUES ('organization_unit', ?, ?, ?, ?, ?)`,
+        )
+        .bind(input.sourceId, input.targetId, input.reason, input.actor.id, input.now),
+      this.db
+        .prepare(
+          auditStatement({
+            accountId: input.actor.id,
+            action: 'organization.merge',
+            entityType: 'organization_unit',
+            entityId: input.targetId,
+            before: { sourceId: input.sourceId },
+            after: preview,
+            reason: input.reason,
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).sql,
+        )
+        .bind(
+          ...auditStatement({
+            accountId: input.actor.id,
+            action: 'organization.merge',
+            entityType: 'organization_unit',
+            entityId: input.targetId,
+            before: { sourceId: input.sourceId },
+            after: preview,
+            reason: input.reason,
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).params,
+        ),
+    ];
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('stale_write') || message.toLowerCase().includes('division')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
+    return this.get(input.targetId);
+  }
+}

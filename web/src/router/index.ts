@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router';
+import type { AccountPublic } from '@ruiding/shared';
 import { useAuthStore } from '../stores/auth';
 import AppLayout from '../layouts/AppLayout.vue';
 import FoundationHomePage from '../modules/foundation/FoundationHomePage.vue';
@@ -8,6 +9,7 @@ import ChangePasswordPage from '../modules/auth/ChangePasswordPage.vue';
 import AccountsPage from '../modules/system/AccountsPage.vue';
 import ProductsPage from '../modules/system/ProductsPage.vue';
 import TopicsPage from '../modules/system/TopicsPage.vue';
+import OrganizationMapPage from '../modules/organization/OrganizationMapPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -24,6 +26,7 @@ export const router = createRouter({
         { path: 'system/accounts', name: 'accounts', component: AccountsPage, meta: { module: 'system' } },
         { path: 'system/products', name: 'products', component: ProductsPage },
         { path: 'system/topics', name: 'topics', component: TopicsPage },
+        { path: 'customer-map', name: 'customer-map', component: OrganizationMapPage, meta: { module: 'customer_map' } },
       ],
     },
   ],
@@ -43,7 +46,7 @@ router.beforeEach(async (to) => {
   if (auth.mustChangePassword && to.name !== 'change-password') {
     return { path: '/change-password' };
   }
-  if (to.meta.module && !auth.canView(to.meta.module as 'system')) {
+  if (to.meta.module && !auth.canView(to.meta.module as AccountPublic['permissions'][number]['module'])) {
     return { path: '/' };
   }
   return true;

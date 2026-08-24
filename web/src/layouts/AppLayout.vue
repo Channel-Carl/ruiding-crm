@@ -19,6 +19,7 @@ async function onLogout() {
       <div class="brand">瑞顶 CRM</div>
       <el-menu router :default-active="$route.path" background-color="#143c5a" text-color="#dbe7f0" active-text-color="#fff">
         <el-menu-item index="/">首页</el-menu-item>
+        <el-menu-item v-if="auth.canView('customer_map')" index="/customer-map">客户地图</el-menu-item>
         <el-menu-item index="/system/products">产品型号</el-menu-item>
         <el-menu-item index="/system/topics">研究方向</el-menu-item>
         <el-menu-item v-if="auth.canView('system')" index="/system/accounts">账号管理</el-menu-item>

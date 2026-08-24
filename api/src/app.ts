@@ -8,6 +8,7 @@ import { healthRoutes } from './modules/system/health.route';
 import { authRoutes } from './modules/auth/auth.route';
 import { systemRoutes } from './modules/system/system.route';
 import { catalogRoutes } from './modules/catalog/catalog.route';
+import { organizationRoutes } from './modules/organization/organization.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -23,6 +24,7 @@ export function createApp() {
   v1.route('/', authRoutes);
   v1.route('/', systemRoutes);
   v1.route('/', catalogRoutes);
+  v1.route('/', organizationRoutes);
   app.route('/api/v1', v1);
 
   return app;

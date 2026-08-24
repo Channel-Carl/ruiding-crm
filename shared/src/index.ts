@@ -5,5 +5,6 @@ export * from './api-contract/envelope';
 export * from './schemas/health';
 export * from './schemas/auth';
 export * from './schemas/catalog';
+export * from './schemas/organization';
 export * from './lib/normalize';
 export * from './permissions/modules';
