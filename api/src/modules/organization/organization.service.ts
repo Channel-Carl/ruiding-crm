@@ -1,12 +1,8 @@
-import {
-  normalizeName,
-  type OrganizationImportance,
-  type OrganizationType,
-} from '@ruiding/shared';
+import { normalizeName, type OrganizationImportance, type OrganizationType } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   OrganizationRepository,
@@ -67,7 +63,9 @@ export class OrganizationService {
     if (!parent) {
       throw new AppError('NOT_FOUND', '机构不存在');
     }
-    return this.withPath(await new OrganizationRepository(this.db).children(parentId, includeArchived));
+    return this.withPath(
+      await new OrganizationRepository(this.db).children(parentId, includeArchived),
+    );
   }
 
   async search(input: Parameters<OrganizationRepository['search']>[0] & { limit: number }) {
@@ -79,7 +77,8 @@ export class OrganizationService {
     return {
       items,
       page: {
-        cursor: input.cursorId && input.cursorName ? `${input.cursorName}\t${input.cursorId}` : null,
+        cursor:
+          input.cursorId && input.cursorName ? `${input.cursorName}\t${input.cursorId}` : null,
         nextCursor: hasMore && last ? `${last.name}\t${last.id}` : null,
         limit: input.limit,
       },
@@ -101,7 +100,11 @@ export class OrganizationService {
     ]);
     return {
       ...toPublicOrganization(row, ancestorPath(id, parentOf, nameOf), { currentAffiliationCount }),
-      aliases: aliases.map((item) => ({ id: item.id, alias: item.alias, createdAt: item.created_at })),
+      aliases: aliases.map((item) => ({
+        id: item.id,
+        alias: item.alias,
+        createdAt: item.created_at,
+      })),
       topicIds,
       children: children.map((child) =>
         toPublicOrganization(child, ancestorPath(child.id, parentOf, nameOf)),
@@ -590,7 +593,9 @@ export class OrganizationService {
     }
     const uniqueIds = [...new Set(input.topicIds)];
     const statements: D1PreparedStatement[] = [
-      this.db.prepare('DELETE FROM organization_topic WHERE organization_unit_id = ?').bind(input.id),
+      this.db
+        .prepare('DELETE FROM organization_topic WHERE organization_unit_id = ?')
+        .bind(input.id),
     ];
     for (const topicId of uniqueIds) {
       statements.push(
@@ -602,6 +607,7 @@ export class OrganizationService {
           .bind(input.id, topicId, input.now, input.actor.id),
       );
     }
+    let versionUpdateIndex = statements.length;
     statements.push(
       this.db
         .prepare(
@@ -609,37 +615,35 @@ export class OrganizationService {
         )
         .bind(input.now, input.id, input.rowVersion),
     );
-    statements.push(
-      this.db
-        .prepare(
-          auditStatement({
-            accountId: input.actor.id,
-            action: 'organization.topics',
-            entityType: 'organization_unit',
-            entityId: input.id,
-            after: { topicIds: uniqueIds },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).sql,
-        )
-        .bind(
-          ...auditStatement({
-            accountId: input.actor.id,
-            action: 'organization.topics',
-            entityType: 'organization_unit',
-            entityId: input.id,
-            after: { topicIds: uniqueIds },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
-    );
-    const results = await this.db.batch(statements);
-    const versionUpdate = results[results.length - 2];
-    if ((versionUpdate?.meta.changes ?? 0) === 0) {
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'organization.topics',
+      entityType: 'organization_unit',
+      entityId: input.id,
+      after: { topicIds: uniqueIds },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'organization_unit', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    versionUpdateIndex += 1;
+
+    let results: Array<{ meta: { changes?: number } }>;
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : '';
+      if (!message.includes('NOT NULL constraint failed')) {
+        throw error;
+      }
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if ((results[versionUpdateIndex]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '机构研究方向更新未能生效');
     }
     return this.get(input.id);
   }
@@ -706,16 +710,6 @@ export class OrganizationService {
     const statements: D1PreparedStatement[] = [
       this.db
         .prepare(
-          `SELECT 1 / (SELECT COUNT(*) FROM organization_unit WHERE id = ? AND row_version = ?)`,
-        )
-        .bind(input.sourceId, input.rowVersion),
-      this.db
-        .prepare(
-          `SELECT 1 / (SELECT COUNT(*) FROM organization_unit WHERE id = ? AND row_version = ?)`,
-        )
-        .bind(input.targetId, input.targetRowVersion),
-      this.db
-        .prepare(
           `DELETE FROM organization_alias WHERE id IN (
              SELECT s.id FROM organization_alias s
              WHERE s.organization_unit_id = ?
@@ -726,7 +720,9 @@ export class OrganizationService {
         )
         .bind(input.sourceId, input.targetId),
       this.db
-        .prepare('UPDATE organization_alias SET organization_unit_id = ? WHERE organization_unit_id = ?')
+        .prepare(
+          'UPDATE organization_alias SET organization_unit_id = ? WHERE organization_unit_id = ?',
+        )
         .bind(input.targetId, input.sourceId),
       this.db
         .prepare(
@@ -738,7 +734,9 @@ export class OrganizationService {
         )
         .bind(input.sourceId, input.targetId),
       this.db
-        .prepare('UPDATE organization_topic SET organization_unit_id = ? WHERE organization_unit_id = ?')
+        .prepare(
+          'UPDATE organization_topic SET organization_unit_id = ? WHERE organization_unit_id = ?',
+        )
         .bind(input.targetId, input.sourceId),
       this.db
         .prepare(
@@ -753,11 +751,16 @@ export class OrganizationService {
         )
         .bind(input.targetId, input.sourceId),
       this.db
-        .prepare('UPDATE contact_affiliation SET organization_unit_id = ? WHERE organization_unit_id = ?')
+        .prepare(
+          'UPDATE contact_affiliation SET organization_unit_id = ? WHERE organization_unit_id = ?',
+        )
         .bind(input.targetId, input.sourceId),
       this.db
         .prepare('UPDATE organization_unit SET parent_id = ? WHERE parent_id = ?')
         .bind(input.targetId, input.sourceId),
+    ];
+    let sourceArchiveIndex = statements.length;
+    statements.push(
       this.db
         .prepare(
           `UPDATE organization_unit SET
@@ -765,12 +768,17 @@ export class OrganizationService {
            WHERE id = ? AND row_version = ?`,
         )
         .bind(input.now, input.actor.id, input.now, input.sourceId, input.rowVersion),
+    );
+    let targetBumpIndex = statements.length;
+    statements.push(
       this.db
         .prepare(
           `UPDATE organization_unit SET updated_at = ?, row_version = row_version + 1
            WHERE id = ? AND row_version = ?`,
         )
         .bind(input.now, input.targetId, input.targetRowVersion),
+    );
+    statements.push(
       this.db
         .prepare(
           `INSERT INTO entity_merge_map (
@@ -778,44 +786,49 @@ export class OrganizationService {
            ) VALUES ('organization_unit', ?, ?, ?, ?, ?)`,
         )
         .bind(input.sourceId, input.targetId, input.reason, input.actor.id, input.now),
-      this.db
-        .prepare(
-          auditStatement({
-            accountId: input.actor.id,
-            action: 'organization.merge',
-            entityType: 'organization_unit',
-            entityId: input.targetId,
-            before: { sourceId: input.sourceId },
-            after: preview,
-            reason: input.reason,
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).sql,
-        )
-        .bind(
-          ...auditStatement({
-            accountId: input.actor.id,
-            action: 'organization.merge',
-            entityType: 'organization_unit',
-            entityId: input.targetId,
-            before: { sourceId: input.sourceId },
-            after: preview,
-            reason: input.reason,
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
-    ];
+    );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'organization.merge',
+      entityType: 'organization_unit',
+      entityId: input.targetId,
+      before: { sourceId: input.sourceId },
+      after: preview,
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [
+        { table: 'organization_unit', id: input.sourceId, expectedRowVersion: input.rowVersion },
+        {
+          table: 'organization_unit',
+          id: input.targetId,
+          expectedRowVersion: input.targetRowVersion,
+        },
+      ],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    sourceArchiveIndex += 1;
+    targetBumpIndex += 1;
+
+    let results: Array<{ meta: { changes?: number } }>;
     try {
-      await this.db.batch(statements);
+      results = await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('stale_write') || message.toLowerCase().includes('division')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      if (error instanceof AppError) {
+        throw error;
       }
-      throw error;
+      const message = error instanceof Error ? error.message : '';
+      if (!message.includes('NOT NULL constraint failed')) {
+        throw error;
+      }
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if (
+      (results[sourceArchiveIndex]?.meta.changes ?? 0) === 0 ||
+      (results[targetBumpIndex]?.meta.changes ?? 0) === 0
+    ) {
+      throw new AppError('INTERNAL_ERROR', '机构合并未能生效');
     }
     return this.get(input.targetId);
   }

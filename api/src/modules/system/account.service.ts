@@ -2,7 +2,7 @@ import { PERMISSION_MODULES, normalizeUsername, type PermissionModule } from '@r
 import { AppError } from '../../lib/errors';
 import { hashPassword } from '../../lib/crypto';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
 import { toPublicAccount } from '../auth/account-public';
 
@@ -38,7 +38,9 @@ export class AccountService {
     if (!usernameNormalized) {
       throw new AppError('VALIDATION_ERROR', '用户名规范化后为空', { username: '用户名无效' });
     }
-    const existing = await new AccountRepository(this.db).findByNormalizedUsername(usernameNormalized);
+    const existing = await new AccountRepository(this.db).findByNormalizedUsername(
+      usernameNormalized,
+    );
     if (existing) {
       throw new AppError('DUPLICATE_USERNAME', '登录名已存在');
     }
@@ -107,12 +109,16 @@ export class AccountService {
       }
       throw error;
     }
-    const created = await new AccountRepository(this.db).findByNormalizedUsername(usernameNormalized);
+    const created = await new AccountRepository(this.db).findByNormalizedUsername(
+      usernameNormalized,
+    );
     if (!created) {
       throw new AppError('INTERNAL_ERROR', '创建账号失败');
     }
     await this.db
-      .prepare('UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL')
+      .prepare(
+        'UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL',
+      )
       .bind(created.id, input.requestId, 'account.create')
       .run();
     return toPublicAccount(created, []);
@@ -142,54 +148,36 @@ export class AccountService {
     const nextActive = input.isActive === undefined ? current.is_active === 1 : input.isActive;
     const nextDisplay = input.displayName?.trim() ?? current.display_name;
 
-    if ((current.is_admin === 1 && current.is_active === 1) && (!nextAdmin || !nextActive)) {
-      const admins = await repo.countActiveAdmins();
-      if (admins <= 1) {
-        throw new AppError('LAST_ADMIN_REQUIRED', '不能停用或降级最后一个有效管理员');
-      }
+    const removesAdminRole =
+      current.is_admin === 1 && current.is_active === 1 && (!nextAdmin || !nextActive);
+    if (removesAdminRole && (await repo.countActiveAdmins()) <= 1) {
+      throw new AppError('LAST_ADMIN_REQUIRED', '不能停用或降级最后一个有效管理员');
     }
 
-    const result = await this.db
-      .prepare(
-        `UPDATE account
-         SET display_name = ?, is_admin = ?, is_active = ?, updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ?`,
-      )
-      .bind(nextDisplay, nextAdmin ? 1 : 0, nextActive ? 1 : 0, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'account.update',
+      entityType: 'account',
+      entityId: current.id,
+      before: {
+        displayName: current.display_name,
+        isAdmin: current.is_admin === 1,
+        isActive: current.is_active === 1,
+      },
+      after: { displayName: nextDisplay, isAdmin: nextAdmin, isActive: nextActive },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'account', id: input.id, expectedRowVersion: input.rowVersion }],
+      requireCondition: {
+        sql: '? = 0 OR EXISTS (SELECT 1 FROM account other_admin WHERE other_admin.is_admin = 1 AND other_admin.is_active = 1 AND other_admin.id <> ?)',
+        params: [removesAdminRole ? 1 : 0, input.id],
+      },
+    });
 
-    const statements: D1PreparedStatement[] = [
-      this.db
-        .prepare(auditStatement({
-          accountId: input.actor.id,
-          action: 'account.update',
-          entityType: 'account',
-          entityId: current.id,
-          before: { displayName: current.display_name, isAdmin: current.is_admin === 1, isActive: current.is_active === 1 },
-          after: { displayName: nextDisplay, isAdmin: nextAdmin, isActive: nextActive },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql)
-        .bind(
-          ...auditStatement({
-            accountId: input.actor.id,
-            action: 'account.update',
-            entityType: 'account',
-            entityId: current.id,
-            before: { displayName: current.display_name, isAdmin: current.is_admin === 1, isActive: current.is_active === 1 },
-            after: { displayName: nextDisplay, isAdmin: nextAdmin, isActive: nextActive },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
-    ];
+    const statements: D1PreparedStatement[] = [this.db.prepare(audit.sql).bind(...audit.params)];
     if (current.is_active === 1 && !nextActive) {
-      statements.unshift(
+      statements.push(
         this.db
           .prepare(
             `UPDATE session SET revoked_at = ?, revoke_reason = 'account_deactivated'
@@ -198,7 +186,43 @@ export class AccountService {
           .bind(input.now, current.id),
       );
     }
-    await this.db.batch(statements);
+    const updateIndex = statements.length;
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE account
+           SET display_name = ?, is_admin = ?, is_active = ?, updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ?`,
+        )
+        .bind(
+          nextDisplay,
+          nextAdmin ? 1 : 0,
+          nextActive ? 1 : 0,
+          input.now,
+          input.id,
+          input.rowVersion,
+        ),
+    );
+    let results: Array<{ meta: { changes?: number } }>;
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : '';
+      if (!message.includes('NOT NULL constraint failed')) {
+        throw error;
+      }
+      const fresh = await repo.findById(input.id);
+      if (!fresh || fresh.row_version !== input.rowVersion) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw new AppError('LAST_ADMIN_REQUIRED', '不能停用或降级最后一个有效管理员');
+    }
+    if ((results[updateIndex]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '账号更新未能生效');
+    }
     const updated = await repo.findById(input.id);
     return toPublicAccount(updated ?? current, await repo.permissions(input.id));
   }
@@ -221,50 +245,62 @@ export class AccountService {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     const hashed = await hashPassword(input.temporaryPassword);
-    const result = await this.db
-      .prepare(
-        `UPDATE account SET
-           password_iterations = ?, password_salt = ?, password_hash = ?,
-           must_change_password = 1, password_changed_at = ?, updated_at = ?,
-           row_version = row_version + 1
-         WHERE id = ? AND row_version = ?`,
-      )
-      .bind(hashed.iterations, hashed.salt, hashed.hash, input.now, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.db.batch([
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'account.reset_password',
+      entityType: 'account',
+      entityId: input.id,
+      after: { mustChangePassword: true },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'account', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare(audit.sql).bind(...audit.params),
       this.db
         .prepare(
           `UPDATE session SET revoked_at = ?, revoke_reason = 'password_reset'
            WHERE account_id = ? AND revoked_at IS NULL`,
         )
         .bind(input.now, input.id),
+    ];
+    const updateIndex = statements.length;
+    statements.push(
       this.db
-        .prepare(auditStatement({
-          accountId: input.actor.id,
-          action: 'account.reset_password',
-          entityType: 'account',
-          entityId: input.id,
-          after: { mustChangePassword: true },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql)
+        .prepare(
+          `UPDATE account SET
+             password_iterations = ?, password_salt = ?, password_hash = ?,
+             must_change_password = 1, password_changed_at = ?, updated_at = ?,
+             row_version = row_version + 1
+           WHERE id = ? AND row_version = ?`,
+        )
         .bind(
-          ...auditStatement({
-            accountId: input.actor.id,
-            action: 'account.reset_password',
-            entityType: 'account',
-            entityId: input.id,
-            after: { mustChangePassword: true },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
+          hashed.iterations,
+          hashed.salt,
+          hashed.hash,
+          input.now,
+          input.now,
+          input.id,
+          input.rowVersion,
         ),
-    ]);
+    );
+    let results: Array<{ meta: { changes?: number } }>;
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : '';
+      if (!message.includes('NOT NULL constraint failed')) {
+        throw error;
+      }
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if ((results[updateIndex]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '密码更新未能生效');
+    }
     const updated = await repo.findById(input.id);
     return toPublicAccount(updated ?? current, await repo.permissions(input.id));
   }
@@ -325,6 +361,7 @@ export class AccountService {
           ),
       );
     }
+    let versionUpdateIndex = statements.length;
     statements.push(
       this.db
         .prepare(
@@ -332,42 +369,38 @@ export class AccountService {
         )
         .bind(input.now, input.id, input.rowVersion),
     );
-    statements.push(
-      this.db
-        .prepare(auditStatement({
-          accountId: input.actor.id,
-          action: 'account.permissions',
-          entityType: 'account',
-          entityId: input.id,
-          after: { permissions: input.permissions },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql)
-        .bind(
-          ...auditStatement({
-            accountId: input.actor.id,
-            action: 'account.permissions',
-            entityType: 'account',
-            entityId: input.id,
-            after: { permissions: input.permissions },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
-    );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'account.permissions',
+      entityType: 'account',
+      entityId: input.id,
+      after: { permissions: input.permissions },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'account', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    versionUpdateIndex += 1;
+
+    let results: Array<{ meta: { changes?: number } }>;
     try {
-      const results = await this.db.batch(statements);
-      const versionUpdate = results[results.length - 2];
-      if ((versionUpdate?.meta.changes ?? 0) === 0) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
+      results = await this.db.batch(statements);
     } catch (error) {
       if (error instanceof AppError) {
         throw error;
       }
-      throw new AppError('VALIDATION_ERROR', '权限组合不被允许');
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      if (message.includes('CHECK constraint failed')) {
+        throw new AppError('VALIDATION_ERROR', '权限组合不被允许');
+      }
+      throw error;
+    }
+    if ((results[versionUpdateIndex]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '权限更新未能生效');
     }
     const updated = await repo.findById(input.id);
     return toPublicAccount(updated ?? current, await repo.permissions(input.id));

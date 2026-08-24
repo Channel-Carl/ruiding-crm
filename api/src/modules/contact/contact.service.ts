@@ -2,7 +2,7 @@ import { normalizeEmail, normalizePhone } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { ancestorPath } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import { OrganizationRepository } from '../../db/repositories/organization.repository';
 import {
@@ -13,7 +13,9 @@ import {
 
 function assertDateOrder(startDate: string | null | undefined, endDate: string | null | undefined) {
   if (startDate && endDate && endDate < startDate) {
-    throw new AppError('VALIDATION_ERROR', '结束日期不能早于开始日期', { endDate: '必须不早于开始日期' });
+    throw new AppError('VALIDATION_ERROR', '结束日期不能早于开始日期', {
+      endDate: '必须不早于开始日期',
+    });
   }
 }
 
@@ -102,7 +104,8 @@ export class ContactService {
     return {
       items,
       page: {
-        cursor: input.cursorId && input.cursorName ? `${input.cursorName}\t${input.cursorId}` : null,
+        cursor:
+          input.cursorId && input.cursorName ? `${input.cursorName}\t${input.cursorId}` : null,
         nextCursor: hasMore && last ? `${last.name}\t${last.id}` : null,
         limit: input.limit,
       },
@@ -167,7 +170,9 @@ export class ContactService {
     requestId: string;
     ipHash: string | null;
   }) {
-    const org = await new OrganizationRepository(this.db).findById(input.affiliation.organizationUnitId);
+    const org = await new OrganizationRepository(this.db).findById(
+      input.affiliation.organizationUnitId,
+    );
     if (!org) {
       throw new AppError('NOT_FOUND', '任职机构不存在');
     }
@@ -227,7 +232,10 @@ export class ContactService {
           action: 'contact.create',
           entityType: 'contact',
           entityId: contactId,
-          after: { name: input.name.trim(), organizationUnitId: input.affiliation.organizationUnitId },
+          after: {
+            name: input.name.trim(),
+            organizationUnitId: input.affiliation.organizationUnitId,
+          },
           requestId: input.requestId,
           ipHash: input.ipHash,
           createdAt: input.now,
@@ -239,7 +247,10 @@ export class ContactService {
           action: 'contact.create',
           entityType: 'contact',
           entityId: contactId,
-          after: { name: input.name.trim(), organizationUnitId: input.affiliation.organizationUnitId },
+          after: {
+            name: input.name.trim(),
+            organizationUnitId: input.affiliation.organizationUnitId,
+          },
           requestId: input.requestId,
           ipHash: input.ipHash,
           createdAt: input.now,
@@ -280,7 +291,13 @@ export class ContactService {
     const wechat = input.wechat === undefined ? current.wechat : input.wechat?.trim() || null;
     const phoneNormalized = phone ? normalizePhone(phone) || null : null;
     const emailNormalized = email ? normalizeEmail(email) || null : null;
-    await this.assertDuplicates(phoneNormalized, emailNormalized, wechat, input.confirmDuplicate, current.id);
+    await this.assertDuplicates(
+      phoneNormalized,
+      emailNormalized,
+      wechat,
+      input.confirmDuplicate,
+      current.id,
+    );
     const result = await this.db
       .prepare(
         `UPDATE contact SET
@@ -297,8 +314,12 @@ export class ContactService {
         email,
         emailNormalized,
         wechat,
-        input.officeAddress === undefined ? current.office_address : input.officeAddress?.trim() || null,
-        input.profileSummary === undefined ? current.profile_summary : input.profileSummary?.trim() || null,
+        input.officeAddress === undefined
+          ? current.office_address
+          : input.officeAddress?.trim() || null,
+        input.profileSummary === undefined
+          ? current.profile_summary
+          : input.profileSummary?.trim() || null,
         input.ownerAccountId === undefined ? current.owner_account_id : input.ownerAccountId,
         input.remark === undefined ? current.remark : input.remark?.trim() || null,
         input.now,
@@ -502,7 +523,10 @@ export class ContactService {
     requestId: string;
     ipHash: string | null;
   }) {
-    const current = await new ContactRepository(this.db).findAffiliation(input.contactId, input.affiliationId);
+    const current = await new ContactRepository(this.db).findAffiliation(
+      input.contactId,
+      input.affiliationId,
+    );
     if (!current) {
       throw new AppError('NOT_FOUND', '任职不存在');
     }
@@ -540,7 +564,11 @@ export class ContactService {
       await this.db.batch(statements);
     } catch (error) {
       const message = error instanceof Error ? error.message.toLowerCase() : '';
-      if (message.includes('unique') || message.includes('constraint') || message.includes('check')) {
+      if (
+        message.includes('unique') ||
+        message.includes('constraint') ||
+        message.includes('check')
+      ) {
         throw new AppError('VALIDATION_ERROR', '任职日期或主要任职不被允许');
       }
       throw error;
@@ -620,6 +648,7 @@ export class ContactService {
           .bind(input.id, topicId, input.now, input.actor.id),
       );
     }
+    let versionUpdateIndex = statements.length;
     statements.push(
       this.db
         .prepare(
@@ -627,9 +656,35 @@ export class ContactService {
         )
         .bind(input.now, input.id, input.rowVersion),
     );
-    const results = await this.db.batch(statements);
-    if ((results[results.length - 1]?.meta.changes ?? 0) === 0) {
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'contact.topics',
+      entityType: 'contact',
+      entityId: input.id,
+      after: { topicIds: uniqueIds },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'contact', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    versionUpdateIndex += 1;
+
+    let results: Array<{ meta: { changes?: number } }>;
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : '';
+      if (!message.includes('NOT NULL constraint failed')) {
+        throw error;
+      }
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if ((results[versionUpdateIndex]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '联系人研究方向更新未能生效');
     }
     return this.get(input.id);
   }
@@ -701,12 +756,6 @@ export class ContactService {
     }
     const statements: D1PreparedStatement[] = [
       this.db
-        .prepare(`SELECT 1 / (SELECT COUNT(*) FROM contact WHERE id = ? AND row_version = ?)`)
-        .bind(input.sourceId, input.rowVersion),
-      this.db
-        .prepare(`SELECT 1 / (SELECT COUNT(*) FROM contact WHERE id = ? AND row_version = ?)`)
-        .bind(input.targetId, input.targetRowVersion),
-      this.db
         .prepare(
           `UPDATE contact_affiliation SET is_primary = 0
            WHERE contact_id = ? AND is_primary = 1 AND end_date IS NULL`,
@@ -737,61 +786,70 @@ export class ContactService {
       this.db
         .prepare('UPDATE contact_topic SET contact_id = ? WHERE contact_id = ?')
         .bind(input.targetId, input.sourceId),
+    ];
+    let sourceArchiveIndex = statements.length;
+    statements.push(
       this.db
         .prepare(
           `UPDATE contact SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
            WHERE id = ? AND row_version = ?`,
         )
         .bind(input.now, input.actor.id, input.now, input.sourceId, input.rowVersion),
+    );
+    let targetBumpIndex = statements.length;
+    statements.push(
       this.db
         .prepare(
           `UPDATE contact SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?`,
         )
         .bind(input.now, input.targetId, input.targetRowVersion),
+    );
+    statements.push(
       this.db
         .prepare(
           `INSERT INTO entity_merge_map (entity_type, source_id, target_id, reason, merged_by_account_id, merged_at)
            VALUES ('contact', ?, ?, ?, ?, ?)`,
         )
         .bind(input.sourceId, input.targetId, input.reason, input.actor.id, input.now),
-      this.db
-        .prepare(
-          auditStatement({
-            accountId: input.actor.id,
-            action: 'contact.merge',
-            entityType: 'contact',
-            entityId: input.targetId,
-            before: { sourceId: input.sourceId },
-            after: preview,
-            reason: input.reason,
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).sql,
-        )
-        .bind(
-          ...auditStatement({
-            accountId: input.actor.id,
-            action: 'contact.merge',
-            entityType: 'contact',
-            entityId: input.targetId,
-            before: { sourceId: input.sourceId },
-            after: preview,
-            reason: input.reason,
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
-    ];
+    );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'contact.merge',
+      entityType: 'contact',
+      entityId: input.targetId,
+      before: { sourceId: input.sourceId },
+      after: preview,
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [
+        { table: 'contact', id: input.sourceId, expectedRowVersion: input.rowVersion },
+        { table: 'contact', id: input.targetId, expectedRowVersion: input.targetRowVersion },
+      ],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    sourceArchiveIndex += 1;
+    targetBumpIndex += 1;
+
+    let results: Array<{ meta: { changes?: number } }>;
     try {
-      await this.db.batch(statements);
+      results = await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.toLowerCase().includes('division')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      if (error instanceof AppError) {
+        throw error;
       }
-      throw error;
+      const message = error instanceof Error ? error.message : '';
+      if (!message.includes('NOT NULL constraint failed')) {
+        throw error;
+      }
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if (
+      (results[sourceArchiveIndex]?.meta.changes ?? 0) === 0 ||
+      (results[targetBumpIndex]?.meta.changes ?? 0) === 0
+    ) {
+      throw new AppError('INTERNAL_ERROR', '联系人合并未能生效');
     }
     return this.get(input.targetId);
   }
