@@ -85,6 +85,7 @@ archived_by_account_id  INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
 | display_name | TEXT NOT NULL | 1–100 字符 |
 | is_admin | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 | |
 | is_active | INTEGER NOT NULL DEFAULT 1 CHECK 0/1 | |
+| must_change_password | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 | 管理员创建/重置密码后为 1 |
 | password_changed_at | TEXT NOT NULL | UTC |
 | last_login_at | TEXT NULL | UTC |
 | row_version | INTEGER NOT NULL DEFAULT 1 | |

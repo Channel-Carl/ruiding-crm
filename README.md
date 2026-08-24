@@ -11,7 +11,8 @@
 1. [业务设计](docs/superpowers/specs/2026-08-24-crm-design.md)
 2. [全局技术架构](docs/architecture/2026-08-24-system-architecture.md)
 3. [物理数据库设计](docs/architecture/2026-08-24-physical-data-model.md)
-4. [项目记忆](对话精华.md)
+4. [切片 1 实施任务包](docs/implementation/slice-01-foundation-task-pack.md)
+5. [项目记忆](对话精华.md)
 
 ## 协作方式
 
