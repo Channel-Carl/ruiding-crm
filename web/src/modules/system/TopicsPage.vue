@@ -1,0 +1,233 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import type { ResearchTopicPublic } from '@ruiding/shared';
+import {
+  activateTopic,
+  createTopic,
+  deactivateTopic,
+  getTopicTree,
+  moveTopic,
+  patchTopic,
+} from '../../api/catalog';
+import { ApiClientError } from '../../api/client';
+import { useAuthStore } from '../../stores/auth';
+
+const auth = useAuthStore();
+const canEdit = computed(() => auth.canEdit('system'));
+const tree = ref<ResearchTopicPublic[]>([]);
+const loading = ref(false);
+const errorMessage = ref('');
+const keyword = ref('');
+const createOpen = ref(false);
+const moveOpen = ref(false);
+const createForm = ref({ name: '', parentId: null as number | null, sortOrder: 0 });
+const moving = ref<ResearchTopicPublic | null>(null);
+const moveParentId = ref<number | null>(null);
+
+function flatten(nodes: ResearchTopicPublic[]): ResearchTopicPublic[] {
+  return nodes.flatMap((node) => [node, ...flatten(node.children)]);
+}
+
+const allNodes = computed(() => flatten(tree.value));
+const filteredTree = computed(() => {
+  const q = keyword.value.trim();
+  if (!q) {
+    return tree.value;
+  }
+  const match = (node: ResearchTopicPublic): ResearchTopicPublic | null => {
+    const children = node.children.map(match).filter((item): item is ResearchTopicPublic => item !== null);
+    if (node.name.includes(q) || children.length > 0) {
+      return { ...node, children };
+    }
+    return null;
+  };
+  return tree.value.map(match).filter((item): item is ResearchTopicPublic => item !== null);
+});
+
+const selectableParents = computed(() => allNodes.value.filter((node) => node.isActive));
+const moveTargetPath = computed(() => {
+  if (moveParentId.value === null) {
+    return '根节点';
+  }
+  return allNodes.value.find((node) => node.id === moveParentId.value)?.path.join(' / ') ?? '';
+});
+
+async function load() {
+  loading.value = true;
+  errorMessage.value = '';
+  try {
+    tree.value = await getTopicTree(true);
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载研究方向';
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+});
+
+function conflictText(error: unknown): string {
+  if (!(error instanceof ApiClientError)) {
+    return '保存失败';
+  }
+  const fields = error.envelope.error.fields;
+  if (fields?.existingName) {
+    return `${error.envelope.error.message}（已有：${fields.existingName}）`;
+  }
+  return error.envelope.error.message;
+}
+
+async function onCreate() {
+  try {
+    await createTopic(createForm.value);
+    createOpen.value = false;
+    await load();
+  } catch (error) {
+    errorMessage.value = conflictText(error);
+  }
+}
+
+async function onRename(node: ResearchTopicPublic) {
+  const { value } = await ElMessageBox.prompt('新名称', '重命名', { inputValue: node.name });
+  try {
+    await patchTopic(node.id, { name: value, rowVersion: node.rowVersion });
+    await load();
+  } catch (error) {
+    errorMessage.value = conflictText(error);
+  }
+}
+
+async function onToggle(node: ResearchTopicPublic) {
+  try {
+    if (node.isActive) {
+      if (node.children.length > 0) {
+        await ElMessageBox.confirm('停用父节点不会自动停用子节点，子节点仍可被选择或继续使用。', '确认停用');
+      }
+      await deactivateTopic(node.id, node.rowVersion);
+    } else {
+      await activateTopic(node.id, node.rowVersion);
+    }
+    await load();
+  } catch (error) {
+    if (error !== 'cancel') {
+      errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '更新失败';
+    }
+  }
+}
+
+function openMove(node: ResearchTopicPublic) {
+  moving.value = node;
+  moveParentId.value = node.parentId;
+  moveOpen.value = true;
+}
+
+async function onMove() {
+  if (!moving.value) {
+    return;
+  }
+  try {
+    await moveTopic(moving.value.id, moveParentId.value, moving.value.rowVersion);
+    moveOpen.value = false;
+    await load();
+  } catch (error) {
+    errorMessage.value = conflictText(error);
+    ElMessage.error(errorMessage.value);
+  }
+}
+</script>
+
+<template>
+  <el-card>
+    <template #header>
+      <div class="header-row">
+        <span>研究方向</span>
+        <el-button v-if="canEdit" type="primary" @click="createOpen = true">新建</el-button>
+      </div>
+    </template>
+    <el-input v-model="keyword" placeholder="搜索研究方向" class="search" />
+    <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+    <el-skeleton v-if="loading" :rows="6" animated />
+    <el-empty v-else-if="filteredTree.length === 0" description="没有匹配的研究方向" />
+    <el-tree
+      v-else
+      :data="filteredTree"
+      node-key="id"
+      default-expand-all
+      :props="{ label: 'name', children: 'children' }"
+    >
+      <template #default="{ data }">
+        <span class="tree-row">
+          <span>{{ data.name }}</span>
+          <el-tag v-if="!data.isActive" size="small" type="info">停用</el-tag>
+          <span v-if="canEdit" class="actions">
+            <el-button link type="primary" @click="onRename(data)">重命名</el-button>
+            <el-button link type="primary" @click="openMove(data)">移动</el-button>
+            <el-button link type="primary" @click="onToggle(data)">{{ data.isActive ? '停用' : '启用' }}</el-button>
+          </span>
+        </span>
+      </template>
+    </el-tree>
+
+    <el-dialog v-model="createOpen" title="新建研究方向">
+      <el-form label-position="top">
+        <el-form-item label="名称"><el-input v-model="createForm.name" /></el-form-item>
+        <el-form-item label="父节点">
+          <el-select v-model="createForm.parentId" clearable filterable placeholder="根节点（仅启用项）">
+            <el-option
+              v-for="node in selectableParents"
+              :key="node.id"
+              :label="node.path.join(' / ')"
+              :value="node.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createOpen = false">取消</el-button>
+        <el-button type="primary" @click="onCreate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="moveOpen" title="移动研究方向">
+      <p v-if="moving">当前路径：{{ moving.path.join(' / ') }}</p>
+      <el-form-item label="新父节点">
+        <el-select v-model="moveParentId" clearable filterable placeholder="根节点">
+          <el-option
+            v-for="node in selectableParents.filter((item) => item.id !== moving?.id)"
+            :key="node.id"
+            :label="node.path.join(' / ')"
+            :value="node.id"
+          />
+        </el-select>
+      </el-form-item>
+      <p>移动后路径：{{ moveTargetPath }}{{ moving ? ` / ${moving.name}` : '' }}</p>
+      <template #footer>
+        <el-button @click="moveOpen = false">取消</el-button>
+        <el-button type="primary" @click="onMove">确认移动</el-button>
+      </template>
+    </el-dialog>
+  </el-card>
+</template>
+
+<style scoped>
+.header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.search {
+  margin: 12px 0;
+}
+.tree-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+.actions {
+  margin-left: auto;
+}
+</style>

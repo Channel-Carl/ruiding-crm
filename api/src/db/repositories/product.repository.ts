@@ -1,0 +1,79 @@
+export type ProductRow = {
+  id: number;
+  brand: string;
+  brand_normalized: string;
+  model: string;
+  model_normalized: string;
+  name: string;
+  category: string;
+  description: string | null;
+  is_active: number;
+  row_version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+const PRODUCT_SORT: Record<string, string> = {
+  brand: 'brand',
+  model: 'model',
+  category: 'category',
+  updated_at: 'updated_at',
+  id: 'id',
+};
+
+export class ProductRepository {
+  constructor(private readonly db: D1Database) {}
+
+  findById(id: number): Promise<ProductRow | null> {
+    return this.db.prepare('SELECT * FROM product WHERE id = ?').bind(id).first<ProductRow>();
+  }
+
+  findByNormalized(brandNormalized: string, modelNormalized: string): Promise<ProductRow | null> {
+    return this.db
+      .prepare('SELECT * FROM product WHERE brand_normalized = ? AND model_normalized = ?')
+      .bind(brandNormalized, modelNormalized)
+      .first<ProductRow>();
+  }
+
+  async list(input: {
+    q?: string;
+    brand?: string;
+    category?: string;
+    includeInactive: boolean;
+    sort: string;
+    limit: number;
+    offset: number;
+  }): Promise<{ rows: ProductRow[]; total: number }> {
+    const sortColumn = PRODUCT_SORT[input.sort] ?? 'brand';
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (!input.includeInactive) {
+      where.push('is_active = 1');
+    }
+    if (input.brand) {
+      where.push('brand LIKE ?');
+      params.push(`%${input.brand}%`);
+    }
+    if (input.category) {
+      where.push('category = ?');
+      params.push(input.category);
+    }
+    if (input.q) {
+      where.push('(brand LIKE ? OR model LIKE ? OR name LIKE ?)');
+      const like = `%${input.q}%`;
+      params.push(like, like, like);
+    }
+    const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const totalRow = await this.db
+      .prepare(`SELECT COUNT(*) AS count FROM product ${clause}`)
+      .bind(...params)
+      .first<{ count: number }>();
+    const rows = await this.db
+      .prepare(
+        `SELECT * FROM product ${clause} ORDER BY ${sortColumn} ASC, id ASC LIMIT ? OFFSET ?`,
+      )
+      .bind(...params, input.limit, input.offset)
+      .all<ProductRow>();
+    return { rows: rows.results, total: totalRow?.count ?? 0 };
+  }
+}

@@ -44,5 +44,15 @@ export const useAuthStore = defineStore('auth', () => {
     return account.value.permissions.some((item) => item.module === moduleName && item.canView);
   }
 
-  return { account, loaded, isAdmin, mustChangePassword, hydrate, login, logout, canView };
+  function canEdit(moduleName: AccountPublic['permissions'][number]['module']): boolean {
+    if (!account.value) {
+      return false;
+    }
+    if (account.value.isAdmin) {
+      return true;
+    }
+    return account.value.permissions.some((item) => item.module === moduleName && item.canEdit);
+  }
+
+  return { account, loaded, isAdmin, mustChangePassword, hydrate, login, logout, canView, canEdit };
 });

@@ -6,6 +6,8 @@ import SetupPage from '../modules/auth/SetupPage.vue';
 import LoginPage from '../modules/auth/LoginPage.vue';
 import ChangePasswordPage from '../modules/auth/ChangePasswordPage.vue';
 import AccountsPage from '../modules/system/AccountsPage.vue';
+import ProductsPage from '../modules/system/ProductsPage.vue';
+import TopicsPage from '../modules/system/TopicsPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -20,6 +22,8 @@ export const router = createRouter({
       children: [
         { path: '', name: 'home', component: FoundationHomePage },
         { path: 'system/accounts', name: 'accounts', component: AccountsPage, meta: { module: 'system' } },
+        { path: 'system/products', name: 'products', component: ProductsPage },
+        { path: 'system/topics', name: 'topics', component: TopicsPage },
       ],
     },
   ],

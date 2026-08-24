@@ -7,6 +7,7 @@ import { sessionGuard } from './middleware/session';
 import { healthRoutes } from './modules/system/health.route';
 import { authRoutes } from './modules/auth/auth.route';
 import { systemRoutes } from './modules/system/system.route';
+import { catalogRoutes } from './modules/catalog/catalog.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -21,6 +22,7 @@ export function createApp() {
   v1.route('/', healthRoutes);
   v1.route('/', authRoutes);
   v1.route('/', systemRoutes);
+  v1.route('/', catalogRoutes);
   app.route('/api/v1', v1);
 
   return app;
