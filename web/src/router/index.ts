@@ -10,6 +10,7 @@ import AccountsPage from '../modules/system/AccountsPage.vue';
 import ProductsPage from '../modules/system/ProductsPage.vue';
 import TopicsPage from '../modules/system/TopicsPage.vue';
 import OrganizationMapPage from '../modules/organization/OrganizationMapPage.vue';
+import ContactsPage from '../modules/contact/ContactsPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -27,6 +28,7 @@ export const router = createRouter({
         { path: 'system/products', name: 'products', component: ProductsPage },
         { path: 'system/topics', name: 'topics', component: TopicsPage },
         { path: 'customer-map', name: 'customer-map', component: OrganizationMapPage, meta: { module: 'customer_map' } },
+        { path: 'contacts', name: 'contacts', component: ContactsPage, meta: { module: 'customer_map' } },
       ],
     },
   ],

@@ -1,4 +1,4 @@
-const SENSITIVE_KEY = /(password|salt|hash|token|cookie|bootstrap)/i;
+const SENSITIVE_KEY = /(password|salt|hash|token|cookie|bootstrap|phone|email|wechat)/i;
 
 export function sanitizeAuditValue(value: unknown): unknown {
   if (Array.isArray(value)) {

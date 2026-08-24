@@ -10,6 +10,9 @@ describe('auth primitives', () => {
       password: 'secret',
       passwordHash: 'abc',
       token: 'raw',
+      phone: '13800001111',
+      email: 'demo@example.test',
+      wechat: 'wx_demo',
       nested: { cookie: 'x', displayName: '管理员' },
     }) as Record<string, unknown>;
     expect(sanitized).toEqual({ username: 'root', nested: { displayName: '管理员' } });

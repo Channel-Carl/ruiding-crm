@@ -246,9 +246,16 @@ async function onMerge() {
           <el-descriptions-item label="子节点">{{ detail.children.map((item) => item.name).join('、') || '—' }}</el-descriptions-item>
         </el-descriptions>
         <div class="actions">
+          <el-button
+            v-if="canEdit"
+            data-testid="org-create-contact"
+            @click="router.push({ path: '/contacts', query: { organizationUnitId: String(detail.id) } })"
+          >
+            新建联系人
+          </el-button>
           <el-button v-if="canEdit" @click="onMove">移动</el-button>
-          <el-button v-if="canArchive" @click="onArchive">{{ detail.archivedAt ? '恢复' : '归档' }}</el-button>
-          <el-button v-if="auth.isAdmin" type="danger" @click="onMerge">合并</el-button>
+          <el-button v-if="canArchive" @click="onArchive">{{ detail.archivedAt ? '恢复机构' : '归档机构' }}</el-button>
+          <el-button v-if="auth.isAdmin" type="danger" @click="onMerge">合并机构</el-button>
         </div>
       </el-card>
     </el-main>
