@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest';
+import { sanitizeAuditValue } from '../../api/src/lib/audit-sanitize';
+import { assertOrigin } from '../../api/src/lib/origin';
+import { AppError } from '../../api/src/lib/errors';
+
+describe('auth primitives', () => {
+  it('strips secrets from audit snapshots', () => {
+    const sanitized = sanitizeAuditValue({
+      username: 'root',
+      password: 'secret',
+      passwordHash: 'abc',
+      token: 'raw',
+      nested: { cookie: 'x', displayName: '管理员' },
+    }) as Record<string, unknown>;
+    expect(sanitized).toEqual({ username: 'root', nested: { displayName: '管理员' } });
+  });
+
+  it('rejects mutating requests without a matching Origin', () => {
+    expect(() =>
+      assertOrigin(new Request('http://localhost/api/v1/auth/login', { method: 'POST' }), 'http://localhost:8787'),
+    ).toThrow(AppError);
+    expect(() =>
+      assertOrigin(
+        new Request('http://localhost/api/v1/health', { method: 'GET' }),
+        'http://localhost:8787',
+      ),
+    ).not.toThrow();
+  });
+});

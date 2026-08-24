@@ -1,6 +1,23 @@
+export type AppEnv = Env & {
+  BOOTSTRAP_TOKEN?: string;
+  IP_HASH_PEPPER?: string;
+};
+
+export type AuthenticatedAccount = {
+  id: number;
+  username: string;
+  displayName: string;
+  isAdmin: number;
+  isActive: number;
+  mustChangePassword: number;
+  rowVersion: number;
+};
+
 export type AppBindings = {
-  Bindings: Env;
+  Bindings: AppEnv;
   Variables: {
     requestId: string;
+    account?: AuthenticatedAccount;
+    sessionId?: number;
   };
 };

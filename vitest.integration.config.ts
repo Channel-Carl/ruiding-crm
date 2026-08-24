@@ -10,7 +10,11 @@ export default defineConfig({
       return {
         wrangler: { configPath: './wrangler.jsonc' },
         miniflare: {
-          bindings: { TEST_MIGRATIONS: migrations },
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            BOOTSTRAP_TOKEN: 'test-bootstrap-token',
+            IP_HASH_PEPPER: 'test-ip-pepper',
+          },
           assets: {
             directory: path.join(import.meta.dirname, 'tests/fixtures/spa'),
             binding: 'ASSETS',

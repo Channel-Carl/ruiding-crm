@@ -1,10 +1,46 @@
 import { createRouter, createWebHistory } from 'vue-router';
+import { useAuthStore } from '../stores/auth';
+import AppLayout from '../layouts/AppLayout.vue';
 import FoundationHomePage from '../modules/foundation/FoundationHomePage.vue';
+import SetupPage from '../modules/auth/SetupPage.vue';
+import LoginPage from '../modules/auth/LoginPage.vue';
+import ChangePasswordPage from '../modules/auth/ChangePasswordPage.vue';
+import AccountsPage from '../modules/system/AccountsPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'home', component: FoundationHomePage },
-    { path: '/:pathMatch(.*)*', name: 'spa-fallback', component: FoundationHomePage },
+    { path: '/setup', name: 'setup', component: SetupPage, meta: { public: true } },
+    { path: '/login', name: 'login', component: LoginPage, meta: { public: true } },
+    { path: '/change-password', name: 'change-password', component: ChangePasswordPage, meta: { auth: true } },
+    {
+      path: '/',
+      component: AppLayout,
+      meta: { auth: true },
+      children: [
+        { path: '', name: 'home', component: FoundationHomePage },
+        { path: 'system/accounts', name: 'accounts', component: AccountsPage, meta: { module: 'system' } },
+      ],
+    },
   ],
+});
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore();
+  if (!auth.loaded) {
+    await auth.hydrate();
+  }
+  if (to.meta.public) {
+    return true;
+  }
+  if (!auth.account) {
+    return { path: '/login', query: { redirect: to.fullPath } };
+  }
+  if (auth.mustChangePassword && to.name !== 'change-password') {
+    return { path: '/change-password' };
+  }
+  if (to.meta.module && !auth.canView(to.meta.module as 'system')) {
+    return { path: '/' };
+  }
+  return true;
 });

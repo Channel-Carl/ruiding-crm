@@ -1,5 +1,8 @@
 # Copy this file to `.dev.vars` for local Worker secrets.
 # Never commit `.dev.vars` or real token values.
 
-# One-time admin bootstrap token used by POST /api/v1/setup/admin (slice 1B).
+# One-time admin bootstrap token used by POST /api/v1/setup/admin.
 # BOOTSTRAP_TOKEN=
+
+# Optional pepper mixed into login IP hashes. Local tests provide their own value.
+# IP_HASH_PEPPER=

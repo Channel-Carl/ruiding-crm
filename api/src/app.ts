@@ -2,17 +2,25 @@ import { Hono } from 'hono';
 import type { AppBindings } from './env';
 import { handleError, handleNotFound } from './middleware/error-handler';
 import { requestContext } from './middleware/request-context';
+import { originGuard } from './middleware/origin';
+import { sessionGuard } from './middleware/session';
 import { healthRoutes } from './modules/system/health.route';
+import { authRoutes } from './modules/auth/auth.route';
+import { systemRoutes } from './modules/system/system.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
 
   app.use('/api/*', requestContext);
+  app.use('/api/*', originGuard);
+  app.use('/api/*', sessionGuard);
   app.onError(handleError);
   app.notFound(handleNotFound);
 
   const v1 = new Hono<AppBindings>();
   v1.route('/', healthRoutes);
+  v1.route('/', authRoutes);
+  v1.route('/', systemRoutes);
   app.route('/api/v1', v1);
 
   return app;

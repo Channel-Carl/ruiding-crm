@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-切片 1A 已建立工程脚手架、Worker 入口、D1 基础表和健康检查。业务登录、客户地图和后续模块按 1B–5F 顺序实施。
+切片 1B 已交付初始化、登录、强制改密和账号权限。客户地图和后续模块按 1C–5F 顺序实施。
 
 ## 设计基线
 
@@ -42,7 +42,7 @@ pnpm db:seed:local
 pnpm dev
 ```
 
-浏览器打开 `http://localhost:8787`。`pnpm dev` 会先构建前端，再由 Wrangler 同时提供 SPA 和 `/api/*`。
+浏览器打开 `http://localhost:8787`。若本地尚未 seed 且账号表为空，先访问 `/setup` 使用 `.dev.vars` 中的 `BOOTSTRAP_TOKEN` 创建管理员。seed 后可直接用 `admin` / `LocalDevPassw0rd!` 登录。
 
 仅调试前端时可另开：
 

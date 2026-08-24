@@ -15,7 +15,7 @@ const { data, isPending, isError, error, refetch } = useQuery({
       <el-main>
         <el-card>
           <template #header>系统底座</template>
-          <p>账号、客户地图和业务模块将在后续切片启用。当前仅提供健康检查与前端壳。</p>
+          <p>完成登录后可进入账号管理。客户地图和后续业务模块按切片继续启用。</p>
           <el-descriptions v-if="data" :column="1" border>
             <el-descriptions-item label="状态">{{ data.status }}</el-descriptions-item>
             <el-descriptions-item label="版本">{{ data.version }}</el-descriptions-item>

@@ -1,0 +1,69 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import { getSetupStatus, setupAdmin } from '../../api/auth';
+import { ApiClientError } from '../../api/client';
+
+const router = useRouter();
+const bootstrapToken = ref('');
+const username = ref('');
+const displayName = ref('');
+const password = ref('');
+const confirmPassword = ref('');
+const errorMessage = ref('');
+const loading = ref(false);
+
+onMounted(async () => {
+  const status = await getSetupStatus();
+  if (!status.needsSetup) {
+    await router.replace('/login');
+  }
+});
+
+async function onSubmit() {
+  errorMessage.value = '';
+  if (password.value !== confirmPassword.value) {
+    errorMessage.value = '两次输入的密码不一致';
+    return;
+  }
+  loading.value = true;
+  try {
+    await setupAdmin({
+      bootstrapToken: bootstrapToken.value,
+      username: username.value,
+      displayName: displayName.value,
+      password: password.value,
+    });
+    await router.replace('/login');
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '初始化失败';
+  } finally {
+    loading.value = false;
+  }
+}
+</script>
+
+<template>
+  <el-card class="auth-card">
+    <template #header>初始化管理员</template>
+    <el-form label-position="top" @submit.prevent="onSubmit">
+      <el-form-item label="初始化令牌">
+        <el-input v-model="bootstrapToken" type="password" show-password />
+      </el-form-item>
+      <el-form-item label="用户名">
+        <el-input v-model="username" />
+      </el-form-item>
+      <el-form-item label="姓名">
+        <el-input v-model="displayName" />
+      </el-form-item>
+      <el-form-item label="密码">
+        <el-input v-model="password" type="password" show-password />
+      </el-form-item>
+      <el-form-item label="确认密码">
+        <el-input v-model="confirmPassword" type="password" show-password />
+      </el-form-item>
+      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+      <el-button type="primary" native-type="submit" :loading="loading">创建管理员</el-button>
+    </el-form>
+  </el-card>
+</template>

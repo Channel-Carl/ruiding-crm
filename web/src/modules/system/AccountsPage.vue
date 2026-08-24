@@ -1,0 +1,183 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import {
+  createAccount,
+  listAccounts,
+  patchAccount,
+  putAccountPermissions,
+  resetAccountPassword,
+  type AccountPublic,
+} from '../../api/auth';
+import { ApiClientError } from '../../api/client';
+
+const accounts = ref<AccountPublic[]>([]);
+const loading = ref(false);
+const errorMessage = ref('');
+const createVisible = ref(false);
+const permissionTarget = ref<AccountPublic | null>(null);
+const permissionOpen = computed({
+  get: () => permissionTarget.value !== null,
+  set: (value: boolean) => {
+    if (!value) {
+      permissionTarget.value = null;
+    }
+  },
+});
+
+const createForm = ref({
+  username: '',
+  displayName: '',
+  temporaryPassword: '',
+  isAdmin: false,
+});
+
+onMounted(() => {
+  void load();
+});
+
+async function load() {
+  loading.value = true;
+  errorMessage.value = '';
+  try {
+    accounts.value = await listAccounts();
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载账号';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function onCreate() {
+  try {
+    await createAccount(createForm.value);
+    createVisible.value = false;
+    await load();
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '创建失败';
+  }
+}
+
+async function toggleActive(row: AccountPublic) {
+  try {
+    await patchAccount(row.id, { isActive: !row.isActive, rowVersion: row.rowVersion });
+    await load();
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '更新失败';
+  }
+}
+
+async function toggleAdmin(row: AccountPublic) {
+  try {
+    await patchAccount(row.id, { isAdmin: !row.isAdmin, rowVersion: row.rowVersion });
+    await load();
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '更新失败';
+  }
+}
+
+async function onReset(row: AccountPublic) {
+  const temporaryPassword = globalThis.prompt('请输入临时密码（12-128 位）', '');
+  if (!temporaryPassword) {
+    return;
+  }
+  try {
+    await resetAccountPassword(row.id, temporaryPassword, row.rowVersion);
+    await load();
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '重置失败';
+  }
+}
+
+function openPermissions(row: AccountPublic) {
+  permissionTarget.value = JSON.parse(JSON.stringify(row)) as AccountPublic;
+}
+
+async function savePermissions() {
+  if (!permissionTarget.value) {
+    return;
+  }
+  try {
+    await putAccountPermissions(
+      permissionTarget.value.id,
+      permissionTarget.value.rowVersion,
+      permissionTarget.value.permissions,
+    );
+    permissionTarget.value = null;
+    await load();
+  } catch (error) {
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '权限保存失败';
+  }
+}
+</script>
+
+<template>
+  <el-card>
+    <template #header>
+      <div class="header-row">
+        <span>账号管理</span>
+        <el-button type="primary" @click="createVisible = true">新建账号</el-button>
+      </div>
+    </template>
+    <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+    <el-skeleton v-if="loading" :rows="4" animated />
+    <el-empty v-else-if="accounts.length === 0" description="暂无账号" />
+    <el-table v-else :data="accounts">
+      <el-table-column prop="username" label="用户名" />
+      <el-table-column prop="displayName" label="姓名" />
+      <el-table-column label="管理员">
+        <template #default="{ row }">{{ row.isAdmin ? '是' : '否' }}</template>
+      </el-table-column>
+      <el-table-column label="状态">
+        <template #default="{ row }">{{ row.isActive ? '有效' : '停用' }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="360">
+        <template #default="{ row }">
+          <el-button @click="toggleActive(row)">{{ row.isActive ? '停用' : '启用' }}</el-button>
+          <el-button @click="toggleAdmin(row)">{{ row.isAdmin ? '取消管理员' : '设为管理员' }}</el-button>
+          <el-button @click="onReset(row)">重置密码</el-button>
+          <el-button @click="openPermissions(row)">权限</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-dialog v-model="createVisible" title="新建账号">
+      <el-form label-position="top">
+        <el-form-item label="用户名"><el-input v-model="createForm.username" /></el-form-item>
+        <el-form-item label="姓名"><el-input v-model="createForm.displayName" /></el-form-item>
+        <el-form-item label="临时密码"><el-input v-model="createForm.temporaryPassword" type="password" show-password /></el-form-item>
+        <el-form-item label="管理员"><el-switch v-model="createForm.isAdmin" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createVisible = false">取消</el-button>
+        <el-button type="primary" @click="onCreate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="permissionOpen" title="权限矩阵">
+      <el-table v-if="permissionTarget" :data="permissionTarget.permissions">
+        <el-table-column prop="module" label="模块" />
+        <el-table-column label="查看">
+          <template #default="{ row }"><el-switch v-model="row.canView" /></template>
+        </el-table-column>
+        <el-table-column label="编辑">
+          <template #default="{ row }"><el-switch v-model="row.canEdit" :disabled="!row.canView" /></template>
+        </el-table-column>
+        <el-table-column label="归档">
+          <template #default="{ row }"><el-switch v-model="row.canArchive" :disabled="!row.canView" /></template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="permissionTarget = null">取消</el-button>
+        <el-button type="primary" @click="savePermissions">保存完整矩阵</el-button>
+      </template>
+    </el-dialog>
+  </el-card>
+</template>
+
+<style scoped>
+.header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+</style>

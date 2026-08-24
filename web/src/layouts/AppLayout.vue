@@ -1,0 +1,56 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import { RouterView, useRouter } from 'vue-router';
+import { useAuthStore } from '../stores/auth';
+
+const router = useRouter();
+const auth = useAuthStore();
+const displayName = computed(() => auth.account?.displayName ?? '');
+
+async function onLogout() {
+  await auth.logout();
+  await router.replace('/login');
+}
+</script>
+
+<template>
+  <el-container class="layout">
+    <el-aside width="220px" class="aside">
+      <div class="brand">瑞顶 CRM</div>
+      <el-menu router :default-active="$route.path" background-color="#143c5a" text-color="#dbe7f0" active-text-color="#fff">
+        <el-menu-item index="/">首页</el-menu-item>
+        <el-menu-item v-if="auth.canView('system')" index="/system/accounts">账号管理</el-menu-item>
+      </el-menu>
+    </el-aside>
+    <el-container>
+      <el-header class="header">
+        <span>{{ displayName }}</span>
+        <el-button type="primary" link @click="onLogout">退出</el-button>
+      </el-header>
+      <el-main>
+        <RouterView />
+      </el-main>
+    </el-container>
+  </el-container>
+</template>
+
+<style scoped>
+.layout {
+  min-height: 100vh;
+}
+.aside {
+  background: #143c5a;
+  color: #fff;
+}
+.brand {
+  padding: 16px;
+  font-weight: 600;
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  background: #fff;
+}
+</style>
