@@ -102,6 +102,18 @@ export const putNeedTopicsRequestSchema = z.object({
   rowVersion: rowVersionSchema,
 });
 
+export const procurementNeedDetailSchema = procurementNeedPublicSchema.extend({
+  topicIds: z.array(z.number().int().positive()),
+  organizationName: z.string(),
+  projectName: z.string().nullable(),
+  primaryContactName: z.string().nullable(),
+  opportunityCount: z.number().int().nonnegative(),
+  openOpportunityCount: z.number().int().nonnegative(),
+  activityCount: z.number().int().nonnegative(),
+  warnings: z.array(z.string()),
+});
+export type ProcurementNeedDetail = z.infer<typeof procurementNeedDetailSchema>;
+
 export const procurementNeedListQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),

@@ -13,6 +13,10 @@ import OrganizationMapPage from '../modules/organization/OrganizationMapPage.vue
 import ContactsPage from '../modules/contact/ContactsPage.vue';
 import DataQualityPage from '../modules/foundation/DataQualityPage.vue';
 import AuditLogsPage from '../modules/system/AuditLogsPage.vue';
+import ResearchProjectsPage from '../modules/research/ResearchProjectsPage.vue';
+import ResearchProjectDetailPage from '../modules/research/ResearchProjectDetailPage.vue';
+import ProcurementNeedsPage from '../modules/research/ProcurementNeedsPage.vue';
+import ProcurementNeedDetailPage from '../modules/research/ProcurementNeedDetailPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -32,6 +36,10 @@ export const router = createRouter({
         { path: 'customer-map', name: 'customer-map', component: OrganizationMapPage, meta: { module: 'customer_map' } },
         { path: 'contacts', name: 'contacts', component: ContactsPage, meta: { module: 'customer_map' } },
         { path: 'data-quality', name: 'data-quality', component: DataQualityPage, meta: { module: 'customer_map' } },
+        { path: 'research/projects', name: 'research-projects', component: ResearchProjectsPage, meta: { module: 'research' } },
+        { path: 'research/projects/:id', name: 'research-project-detail', component: ResearchProjectDetailPage, meta: { module: 'research' } },
+        { path: 'research/needs', name: 'procurement-needs', component: ProcurementNeedsPage, meta: { module: 'research' } },
+        { path: 'research/needs/:id', name: 'procurement-need-detail', component: ProcurementNeedDetailPage, meta: { module: 'research' } },
         { path: 'system/audit', name: 'audit', component: AuditLogsPage, meta: { module: 'system' } },
       ],
     },

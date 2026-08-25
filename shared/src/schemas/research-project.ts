@@ -58,6 +58,16 @@ export const archiveResearchProjectRequestSchema = z.object({
   reason: z.string().min(1).max(500),
 });
 
+export const researchProjectDetailSchema = researchProjectPublicSchema.extend({
+  topicIds: z.array(z.number().int().positive()),
+  organizationName: z.string(),
+  leaderContactName: z.string().nullable(),
+  needCount: z.number().int().nonnegative(),
+  activeNeedCount: z.number().int().nonnegative(),
+  warnings: z.array(z.string()),
+});
+export type ResearchProjectDetail = z.infer<typeof researchProjectDetailSchema>;
+
 export const researchProjectListQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
