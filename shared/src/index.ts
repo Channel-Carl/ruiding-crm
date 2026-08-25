@@ -1,6 +1,7 @@
 export * from './enums/modules';
 export * from './enums/organization';
 export * from './enums/sales';
+export * from './enums/contract';
 export * from './enums/primitives';
 export * from './enums/error-codes';
 export * from './api-contract/envelope';
@@ -15,5 +16,7 @@ export * from './schemas/research-project';
 export * from './schemas/procurement-need';
 export * from './schemas/opportunity';
 export * from './schemas/work';
+export * from './schemas/contract';
+export * from './schemas/payment';
 export * from './lib/normalize';
 export * from './permissions/modules';

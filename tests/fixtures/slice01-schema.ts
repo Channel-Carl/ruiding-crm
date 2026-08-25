@@ -96,6 +96,34 @@ export const SLICE02_INDEXES = [
   'idx_task_opportunity',
 ] as const;
 
+export const SLICE03_TABLES = [
+  'business_number_counter',
+  'contract',
+  'contract_opportunity',
+  'contract_party',
+  'contract_item',
+  'payment_installment',
+  'payment_receipt',
+] as const;
+
+export const SLICE03_INDEXES = [
+  'uq_contract_no',
+  'idx_contract_sign_date',
+  'idx_contract_owner_status',
+  'idx_contract_active',
+  'idx_contract_opp_opp',
+  'uq_contract_party',
+  'idx_contract_party_contract_role',
+  'idx_contract_party_org',
+  'uq_contract_item_seq',
+  'idx_contract_item_product',
+  'uq_payment_installment_seq',
+  'idx_installment_contract',
+  'idx_installment_due',
+  'idx_receipt_installment',
+  'idx_receipt_reversal',
+] as const;
+
 export const ACCOUNT_COLUMNS = [
   'id',
   'username',

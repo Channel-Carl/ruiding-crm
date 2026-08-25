@@ -4,7 +4,7 @@ import { getTableColumns } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import * as schema from '../../api/src/db/schema';
-import { SLICE01_TABLES, SLICE02_INDEXES, SLICE02_TABLES } from '../fixtures/slice01-schema';
+import { SLICE01_TABLES, SLICE02_INDEXES, SLICE02_TABLES, SLICE03_TABLES } from '../fixtures/slice01-schema';
 
 interface TableInfoRow {
   name: string;
@@ -188,7 +188,7 @@ describe('slice-02 migration verification (2A01/2A03)', () => {
     await applyD1Migrations(env.MIGRATION_FRESH, env.TEST_MIGRATIONS);
 
     const tables = await listTables(env.MIGRATION_FRESH);
-    expect(tables.sort()).toEqual([...SLICE01_TABLES, ...SLICE02_TABLES].sort());
+    expect(tables.sort()).toEqual([...SLICE01_TABLES, ...SLICE02_TABLES, ...SLICE03_TABLES].sort());
 
     const indexes = await listIndexes(env.MIGRATION_FRESH);
     for (const indexName of SLICE02_INDEXES) {
