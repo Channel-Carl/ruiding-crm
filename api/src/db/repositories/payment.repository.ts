@@ -103,6 +103,8 @@ export class PaymentRepository {
     status?: InstallmentViewStatus;
     dueFrom?: string;
     dueTo?: string;
+    receivedFrom?: string;
+    receivedTo?: string;
     page: number;
     pageSize: number;
     todayShanghai: string;
@@ -133,6 +135,14 @@ export class PaymentRepository {
     if (input.dueTo) {
       where.push('i.due_date <= ?');
       params.push(input.dueTo);
+    }
+    if (input.receivedFrom || input.receivedTo) {
+      where.push(
+        `EXISTS (SELECT 1 FROM payment_receipt r2 WHERE r2.payment_installment_id = i.id
+           AND r2.voided_at IS NULL AND r2.received_date >= COALESCE(?, '0000-01-01')
+           AND r2.received_date <= COALESCE(?, '9999-12-31'))`,
+      );
+      params.push(input.receivedFrom ?? null, input.receivedTo ?? null);
     }
     if (input.status) {
       switch (input.status) {

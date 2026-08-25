@@ -493,6 +493,8 @@ export class PaymentService {
     status?: InstallmentViewStatus;
     dueFrom?: string;
     dueTo?: string;
+    receivedFrom?: string;
+    receivedTo?: string;
     page: number;
     pageSize: number;
     nowIso: string;
