@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { OPPORTUNITY_STAGES } from '@ruiding/shared';
 import {
   changeStage,
+  createOpp,
   holdOpp,
   loseOpp,
   pipeline,
@@ -24,6 +25,27 @@ const stages = ref<PipelineResult['stages']>([]);
 const loading = ref(false);
 const errorMessage = ref('');
 const draggingId = ref<number | null>(null);
+const createOpen = ref(false);
+const createForm = ref({ title: '', organizationUnitId: '', procurementNeedId: '', source: 'outbound' });
+
+async function onCreate() {
+  try {
+    await createOpp({
+      title: createForm.value.title,
+      organizationUnitId: Number(createForm.value.organizationUnitId),
+      procurementNeedId: createForm.value.procurementNeedId
+        ? Number(createForm.value.procurementNeedId)
+        : null,
+      source: createForm.value.source,
+    });
+    createOpen.value = false;
+    createForm.value = { title: '', organizationUnitId: '', procurementNeedId: '', source: 'outbound' };
+    ElMessage.success('商机已创建');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '创建失败');
+  }
+}
 
 const STAGE_LABELS: Record<string, string> = {
   lead: '潜在线索',
@@ -173,9 +195,33 @@ async function onHold(card: PipelineCardDto) {
     <template #header>
       <div class="header-row">
         <span>商机 Pipeline</span>
-        <el-button @click="router.push('/opportunities')">列表视图</el-button>
+        <div>
+          <el-button v-if="canEdit" type="primary" @click="createOpen = true">新建商机</el-button>
+          <el-button @click="router.push('/opportunities')">列表视图</el-button>
+        </div>
       </div>
     </template>
+    <el-dialog v-model="createOpen" title="新建商机" width="480px">
+      <el-form label-position="top">
+        <el-form-item label="标题"><el-input v-model="createForm.title" data-testid="opp-title" /></el-form-item>
+        <el-form-item label="组织节点 ID"><el-input v-model="createForm.organizationUnitId" data-testid="opp-org" /></el-form-item>
+        <el-form-item label="关联需求 ID"><el-input v-model="createForm.procurementNeedId" data-testid="opp-need" placeholder="可空（潜在线索）" /></el-form-item>
+        <el-form-item label="来源">
+          <el-select v-model="createForm.source">
+            <el-option label="展会" value="exhibition" />
+            <el-option label="转介绍" value="referral" />
+            <el-option label="主动开发" value="outbound" />
+            <el-option label="老客户" value="existing_customer" />
+            <el-option label="官网" value="website" />
+            <el-option label="其他" value="other" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createOpen = false">取消</el-button>
+        <el-button type="primary" @click="onCreate">保存</el-button>
+      </template>
+    </el-dialog>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
     <el-skeleton v-if="loading" :rows="6" animated />
     <div v-else class="board" role="list">

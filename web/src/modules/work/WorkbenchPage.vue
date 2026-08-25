@@ -6,6 +6,7 @@ import type { TaskPublic } from '@ruiding/shared';
 import {
   cancelTask,
   completeTask,
+  createActivity,
   createTask,
   listActivities,
   listTasks,
@@ -106,6 +107,33 @@ async function onReopen(task: TaskPublic) {
 }
 
 const newTask = ref({ title: '', opportunityId: '', dueAt: '' });
+const quickFeed = ref({ opportunityId: '', subject: '', content: '', meaningful: false, taskTitle: '', taskDueAt: '' });
+
+async function onQuickFeed() {
+  try {
+    await createActivity({
+      type: 'demo',
+      occurredAt: new Date().toISOString(),
+      opportunityId: quickFeed.value.opportunityId ? Number(quickFeed.value.opportunityId) : undefined,
+      subject: quickFeed.value.subject,
+      content: quickFeed.value.content,
+      isMeaningfulProgress: quickFeed.value.meaningful,
+      createTask: quickFeed.value.taskTitle
+        ? {
+            title: quickFeed.value.taskTitle,
+            dueAt: quickFeed.value.taskDueAt
+              ? new Date(quickFeed.value.taskDueAt).toISOString()
+              : new Date(Date.now() + 7 * 86_400_000).toISOString(),
+          }
+        : null,
+    });
+    quickFeed.value = { opportunityId: '', subject: '', content: '', meaningful: false, taskTitle: '', taskDueAt: '' };
+    ElMessage.success('跟进已记录');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '记录失败');
+  }
+}
 
 async function onCreateTask() {
   try {
@@ -162,6 +190,14 @@ async function onCreateTask() {
         </el-table>
       </el-tab-pane>
       <el-tab-pane label="公司跟进流" name="activities">
+        <div v-if="canEdit" class="filters">
+          <el-input v-model="quickFeed.opportunityId" placeholder="商机ID" style="width:110px" />
+          <el-input v-model="quickFeed.subject" placeholder="主题" style="width:180px" data-testid="feed-subject" />
+          <el-input v-model="quickFeed.content" placeholder="原始记录" style="width:220px" data-testid="feed-content" />
+          <el-checkbox v-model="quickFeed.meaningful">有效推进</el-checkbox>
+          <el-input v-model="quickFeed.taskTitle" placeholder="下一步待办（可空）" style="width:170px" data-testid="feed-task" />
+          <el-button type="primary" data-testid="feed-save" @click="onQuickFeed">记录</el-button>
+        </div>
         <el-skeleton v-if="loading" :rows="4" animated />
         <el-empty v-else-if="activities.length === 0" description="没有跟进记录" />
         <el-timeline v-else class="feed">

@@ -11,8 +11,10 @@ export async function fillTestId(page: Page, testId: string, value: string) {
 
 export async function login(page: Page, username: string, password: string) {
   await page.goto('/login');
-  await fillTestId(page, 'login-username', username);
-  await fillTestId(page, 'login-password', password);
+  const usernameInput = page.getByTestId('login-username');
+  await usernameInput.waitFor({ state: 'visible', timeout: 15_000 });
+  await page.getByTestId('login-username').fill(username);
+  await page.getByTestId('login-password').fill(password);
   await page.getByRole('button', { name: '登录' }).click();
 }
 

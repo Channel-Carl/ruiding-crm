@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { OPPORTUNITY_STAGES } from '@ruiding/shared';
 import {
   addCompetitor,
   deleteCompetitor,
@@ -12,6 +11,7 @@ import {
   reopenOpp,
   resumeOpp,
 } from '../../api/opportunity';
+import { getTimeline } from '../../api/work';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -35,10 +35,32 @@ const detail = ref<Awaited<ReturnType<typeof getOpp>> | null>(null);
 const loading = ref(false);
 const errorMessage = ref('');
 const notFound = ref(false);
+const timeline = ref<Awaited<ReturnType<typeof getTimeline>>['items']>([]);
+
+const STATUS_LABELS: Record<string, string> = {
+  open: '进行中',
+  on_hold: '已暂停',
+  won: '已成交',
+  lost: '已失败',
+};
+
+const INFLUENCE_LABELS: Record<string, string> = {
+  none: '无',
+  discussing: '讨论中',
+  partially_adopted: '部分采纳',
+  strongly_aligned: '明显有利',
+  confirmed: '已确认',
+};
 
 const productForm = ref('');
 const stakeholderForm = ref('');
 const competitorForm = ref({ competitorName: '', productText: '' });
+const dirty = computed(
+  () =>
+    productForm.value.trim() !== '' ||
+    stakeholderForm.value.trim() !== '' ||
+    competitorForm.value.competitorName.trim() !== '',
+);
 
 async function load() {
   loading.value = true;
@@ -46,6 +68,8 @@ async function load() {
   errorMessage.value = '';
   try {
     detail.value = await getOpp(Number(route.params.id));
+    const feed = await getTimeline({ entityType: 'opportunity', entityId: detail.value.id, limit: 10 });
+    timeline.value = feed.items;
   } catch (error) {
     if (error instanceof ApiClientError && error.status === 404) {
       notFound.value = true;
@@ -59,6 +83,20 @@ async function load() {
 }
 
 onMounted(load);
+
+onBeforeRouteLeave(async () => {
+  if (!dirty.value) return true;
+  try {
+    await ElMessageBox.confirm('有未保存的修改，确定离开吗？', '未保存更改', {
+      confirmButtonText: '离开',
+      cancelButtonText: '留下',
+      type: 'warning',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+});
 
 function yuan(cents: number): string {
   return (cents / 100).toLocaleString();
@@ -173,13 +211,13 @@ async function onDeleteCompetitor(competitorId: number) {
         <h4>概览</h4>
         <el-descriptions :column="2" border>
           <el-descriptions-item label="标题">{{ detail.title }}</el-descriptions-item>
-          <el-descriptions-item label="状态/阶段">{{ detail.status }} / {{ STAGE_LABELS[detail.stage] ?? detail.stage }}</el-descriptions-item>
+          <el-descriptions-item label="状态/阶段">{{ STATUS_LABELS[detail.status] ?? detail.status }} / {{ STAGE_LABELS[detail.stage] ?? detail.stage }}</el-descriptions-item>
           <el-descriptions-item label="客户组织">{{ detail.organizationName }}</el-descriptions-item>
           <el-descriptions-item label="关联需求">{{ detail.needTitle ?? '未知' }}</el-descriptions-item>
           <el-descriptions-item label="金额">{{ yuan(detail.amountCents) }} 元</el-descriptions-item>
           <el-descriptions-item label="概率">{{ detail.winProbability }}%</el-descriptions-item>
           <el-descriptions-item label="预计成交">{{ detail.expectedCloseDate ?? '未知' }}</el-descriptions-item>
-          <el-descriptions-item label="参数影响">{{ detail.parameterInfluence }}</el-descriptions-item>
+          <el-descriptions-item label="参数影响">{{ INFLUENCE_LABELS[detail.parameterInfluence] ?? detail.parameterInfluence }}</el-descriptions-item>
           <el-descriptions-item label="当前阻塞">{{ detail.currentBlocker ?? '无' }}</el-descriptions-item>
           <el-descriptions-item label="下一步">
             {{ detail.nextActionSummary ?? '缺失' }}（{{ detail.nextActionDueDate ?? '未知' }}）
@@ -254,12 +292,22 @@ async function onDeleteCompetitor(competitorId: number) {
 
       <section class="block">
         <h4>阶段历史</h4>
-        <p class="hint">阶段变化记录共 {{ OPPORTUNITY_STAGES.length }} 个固定阶段；完整历史接口 GET /stage-history。</p>
+        <el-timeline v-if="timeline.length" class="feed">
+          <el-timeline-item
+            v-for="event in timeline"
+            :key="event.eventId"
+            :timestamp="event.occurredAt"
+            :type="event.category === 'work' ? 'primary' : undefined"
+          >
+            {{ event.title }}
+          </el-timeline-item>
+        </el-timeline>
+        <p v-else class="hint">暂无事件。</p>
       </section>
 
       <section class="block">
         <h4>跟进与待办</h4>
-        <p class="hint">跟进与待办在切片 2D 的统一工作台中提供；此处展示关联计数。</p>
+        <p class="hint">完整工作台见「跟进与待办」页；上方时间轴包含最近事件。</p>
       </section>
     </template>
   </el-card>

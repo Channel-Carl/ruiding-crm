@@ -25,6 +25,13 @@ export async function listTasks(params: Record<string, unknown>) {
   return apiRequest<ListResult<TaskPublic>>(`/api/v1/tasks${query(params)}`);
 }
 
+export async function createActivity(input: Record<string, unknown>) {
+  return apiRequest<ActivityPublic>('/api/v1/activities', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 export async function createTask(input: Record<string, unknown>) {
   return apiRequest<TaskPublic>('/api/v1/tasks', { method: 'POST', body: JSON.stringify(input) });
 }
