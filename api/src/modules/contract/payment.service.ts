@@ -444,7 +444,7 @@ export class PaymentService {
          SELECT payment_installment_id, ?, amount_cents, method, reference_no, ?, ?, ?, ?
          FROM payment_receipt WHERE id = ?`,
       )
-      .bind(input.receivedDate, `冲正：${input.reason}`, input.actor.id, input.now, original.id);
+      .bind(input.receivedDate, `冲正：${input.reason}`, original.id, input.actor.id, input.now, original.id);
     // Explicit existence+state guard: payment_receipt has no row_version column.
     const explicitAudit = this.db
       .prepare(

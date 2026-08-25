@@ -18,6 +18,26 @@ export async function login(page: Page, username: string, password: string) {
   await page.getByRole('button', { name: '登录' }).click();
 }
 
+/**
+ * Bootstraps the admin account when running a spec file standalone against a
+ * fresh database. No-op when the instance is already initialized.
+ */
+export async function ensureBootstrap(page: Page): Promise<void> {
+  await page.goto('/setup');
+  const sawLogin = await page
+    .getByTestId('login-username')
+    .waitFor({ state: 'visible', timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (sawLogin) return;
+  await page.getByTestId('setup-token').fill(BOOTSTRAP_TOKEN);
+  await page.getByTestId('setup-username').fill(ADMIN.username);
+  await page.getByTestId('setup-display-name').fill(ADMIN.displayName);
+  await page.getByTestId('setup-password').fill(ADMIN.password);
+  await page.getByTestId('setup-confirm').fill(ADMIN.password);
+  await page.getByTestId('setup-submit').click();
+}
+
 export async function logout(page: Page) {
   await page.getByRole('button', { name: '退出' }).click();
   await expect(page.getByRole('button', { name: '登录' })).toBeVisible();

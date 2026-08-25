@@ -5,12 +5,15 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   cancelContract,
   completeContract,
+  createReceipt,
   getContract,
   putInstallments,
   putItems,
   putParties,
+  reverseReceipt,
   signContract,
   startPerformance,
+  voidReceipt,
 } from '../../api/contract';
 import type { InstallmentWithDerived, ReceiptPublic } from '@ruiding/shared';
 import { listReceipts } from '../../api/contract';
@@ -180,6 +183,65 @@ async function onSaveInstallments() {
     });
   await run(() => putInstallments(detail.value!.id, parsed, detail.value!.rowVersion), '回款计划已保存');
 }
+
+const expandedReceipts = ref<number | null>(null);
+
+const shownReceipts = computed(() => {
+  if (expandedReceipts.value === null) return {};
+  const entry = receiptsByInstallment.value[expandedReceipts.value];
+  return entry ? { [expandedReceipts.value]: entry } : {};
+});
+
+async function toggleReceipts(installmentId: number) {
+  if (expandedReceipts.value === installmentId) {
+    expandedReceipts.value = null;
+    return;
+  }
+  expandedReceipts.value = installmentId;
+  if (!receiptsByInstallment.value[installmentId]) {
+    receiptsByInstallment.value[installmentId] = (await listReceipts(installmentId)).items;
+  }
+}
+
+async function onRegisterReceipt(installment: InstallmentWithDerived) {  const raw = await promptInput(
+    '登记回款',
+    /^\d{4}-\d{2}-\d{2},\d+(\.\d+)?,(bank_transfer|cash|other)$/,
+    '格式：日期(YYYY-MM-DD),金额(元),方式(bank_transfer/cash/other)',
+  );
+  if (raw === null || !detail.value) return;
+  const [receivedDate, yuanAmount, method] = raw.split(',').map((part) => part.trim());
+  await run(
+    () =>
+      createReceipt(installment.id, {
+        receivedDate,
+        amountCents: Math.round(Number(yuanAmount) * 100),
+        method,
+      }),
+    '回款已登记',
+  );
+  await toggleReceipts(installment.id);
+  await toggleReceipts(installment.id);
+}
+
+function receiptById(installmentId: number, receiptId: number): ReceiptPublic | null {
+  return receiptsByInstallment.value[installmentId]?.find((receipt) => receipt.id === receiptId) ?? null;
+}
+
+async function onVoidReceipt(receipt: ReceiptPublic | null, installmentId: number) {
+  if (!receipt) return;
+  const reason = await promptInput('作废原因（不可恢复为未作废）：', /.+/, '必须填写原因');
+  if (reason === null) return;
+  await run(() => voidReceipt(receipt.id, reason), '已作废');
+  receiptsByInstallment.value[installmentId] = (await listReceipts(installmentId)).items;
+}
+
+async function onReverseReceipt(receipt: ReceiptPublic | null, installmentId: number) {
+  if (!receipt) return;
+  const date = await promptInput('冲正日期（YYYY-MM-DD）：', /^\d{4}-\d{2}-\d{2}$/);
+  if (date === null) return;
+  await run(() => reverseReceipt(receipt.id, { receivedDate: date }), '已冲正');
+  receiptsByInstallment.value[installmentId] = (await listReceipts(installmentId)).items;
+}
 </script>
 
 <template>
@@ -274,9 +336,35 @@ async function onSaveInstallments() {
             <template #default="{ row }">{{ row.status }}</template>
           </el-table-column>
           <el-table-column label="实收（元）" width="110">
-            <template #default="{ row }">{{ yuan(receiptsByInstallment[row.id]?.reduce((sum, receipt) => sum + receipt.amountCents, 0) ?? 0) }}</template>
+            <template #default="{ row }">{{ yuan(row.receivedCents) }}</template>
+          </el-table-column>
+          <el-table-column v-if="canEdit && !['completed','cancelled'].includes(detail?.status ?? '')" label="操作" width="180">
+            <template #default="{ row }">
+              <el-button size="small" link type="primary" data-testid="register-receipt" @click="onRegisterReceipt(row)">登记</el-button>
+              <el-button size="small" link @click="toggleReceipts(row.id)">明细</el-button>
+            </template>
           </el-table-column>
         </el-table>
+        <div v-for="(receipts, installmentId) in shownReceipts" :key="installmentId">
+          <el-table :data="receipts" size="small" class="mt">
+            <el-table-column prop="receivedDate" label="日期" width="110" />
+            <el-table-column label="金额（元）" width="110">
+              <template #default="{ row }">{{ yuan(row.amountCents) }}{{ row.reversalOfReceiptId ? '（冲正）' : '' }}</template>
+            </el-table-column>
+            <el-table-column prop="method" label="方式" width="120" />
+            <el-table-column label="状态" width="80">
+              <template #default="{ row }">{{ row.voidedAt ? '已作废' : '有效' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canEdit" label="操作" width="140">
+              <template #default="{ row: receiptRow }">
+                <template v-if="!receiptRow.voidedAt && !receiptRow.reversalOfReceiptId">
+                  <el-button size="small" link type="warning" @click="onVoidReceipt(receiptById(Number(installmentId), receiptRow.id), Number(installmentId))">作废</el-button>
+                  <el-button size="small" link type="danger" @click="onReverseReceipt(receiptById(Number(installmentId), receiptRow.id), Number(installmentId))">冲正</el-button>
+                </template>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
         <template v-if="canEdit && detail.status === 'draft'">
           <el-input v-model="installmentsText" type="textarea" :rows="2" placeholder="每行追加一期：名称,到期日(YYYY-MM-DD),金额（元）" />
           <el-button class="mt" size="small" type="primary" @click="onSaveInstallments">保存回款计划</el-button>

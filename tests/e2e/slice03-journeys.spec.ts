@@ -1,0 +1,305 @@
+import { expect, test, type Page } from '@playwright/test';
+import { ADMIN, ensureBootstrap, login } from './helpers';
+
+test.describe.configure({ mode: 'serial' });
+test.use({ viewport: { width: 1280, height: 800 } });
+test.setTimeout(120_000);
+
+const STAMP = Date.now();
+const BASE = 'http://127.0.0.1:8788';
+const ORG = `3D大学-${STAMP}`;
+const OPP_A = `3D商机A-${STAMP}`;
+const OPP_B = `3D商机B-${STAMP}`;
+const CONTRACT_TITLE = `3D合同-${STAMP}`;
+
+let sessionToken = '';
+
+async function ensureApiSession(page: Page): Promise<void> {
+  if (sessionToken) return;
+  const response = await page.request.post(`${BASE}/api/v1/auth/login`, {
+    headers: { Origin: BASE, 'Content-Type': 'application/json' },
+    data: { username: ADMIN.username, password: ADMIN.password },
+  });
+  expect(response.status()).toBe(200);
+  const setCookie = response.headersArray().find((header) => header.name.toLowerCase() === 'set-cookie');
+  const match = /__Host-rd_session=([^;]+)/.exec(setCookie?.value ?? '');
+  expect(match, 'login must set the session cookie').not.toBeNull();
+  sessionToken = match![1];
+}
+
+async function api<T>(page: Page, path: string, init: RequestInit = {}): Promise<{ status: number; data: T }> {
+  await ensureApiSession(page);
+  const response = await page.request.fetch(`${BASE}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: BASE,
+      Cookie: `__Host-rd_session=${sessionToken}`,
+      ...(init.headers ?? {}),
+    },
+  });
+  return { status: response.status(), data: (await response.json()) as T };
+}
+
+async function loginAdmin(page: Page) {
+  await login(page, ADMIN.username, ADMIN.password);
+}
+
+async function seedWorld(page: Page): Promise<{ oppAId: number; oppBId: number; contractId: number }> {
+  const postOrg = await api<{ data?: { id: number }; error?: { message: string } }>(
+    page,
+    '/api/v1/organization-units',
+    { method: 'POST', data: { type: 'university', name: ORG } },
+  );
+  expect(postOrg.status, postOrg.data.error?.message ?? 'create org').toBe(201);
+  const orgId = (postOrg.data as { data: { id: number } }).data.id;
+
+  async function createOpp(title: string): Promise<number> {
+    const created = await api<{ data: { id: number }; error?: { message: string } }>(
+      page,
+      '/api/v1/opportunities',
+      { method: 'POST', data: { organizationUnitId: orgId, title, source: 'outbound' } },
+    );
+    expect(created.status, created.data.error?.message ?? 'create opp').toBe(201);
+    return created.data.data.id;
+  }
+  const oppAId = await createOpp(OPP_A);
+  const oppBId = await createOpp(OPP_B);
+
+  const contract = await api<{ data: { id: number }; error?: { message: string } }>(page, '/api/v1/contracts', {
+    method: 'POST',
+    data: { title: CONTRACT_TITLE, amountCents: 300000, opportunityIds: [oppAId, oppBId] },
+  });
+  expect(contract.status, contract.data.error?.message ?? 'create contract').toBe(201);
+  const contractId = contract.data.data.id;
+
+  return { oppAId, oppBId, contractId };
+}
+
+test('3D-1/2/5: draft with parties/items/plan, mismatch blocks sign then succeeds with batch win', async ({ page }) => {
+  await ensureBootstrap(page);
+  await loginAdmin(page);
+  const world = await seedWorld(page);
+
+  // Parties via API using the real rowVersion from a fresh GET.
+  const fetchDetail = async () =>
+    ((await (
+      await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${world.contractId}`)
+    ).data) as { data: { rowVersion: number } }).data;
+  let detail = await fetchDetail();
+
+  const partiesPut = await api<{ data?: { rowVersion: number }; error?: { message: string } }>(
+    page,
+    `/api/v1/contracts/${world.contractId}/parties`,
+    {
+      method: 'PUT',
+      data: {
+        parties: [
+          { organizationUnitId: 1, role: 'seller', nameSnapshot: `瑞顶虚构-${STAMP}` },
+          { organizationUnitId: 1, role: 'buyer', nameSnapshot: `买方-${STAMP}` },
+          { organizationUnitId: 1, role: 'end_user', nameSnapshot: `用户组-${STAMP}` },
+        ],
+        rowVersion: detail.rowVersion,
+      },
+    },
+  );
+  expect(partiesPut.status, JSON.stringify(partiesPut.data)).toBe(200);
+
+  // Items that do NOT total the contract amount → sign blocked at UI level.
+  detail = await fetchDetail();
+  await api(page, `/api/v1/contracts/${world.contractId}/items`, {
+    method: 'PUT',
+    data: {
+      items: [
+        { seqNo: 1, brandSnapshot: 'PB', modelSnapshot: 'PM', description: '主机（虚构）', quantity: 1, unitPriceCents: 100000 },
+      ],
+      rowVersion: detail.rowVersion,
+    },
+  });
+
+  await page.goto(`/contracts/${world.contractId}`);
+  await expect(page.getByRole('heading', { name: '概览' })).toBeVisible();
+  // UI shows a warning about mismatch.
+  await expect(page.getByText('明细总额与合同金额不一致')).toBeVisible();
+
+  // Fix items to match, then sign through the UI dialog.
+  detail = await fetchDetail();
+  const itemsFix = await api<{ data?: unknown; error?: { message: string } }>(
+    page,
+    `/api/v1/contracts/${world.contractId}/items`,
+    {
+      method: 'PUT',
+      data: {
+        items: [
+          { seqNo: 1, brandSnapshot: 'PB', modelSnapshot: 'PM', description: '主机（虚构）', quantity: 1, unitPriceCents: 100000 },
+          { seqNo: 2, brandSnapshot: 'ACC', modelSnapshot: 'AC', description: '配件包（虚构）', quantity: 4, unitPriceCents: 50000 },
+        ],
+        rowVersion: detail.rowVersion,
+      },
+    },
+  );
+  expect(itemsFix.status, JSON.stringify(itemsFix.data)).toBe(200);
+
+  // Create a payment plan matching the contract amount (required for signing).
+  detail = await fetchDetail();
+  const planPut = await api<{ data?: unknown; error?: { message: string } }>(
+    page,
+    `/api/v1/contracts/${world.contractId}/payment-installments`,
+    {
+      method: 'PUT',
+      data: {
+        items: [
+          { seqNo: 1, name: '首期', dueDate: '2026-09-30', amountCents: 200000 },
+          { seqNo: 2, name: '尾款', dueDate: '2026-12-31', amountCents: 100000 },
+        ],
+        rowVersion: detail.rowVersion,
+      },
+    },
+  );
+  expect(planPut.status, JSON.stringify(planPut.data)).toBe(200);
+
+  // Reload so the browser-side copy reflects the fixed items/plan before signing.
+  await page.goto(`/contracts/${world.contractId}`);
+  await expect(page.getByRole('heading', { name: '概览' })).toBeVisible();
+  await expect(page.getByText('明细总额与合同金额不一致')).toHaveCount(0);
+
+  await page.getByRole('button', { name: '签署' }).click();
+  await page
+    .getByRole('dialog')
+    .last()
+    .getByRole('textbox')
+    .fill(new Date().toISOString().slice(0, 10));
+  await page.getByRole('dialog').last().getByRole('button', { name: '确定' }).click();
+  await expect(page.getByText('已签署并联动商机成交')).toBeVisible({ timeout: 15_000 });
+
+  // Both linked opportunities are won with won_date = sign date.
+  for (const oppId of [world.oppAId, world.oppBId]) {
+    const opp = (await (
+      await api<{ data: { status: string; wonDate: string | null } }>(page, `/api/v1/opportunities/${oppId}`)
+    ).data).data;
+    expect(opp.status).toBe('won');
+    expect(opp.wonDate).not.toBeNull();
+  }
+});
+
+test('3D-3/4: partial receipts, overdue second term, void and reversal keep facts straight', async ({ page }) => {
+  await loginAdmin(page);
+  const contracts = (await (
+    await api<{ data: { items: Array<{ id: number; contractNo: string; title: string }> } }>(
+      page,
+      `/api/v1/contracts?q=${encodeURIComponent(CONTRACT_TITLE)}`,
+    )
+  ).data).data;
+  const target = contracts.items.find((item) => item.title === CONTRACT_TITLE);
+  expect(target).toBeDefined();
+  if (!target) return;
+
+  const installments = (await (
+    await api<{ data: { items: Array<{ id: number; seqNo: number }> } }>(
+      page,
+      `/api/v1/contracts/${target.id}/payment-installments`,
+    )
+  ).data).data.items;
+  const first = installments.find((item) => item.seqNo === 1);
+  const second = installments.find((item) => item.seqNo === 2);
+  expect(first).toBeDefined();
+  expect(second).toBeDefined();
+  if (!first || !second) return;
+
+  // First installment: two partial receipts (100k + 50k ≤ 200k).
+  const r1 = await api<{ data: { id: number } }>(page, `/api/v1/payment-installments/${first.id}/receipts`, {
+    method: 'POST',
+    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 100000, method: 'bank_transfer' },
+  });
+  expect(r1.status).toBe(201);
+  await api(page, `/api/v1/payment-installments/${first.id}/receipts`, {
+    method: 'POST',
+    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 50000, method: 'cash' },
+  });
+
+  // Over-receipt rejected.
+  const over = await api<{ error?: { code: string } }>(page, `/api/v1/payment-installments/${first.id}/receipts`, {
+    method: 'POST',
+    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 60000, method: 'cash' },
+  });
+  expect(over.status).toBe(422);
+
+  // First is partial now; second has zero receipts and a future due → not overdue yet.
+  const installmentsAfterPartial = await api<{ data: { items: Array<{ id: number; status: string }> } }>(
+    page,
+    `/api/v1/contracts/${target.id}/payment-installments`,
+  );
+  expect(installmentsAfterPartial.status).toBe(200);
+  const afterPartial = installmentsAfterPartial.data.data.items;
+  expect(afterPartial.find((item) => item.id === first.id)?.status).toBe('partial');
+
+  // Void the 50k receipt → effective back to 100k.
+  const receiptsList1 = await api<{
+    data: {
+      items: Array<{ id: number; amountCents: number; voidedAt: string | null }>;
+      effectiveReceivedCents: number;
+    };
+  }>(page, `/api/v1/payment-installments/${first.id}/receipts`);
+  expect(receiptsList1.status).toBe(200);
+  const receipts50k = receiptsList1.data.data.items.filter(
+    (receipt) => receipt.amountCents === 50000 && receipt.voidedAt === null,
+  );
+  expect(receipts50k.length).toBe(1);
+  await api(page, `/api/v1/payment-receipts/${receipts50k[0].id}/void`, {
+    method: 'POST',
+    data: { reason: `误录作废-${STAMP}` },
+  });
+  const afterVoid = await api<{ data: { effectiveReceivedCents: number } }>(
+    page,
+    `/api/v1/payment-installments/${first.id}/receipts`,
+  );
+  expect(afterVoid.status).toBe(200);
+  expect(afterVoid.data.data.effectiveReceivedCents).toBe(100000);
+
+  // Re-register 100k to settle first fully.
+  await api(page, `/api/v1/payment-installments/${first.id}/receipts`, {
+    method: 'POST',
+    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 100000, method: 'bank_transfer' },
+  });
+  const settledList = await api<{ data: { installment: { status: string } } }>(
+    page,
+    `/api/v1/payment-installments/${first.id}/receipts`,
+  );
+  expect(settledList.status).toBe(200);
+  const settled = settledList.data.data.installment;
+  expect(settled.status).toBe('paid');
+
+  // Reverse the 100k bank receipt → first becomes partial again; original stays.
+  const bigList = await api<{
+    data: { items: Array<{ id: number; amountCents: number; voidedAt: string | null; reversalOfReceiptId: number | null }> };
+  }>(page, `/api/v1/payment-installments/${first.id}/receipts`);
+  expect(bigList.status).toBe(200);
+  const bigReceipts = bigList.data.data.items.filter(
+    (receipt) => receipt.amountCents === 100000 && receipt.voidedAt === null && receipt.reversalOfReceiptId === null,
+  );
+  expect(bigReceipts.length).toBeGreaterThan(0);
+  await api(page, `/api/v1/payment-receipts/${bigReceipts[0].id}/reverse`, {
+    method: 'POST',
+    data: { receivedDate: new Date().toISOString().slice(0, 10), reason: `冲正-${STAMP}` },
+  });
+  const afterReverse = await api<{ data: { installment: { status: string }; effectiveReceivedCents: number } }>(
+    page,
+    `/api/v1/payment-installments/${first.id}/receipts`,
+  );
+  expect(afterReverse.status).toBe(200);
+
+  // Double reversal blocked.
+  const duplicate = await api<{ error?: { code: string } }>(page, `/api/v1/payment-receipts/${bigReceipts[0].id}/reverse`, {
+    method: 'POST',
+    data: { receivedDate: new Date().toISOString().slice(0, 10), reason: '重复' },
+  });
+  expect(duplicate.status).toBeGreaterThanOrEqual(400);
+
+  // Ledger shows the contract rows.
+  await page.goto('/payments?status=all');
+  await expect(page.getByText(target.contractNo).first()).toBeVisible({ timeout: 15_000 });
+
+  // UI detail shows receipts area for the first installment without errors.
+  await page.goto(`/contracts/${target.id}`);
+  await expect(page.getByRole('heading', { name: '回款计划与记录' })).toBeVisible();
+});

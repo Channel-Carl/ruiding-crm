@@ -22,6 +22,7 @@ import OpportunityDetailPage from '../modules/opportunity/OpportunityDetailPage.
 import WorkbenchPage from '../modules/work/WorkbenchPage.vue';
 import ContractsPage from '../modules/contract/ContractsPage.vue';
 import ContractDetailPage from '../modules/contract/ContractDetailPage.vue';
+import PaymentsLedgerPage from '../modules/contract/PaymentsLedgerPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -50,6 +51,7 @@ export const router = createRouter({
         { path: 'workbench', name: 'workbench', component: WorkbenchPage, meta: { module: 'work' } },
         { path: 'contracts', name: 'contracts', component: ContractsPage, meta: { module: 'contract' } },
         { path: 'contracts/:id', name: 'contract-detail', component: ContractDetailPage, meta: { module: 'contract' } },
+        { path: 'payments', name: 'payments-ledger', component: PaymentsLedgerPage, meta: { module: 'contract' } },
         { path: 'system/audit', name: 'audit', component: AuditLogsPage, meta: { module: 'system' } },
       ],
     },
