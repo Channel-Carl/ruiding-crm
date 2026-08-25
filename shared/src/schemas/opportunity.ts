@@ -9,6 +9,9 @@ import {
   OPPORTUNITY_STAGES,
   STAKEHOLDER_ATTITUDES,
   STAKEHOLDER_ROLES,
+  type OpportunityHealth,
+  type OpportunityParameterInfluence,
+  type OpportunityStage,
 } from '../enums/sales';
 import { businessDateSchema, nonNegativeCentsSchema, positiveCentsSchema, rowVersionSchema } from './common';
 
@@ -248,3 +251,48 @@ export type OpportunityListQuery = z.infer<typeof opportunityListQuerySchema>;
 export const pipelineQuerySchema = z.object({
   perStageLimit: z.coerce.number().int().min(1).max(50).optional(),
 });
+
+export const opportunityDetailSchema = opportunityPublicSchema.extend({
+  organizationName: z.string(),
+  needTitle: z.string().nullable(),
+  products: z.array(opportunityProductPublicSchema),
+  stakeholders: z.array(stakeholderPublicSchema),
+  competitors: z.array(competitorPublicSchema),
+  warnings: z.array(z.string()),
+  health: z.enum(['healthy', 'attention', 'stale', 'blocked']),
+  staleDays: z.number().int().nonnegative(),
+  missingNextAction: z.boolean(),
+});
+export type OpportunityDetail = z.infer<typeof opportunityDetailSchema>;
+
+export interface PipelineStageSummary {
+  stage: OpportunityStage;
+  count: number;
+  amountCents: number;
+  weightedAmountCents: number;
+}
+
+export interface PipelineCard {
+  id: number;
+  title: string;
+  organizationUnitId: number;
+  ownerAccountId: number;
+  amountCents: number;
+  expectedCloseDate: string | null;
+  winProbability: number;
+  parameterInfluence: OpportunityParameterInfluence;
+  stage: OpportunityStage;
+  currentBlocker: string | null;
+  nextActionSummary: string | null;
+  nextActionDueDate: string | null;
+  lastMeaningfulActivityAt: string | null;
+  createdAt: string;
+  health: OpportunityHealth;
+  missingNextAction: boolean;
+  staleDays: number;
+}
+
+/** Accumulate amount × probability first, then round once to whole fen (frozen rule). */
+export function weightedAmountCents(totalAmountTimesProbability: number): number {
+  return Math.round(totalAmountTimesProbability / 100);
+}

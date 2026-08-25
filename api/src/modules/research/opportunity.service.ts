@@ -1,0 +1,1269 @@
+﻿import {
+  isBackwardStageMove,
+  isLargeStageJump,
+  OPPORTUNITY_STAGES,
+  STAGE_DEFAULT_PROBABILITY,
+  weightedAmountCents,
+  type NeedStatus,
+  type OpportunityHealth,
+  type OpportunityOutcome,
+  type OpportunityParameterInfluence,
+  type OpportunitySource,
+  type OpportunityStage,
+} from '@ruiding/shared';
+import { AppError } from '../../lib/errors';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import type { AccountRow } from '../../db/repositories/account.repository';
+import {
+  ProcurementNeedRepository,
+  type ProcurementNeedRow,
+} from '../../db/repositories/procurement-need.repository';
+import {
+  computeOpportunityHealth,
+  isMissingNextAction,
+  parseStaleDaysConfig,
+  sumLineAmounts,
+} from '../../lib/opportunity-math';
+import {
+  opportunitySortColumn,
+  OpportunityRepository,
+  type CompetitorRow,
+  type OpportunityProductRow,
+  type OpportunityRow,
+  type StakeholderRow,
+} from '../../db/repositories/opportunity.repository';
+
+interface ServiceBase {
+  actor: AccountRow;
+  now: string;
+  requestId: string;
+  ipHash: string | null;
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+function toPublic(row: OpportunityRow) {
+  return {
+    id: row.id,
+    previousOpportunityId: row.previous_opportunity_id,
+    procurementNeedId: row.procurement_need_id,
+    organizationUnitId: row.organization_unit_id,
+    title: row.title,
+    ownerAccountId: row.owner_account_id,
+    status: row.status as OpportunityOutcome,
+    stage: row.stage as OpportunityStage,
+    amountCents: row.amount_cents,
+    amountOverrideReason: row.amount_override_reason,
+    expectedCloseDate: row.expected_close_date,
+    winProbability: row.win_probability,
+    probabilityOverrideReason: row.probability_override_reason,
+    parameterInfluence: row.parameter_influence as OpportunityParameterInfluence,
+    currentBlocker: row.current_blocker,
+    nextActionSummary: row.next_action_summary,
+    nextActionDueDate: row.next_action_due_date,
+    lastMeaningfulActivityAt: row.last_meaningful_activity_at,
+    wonDate: row.won_date,
+    lostDate: row.lost_date,
+    lostReason: row.lost_reason,
+    holdReason: row.hold_reason,
+    resumeDate: row.resume_date,
+    source: row.source as OpportunitySource,
+    remark: row.remark,
+    rowVersion: row.row_version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+  };
+}
+
+function toPublicProduct(row: OpportunityProductRow) {
+  return {
+    id: row.id,
+    productId: row.product_id,
+    quantity: row.quantity,
+    estimatedUnitPriceCents: row.estimated_unit_price_cents,
+    solutionRole: row.solution_role,
+    remark: row.remark,
+  };
+}
+
+function toPublicStakeholder(row: StakeholderRow) {
+  return {
+    contactId: row.contact_id,
+    role: row.role,
+    influenceLevel: row.influence_level,
+    attitude: row.attitude,
+    remark: row.remark,
+  };
+}
+
+function toPublicCompetitor(row: CompetitorRow) {
+  return {
+    id: row.id,
+    competitorName: row.competitor_name,
+    productText: row.product_text,
+    status: row.status,
+    strengths: row.strengths,
+    weaknesses: row.weaknesses,
+    remark: row.remark,
+  };
+}
+
+export class OpportunityService {
+  constructor(private readonly db: D1Database) {}
+
+  private repo(): OpportunityRepository {
+    return new OpportunityRepository(this.db);
+  }
+
+  private async staleConfig() {
+    const setting = await this.db
+      .prepare("SELECT value_json FROM system_setting WHERE key = 'opportunity.stale_days_by_stage'")
+      .first<{ value_json: string }>();
+    return parseStaleDaysConfig(setting?.value_json ?? null);
+  }
+
+  private derive(
+    row: OpportunityRow,
+    staleDaysByStage: Record<OpportunityStage, number>,
+    nowIso: string,
+  ) {
+    const open = row.status === 'open' && !row.archived_at;
+    if (!open) {
+      return {
+        health: 'healthy' as OpportunityHealth,
+        staleDays: 0,
+        missingNextAction: isMissingNextAction(row.next_action_summary, row.next_action_due_date),
+      };
+    }
+    const derived = computeOpportunityHealth({
+      currentBlocker: row.current_blocker,
+      stage: row.stage as OpportunityStage,
+      lastMeaningfulActivityAt: row.last_meaningful_activity_at,
+      createdAt: row.created_at,
+      now: nowIso,
+      staleDaysByStage,
+    });
+    return {
+      ...derived,
+      missingNextAction: isMissingNextAction(row.next_action_summary, row.next_action_due_date),
+    };
+  }
+
+  async get(id: number, nowIso?: string) {
+    const repo = this.repo();
+    const row = await repo.findById(id);
+    if (!row) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    const [products, stakeholders, competitors] = await Promise.all([
+      repo.products(id),
+      repo.stakeholders(id),
+      repo.competitors(id),
+    ]);
+    const orgRow = await this.db
+      .prepare('SELECT name FROM organization_unit WHERE id = ?')
+      .bind(row.organization_unit_id)
+      .first<{ name: string }>();
+    const needRow = row.procurement_need_id
+      ? await this.db
+          .prepare('SELECT title FROM procurement_need WHERE id = ?')
+          .bind(row.procurement_need_id)
+          .first<{ title: string }>()
+      : null;
+    const staleDaysByStage = await this.staleConfig();
+    const warnings = await this.stakeholderWarnings(
+      row.organization_unit_id,
+      stakeholders.map((item) => item.contact_id),
+    );
+    return {
+      ...toPublic(row),
+      organizationName: orgRow?.name ?? '',
+      needTitle: needRow?.title ?? null,
+      products: products.map(toPublicProduct),
+      stakeholders: stakeholders.map(toPublicStakeholder),
+      competitors: competitors.map(toPublicCompetitor),
+      warnings,
+      ...this.derive(row, staleDaysByStage, nowIso ?? new Date().toISOString()),
+    };
+  }
+
+  async list(input: {
+    q?: string;
+    organizationUnitId?: number;
+    ownerAccountId?: number;
+    stage?: OpportunityStage;
+    status?: OpportunityOutcome;
+    budgetStatus?: string;
+    parameterInfluence?: OpportunityParameterInfluence;
+    productId?: number;
+    topicId?: number;
+    expectedCloseFrom?: string;
+    expectedCloseTo?: string;
+    health?: OpportunityHealth;
+    missingNextAction?: boolean;
+    archived?: boolean;
+    sort?: string;
+    page: number;
+    pageSize: number;
+    nowIso: string;
+  }) {
+    const staleDaysByStage = await this.staleConfig();
+    const { rows, total } = await this.repo().list({
+      q: input.q ? escapeLike(input.q.trim()) : undefined,
+      organizationUnitId: input.organizationUnitId,
+      ownerAccountId: input.ownerAccountId,
+      stage: input.stage,
+      status: input.status,
+      budgetStatus: input.budgetStatus,
+      parameterInfluence: input.parameterInfluence,
+      productId: input.productId,
+      topicId: input.topicId,
+      expectedCloseFrom: input.expectedCloseFrom,
+      expectedCloseTo: input.expectedCloseTo,
+      health: input.health,
+      missingNextAction: input.missingNextAction,
+      archived: input.archived ?? false,
+      sortColumn: opportunitySortColumn(input.sort),
+      page: input.page,
+      pageSize: input.pageSize,
+      staleDaysByStageJson: staleDaysByStage,
+      nowIso: input.nowIso,
+    });
+    return {
+      items: rows.map((row) => ({
+        ...toPublic(row),
+        ...this.derive(row, staleDaysByStage, input.nowIso),
+      })),
+      page: input.page,
+      pageSize: input.pageSize,
+      total,
+    };
+  }
+
+  async pipeline(input: { perStageLimit: number; nowIso: string }) {
+    const staleDaysByStage = await this.staleConfig();
+    const stages = [] as Array<{
+      stage: OpportunityStage;
+      count: number;
+      amountCents: number;
+      weightedAmountCents: number;
+      cards: ReturnType<typeof toPublic>[];
+    }>;
+    for (const stage of OPPORTUNITY_STAGES) {
+      const result = await this.repo().pipelineStage(stage, input.perStageLimit);
+      stages.push({
+        stage,
+        count: result.count,
+        amountCents: result.amountCents,
+        weightedAmountCents: weightedAmountCents(result.amountTimesProbability),
+        cards: result.cards.map((row) => ({
+          ...toPublic(row),
+          ...this.derive(row, staleDaysByStage, input.nowIso),
+        })),
+      });
+    }
+    return { stages };
+  }
+
+  /** Warnings (never errors) when stakeholder contacts lack a current affiliation inside the opp org tree. */
+  private async stakeholderWarnings(
+    organizationUnitId: number,
+    contactIds: number[],
+  ): Promise<string[]> {
+    const needRepo = new ProcurementNeedRepository(this.db);
+    const warnings: string[] = [];
+    for (const contactId of [...new Set(contactIds)]) {
+      const inTree = await needRepo.contactHasAffiliationInTree(contactId, organizationUnitId);
+      if (!inTree) {
+        warnings.push(`干系人 ${contactId} 在商机组织树内没有当前任职，请核实`);
+      }
+    }
+    return warnings;
+  }
+
+  /** Need org must equal the opp org or be its ancestor/descendant. */
+  private async assertNeedOrgRelation(need: ProcurementNeedRow, organizationUnitId: number): Promise<void> {
+    if ((need.status as NeedStatus) === 'cancelled') {
+      throw new AppError('OPPORTUNITY_NEED_REQUIRED', '不能关联已取消的采购需求');
+    }
+    const needRepo = new ProcurementNeedRepository(this.db);
+    const forward = await needRepo.isSameOrDescendant(organizationUnitId, need.organization_unit_id);
+    if (forward) {
+      return;
+    }
+    const backward = await needRepo.isSameOrDescendant(need.organization_unit_id, organizationUnitId);
+    if (!backward) {
+      throw new AppError('NEED_ORGANIZATION_MISMATCH', '商机组织与采购需求组织必须一致或互为上下级');
+    }
+  }
+
+  private validateProbability(
+    stage: OpportunityStage,
+    winProbability?: number,
+    reason?: string | null,
+  ): number {
+    if (winProbability === undefined) {
+      return STAGE_DEFAULT_PROBABILITY[stage];
+    }
+    if (winProbability !== STAGE_DEFAULT_PROBABILITY[stage] && !reason) {
+      throw new AppError(
+        'OPPORTUNITY_PROBABILITY_OVERRIDE_REASON_REQUIRED',
+        '手工概率与阶段默认不同时必须填写覆盖原因',
+        { probabilityOverrideReason: '必填' },
+      );
+    }
+    return winProbability;
+  }
+
+  async create(
+    input: ServiceBase & {
+      previousOpportunityId?: number | null;
+      procurementNeedId?: number | null;
+      organizationUnitId: number;
+      title: string;
+      ownerAccountId?: number;
+      stage?: OpportunityStage;
+      amountCents?: number | null;
+      amountOverrideReason?: string | null;
+      expectedCloseDate?: string | null;
+      winProbability?: number;
+      probabilityOverrideReason?: string | null;
+      parameterInfluence?: OpportunityParameterInfluence;
+      currentBlocker?: string | null;
+      nextActionSummary?: string | null;
+      nextActionDueDate?: string | null;
+      source: OpportunitySource;
+      remark?: string | null;
+    },
+  ) {
+    const stage = input.stage ?? 'lead';
+    const org = await this.db
+      .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
+      .bind(input.organizationUnitId)
+      .first<{ id: number }>();
+    if (!org) {
+      throw new AppError('NOT_FOUND', '组织节点不存在或已归档');
+    }
+    if (input.procurementNeedId) {
+      const needRow = await new ProcurementNeedRepository(this.db).findById(input.procurementNeedId);
+      if (!needRow || needRow.archived_at) {
+        throw new AppError('NOT_FOUND', '关联采购需求不存在');
+      }
+      await this.assertNeedOrgRelation(needRow, input.organizationUnitId);
+    }
+    if (stage !== 'lead' && !input.procurementNeedId) {
+      throw new AppError('OPPORTUNITY_NEED_REQUIRED', '商机离开潜在线索阶段前必须关联采购需求');
+    }
+    const winProbability = this.validateProbability(
+      stage,
+      input.winProbability,
+      input.probabilityOverrideReason,
+    );
+
+    const insertResult = await this.db
+      .prepare(
+        `INSERT INTO opportunity (
+           previous_opportunity_id, procurement_need_id, organization_unit_id, title,
+           owner_account_id, status, stage, amount_cents, expected_close_date,
+           win_probability, probability_override_reason, parameter_influence,
+           current_blocker, next_action_summary, next_action_due_date, source, remark,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        input.previousOpportunityId ?? null,
+        input.procurementNeedId ?? null,
+        input.organizationUnitId,
+        input.title.trim(),
+        input.ownerAccountId ?? input.actor.id,
+        stage,
+        input.amountCents ?? 0,
+        input.expectedCloseDate ?? null,
+        winProbability,
+        input.probabilityOverrideReason ?? null,
+        input.parameterInfluence ?? 'none',
+        input.currentBlocker?.trim() || null,
+        input.nextActionSummary?.trim() || null,
+        input.nextActionDueDate ?? null,
+        input.source,
+        input.remark?.trim() || null,
+        input.now,
+        input.now,
+      )
+      .run();
+    const id = Number(insertResult.meta.last_row_id);
+    const historyInsert = this.db
+      .prepare(
+        `INSERT INTO opportunity_stage_history (opportunity_id, from_stage, to_stage, changed_by_account_id, changed_at)
+         VALUES (?, NULL, ?, ?, ?)`,
+      )
+      .bind(id, stage, input.actor.id, input.now);
+    const createAudit = auditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity.create',
+      entityType: 'opportunity',
+      entityId: id,
+      after: { title: input.title.trim(), stage },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
+    await this.db.batch([
+      historyInsert,
+      this.db.prepare(createAudit.sql).bind(...createAudit.params),
+    ]);
+    return this.get(id, input.now);
+  }
+
+  async patch(
+    input: ServiceBase & {
+      id: number;
+      title?: string;
+      ownerAccountId?: number;
+      amountCents?: number;
+      amountOverrideReason?: string | null;
+      expectedCloseDate?: string | null;
+      winProbability?: number;
+      probabilityOverrideReason?: string | null;
+      parameterInfluence?: OpportunityParameterInfluence;
+      currentBlocker?: string | null;
+      nextActionSummary?: string | null;
+      nextActionDueDate?: string | null;
+      source?: OpportunitySource;
+      remark?: string | null;
+      organizationUnitId?: number;
+      procurementNeedId?: number | null;
+      rowVersion: number;
+    },
+  ) {
+    const repo = this.repo();
+    const current = await repo.findById(input.id);
+    if (!current || current.archived_at) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    const terminal = current.status !== 'open';
+    const coreFieldsTouched =
+      input.organizationUnitId !== undefined ||
+      input.procurementNeedId !== undefined ||
+      input.amountCents !== undefined ||
+      input.amountOverrideReason !== undefined ||
+      input.expectedCloseDate !== undefined ||
+      input.parameterInfluence !== undefined ||
+      input.source !== undefined ||
+      input.winProbability !== undefined ||
+      input.nextActionSummary !== undefined ||
+      input.nextActionDueDate !== undefined;
+    if (terminal && coreFieldsTouched) {
+      throw new AppError(
+        'OPPORTUNITY_TERMINAL_EDIT_FORBIDDEN',
+        `商机处于 ${current.status} 状态，只能修改标题、负责人、备注和阻塞说明`,
+        { status: current.status },
+      );
+    }
+
+    const nextOrg = input.organizationUnitId ?? current.organization_unit_id;
+    if (input.organizationUnitId !== undefined && input.organizationUnitId !== current.organization_unit_id) {
+      const org = await this.db
+        .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
+        .bind(nextOrg)
+        .first<{ id: number }>();
+      if (!org) {
+        throw new AppError('NOT_FOUND', '组织节点不存在或已归档');
+      }
+    }
+    let nextNeedId = current.procurement_need_id;
+    if (input.procurementNeedId !== undefined) {
+      nextNeedId = input.procurementNeedId;
+      if (nextNeedId) {
+        const needRow = await new ProcurementNeedRepository(this.db).findById(nextNeedId);
+        if (!needRow || needRow.archived_at) {
+          throw new AppError('NOT_FOUND', '关联采购需求不存在');
+        }
+        await this.assertNeedOrgRelation(needRow, nextOrg);
+      }
+    }
+
+    // Amount override rules: manual amounts need a reason whenever they differ from product totals.
+    const products = await repo.products(current.id);
+    const productSum = sumLineAmounts(
+      products.map((product) => ({
+        quantity: product.quantity,
+        unitPriceCents: product.estimated_unit_price_cents,
+      })),
+    );
+    let nextAmount = input.amountCents ?? current.amount_cents;
+    let nextOverrideReason =
+      input.amountOverrideReason === undefined ? current.amount_override_reason : input.amountOverrideReason;
+    if (products.length > 0 && input.amountOverrideReason === null) {
+      // Explicitly clearing the override snaps the amount back to the product total.
+      nextAmount = productSum;
+      nextOverrideReason = null;
+    } else if (
+      products.length > 0 &&
+      nextAmount !== productSum &&
+      nextAmount !== current.amount_cents &&
+      !nextOverrideReason
+    ) {
+      throw new AppError(
+        'OPPORTUNITY_AMOUNT_OVERRIDE_REASON_REQUIRED',
+        '金额与产品明细汇总不一致，必须填写覆盖原因',
+      );
+    }
+
+    let nextProbability = current.win_probability;
+    if (input.winProbability !== undefined) {
+      nextProbability = this.validateProbability(
+        current.stage as OpportunityStage,
+        input.winProbability,
+        input.probabilityOverrideReason ?? current.probability_override_reason,
+      );
+    }
+
+    const updateResult = await this.db
+      .prepare(
+        `UPDATE opportunity SET
+           title = ?, owner_account_id = ?, amount_cents = ?, amount_override_reason = ?,
+           expected_close_date = ?, win_probability = ?, probability_override_reason = ?,
+           parameter_influence = ?, current_blocker = ?, next_action_summary = ?, next_action_due_date = ?,
+           source = ?, remark = ?, organization_unit_id = ?, procurement_need_id = ?,
+           updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
+      )
+      .bind(
+        input.title === undefined ? current.title : input.title.trim(),
+        input.ownerAccountId ?? current.owner_account_id,
+        nextAmount,
+        nextOverrideReason,
+        input.expectedCloseDate === undefined ? current.expected_close_date : input.expectedCloseDate,
+        nextProbability,
+        input.probabilityOverrideReason === undefined
+          ? current.probability_override_reason
+          : input.probabilityOverrideReason,
+        input.parameterInfluence ?? current.parameter_influence,
+        input.currentBlocker === undefined ? current.current_blocker : input.currentBlocker?.trim() || null,
+        input.nextActionSummary === undefined
+          ? current.next_action_summary
+          : input.nextActionSummary?.trim() || null,
+        input.nextActionDueDate === undefined ? current.next_action_due_date : input.nextActionDueDate,
+        input.source ?? current.source,
+        input.remark === undefined ? current.remark : input.remark?.trim() || null,
+        nextOrg,
+        nextNeedId,
+        input.now,
+        input.id,
+        input.rowVersion,
+      )
+      .run();
+    if ((updateResult.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    await this.writeAudit({
+      actor: input.actor,
+      action: 'opportunity.update',
+      entityId: current.id,
+      before: { title: current.title, amountCents: current.amount_cents },
+      after: {
+        title: input.title === undefined ? current.title : input.title.trim(),
+        amountCents: nextAmount,
+      },
+      reason: null,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    return this.get(input.id, input.now);
+  }
+
+  private async writeAudit(input: {
+    actor: AccountRow;
+    action: string;
+    entityId: number;
+    before?: unknown;
+    after?: unknown;
+    reason: string | null;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const statement = auditStatement({
+      accountId: input.actor.id,
+      action: input.action,
+      entityType: 'opportunity',
+      entityId: input.entityId,
+      before: input.before,
+      after: input.after,
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
+    await this.db.prepare(statement.sql).bind(...statement.params).run();
+  }
+
+  private async loadOpen(id: number, rowVersion: number): Promise<OpportunityRow> {
+    const row = await this.repo().findById(id);
+    if (!row || row.archived_at) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    if (row.row_version !== rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if (row.status !== 'open') {
+      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', `商机处于 ${row.status} 状态，不能执行该动作`);
+    }
+    return row;
+  }
+
+  async changeStage(
+    input: ServiceBase & {
+      id: number;
+      toStage: OpportunityStage;
+      rowVersion: number;
+      reason?: string;
+      winProbability?: number;
+      probabilityOverrideReason?: string;
+    },
+  ) {
+    const current = await this.loadOpen(input.id, input.rowVersion);
+    const fromStage = current.stage as OpportunityStage;
+    if (fromStage === input.toStage) {
+      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '目标阶段与当前阶段相同');
+    }
+    if (
+      (isBackwardStageMove(fromStage, input.toStage) || isLargeStageJump(fromStage, input.toStage)) &&
+      !input.reason?.trim()
+    ) {
+      throw new AppError('VALIDATION_ERROR', '退回或跨两级以上必须填写原因', { reason: '必填' });
+    }
+    const nextProbability = this.validateProbability(
+      input.toStage,
+      input.winProbability,
+      input.probabilityOverrideReason,
+    );
+    const statements = [
+      this.db
+        .prepare(
+          `UPDATE opportunity SET stage = ?, win_probability = ?, probability_override_reason = ?,
+             last_meaningful_activity_at = ?, updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ? AND status = 'open' AND archived_at IS NULL`,
+        )
+        .bind(
+          input.toStage,
+          nextProbability,
+          input.probabilityOverrideReason ?? (nextProbability === STAGE_DEFAULT_PROBABILITY[input.toStage] ? null : current.probability_override_reason),
+          input.now,
+          input.now,
+          input.id,
+          input.rowVersion,
+        ),
+      this.db
+        .prepare(
+          `INSERT INTO opportunity_stage_history (opportunity_id, from_stage, to_stage, reason, changed_by_account_id, changed_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(input.id, fromStage, input.toStage, input.reason ?? null, input.actor.id, input.now),
+    ];
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity.change_stage',
+      entityType: 'opportunity',
+      entityId: current.id,
+      before: { stage: fromStage, winProbability: current.win_probability },
+      after: { stage: input.toStage, winProbability: nextProbability },
+      reason: input.reason ?? null,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'opportunity', id: current.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    let results: Array<{ meta: { changes?: number } }>;
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
+    if ((results[1]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '阶段变更未能生效');
+    }
+    return this.get(input.id, input.now);
+  }
+
+  /**
+   * Terminal/outcome transitions run as one batch: version-guarded audit first
+   * (NULL action aborts the batch on guard failure), then the guarded update.
+   */
+  private async outcomeUpdate(
+    input: ServiceBase & {
+      id: number;
+      rowVersion: number;
+      fields: Record<string, unknown>;
+      fieldSql: string;
+      auditAfter: Record<string, unknown>;
+    },
+  ) {
+    void (await this.loadOpen(input.id, input.rowVersion));
+    const statements = [
+      this.db
+        .prepare(
+          `UPDATE opportunity SET ${input.fieldSql}, updated_at = ?, row_version = row_version + 1
+            WHERE id = ? AND row_version = ? AND status = 'open' AND archived_at IS NULL`,
+        )
+        .bind(...Object.values(input.fields), input.now, input.id, input.rowVersion),
+    ];
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: String(input.auditAfter.action),
+      entityType: 'opportunity',
+      entityId: input.id,
+      before: { statusBefore: true },
+      after: input.auditAfter,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
+    return this.get(input.id, input.now);
+  }
+
+  async win(input: ServiceBase & { id: number; rowVersion: number; wonDate: string }) {
+    return this.outcomeUpdate({
+      ...input,
+      fields: {
+        status: 'won',
+        won_date: input.wonDate,
+        lost_date: null,
+        lost_reason: null,
+        hold_reason: null,
+        resume_date: null,
+        last_meaningful_activity_at: input.now,
+      },
+      fieldSql:
+        'status = ?, won_date = ?, lost_date = ?, lost_reason = ?, hold_reason = ?, resume_date = ?, last_meaningful_activity_at = ?',
+      auditAfter: { action: 'win', status: 'won', wonDate: input.wonDate },
+    });
+  }
+
+  async lose(
+    input: ServiceBase & { id: number; rowVersion: number; lostDate: string; lostReason: string },
+  ) {
+    return this.outcomeUpdate({
+      ...input,
+      fields: {
+        status: 'lost',
+        lost_date: input.lostDate,
+        lost_reason: input.lostReason,
+        won_date: null,
+        hold_reason: null,
+        resume_date: null,
+      },
+      fieldSql:
+        'status = ?, lost_date = ?, lost_reason = ?, won_date = ?, hold_reason = ?, resume_date = ?',
+      auditAfter: { action: 'lose', status: 'lost', lostReason: input.lostReason, lostDate: input.lostDate },
+    });
+  }
+
+  async hold(
+    input: ServiceBase & { id: number; rowVersion: number; holdReason: string; resumeDate?: string | null },
+  ) {
+    return this.outcomeUpdate({
+      ...input,
+      fields: {
+        status: 'on_hold',
+        hold_reason: input.holdReason.trim(),
+        resume_date: input.resumeDate ?? null,
+        won_date: null,
+        lost_date: null,
+        lost_reason: null,
+      },
+      fieldSql:
+        'status = ?, hold_reason = ?, resume_date = ?, won_date = ?, lost_date = ?, lost_reason = ?',
+      auditAfter: { action: 'hold', status: 'on_hold', resumeDate: input.resumeDate ?? null },
+    });
+  }
+
+  async resume(input: ServiceBase & { id: number; rowVersion: number }) {
+    const current = await this.repo().findById(input.id);
+    if (!current || current.archived_at) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if (current.status !== 'on_hold') {
+      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '只有暂停中的商机可以恢复');
+    }
+    const statements = [
+      this.db
+        .prepare(
+          `UPDATE opportunity SET status = 'open', hold_reason = NULL, resume_date = NULL,
+             updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ? AND status = 'on_hold' AND archived_at IS NULL`,
+        )
+        .bind(input.now, input.id, input.rowVersion),
+    ];
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity.resume',
+      entityType: 'opportunity',
+      entityId: input.id,
+      before: { status: current.status },
+      after: { status: 'open' },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
+    return this.get(input.id, input.now);
+  }
+
+  async reopen(
+    input: ServiceBase & { id: number; rowVersion: number; reason: string; title?: string },
+  ) {
+    const original = await this.repo().findById(input.id);
+    if (!original) {
+      throw new AppError('NOT_FOUND', '原商机不存在');
+    }
+    if (original.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    if (original.status !== 'won' && original.status !== 'lost') {
+      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '只有成交或失败商机可以重新开启后续机会');
+    }
+    const newTitle = (input.title ?? `${original.title}（后续机会）`).trim();
+    const insertNew = this.db
+      .prepare(
+        `INSERT INTO opportunity (
+           previous_opportunity_id, procurement_need_id, organization_unit_id, title,
+           owner_account_id, status, stage, amount_cents, win_probability, parameter_influence,
+           source, remark, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'open', 'lead', 0, 5, 'none', ?, NULL, ?, ?)`,
+      )
+      .bind(
+        original.id,
+        original.procurement_need_id,
+        original.organization_unit_id,
+        newTitle,
+        original.owner_account_id,
+        original.source,
+        input.now,
+        input.now,
+      );
+    await this.db.batch([insertNew]);
+    const newRow = await this.db
+      .prepare('SELECT * FROM opportunity WHERE previous_opportunity_id = ? ORDER BY id DESC LIMIT 1')
+      .bind(original.id)
+      .first<OpportunityRow>();
+    const newId = newRow?.id ?? 0;
+    const historyInsert = this.db
+      .prepare(
+        `INSERT INTO opportunity_stage_history (opportunity_id, from_stage, to_stage, reason, changed_by_account_id, changed_at)
+         VALUES (?, NULL, 'lead', ?, ?, ?)`,
+      )
+      .bind(newId, input.reason, input.actor.id, input.now);
+    const reopenAudit = auditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity.reopen',
+      entityType: 'opportunity',
+      entityId: original.id,
+      after: { newOpportunityId: newId },
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
+    await this.db.batch([
+      historyInsert,
+      this.db.prepare(reopenAudit.sql).bind(...reopenAudit.params),
+    ]);
+    return this.get(newId, input.now);
+  }
+
+  async archive(input: ServiceBase & { id: number; rowVersion: number; restore: boolean; reason: string }) {
+    const current = await this.repo().findById(input.id);
+    if (!current) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    const result = await this.db
+      .prepare(
+        `UPDATE opportunity SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+      )
+      .bind(
+        input.restore ? null : input.now,
+        input.restore ? null : input.actor.id,
+        input.now,
+        input.id,
+        input.rowVersion,
+      )
+      .run();
+    if ((result.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    await this.writeAudit({
+      actor: input.actor,
+      action: input.restore ? 'opportunity.restore' : 'opportunity.archive',
+      entityId: current.id,
+      before: { archivedAt: current.archived_at },
+      after: { archivedAt: input.restore ? null : input.now },
+      reason: input.reason,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    return this.get(input.id, input.now);
+  }
+
+  async replaceProducts(
+    input: ServiceBase & {
+      id: number;
+      items: Array<{
+        productId: number;
+        quantity: number;
+        estimatedUnitPriceCents: number;
+        solutionRole?: string | null;
+        remark?: string | null;
+      }>;
+      rowVersion: number;
+    },
+  ) {
+    const current = await this.repo().findById(input.id);
+    if (!current || current.archived_at) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    const seen = new Set<number>();
+    for (const item of input.items) {
+      if (seen.has(item.productId)) {
+        throw new AppError('OPPORTUNITY_PRODUCT_DUPLICATE', `产品 ${item.productId} 重复出现`);
+      }
+      seen.add(item.productId);
+      const product = await this.db
+        .prepare('SELECT is_active FROM product WHERE id = ?')
+        .bind(item.productId)
+        .first<{ is_active: number }>();
+      if (!product || product.is_active !== 1) {
+        throw new AppError('VALIDATION_ERROR', `产品 ${item.productId} 不存在或已停用`, {
+          items: String(item.productId),
+        });
+      }
+    }
+    const newTotal = sumLineAmounts(
+      input.items.map((item) => ({
+        quantity: item.quantity,
+        unitPriceCents: item.estimatedUnitPriceCents,
+      })),
+    );
+    // Amount follows the replacement unless an explicit override stays in place.
+    const keepManual = current.amount_override_reason !== null;
+    const nextAmount = keepManual ? current.amount_cents : newTotal;
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare('DELETE FROM opportunity_product WHERE opportunity_id = ?').bind(input.id),
+    ];
+    for (const item of input.items) {
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO opportunity_product (opportunity_id, product_id, quantity, estimated_unit_price_cents, solution_role, remark, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            input.id,
+            item.productId,
+            item.quantity,
+            item.estimatedUnitPriceCents,
+            item.solutionRole ?? null,
+            item.remark ?? null,
+            input.now,
+            input.now,
+          ),
+      );
+    }
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE opportunity SET amount_cents = ?, updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ?`,
+        )
+        .bind(nextAmount, input.now, input.id, input.rowVersion),
+    );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity.products',
+      entityType: 'opportunity',
+      entityId: input.id,
+      before: { amountCents: current.amount_cents },
+      after: { amountCents: nextAmount, productCount: input.items.length },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    let results: Array<{ meta: { changes?: number } }>;
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('FOREIGN KEY constraint failed') || message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
+    if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '产品方案替换未能生效');
+    }
+    return this.get(input.id, input.now);
+  }
+
+  async replaceStakeholders(
+    input: ServiceBase & {
+      id: number;
+      items: Array<{
+        contactId: number;
+        roles: string[];
+        influenceLevel?: string;
+        attitude?: string;
+        remark?: string | null;
+      }>;
+      rowVersion: number;
+    },
+  ) {
+    const current = await this.repo().findById(input.id);
+    if (!current || current.archived_at) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    if (current.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    for (const item of input.items) {
+      const contact = await this.db
+        .prepare('SELECT id FROM contact WHERE id = ? AND archived_at IS NULL')
+        .bind(item.contactId)
+        .first<{ id: number }>();
+      if (!contact) {
+        throw new AppError('NOT_FOUND', `联系人 ${item.contactId} 不存在`);
+      }
+    }
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare('DELETE FROM opportunity_stakeholder WHERE opportunity_id = ?').bind(input.id),
+    ];
+    for (const item of input.items) {
+      for (const role of [...new Set(item.roles)]) {
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT INTO opportunity_stakeholder (opportunity_id, contact_id, role, influence_level, attitude, remark, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              input.id,
+              item.contactId,
+              role,
+              item.influenceLevel ?? 'unknown',
+              item.attitude ?? 'unknown',
+              item.remark ?? null,
+              input.now,
+              input.now,
+            ),
+        );
+      }
+    }
+    statements.push(
+      this.db
+        .prepare(
+          'UPDATE opportunity SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?',
+        )
+        .bind(input.now, input.id, input.rowVersion),
+    );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity.stakeholders',
+      entityType: 'opportunity',
+      entityId: input.id,
+      after: { count: input.items.length },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    let results: Array<{ meta: { changes?: number } }>;
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('FOREIGN KEY constraint failed') || message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
+    if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
+      throw new AppError('INTERNAL_ERROR', '干系人替换未能生效');
+    }
+    return this.get(input.id, input.now);
+  }
+
+  async addCompetitor(
+    input: ServiceBase & {
+      id: number;
+      competitorName: string;
+      productText?: string | null;
+      status?: string;
+      strengths?: string | null;
+      weaknesses?: string | null;
+      remark?: string | null;
+    },
+  ) {
+    const current = await this.repo().findById(input.id);
+    if (!current || current.archived_at) {
+      throw new AppError('NOT_FOUND', '商机不存在');
+    }
+    const result = await this.db
+      .prepare(
+        `INSERT INTO opportunity_competitor (opportunity_id, competitor_name, product_text, status, strengths, weaknesses, remark, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        input.id,
+        input.competitorName.trim(),
+        input.productText ?? null,
+        input.status ?? 'active',
+        input.strengths ?? null,
+        input.weaknesses ?? null,
+        input.remark ?? null,
+        input.now,
+        input.now,
+      )
+      .run();
+    const competitorId = Number(result.meta.last_row_id);
+    await this.writeAudit({
+      actor: input.actor,
+      action: 'opportunity.competitor_add',
+      entityId: input.id,
+      after: { competitorId, name: input.competitorName.trim() },
+      reason: null,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    return this.get(input.id, input.now);
+  }
+
+  async patchCompetitor(
+    input: ServiceBase & {
+      id: number;
+      competitorId: number;
+      competitorName?: string;
+      productText?: string | null;
+      status?: string;
+      strengths?: string | null;
+      weaknesses?: string | null;
+      remark?: string | null;
+    },
+  ) {
+    const existing = await this.db
+      .prepare('SELECT * FROM opportunity_competitor WHERE id = ? AND opportunity_id = ?')
+      .bind(input.competitorId, input.id)
+      .first<CompetitorRow>();
+    if (!existing) {
+      throw new AppError('NOT_FOUND', '竞品记录不存在');
+    }
+    await this.db
+      .prepare(
+        `UPDATE opportunity_competitor SET competitor_name = ?, product_text = ?, status = ?,
+           strengths = ?, weaknesses = ?, remark = ?, updated_at = ?
+         WHERE id = ? AND opportunity_id = ?`,
+      )
+      .bind(
+        input.competitorName ?? existing.competitor_name,
+        input.productText === undefined ? existing.product_text : input.productText,
+        input.status ?? existing.status,
+        input.strengths === undefined ? existing.strengths : input.strengths,
+        input.weaknesses === undefined ? existing.weaknesses : input.weaknesses,
+        input.remark === undefined ? existing.remark : input.remark,
+        input.now,
+        input.competitorId,
+        input.id,
+      )
+      .run();
+    await this.writeAudit({
+      actor: input.actor,
+      action: 'opportunity.competitor_update',
+      entityId: input.id,
+      before: { competitorId: existing.id, status: existing.status },
+      after: { competitorId: existing.id, status: input.status ?? existing.status },
+      reason: null,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    return this.get(input.id, input.now);
+  }
+
+  async deleteCompetitor(input: ServiceBase & { id: number; competitorId: number }) {
+    const existing = await this.db
+      .prepare('SELECT * FROM opportunity_competitor WHERE id = ? AND opportunity_id = ?')
+      .bind(input.competitorId, input.id)
+      .first<CompetitorRow>();
+    if (!existing) {
+      throw new AppError('NOT_FOUND', '竞品记录不存在');
+    }
+    const deleteAudit = auditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity.competitor_delete',
+      entityType: 'opportunity',
+      entityId: input.id,
+      before: { competitorId: existing.id, name: existing.competitor_name },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
+    await this.db.batch([
+      this.db
+        .prepare('DELETE FROM opportunity_competitor WHERE id = ? AND opportunity_id = ?')
+        .bind(input.competitorId, input.id),
+      this.db.prepare(deleteAudit.sql).bind(...deleteAudit.params),
+    ]);
+    return this.get(input.id, input.now);
+  }
+
+  async stageHistory(id: number) {
+    return this.repo().stageHistory(id);
+  }
+}

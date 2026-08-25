@@ -17,6 +17,8 @@ import ResearchProjectsPage from '../modules/research/ResearchProjectsPage.vue';
 import ResearchProjectDetailPage from '../modules/research/ResearchProjectDetailPage.vue';
 import ProcurementNeedsPage from '../modules/research/ProcurementNeedsPage.vue';
 import ProcurementNeedDetailPage from '../modules/research/ProcurementNeedDetailPage.vue';
+import OpportunitiesPipelinePage from '../modules/opportunity/OpportunitiesPipelinePage.vue';
+import OpportunityDetailPage from '../modules/opportunity/OpportunityDetailPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -40,6 +42,8 @@ export const router = createRouter({
         { path: 'research/projects/:id', name: 'research-project-detail', component: ResearchProjectDetailPage, meta: { module: 'research' } },
         { path: 'research/needs', name: 'procurement-needs', component: ProcurementNeedsPage, meta: { module: 'research' } },
         { path: 'research/needs/:id', name: 'procurement-need-detail', component: ProcurementNeedDetailPage, meta: { module: 'research' } },
+        { path: 'opportunities', name: 'opportunities-pipeline', component: OpportunitiesPipelinePage, meta: { module: 'opportunity' } },
+        { path: 'opportunities/:id', name: 'opportunity-detail', component: OpportunityDetailPage, meta: { module: 'opportunity' } },
         { path: 'system/audit', name: 'audit', component: AuditLogsPage, meta: { module: 'system' } },
       ],
     },

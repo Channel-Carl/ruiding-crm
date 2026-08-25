@@ -13,6 +13,7 @@ import { contactRoutes } from './modules/contact/contact.route';
 import { foundationRoutes } from './modules/foundation/foundation.route';
 import { researchProjectRoutes } from './modules/research/research-project.route';
 import { procurementNeedRoutes } from './modules/research/procurement-need.route';
+import { opportunityRoutes } from './modules/research/opportunity.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -33,6 +34,7 @@ export function createApp() {
   v1.route('/', foundationRoutes);
   v1.route('/', researchProjectRoutes);
   v1.route('/', procurementNeedRoutes);
+  v1.route('/', opportunityRoutes);
   app.route('/api/v1', v1);
 
   return app;
