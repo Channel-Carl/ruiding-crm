@@ -20,6 +20,8 @@ import ProcurementNeedDetailPage from '../modules/research/ProcurementNeedDetail
 import OpportunitiesPipelinePage from '../modules/opportunity/OpportunitiesPipelinePage.vue';
 import OpportunityDetailPage from '../modules/opportunity/OpportunityDetailPage.vue';
 import WorkbenchPage from '../modules/work/WorkbenchPage.vue';
+import ContractsPage from '../modules/contract/ContractsPage.vue';
+import ContractDetailPage from '../modules/contract/ContractDetailPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -46,6 +48,8 @@ export const router = createRouter({
         { path: 'opportunities', name: 'opportunities-pipeline', component: OpportunitiesPipelinePage, meta: { module: 'opportunity' } },
         { path: 'opportunities/:id', name: 'opportunity-detail', component: OpportunityDetailPage, meta: { module: 'opportunity' } },
         { path: 'workbench', name: 'workbench', component: WorkbenchPage, meta: { module: 'work' } },
+        { path: 'contracts', name: 'contracts', component: ContractsPage, meta: { module: 'contract' } },
+        { path: 'contracts/:id', name: 'contract-detail', component: ContractDetailPage, meta: { module: 'contract' } },
         { path: 'system/audit', name: 'audit', component: AuditLogsPage, meta: { module: 'system' } },
       ],
     },

@@ -105,6 +105,9 @@ const GUARDABLE_TABLES: ReadonlySet<string> = new Set([
   'opportunity',
   'activity',
   'task',
+  'contract',
+  'payment_installment',
+  'payment_receipt',
 ]);
 
 export type AuditVersionGuard = {
