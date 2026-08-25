@@ -96,7 +96,16 @@ export function auditStatement(input: {
   };
 }
 
-const GUARDABLE_TABLES: ReadonlySet<string> = new Set(['account', 'contact', 'organization_unit']);
+const GUARDABLE_TABLES: ReadonlySet<string> = new Set([
+  'account',
+  'contact',
+  'organization_unit',
+  'research_project',
+  'procurement_need',
+  'opportunity',
+  'activity',
+  'task',
+]);
 
 export type AuditVersionGuard = {
   table: string;

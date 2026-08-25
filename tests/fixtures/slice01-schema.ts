@@ -51,6 +51,51 @@ export const SLICE01_INDEXES = [
   'idx_audit_request',
 ] as const;
 
+export const SLICE02_TABLES = [
+  'research_project',
+  'research_project_topic',
+  'procurement_need',
+  'procurement_need_topic',
+  'opportunity',
+  'opportunity_product',
+  'opportunity_stakeholder',
+  'opportunity_competitor',
+  'opportunity_stage_history',
+  'activity',
+  'task',
+] as const;
+
+export const SLICE02_INDEXES = [
+  'idx_project_org_active',
+  'idx_project_owner_status',
+  'idx_project_code',
+  'idx_research_project_topic_topic',
+  'idx_need_org_status',
+  'idx_need_owner_status',
+  'idx_need_budget_purchase',
+  'idx_need_active_purchase',
+  'idx_procurement_need_topic_topic',
+  'idx_opp_pipeline',
+  'idx_opp_owner_pipeline',
+  'idx_opp_org_active',
+  'idx_opp_need',
+  'idx_opp_stale',
+  'idx_opp_next_action',
+  'uq_opportunity_product',
+  'idx_opp_product_product',
+  'idx_stakeholder_contact',
+  'idx_competitor_opportunity',
+  'idx_opp_stage_history',
+  'idx_activity_opportunity',
+  'idx_activity_org',
+  'idx_activity_contact',
+  'idx_activity_project',
+  'idx_activity_need',
+  'idx_activity_creator',
+  'idx_task_assignee_open',
+  'idx_task_opportunity',
+] as const;
+
 export const ACCOUNT_COLUMNS = [
   'id',
   'username',

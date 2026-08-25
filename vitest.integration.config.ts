@@ -12,9 +12,11 @@ export default defineConfig({
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
+            TEST_MIGRATIONS_0001: migrations.slice(0, 1),
             BOOTSTRAP_TOKEN: 'test-bootstrap-token',
             IP_HASH_PEPPER: 'test-ip-pepper',
           },
+          d1Databases: ['DB', 'MIGRATION_FRESH', 'MIGRATION_INCR'],
           assets: {
             directory: path.join(import.meta.dirname, 'tests/fixtures/spa'),
             binding: 'ASSETS',

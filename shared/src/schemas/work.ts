@@ -1,0 +1,230 @@
+import { z } from 'zod';
+import { ACTIVITY_TYPES, TASK_PRIORITIES, TASK_STATUSES } from '../enums/sales';
+import { rowVersionSchema, utcDateTimeSchema } from './common';
+
+export const activityTypeSchema = z.enum(ACTIVITY_TYPES);
+export const taskPrioritySchema = z.enum(TASK_PRIORITIES);
+export const taskStatusSchema = z.enum(TASK_STATUSES);
+
+/** At least one of the five business object links (slice 2: four objects). */
+const businessLinks = {
+  organizationUnitId: z.number().int().positive().nullable(),
+  contactId: z.number().int().positive().nullable(),
+  researchProjectId: z.number().int().positive().nullable(),
+  procurementNeedId: z.number().int().positive().nullable(),
+  opportunityId: z.number().int().positive().nullable(),
+};
+
+export const activityPublicSchema = z.object({
+  id: z.number().int().positive(),
+  type: activityTypeSchema,
+  occurredAt: utcDateTimeSchema,
+  organizationUnitId: z.number().int().positive().nullable(),
+  contactId: z.number().int().positive().nullable(),
+  researchProjectId: z.number().int().positive().nullable(),
+  procurementNeedId: z.number().int().positive().nullable(),
+  opportunityId: z.number().int().positive().nullable(),
+  subject: z.string(),
+  content: z.string(),
+  outcome: z.string().nullable(),
+  isMeaningfulProgress: z.boolean(),
+  createdByAccountId: z.number().int().positive(),
+  rowVersion: rowVersionSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  archivedAt: z.string().nullable(),
+});
+export type ActivityPublic = z.infer<typeof activityPublicSchema>;
+
+export const createActivityTaskInputSchema = z.object({
+  title: z.string().min(1).max(200),
+  description: z.string().max(5000).nullable().optional(),
+  assigneeAccountId: z.number().int().positive().optional(),
+  dueAt: utcDateTimeSchema,
+  priority: taskPrioritySchema.optional(),
+});
+
+export const createActivityRequestSchema = z
+  .object({
+    type: activityTypeSchema,
+    occurredAt: utcDateTimeSchema,
+    ...businessLinks,
+    subject: z.string().min(1).max(200),
+    content: z.string().min(1).max(10000),
+    outcome: z.string().max(5000).nullable().optional(),
+    isMeaningfulProgress: z.boolean().optional(),
+    createTask: createActivityTaskInputSchema.nullable().optional(),
+  })
+  .refine(
+    (value) =>
+      value.organizationUnitId != null ||
+      value.contactId != null ||
+      value.researchProjectId != null ||
+      value.procurementNeedId != null ||
+      value.opportunityId != null,
+    { message: '至少关联一个业务对象' },
+  );
+export type CreateActivityRequest = z.infer<typeof createActivityRequestSchema>;
+
+const patchFields = {
+  type: activityTypeSchema,
+  occurredAt: utcDateTimeSchema,
+  ...businessLinks,
+  subject: z.string().min(1).max(200),
+  content: z.string().min(1).max(10000),
+  outcome: z.string().max(5000).nullable(),
+  isMeaningfulProgress: z.boolean(),
+};
+
+export const patchActivityRequestSchema = z
+  .object(patchFields)
+  .partial()
+  .extend({
+    rowVersion: rowVersionSchema,
+    reason: z.string().min(1, '修正必须填写原因').max(500),
+  });
+export type PatchActivityRequest = z.infer<typeof patchActivityRequestSchema>;
+
+export const archiveActivityRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});
+
+export const restoreActivityRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});
+
+export const activityListQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  organizationUnitId: z.coerce.number().int().positive().optional(),
+  contactId: z.coerce.number().int().positive().optional(),
+  researchProjectId: z.coerce.number().int().positive().optional(),
+  procurementNeedId: z.coerce.number().int().positive().optional(),
+  opportunityId: z.coerce.number().int().positive().optional(),
+  createdByAccountId: z.coerce.number().int().positive().optional(),
+  type: activityTypeSchema.optional(),
+  meaningfulOnly: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+  occurredFrom: utcDateTimeSchema.optional(),
+  occurredTo: utcDateTimeSchema.optional(),
+  archived: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+});
+export type ActivityListQuery = z.infer<typeof activityListQuerySchema>;
+
+export const taskPublicSchema = z.object({
+  id: z.number().int().positive(),
+  title: z.string(),
+  description: z.string().nullable(),
+  assigneeAccountId: z.number().int().positive(),
+  dueAt: utcDateTimeSchema,
+  priority: taskPrioritySchema,
+  status: taskStatusSchema,
+  completedAt: utcDateTimeSchema.nullable(),
+  organizationUnitId: z.number().int().positive().nullable(),
+  contactId: z.number().int().positive().nullable(),
+  procurementNeedId: z.number().int().positive().nullable(),
+  opportunityId: z.number().int().positive().nullable(),
+  sourceActivityId: z.number().int().positive().nullable(),
+  createdByAccountId: z.number().int().positive(),
+  rowVersion: rowVersionSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  archivedAt: z.string().nullable(),
+});
+export type TaskPublic = z.infer<typeof taskPublicSchema>;
+
+const createTaskBusinessLinks = {
+  organizationUnitId: z.number().int().positive().nullable().optional(),
+  contactId: z.number().int().positive().nullable().optional(),
+  researchProjectId: z.number().int().positive().nullable().optional(),
+  procurementNeedId: z.number().int().positive().nullable().optional(),
+  opportunityId: z.number().int().positive().nullable().optional(),
+};
+
+export const createTaskRequestSchema = z.object({
+  title: z.string().min(1).max(200),
+  description: z.string().max(5000).nullable().optional(),
+  assigneeAccountId: z.number().int().positive().optional(),
+  dueAt: utcDateTimeSchema,
+  priority: taskPrioritySchema.optional(),
+  status: taskStatusSchema.optional(),
+  ...createTaskBusinessLinks,
+  sourceActivityId: z.number().int().positive().nullable().optional(),
+});
+export type CreateTaskRequest = z.infer<typeof createTaskRequestSchema>;
+
+const patchTaskFields = {
+  title: z.string().min(1).max(200),
+  description: z.string().max(5000).nullable(),
+  dueAt: utcDateTimeSchema,
+  priority: taskPrioritySchema,
+  assigneeAccountId: z.number().int().positive(),
+};
+
+export const patchTaskRequestSchema = z
+  .object(patchTaskFields)
+  .partial()
+  .extend({ rowVersion: rowVersionSchema });
+
+export const completeTaskRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  outcomeNote: z.string().max(2000).nullable().optional(),
+});
+
+export const cancelTaskRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});
+
+export const reopenTaskRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  dueAt: utcDateTimeSchema.optional(),
+});
+
+export const archiveTaskRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});
+
+export const restoreTaskRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});
+
+export const taskListQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  assigneeAccountId: z.coerce.number().int().positive().optional(),
+  mine: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+  status: taskStatusSchema.optional(),
+  priority: taskPrioritySchema.optional(),
+  dueFrom: utcDateTimeSchema.optional(),
+  dueTo: utcDateTimeSchema.optional(),
+  overdue: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+  today: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+  organizationUnitId: z.coerce.number().int().positive().optional(),
+  contactId: z.coerce.number().int().positive().optional(),
+  procurementNeedId: z.coerce.number().int().positive().optional(),
+  opportunityId: z.coerce.number().int().positive().optional(),
+  archived: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+});
+export type TaskListQuery = z.infer<typeof taskListQuerySchema>;

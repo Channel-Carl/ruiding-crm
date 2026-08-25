@@ -3,7 +3,13 @@ import { getTableColumns } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import * as schema from '../../api/src/db/schema';
-import { ACCOUNT_COLUMNS, SLICE01_INDEXES, SLICE01_TABLES } from '../fixtures/slice01-schema';
+import {
+  ACCOUNT_COLUMNS,
+  SLICE01_INDEXES,
+  SLICE01_TABLES,
+  SLICE02_INDEXES,
+  SLICE02_TABLES,
+} from '../fixtures/slice01-schema';
 
 interface TableInfoRow {
   name: string;
@@ -32,10 +38,21 @@ const drizzleTables = {
   contact_topic: schema.contactTopic,
   product: schema.product,
   audit_log: schema.auditLog,
-};
+  research_project: schema.researchProject,
+  research_project_topic: schema.researchProjectTopic,
+  procurement_need: schema.procurementNeed,
+  procurement_need_topic: schema.procurementNeedTopic,
+  opportunity: schema.opportunity,
+  opportunity_product: schema.opportunityProduct,
+  opportunity_stakeholder: schema.opportunityStakeholder,
+  opportunity_competitor: schema.opportunityCompetitor,
+  opportunity_stage_history: schema.opportunityStageHistory,
+  activity: schema.activity,
+  task: schema.task,
+} as Record<string, unknown>;
 
 describe('slice 1 schema', () => {
-  it('creates exactly the foundation tables', async () => {
+  it('creates exactly the foundation and slice-2 tables', async () => {
     const rows = await env.DB.prepare(
       `SELECT name FROM sqlite_master
        WHERE type = 'table'
@@ -44,7 +61,8 @@ describe('slice 1 schema', () => {
          AND name != 'd1_migrations'
        ORDER BY name`,
     ).all<{ name: string }>();
-    expect(rows.results.map((row) => row.name).sort()).toEqual([...SLICE01_TABLES].sort());
+    const expected = [...SLICE01_TABLES, ...SLICE02_TABLES];
+    expect(rows.results.map((row) => row.name).sort()).toEqual(expected.sort());
   });
 
   it('matches account columns with the physical model', async () => {
@@ -57,7 +75,7 @@ describe('slice 1 schema', () => {
       `SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`,
     ).all<IndexListRow>();
     const names = rows.results.map((row) => row.name);
-    for (const indexName of SLICE01_INDEXES) {
+    for (const indexName of [...SLICE01_INDEXES, ...SLICE02_INDEXES]) {
       expect(names).toContain(indexName);
     }
   });
@@ -65,12 +83,14 @@ describe('slice 1 schema', () => {
   it('keeps Drizzle column names aligned with the migrated database', async () => {
     for (const [tableName, table] of Object.entries(drizzleTables)) {
       const dbColumns = await env.DB.prepare(`PRAGMA table_info(${tableName})`).all<TableInfoRow>();
-      const drizzleColumns = Object.values(getTableColumns(table)).map((column) => column.name);
+      const drizzleColumns = Object.values(getTableColumns(table as never)).map(
+        (column) => column.name,
+      );
       expect(drizzleColumns.sort(), tableName).toEqual(
         dbColumns.results.map((row) => row.name).sort(),
       );
 
-      const config = getTableConfig(table);
+      const config = getTableConfig(table as never);
       const drizzleIndexNames = config.indexes.map((index) => index.config.name).filter(Boolean);
       if (drizzleIndexNames.length > 0) {
         const dbIndexes = await env.DB.prepare(`PRAGMA index_list(${tableName})`).all<IndexListRow>();
