@@ -195,6 +195,7 @@ export class ContractRepository {
          FROM payment_receipt r
          JOIN payment_installment i ON i.id = r.payment_installment_id
          WHERE i.contract_id = ? AND r.voided_at IS NULL
+           AND r.reversal_of_receipt_id IS NULL
            AND NOT EXISTS (
              SELECT 1 FROM payment_receipt rev
              WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL

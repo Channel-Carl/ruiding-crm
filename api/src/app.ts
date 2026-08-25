@@ -18,6 +18,7 @@ import { activityRoutes } from './modules/work/activity.route';
 import { taskRoutes } from './modules/work/task.route';
 import { timelineRoutes } from './modules/work/timeline.route';
 import { contractRoutes } from './modules/contract/contract.route';
+import { paymentRoutes } from './modules/contract/payment.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -43,6 +44,7 @@ export function createApp() {
   v1.route('/', taskRoutes);
   v1.route('/', timelineRoutes);
   v1.route('/', contractRoutes);
+  v1.route('/', paymentRoutes);
   app.route('/api/v1', v1);
 
   return app;
