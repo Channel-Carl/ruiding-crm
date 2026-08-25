@@ -11,7 +11,7 @@ import {
 import { account } from './account';
 import { contact } from './contact';
 import { product } from './product';
-import { asset, assetHistory } from './asset';
+import { asset } from './asset';
 
 export const serviceCase = sqliteTable(
   'service_case',
@@ -48,6 +48,10 @@ export const serviceCase = sqliteTable(
   },
   (table) => [
     uniqueIndex('uq_service_case_no').on(table.caseNo),
+    check(
+      'service_case_no_format',
+      sql`length(${table.caseNo}) = 11 AND ${table.caseNo} LIKE 'SV%' AND substr(${table.caseNo}, 3, 9) GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`,
+    ),
     index('idx_case_asset').on(table.assetId, desc(table.reportedAt), desc(table.id)),
     index('idx_case_open_owner')
       .on(table.ownerAccountId, table.status, table.priority, table.reportedAt)

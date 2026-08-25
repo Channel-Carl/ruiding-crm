@@ -24,6 +24,7 @@ export function toPublicTask(row: TaskRow) {
     contactId: row.contact_id,
     procurementNeedId: row.procurement_need_id,
     opportunityId: row.opportunity_id,
+    serviceCaseId: row.service_case_id,
     sourceActivityId: row.source_activity_id,
     createdByAccountId: row.created_by_account_id,
     rowVersion: row.row_version,
@@ -83,13 +84,15 @@ export class TaskService {
       contactId?: number | null;
       procurementNeedId?: number | null;
       opportunityId?: number | null;
+      serviceCaseId?: number | null;
     },
   ) {
     const hasLink =
       !!input.organizationUnitId ||
       !!input.contactId ||
       !!input.procurementNeedId ||
-      !!input.opportunityId;
+      !!input.opportunityId ||
+      !!input.serviceCaseId;
     if (!hasLink) {
       throw new AppError('TASK_BUSINESS_LINK_REQUIRED', '待办必须至少关联一个业务对象');
     }
@@ -99,9 +102,9 @@ export class TaskService {
       .prepare(
         `INSERT INTO task (
            title, description, assignee_account_id, due_at, priority,
-           organization_unit_id, contact_id, procurement_need_id, opportunity_id,
+           organization_unit_id, contact_id, procurement_need_id, opportunity_id, service_case_id,
            source_activity_id, created_by_account_id, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         input.title.trim(),
@@ -113,6 +116,7 @@ export class TaskService {
         input.contactId ?? null,
         input.procurementNeedId ?? null,
         input.opportunityId ?? null,
+        input.serviceCaseId ?? null,
         input.sourceActivityId ?? null,
         input.actor.id,
         input.now,
@@ -154,6 +158,7 @@ export class TaskService {
     contactId?: number;
     procurementNeedId?: number;
     opportunityId?: number;
+    serviceCaseId?: number;
     archived?: boolean;
     sort?: string;
     sortDirection?: 'ASC' | 'DESC';

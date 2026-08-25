@@ -46,6 +46,7 @@ const createFields = {
   brand: z.string().min(1).max(100),
   model: z.string().min(1).max(100),
   serialNo: z.string().max(100).nullable().optional(),
+  ownerOrganizationUnitId: z.number().int().positive(),
   installedOrganizationUnitId: z.number().int().positive(),
   custodianContactId: z.number().int().positive().nullable().optional(),
   quantity: z.number().int().positive().optional(),

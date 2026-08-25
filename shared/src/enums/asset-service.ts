@@ -83,6 +83,16 @@ export const NOTIFICATION_TYPES = [
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
+export const NOTIFICATION_ENTITY_TYPES = [
+  'asset',
+  'payment_installment',
+  'task',
+  'opportunity',
+  'service_case',
+  'system',
+] as const;
+export type NotificationEntityType = (typeof NOTIFICATION_ENTITY_TYPES)[number];
+
 export const JOB_NAMES = [
   'warranty_expiry',
   'payment_overdue',

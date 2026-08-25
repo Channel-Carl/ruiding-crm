@@ -200,7 +200,9 @@ describe('slice-2 work module (2D)', () => {
     const baseline = creationHistory?.value;
     expect(baseline).not.toBeNull();
     const DAY = 86_400_000;
-    const at = (daysFromNow: number): string => new Date(Date.now() + daysFromNow * DAY).toISOString().replace(/\.\d{3}Z$/, '.000Z');
+    const frozenNow = Date.now();
+    const at = (daysFromNow: number): string =>
+      new Date(frozenNow + daysFromNow * DAY).toISOString().replace(/\.\d{3}Z$/, '.000Z');
 
     async function addActivity(occurredAt: string, meaningful: boolean) {
       const response = await call('/api/v1/activities', {

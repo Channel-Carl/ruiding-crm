@@ -48,6 +48,7 @@ function baseInput(c: { req: { query: (key: string) => string | undefined } }) {
     contactId: c.req.query('contactId'),
     procurementNeedId: c.req.query('procurementNeedId'),
     opportunityId: c.req.query('opportunityId'),
+    serviceCaseId: c.req.query('serviceCaseId'),
     archived: (c.req.query('archived') || undefined) as 'true' | 'false' | undefined,
   };
 }

@@ -131,6 +131,7 @@ export const taskPublicSchema = z.object({
   contactId: z.number().int().positive().nullable(),
   procurementNeedId: z.number().int().positive().nullable(),
   opportunityId: z.number().int().positive().nullable(),
+  serviceCaseId: z.number().int().positive().nullable(),
   sourceActivityId: z.number().int().positive().nullable(),
   createdByAccountId: z.number().int().positive(),
   rowVersion: rowVersionSchema,
@@ -145,6 +146,7 @@ const createTaskBusinessLinks = {
   contactId: z.number().int().positive().nullable().optional(),
   procurementNeedId: z.number().int().positive().nullable().optional(),
   opportunityId: z.number().int().positive().nullable().optional(),
+  serviceCaseId: z.number().int().positive().nullable().optional(),
 };
 
 export const createTaskRequestSchema = z.object({
@@ -221,6 +223,7 @@ export const taskListQuerySchema = z.object({
   contactId: z.coerce.number().int().positive().optional(),
   procurementNeedId: z.coerce.number().int().positive().optional(),
   opportunityId: z.coerce.number().int().positive().optional(),
+  serviceCaseId: z.coerce.number().int().positive().optional(),
   archived: z
     .enum(['true', 'false'])
     .transform((value) => value === 'true')

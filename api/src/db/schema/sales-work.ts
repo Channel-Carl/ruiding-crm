@@ -121,6 +121,7 @@ export const task = sqliteTable(
       .on(table.assigneeAccountId, table.dueAt, table.priority, table.id)
       .where(sql`${table.archivedAt} IS NULL AND ${table.status} = 'pending'`),
     index('idx_task_opportunity').on(table.opportunityId, table.status, table.dueAt),
+    index('idx_task_service').on(table.serviceCaseId, table.status, table.dueAt),
     check('task_priority', sql`${table.priority} IN ('low','normal','high','urgent')`),
     check('task_status', sql`${table.status} IN ('pending','completed','cancelled')`),
     check('task_row_version', sql`${table.rowVersion} >= 1`),
@@ -136,5 +137,3 @@ export const task = sqliteTable(
     ),
   ],
 );
-
-// idx_task_service added in slice 4 rebuild.

@@ -4,7 +4,7 @@ import { getTableColumns } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import * as schema from '../../api/src/db/schema';
-import { SLICE01_TABLES, SLICE02_INDEXES, SLICE02_TABLES, SLICE03_TABLES } from '../fixtures/slice01-schema';
+import { SLICE01_TABLES, SLICE02_INDEXES, SLICE02_TABLES, SLICE03_TABLES, SLICE04_TABLES } from '../fixtures/slice01-schema';
 
 interface TableInfoRow {
   name: string;
@@ -129,6 +129,7 @@ const SLICE02_COLUMNS: Record<string, string[]> = {
     'contact_id',
     'procurement_need_id',
     'opportunity_id',
+    'service_case_id',
     'source_activity_id',
     'created_by_account_id',
     'row_version',
@@ -146,6 +147,7 @@ const SLICE02_FOREIGN_KEYS: Record<string, Array<{ table: string; from: string; 
     { table: 'contact', from: 'contact_id', to: 'id', on_delete: 'RESTRICT' },
     { table: 'procurement_need', from: 'procurement_need_id', to: 'id', on_delete: 'RESTRICT' },
     { table: 'opportunity', from: 'opportunity_id', to: 'id', on_delete: 'RESTRICT' },
+    { table: 'service_case', from: 'service_case_id', to: 'id', on_delete: 'RESTRICT' },
     { table: 'activity', from: 'source_activity_id', to: 'id', on_delete: 'SET NULL' },
     { table: 'account', from: 'created_by_account_id', to: 'id', on_delete: 'RESTRICT' },
     {
@@ -188,7 +190,9 @@ describe('slice-02 migration verification (2A01/2A03)', () => {
     await applyD1Migrations(env.MIGRATION_FRESH, env.TEST_MIGRATIONS);
 
     const tables = await listTables(env.MIGRATION_FRESH);
-    expect(tables.sort()).toEqual([...SLICE01_TABLES, ...SLICE02_TABLES, ...SLICE03_TABLES].sort());
+    expect(tables.sort()).toEqual(
+      [...SLICE01_TABLES, ...SLICE02_TABLES, ...SLICE03_TABLES, ...SLICE04_TABLES].sort(),
+    );
 
     const indexes = await listIndexes(env.MIGRATION_FRESH);
     for (const indexName of SLICE02_INDEXES) {
@@ -259,12 +263,12 @@ describe('slice-02 schema conformance (2A02/2A03)', () => {
     }
   });
 
-  it('keeps the approved transitional task shape (no service_case_id yet)', async () => {
+  it('keeps the final task shape after slice 4 rebuild (service_case_id + idx_task_service)', async () => {
     const info = await env.DB.prepare('PRAGMA table_info(task)').all<TableInfoRow>();
     const columns = info.results.map((row) => row.name);
-    expect(columns).not.toContain('service_case_id');
+    expect(columns).toContain('service_case_id');
     const indexes = await env.DB.prepare('PRAGMA index_list(task)').all<IndexListRow>();
-    expect(indexes.results.map((row) => row.name)).not.toContain('idx_task_service');
+    expect(indexes.results.map((row) => row.name)).toContain('idx_task_service');
   });
 
   it('declares every new index from the physical model in the live database', async () => {
@@ -309,7 +313,7 @@ describe('slice-02 schema conformance (2A02/2A03)', () => {
     }
   });
 
-  it('keeps transitional-task foreign keys identical to the final model minus service_case', async () => {
+  it('keeps task foreign keys identical to the final physical model including service_case', async () => {
     const fks = await env.DB.prepare('PRAGMA foreign_key_list(task)').all<{
       table: string;
       from: string;

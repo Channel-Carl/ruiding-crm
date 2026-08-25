@@ -34,6 +34,7 @@ export type TaskRow = {
   contact_id: number | null;
   procurement_need_id: number | null;
   opportunity_id: number | null;
+  service_case_id: number | null;
   source_activity_id: number | null;
   created_by_account_id: number;
   row_version: number;
@@ -157,6 +158,7 @@ export class WorkRepository {
     contactId?: number;
     procurementNeedId?: number;
     opportunityId?: number;
+    serviceCaseId?: number;
     archived?: boolean;
     sortColumn: string;
     sortDirection: 'ASC' | 'DESC';
@@ -204,7 +206,9 @@ export class WorkRepository {
       ['t.contact_id', input.contactId],
       ['t.procurement_need_id', input.procurementNeedId],
       ['t.opportunity_id', input.opportunityId],
-    ];    for (const [column, value] of linkFilters) {
+      ['t.service_case_id', input.serviceCaseId],
+    ];
+    for (const [column, value] of linkFilters) {
       if (value !== undefined) {
         where.push(`${column} = ?`);
         params.push(value);

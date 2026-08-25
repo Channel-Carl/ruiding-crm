@@ -90,8 +90,9 @@ CREATE INDEX idx_asset_history_asset ON asset_history (asset_id, event_date DESC
 
 CREATE TABLE service_case (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  case_no TEXT NOT NULL UNIQUE
+  case_no TEXT NOT NULL
     CHECK (length(case_no) = 11 AND case_no LIKE 'SV%'
+           AND typeof(case_no) = 'text'
            AND substr(case_no, 3, 9) GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'),
   asset_id INTEGER NOT NULL REFERENCES asset (id) ON DELETE RESTRICT,
   related_case_id INTEGER REFERENCES service_case (id) ON DELETE RESTRICT,
@@ -132,6 +133,7 @@ CREATE TABLE service_case (
   )
 );
 
+CREATE UNIQUE INDEX uq_service_case_no ON service_case (case_no);
 CREATE INDEX idx_case_asset ON service_case (asset_id, reported_at DESC, id DESC);
 CREATE INDEX idx_case_open_owner ON service_case (owner_account_id, status, priority, reported_at)
   WHERE archived_at IS NULL AND status NOT IN ('closed', 'cancelled');
@@ -229,6 +231,18 @@ CREATE INDEX idx_task_assignee_open ON task (assignee_account_id, due_at, priori
   WHERE archived_at IS NULL AND status = 'pending';
 CREATE INDEX idx_task_opportunity ON task (opportunity_id, status, due_at);
 CREATE INDEX idx_task_service ON task (service_case_id, status, due_at);
+
+-- Keep AUTOINCREMENT above the copied max id after DROP/RENAME.
+INSERT INTO sqlite_sequence (name, seq)
+SELECT 'task', COALESCE((SELECT MAX(id) FROM task), 0)
+WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'task');
+UPDATE sqlite_sequence
+   SET seq = CASE
+     WHEN seq < COALESCE((SELECT MAX(id) FROM task), 0)
+     THEN COALESCE((SELECT MAX(id) FROM task), 0)
+     ELSE seq
+   END
+ WHERE name = 'task';
 
 CREATE TABLE notification (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

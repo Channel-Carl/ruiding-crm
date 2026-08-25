@@ -4,7 +4,6 @@ export * from './enums/sales';
 export * from './enums/contract';
 export * from './enums/asset-service';
 export * from './enums/primitives';
-export * from './enums/asset-service' with { 'export-*': 'named' };
 export * from './enums/error-codes';
 export * from './api-contract/envelope';
 export * from './schemas/common';

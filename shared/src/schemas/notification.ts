@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { NOTIFICATION_TYPES } from '../enums/asset-service';
+import { NOTIFICATION_ENTITY_TYPES, NOTIFICATION_TYPES } from '../enums/asset-service';
 
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);
 
@@ -8,7 +8,7 @@ export const notificationPublicSchema = z.object({
   type: notificationTypeSchema,
   title: z.string(),
   message: z.string(),
-  entityType: z.enum(['asset', 'payment_installment', 'task', 'opportunity', 'service_case', 'system']),
+  entityType: z.enum(NOTIFICATION_ENTITY_TYPES),
   entityId: z.number().int().positive().nullable(),
   remindAt: z.string(),
   readAt: z.string().nullable(),

@@ -5,7 +5,8 @@ import {
   SERVICE_CASE_STATUSES,
   SERVICE_CASE_TYPES,
 } from '../enums/asset-service';
-import { businessDateSchema, nonNegativeCentsSchema, positiveCentsSchema, rowVersionSchema, utcDateTimeSchema } from './common';
+import { TASK_PRIORITIES } from '../enums/sales';
+import { nonNegativeCentsSchema, rowVersionSchema, utcDateTimeSchema } from './common';
 
 export const serviceCaseTypeSchema = z.enum(SERVICE_CASE_TYPES);
 export const serviceCaseStatusSchema = z.enum(SERVICE_CASE_STATUSES);
@@ -19,7 +20,7 @@ export const serviceCasePublicSchema = z.object({
   relatedCaseId: z.number().int().positive().nullable(),
   reportedByContactId: z.number().int().positive().nullable(),
   type: serviceCaseTypeSchema,
-  priority: z.enum(['low', 'normal', 'high', 'urgent']),
+  priority: z.enum(TASK_PRIORITIES),
   status: serviceCaseStatusSchema,
   subject: z.string(),
   problemDescription: z.string(),
@@ -45,7 +46,7 @@ const createFields = {
   relatedCaseId: z.number().int().positive().nullable().optional(),
   reportedByContactId: z.number().int().positive().nullable().optional(),
   type: serviceCaseTypeSchema,
-  priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
+  priority: z.enum(TASK_PRIORITIES).optional(),
   subject: z.string().min(1).max(200),
   problemDescription: z.string().min(1).max(10000),
   ownerAccountId: z.number().int().positive().optional(),
@@ -57,7 +58,7 @@ export type CreateServiceCaseRequest = z.infer<typeof createServiceCaseRequestSc
 
 const patchFields = {
   type: serviceCaseTypeSchema,
-  priority: z.enum(['low', 'normal', 'high', 'urgent']),
+  priority: z.enum(TASK_PRIORITIES),
   subject: z.string().min(1).max(200),
   problemDescription: z.string().min(1).max(10000),
   ownerAccountId: z.number().int().positive(),
@@ -81,7 +82,7 @@ export const changeServiceStatusRequestSchema = z.object({
 
 export const resolveServiceCaseRequestSchema = z.object({
   resolution: z.string().min(1, '解决方案必填').max(5000),
-  resolvedAt: businessDateSchema.optional(),
+  resolvedAt: utcDateTimeSchema.optional(),
   rowVersion: rowVersionSchema,
 });
 
