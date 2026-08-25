@@ -90,6 +90,7 @@ export const patchAssetRequestSchema = z
 export const splitAssetRequestSchema = z.object({
   quantities: z.array(z.number().int().positive()).min(2).max(20),
   reason: z.string().min(1).max(500),
+  rowVersion: rowVersionSchema,
 });
 
 export const recordEventRequestSchema = z.object({
@@ -118,3 +119,67 @@ export const archiveAssetRequestSchema = z.object({
   rowVersion: rowVersionSchema,
   reason: z.string().min(1).max(500),
 });
+
+export const restoreAssetRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});
+
+export const generateAssetsRequestSchema = z.object({
+  quantity: z.number().int().positive(),
+  mode: z.enum(['per_unit', 'batch']),
+  confirmEndUserOrganizationId: z.number().int().positive(),
+});
+
+export const assetHistoryPublicSchema = z.object({
+  id: z.number().int().positive(),
+  eventType: z.string(),
+  eventDate: businessDateSchema,
+  fromOrganizationUnitId: z.number().int().positive().nullable(),
+  toOrganizationUnitId: z.number().int().positive().nullable(),
+  fromStatus: z.string().nullable(),
+  toStatus: z.string().nullable(),
+  description: z.string(),
+  createdByAccountId: z.number().int().positive(),
+  createdAt: z.string(),
+});
+
+export const assetListQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  q: z.string().max(200).optional(),
+  brand: z.string().max(100).optional(),
+  model: z.string().max(100).optional(),
+  productId: z.coerce.number().int().positive().optional(),
+  ownerOrganizationUnitId: z.coerce.number().int().positive().optional(),
+  installedOrganizationUnitId: z.coerce.number().int().positive().optional(),
+  custodianContactId: z.coerce.number().int().positive().optional(),
+  sourceType: assetSourceTypeSchema.optional(),
+  lifecycleStatus: assetLifecycleStatusSchema.optional(),
+  serviceOwnerAccountId: z.coerce.number().int().positive().optional(),
+  purchaseDateFrom: businessDateSchema.optional(),
+  purchaseDateTo: businessDateSchema.optional(),
+  installDateFrom: businessDateSchema.optional(),
+  installDateTo: businessDateSchema.optional(),
+  olderThanFiveYears: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  warrantyExpiring: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  maintenanceOverdue: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  competitor: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  archived: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+});
+export type AssetListQuery = z.infer<typeof assetListQuerySchema>;

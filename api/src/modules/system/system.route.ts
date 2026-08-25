@@ -17,6 +17,8 @@ import { AccountRepository, type AccountRow } from '../../db/repositories/accoun
 import { AccountService } from './account.service';
 import { AuditService } from './audit.service';
 import { queryInt } from '../../lib/query';
+import { JobRunRepository } from '../../db/repositories/job-run.repository';
+import { dispatchCronJobs, toPublicJobRun } from '../../jobs/cron-dispatcher';
 
 export const systemRoutes = new Hono<AppBindings>();
 
@@ -88,6 +90,21 @@ systemRoutes.put('/system/accounts/:id/permissions', requireAdmin, async (c) => 
     ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
   });
   return c.json(success(updated, c.get('requestId')));
+});
+
+systemRoutes.get('/system/job-runs', requireModule('system', 'view'), async (c) => {
+  const limit = queryInt(c.req.query('limit'), 20, 1, 100);
+  const rows = await new JobRunRepository(c.env.DB).listRecent(limit);
+  return c.json(success(rows.map(toPublicJobRun), c.get('requestId')));
+});
+
+/** Local/preview only: run scheduled jobs (E2E and integration tests). */
+systemRoutes.post('/system/trigger-cron', requireAdmin, async (c) => {
+  if (c.env.ENVIRONMENT === 'production') {
+    throw new AppError('FORBIDDEN', '生产环境不可手动触发定时任务');
+  }
+  await dispatchCronJobs(c.env, Date.now());
+  return c.json(success({ triggered: true }, c.get('requestId')));
 });
 
 systemRoutes.get('/system/audit-logs', requireModule('system', 'view'), async (c) => {

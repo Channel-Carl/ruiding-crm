@@ -17,6 +17,7 @@ import {
 } from '../../api/contract';
 import type { InstallmentWithDerived, ReceiptPublic } from '@ruiding/shared';
 import { listReceipts } from '../../api/contract';
+import { generateAssetsFromContractItem } from '../../api/asset';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -24,6 +25,13 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('contract'));
+const canEditAsset = computed(() => auth.canEdit('asset'));
+const canGenerateAssets = computed(
+  () =>
+    canEditAsset.value &&
+    detail.value &&
+    ['signed', 'performing', 'completed'].includes(detail.value.status),
+);
 
 const STATUS_LABELS: Record<string, string> = {
   draft: '草稿',
@@ -242,6 +250,37 @@ async function onReverseReceipt(receipt: ReceiptPublic | null, installmentId: nu
   await run(() => reverseReceipt(receipt.id, { receivedDate: date }), '已冲正');
   receiptsByInstallment.value[installmentId] = (await listReceipts(installmentId)).items;
 }
+
+async function onGenerateAssets(item: { id: number; quantity: number }) {
+  if (!detail.value) return;
+  const endUser = detail.value.parties.find((party) => party.role === 'end_user');
+  if (!endUser) {
+    ElMessage.error('合同缺少最终用户，无法生成设备');
+    return;
+  }
+  const raw = await promptInput(
+    '生成设备',
+    /^\d+,(per_unit|batch)$/,
+    `格式：数量(≤${item.quantity}),模式(per_unit|batch)`,
+  );
+  if (raw === null) return;
+  const [quantityText, mode] = raw.split(',').map((part) => part.trim());
+  const quantity = Number(quantityText);
+  if (!Number.isFinite(quantity) || quantity <= 0 || quantity > item.quantity) {
+    ElMessage.error('数量无效');
+    return;
+  }
+  try {
+    const result = await generateAssetsFromContractItem(item.id, {
+      quantity,
+      mode: mode as 'per_unit' | 'batch',
+      confirmEndUserOrganizationId: endUser.organizationUnitId,
+    });
+    ElMessage.success(`已生成 ${result.createdIds.length} 条设备记录`);
+  } catch (error) {
+    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '生成失败');
+  }
+}
 </script>
 
 <template>
@@ -315,6 +354,19 @@ async function onReverseReceipt(receipt: ReceiptPublic | null, installmentId: nu
           </el-table-column>
           <el-table-column label="行金额（元）" width="120">
             <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
+          </el-table-column>
+          <el-table-column v-if="canGenerateAssets" label="设备" width="110">
+            <template #default="{ row }">
+              <el-button
+                size="small"
+                link
+                type="primary"
+                data-testid="generate-assets"
+                @click="onGenerateAssets(row)"
+              >
+                生成设备
+              </el-button>
+            </template>
           </el-table-column>
         </el-table>
         <template v-if="canEdit && detail.status === 'draft'">

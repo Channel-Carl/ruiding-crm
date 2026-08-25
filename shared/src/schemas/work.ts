@@ -251,6 +251,25 @@ export const TIMELINE_EVENT_TYPES = [
   'opportunity_lost',
   'opportunity_hold',
   'opportunity_resume',
+  'asset_created',
+  'asset_delivery',
+  'asset_installation',
+  'asset_acceptance',
+  'asset_transfer',
+  'asset_status',
+  'asset_service',
+  'asset_retirement',
+  'asset_correction',
+  'service_case_created',
+  'service_case_status',
+  'service_case_resolved',
+  'service_case_closed',
+  'service_case_cancelled',
+  'service_action',
+  'contract_created',
+  'contract_signed',
+  'contract_status',
+  'contract_receipt',
 ] as const;
 export type TimelineEventType = (typeof TIMELINE_EVENT_TYPES)[number];
 
@@ -260,6 +279,9 @@ export const TIMELINE_ROOT_TYPES = [
   'research_project',
   'procurement_need',
   'opportunity',
+  'contract',
+  'asset',
+  'service_case',
 ] as const;
 export type TimelineRootType = (typeof TIMELINE_ROOT_TYPES)[number];
 
@@ -267,13 +289,15 @@ export const timelineEventSchema = z.object({
   eventId: z.string(),
   occurredAt: utcDateTimeSchema,
   eventType: z.enum(TIMELINE_EVENT_TYPES),
-  category: z.enum(['work', 'research', 'opportunity']),
+  category: z.enum(['work', 'research', 'opportunity', 'contract', 'asset', 'service']),
   title: z.string(),
   summary: z.string().nullable(),
   actorAccountId: z.number().int().positive().nullable(),
   rootEntity: z.object({ type: z.enum(TIMELINE_ROOT_TYPES), id: z.number().int().positive() }),
+  sourceEntity: z.object({ type: z.string(), id: z.number().int().positive() }),
   sourceId: z.number().int().positive(),
   link: z.string(),
+  isVoided: z.boolean().optional(),
 });
 export type TimelineEvent = z.infer<typeof timelineEventSchema>;
 
@@ -283,4 +307,8 @@ export const timelineQuerySchema = z.object({
   cursor: z.string().max(300).optional(),
   eventType: z.enum(TIMELINE_EVENT_TYPES).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  includeSubtree: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
 });

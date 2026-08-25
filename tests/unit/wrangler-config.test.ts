@@ -22,8 +22,13 @@ describe('wrangler foundation config', () => {
     expect(source).toContain('"compatibility_date": "2026-08-24"');
   });
 
-  it('keeps preview and production database placeholders distinct', () => {
-    expect(source).toContain('"database_id": "00000000-0000-0000-0000-000000000002"');
-    expect(source).toContain('"database_id": "00000000-0000-0000-0000-000000000003"');
+  it('binds preview and production to distinct remote D1 databases and custom domains', () => {
+    expect(source).toContain('"account_id": "00000000000000000000000000000000"');
+    expect(source).toContain('"database_id": "11111111-1111-4111-8111-111111111111"');
+    expect(source).toContain('"database_id": "22222222-2222-4222-8222-222222222222"');
+    expect(source).toContain('"APP_ORIGIN": "https://preview.crm.reading.trade"');
+    expect(source).toContain('"APP_ORIGIN": "https://crm.reading.trade"');
+    expect(source).toContain('"pattern": "preview.crm.reading.trade"');
+    expect(source).toContain('"pattern": "crm.reading.trade"');
   });
 });

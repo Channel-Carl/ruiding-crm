@@ -1,15 +1,9 @@
 import { app } from './app';
+import { dispatchCronJobs } from './jobs/cron-dispatcher';
 
 export default {
   fetch: app.fetch,
-  async scheduled(controller, _env, _ctx) {
-    console.log(
-      JSON.stringify({
-        jobName: 'scheduled_dispatch',
-        scheduledFor: new Date(controller.scheduledTime).toISOString(),
-        status: 'noop',
-        note: 'Cron jobs are implemented in slice 4',
-      }),
-    );
+  async scheduled(controller, env, _ctx) {
+    await dispatchCronJobs(env, controller.scheduledTime);
   },
 } satisfies ExportedHandler<Env>;

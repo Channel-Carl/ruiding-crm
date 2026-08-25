@@ -14,6 +14,7 @@ timelineRoutes.get('/timeline', requireAuth, requireModule('work', 'view'), asyn
     cursor: c.req.query('cursor') || undefined,
     eventType: c.req.query('eventType') || undefined,
     limit: c.req.query('limit'),
+    includeSubtree: c.req.query('includeSubtree') || undefined,
   });
   const account = c.get('account');
   const data = await new TimelineService(c.env.DB).events({
@@ -22,6 +23,8 @@ timelineRoutes.get('/timeline', requireAuth, requireModule('work', 'view'), asyn
     cursor: query.cursor,
     eventType: query.eventType,
     limit: query.limit ?? 30,
+    includeSubtree:
+      query.includeSubtree ?? (query.entityType === 'organization_unit' ? true : undefined),
     accountId: account?.id,
     isAdmin: account?.isAdmin === 1,
   });

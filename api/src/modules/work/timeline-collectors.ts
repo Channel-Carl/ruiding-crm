@@ -1,7 +1,13 @@
 import type { TimelineRootType } from '@ruiding/shared';
 import {
-  LINK_COLUMN,
+  ACTIVITY_LINK_COLUMN,
+  assetHistoryEventType,
+  contractAuditEventType,
   moduleOfLinks,
+  orgIdFilter,
+  serviceAuditEventType,
+  TASK_LINK_COLUMN,
+  type CollectorContext,
   type RawEvent,
 } from './timeline-shared';
 
@@ -9,13 +15,27 @@ import {
 export class TimelineEventCollector {
   constructor(private readonly db: D1Database) {}
 
-  async activities(rootType: TimelineRootType, rootId: number): Promise<RawEvent[]> {
+  async activities(
+    rootType: TimelineRootType,
+    rootId: number,
+    ctx?: CollectorContext,
+  ): Promise<RawEvent[]> {
+    const column = ACTIVITY_LINK_COLUMN[rootType];
+    if (!column) return [];
+    let sql = `SELECT * FROM activity WHERE archived_at IS NULL`;
+    const binds: number[] = [];
+    if (rootType === 'organization_unit') {
+      const filter = orgIdFilter(ctx?.orgIds, rootId);
+      sql += ` AND organization_unit_id ${filter.clause}`;
+      binds.push(...filter.binds);
+    } else {
+      sql += ` AND ${column} = ?`;
+      binds.push(rootId);
+    }
+    sql += ` ORDER BY occurred_at DESC, id DESC LIMIT 200`;
     const rows = await this.db
-      .prepare(
-        `SELECT * FROM activity WHERE ${LINK_COLUMN[rootType]} = ? AND archived_at IS NULL
-         ORDER BY occurred_at DESC, id DESC LIMIT 200`,
-      )
-      .bind(rootId)
+      .prepare(sql)
+      .bind(...binds)
       .all<{
         id: number;
         occurred_at: string;
@@ -38,17 +58,27 @@ export class TimelineEventCollector {
     }));
   }
 
-  async tasks(rootType: TimelineRootType, rootId: number): Promise<RawEvent[]> {
+  async tasks(rootType: TimelineRootType, rootId: number, ctx?: CollectorContext): Promise<RawEvent[]> {
     if (rootType === 'research_project') {
       // Tasks have no direct project link in the physical model.
       return [];
     }
+    const column = TASK_LINK_COLUMN[rootType];
+    if (!column) return [];
+    let sql = `SELECT * FROM task WHERE archived_at IS NULL`;
+    const binds: number[] = [];
+    if (rootType === 'organization_unit') {
+      const filter = orgIdFilter(ctx?.orgIds, rootId);
+      sql += ` AND organization_unit_id ${filter.clause}`;
+      binds.push(...filter.binds);
+    } else {
+      sql += ` AND ${column} = ?`;
+      binds.push(rootId);
+    }
+    sql += ` ORDER BY created_at DESC, id DESC LIMIT 200`;
     const rows = await this.db
-      .prepare(
-        `SELECT * FROM task WHERE ${LINK_COLUMN[rootType]} = ? AND archived_at IS NULL
-         ORDER BY created_at DESC, id DESC LIMIT 200`,
-      )
-      .bind(rootId)
+      .prepare(sql)
+      .bind(...binds)
       .all<{
         id: number;
         title: string;
@@ -104,19 +134,33 @@ export class TimelineEventCollector {
   }
 
   /** Stage history for opportunities reachable from the root (bounded). */
-  async opportunityStages(rootType: TimelineRootType, rootId: number): Promise<RawEvent[]> {
+  async opportunityStages(
+    rootType: TimelineRootType,
+    rootId: number,
+    ctx?: CollectorContext,
+  ): Promise<RawEvent[]> {
     let oppIds: number[] = [];
     if (rootType === 'opportunity') {
       oppIds = [rootId];
     } else if (rootType === 'organization_unit') {
+      const filter = orgIdFilter(ctx?.orgIds, rootId);
       const rows = await this.db
-        .prepare('SELECT id FROM opportunity WHERE organization_unit_id = ? LIMIT 200')
-        .bind(rootId)
+        .prepare(`SELECT id FROM opportunity WHERE organization_unit_id ${filter.clause} LIMIT 200`)
+        .bind(...filter.binds)
         .all<{ id: number }>();
       oppIds = rows.results.map((row) => row.id);
     } else if (rootType === 'procurement_need') {
       const rows = await this.db
         .prepare('SELECT id FROM opportunity WHERE procurement_need_id = ? LIMIT 200')
+        .bind(rootId)
+        .all<{ id: number }>();
+      oppIds = rows.results.map((row) => row.id);
+    } else if (rootType === 'contact') {
+      const rows = await this.db
+        .prepare(
+          `SELECT DISTINCT opportunity_id AS id FROM opportunity_stakeholder
+           WHERE contact_id = ? LIMIT 200`,
+        )
         .bind(rootId)
         .all<{ id: number }>();
       oppIds = rows.results.map((row) => row.id);
@@ -242,5 +286,434 @@ export class TimelineEventCollector {
     }
     void this.db;
     return [];
+  }
+
+  /** Asset lifecycle history for asset root or org/contact via installed/owner/custodian links. */
+  async assetHistory(
+    rootType: TimelineRootType,
+    rootId: number,
+    ctx?: CollectorContext,
+  ): Promise<RawEvent[]> {
+    let sql = '';
+    const binds: number[] = [];
+    if (rootType === 'asset') {
+      sql = `SELECT h.id, h.asset_id, h.event_type, h.event_date, h.description, h.created_by_account_id, h.created_at
+             FROM asset_history h
+             WHERE h.asset_id = ?
+             ORDER BY h.event_date DESC, h.id DESC LIMIT 200`;
+      binds.push(rootId);
+    } else if (rootType === 'organization_unit') {
+      const filter = orgIdFilter(ctx?.orgIds, rootId);
+      sql = `SELECT h.id, h.asset_id, h.event_type, h.event_date, h.description, h.created_by_account_id, h.created_at
+             FROM asset_history h
+             INNER JOIN asset a ON a.id = h.asset_id
+             WHERE a.archived_at IS NULL
+               AND (a.owner_organization_unit_id ${filter.clause}
+                    OR a.installed_organization_unit_id ${filter.clause})
+             ORDER BY h.event_date DESC, h.id DESC LIMIT 200`;
+      binds.push(...filter.binds, ...filter.binds);
+    } else if (rootType === 'contact') {
+      sql = `SELECT h.id, h.asset_id, h.event_type, h.event_date, h.description, h.created_by_account_id, h.created_at
+             FROM asset_history h
+             INNER JOIN asset a ON a.id = h.asset_id
+             WHERE a.archived_at IS NULL AND a.custodian_contact_id = ?
+             ORDER BY h.event_date DESC, h.id DESC LIMIT 200`;
+      binds.push(rootId);
+    } else {
+      return [];
+    }
+    const rows = await this.db
+      .prepare(sql)
+      .bind(...binds)
+      .all<{
+        id: number;
+        asset_id: number;
+        event_type: string;
+        event_date: string;
+        description: string;
+        created_by_account_id: number;
+        created_at: string;
+      }>();
+    return rows.results.map((row) => ({
+      sourceType: 'asset_history',
+      sourceId: row.id,
+      occurredAt: row.created_at,
+      eventType: assetHistoryEventType(row.event_type),
+      module: 'asset' as const,
+      title: `asset.${row.event_type} #${row.asset_id}`,
+      summary: row.description.length < 300 ? row.description : null,
+      actorAccountId: row.created_by_account_id,
+    }));
+  }
+
+  /** Service case lifecycle, actions and audits aggregated per root. */
+  async serviceCaseEvents(
+    rootType: TimelineRootType,
+    rootId: number,
+    ctx?: CollectorContext,
+  ): Promise<RawEvent[]> {
+    const events: RawEvent[] = [];
+    let caseIds: number[] = [];
+
+    if (rootType === 'service_case') {
+      caseIds = [rootId];
+      const row = await this.db
+        .prepare(
+          `SELECT id, case_no, subject, status, owner_account_id, reported_at, created_at
+           FROM service_case WHERE id = ? AND archived_at IS NULL`,
+        )
+        .bind(rootId)
+        .first<{
+          id: number;
+          case_no: string;
+          subject: string;
+          status: string;
+          owner_account_id: number;
+          reported_at: string;
+          created_at: string;
+        }>();
+      if (row) {
+        events.push({
+          sourceType: 'service_case',
+          sourceId: row.id,
+          occurredAt: row.reported_at,
+          eventType: 'service_case_created',
+          module: 'service',
+          title: `service.created ${row.case_no} ${row.subject}`,
+          summary: row.status,
+          actorAccountId: row.owner_account_id,
+        });
+      }
+    } else if (rootType === 'asset') {
+      const rows = await this.db
+        .prepare(
+          `SELECT id FROM service_case WHERE asset_id = ? AND archived_at IS NULL
+           ORDER BY reported_at DESC, id DESC LIMIT 200`,
+        )
+        .bind(rootId)
+        .all<{ id: number }>();
+      caseIds = rows.results.map((row) => row.id);
+      for (const caseRow of rows.results) {
+        const detail = await this.db
+          .prepare(
+            `SELECT case_no, subject, owner_account_id, reported_at FROM service_case WHERE id = ?`,
+          )
+          .bind(caseRow.id)
+          .first<{
+            case_no: string;
+            subject: string;
+            owner_account_id: number;
+            reported_at: string;
+          }>();
+        if (detail) {
+          events.push({
+            sourceType: 'service_case',
+            sourceId: caseRow.id,
+            occurredAt: detail.reported_at,
+            eventType: 'service_case_created',
+            module: 'service',
+            title: `service.created ${detail.case_no} ${detail.subject}`,
+            summary: null,
+            actorAccountId: detail.owner_account_id,
+          });
+        }
+      }
+    } else if (rootType === 'organization_unit') {
+      const filter = orgIdFilter(ctx?.orgIds, rootId);
+      const rows = await this.db
+        .prepare(
+          `SELECT sc.id, sc.case_no, sc.subject, sc.owner_account_id, sc.reported_at
+           FROM service_case sc
+           INNER JOIN asset a ON a.id = sc.asset_id
+           WHERE sc.archived_at IS NULL AND a.archived_at IS NULL
+             AND a.installed_organization_unit_id ${filter.clause}
+           ORDER BY sc.reported_at DESC, sc.id DESC LIMIT 200`,
+        )
+        .bind(...filter.binds)
+        .all<{
+          id: number;
+          case_no: string;
+          subject: string;
+          owner_account_id: number;
+          reported_at: string;
+        }>();
+      caseIds = rows.results.map((row) => row.id);
+      for (const row of rows.results) {
+        events.push({
+          sourceType: 'service_case',
+          sourceId: row.id,
+          occurredAt: row.reported_at,
+          eventType: 'service_case_created',
+          module: 'service',
+          title: `service.created ${row.case_no} ${row.subject}`,
+          summary: null,
+          actorAccountId: row.owner_account_id,
+        });
+      }
+    } else if (rootType === 'contact') {
+      const rows = await this.db
+        .prepare(
+          `SELECT id, case_no, subject, owner_account_id, reported_at FROM service_case
+           WHERE reported_by_contact_id = ? AND archived_at IS NULL
+           ORDER BY reported_at DESC, id DESC LIMIT 200`,
+        )
+        .bind(rootId)
+        .all<{
+          id: number;
+          case_no: string;
+          subject: string;
+          owner_account_id: number;
+          reported_at: string;
+        }>();
+      caseIds = rows.results.map((row) => row.id);
+      for (const row of rows.results) {
+        events.push({
+          sourceType: 'service_case',
+          sourceId: row.id,
+          occurredAt: row.reported_at,
+          eventType: 'service_case_created',
+          module: 'service',
+          title: `service.created ${row.case_no} ${row.subject}`,
+          summary: null,
+          actorAccountId: row.owner_account_id,
+        });
+      }
+    }
+
+    if (caseIds.length === 0) {
+      return events;
+    }
+
+    const placeholders = caseIds.map(() => '?').join(',');
+    const audits = await this.db
+      .prepare(
+        `SELECT id, entity_id, action, account_id, created_at FROM audit_log
+         WHERE entity_type = 'service_case' AND entity_id IN (${placeholders})
+           AND action IN ('service_case.change_status','service_case.resolve','service_case.close','service_case.cancel')
+         ORDER BY created_at DESC, id DESC LIMIT 400`,
+      )
+      .bind(...caseIds)
+      .all<{
+        id: number;
+        entity_id: number;
+        action: string;
+        account_id: number | null;
+        created_at: string;
+      }>();
+    for (const row of audits.results) {
+      events.push({
+        sourceType: 'service_case_audit',
+        sourceId: row.id,
+        occurredAt: row.created_at,
+        eventType: serviceAuditEventType(row.action),
+        module: 'service',
+        title: row.action,
+        summary: null,
+        actorAccountId: row.account_id,
+      });
+    }
+
+    const actions = await this.db
+      .prepare(
+        `SELECT id, service_case_id, action_at, handler_account_id, action_type, description, voided_at
+         FROM service_action
+         WHERE service_case_id IN (${placeholders})
+         ORDER BY action_at DESC, id DESC LIMIT 400`,
+      )
+      .bind(...caseIds)
+      .all<{
+        id: number;
+        service_case_id: number;
+        action_at: string;
+        handler_account_id: number;
+        action_type: string;
+        description: string;
+        voided_at: string | null;
+      }>();
+    for (const row of actions.results) {
+      events.push({
+        sourceType: 'service_action',
+        sourceId: row.id,
+        occurredAt: row.action_at,
+        eventType: 'service_action',
+        module: 'service',
+        title: `service.action ${row.action_type}${row.voided_at ? ' (voided)' : ''}`,
+        summary: row.description.length < 300 ? row.description : null,
+        actorAccountId: row.handler_account_id,
+        metadata: row.voided_at ? { isVoided: true } : undefined,
+      });
+    }
+
+    return events;
+  }
+
+  /** Contract lifecycle and payment events for contract root or org via contract_party. */
+  async contractEvents(
+    rootType: TimelineRootType,
+    rootId: number,
+    ctx?: CollectorContext,
+  ): Promise<RawEvent[]> {
+    const events: RawEvent[] = [];
+    let contractIds: number[] = [];
+
+    if (rootType === 'contract') {
+      contractIds = [rootId];
+      const row = await this.db
+        .prepare(
+          `SELECT id, contract_no, title, owner_account_id, created_at FROM contract WHERE id = ?`,
+        )
+        .bind(rootId)
+        .first<{
+          id: number;
+          contract_no: string;
+          title: string;
+          owner_account_id: number;
+          created_at: string;
+        }>();
+      if (row) {
+        events.push({
+          sourceType: 'contract',
+          sourceId: row.id,
+          occurredAt: row.created_at,
+          eventType: 'contract_created',
+          module: 'contract',
+          title: `contract.created ${row.contract_no} ${row.title}`,
+          summary: null,
+          actorAccountId: row.owner_account_id,
+        });
+      }
+    } else if (rootType === 'organization_unit') {
+      const filter = orgIdFilter(ctx?.orgIds, rootId);
+      const rows = await this.db
+        .prepare(
+          `SELECT c.id, c.contract_no, c.title, c.owner_account_id, c.created_at
+           FROM contract c
+           INNER JOIN contract_party cp ON cp.contract_id = c.id
+           WHERE cp.organization_unit_id ${filter.clause} AND c.archived_at IS NULL
+           ORDER BY c.updated_at DESC, c.id DESC LIMIT 200`,
+        )
+        .bind(...filter.binds)
+        .all<{
+          id: number;
+          contract_no: string;
+          title: string;
+          owner_account_id: number;
+          created_at: string;
+        }>();
+      contractIds = rows.results.map((row) => row.id);
+      for (const row of rows.results) {
+        events.push({
+          sourceType: 'contract',
+          sourceId: row.id,
+          occurredAt: row.created_at,
+          eventType: 'contract_created',
+          module: 'contract',
+          title: `contract.created ${row.contract_no} ${row.title}`,
+          summary: null,
+          actorAccountId: row.owner_account_id,
+        });
+      }
+    } else if (rootType === 'contact') {
+      const rows = await this.db
+        .prepare(
+          `SELECT DISTINCT c.id, c.contract_no, c.title, c.owner_account_id, c.created_at
+           FROM contract c
+           INNER JOIN contract_party cp ON cp.contract_id = c.id
+           INNER JOIN contact_affiliation ca ON ca.organization_unit_id = cp.organization_unit_id
+           WHERE ca.contact_id = ? AND ca.end_date IS NULL AND c.archived_at IS NULL
+           ORDER BY c.updated_at DESC, c.id DESC LIMIT 200`,
+        )
+        .bind(rootId)
+        .all<{
+          id: number;
+          contract_no: string;
+          title: string;
+          owner_account_id: number;
+          created_at: string;
+        }>();
+      contractIds = rows.results.map((row) => row.id);
+      for (const row of rows.results) {
+        events.push({
+          sourceType: 'contract',
+          sourceId: row.id,
+          occurredAt: row.created_at,
+          eventType: 'contract_created',
+          module: 'contract',
+          title: `contract.created ${row.contract_no} ${row.title}`,
+          summary: null,
+          actorAccountId: row.owner_account_id,
+        });
+      }
+    }
+
+    if (contractIds.length === 0) {
+      return events;
+    }
+
+    const placeholders = contractIds.map(() => '?').join(',');
+    const audits = await this.db
+      .prepare(
+        `SELECT id, entity_id, action, account_id, created_at FROM audit_log
+         WHERE entity_type = 'contract' AND entity_id IN (${placeholders})
+         ORDER BY created_at DESC, id DESC LIMIT 400`,
+      )
+      .bind(...contractIds)
+      .all<{
+        id: number;
+        entity_id: number;
+        action: string;
+        account_id: number | null;
+        created_at: string;
+      }>();
+    for (const row of audits.results) {
+      if (row.action === 'contract.create') continue;
+      events.push({
+        sourceType: 'contract_audit',
+        sourceId: row.id,
+        occurredAt: row.created_at,
+        eventType: contractAuditEventType(row.action),
+        module: 'contract',
+        title: row.action,
+        summary: null,
+        actorAccountId: row.account_id,
+      });
+    }
+
+    const receipts = await this.db
+      .prepare(
+        `SELECT r.id, r.received_date, r.amount_cents, r.voided_at, r.reversal_of_receipt_id,
+                r.created_by_account_id, r.created_at, pi.contract_id
+         FROM payment_receipt r
+         INNER JOIN payment_installment pi ON pi.id = r.payment_installment_id
+         WHERE pi.contract_id IN (${placeholders})
+         ORDER BY r.received_date DESC, r.id DESC LIMIT 400`,
+      )
+      .bind(...contractIds)
+      .all<{
+        id: number;
+        received_date: string;
+        amount_cents: number;
+        voided_at: string | null;
+        reversal_of_receipt_id: number | null;
+        created_by_account_id: number;
+        created_at: string;
+        contract_id: number;
+      }>();
+    for (const row of receipts.results) {
+      const suffix = row.voided_at ? ' (voided)' : row.reversal_of_receipt_id ? ' (reversal)' : '';
+      events.push({
+        sourceType: 'payment_receipt',
+        sourceId: row.id,
+        occurredAt: row.created_at,
+        eventType: 'contract_receipt',
+        module: 'contract',
+        title: `contract.receipt ${row.received_date}${suffix}`,
+        summary: `${row.amount_cents}`,
+        actorAccountId: row.created_by_account_id,
+        metadata: row.voided_at ? { isVoided: true } : undefined,
+      });
+    }
+
+    return events;
   }
 }

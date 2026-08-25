@@ -1,11 +1,20 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useQuery } from '@tanstack/vue-query';
 import { RouterView, useRouter } from 'vue-router';
+import { getUnreadNotificationCount } from '../api/notification';
 import { useAuthStore } from '../stores/auth';
 
 const router = useRouter();
 const auth = useAuthStore();
 const displayName = computed(() => auth.account?.displayName ?? '');
+
+const { data: unreadCount } = useQuery({
+  queryKey: ['notifications', 'unread-count'],
+  queryFn: getUnreadNotificationCount,
+  enabled: computed(() => !!auth.account),
+  refetchInterval: 60_000,
+});
 
 async function onLogout() {
   await auth.logout();
@@ -28,6 +37,18 @@ async function onLogout() {
         <el-menu-item v-if="auth.canView('work')" index="/workbench">跟进与待办</el-menu-item>
         <el-menu-item v-if="auth.canView('contract')" index="/contracts">合同</el-menu-item>
         <el-menu-item v-if="auth.canView('contract')" index="/payments">回款</el-menu-item>
+        <el-menu-item v-if="auth.canView('asset')" index="/assets">设备台账</el-menu-item>
+        <el-menu-item v-if="auth.canView('service')" index="/service-cases">售后中心</el-menu-item>
+        <el-menu-item index="/notifications">
+          <el-badge
+            :value="unreadCount?.count"
+            :hidden="!unreadCount?.count"
+            :max="99"
+            class="menu-badge"
+          >
+            通知
+          </el-badge>
+        </el-menu-item>
         <el-menu-item index="/system/products">产品型号</el-menu-item>
         <el-menu-item index="/system/topics">研究方向</el-menu-item>
         <el-menu-item v-if="auth.canView('system')" index="/system/accounts">账号管理</el-menu-item>
@@ -57,6 +78,9 @@ async function onLogout() {
 .brand {
   padding: 16px;
   font-weight: 600;
+}
+.menu-badge :deep(.el-badge__content) {
+  transform: translateY(-50%) translateX(4px);
 }
 @media (max-width: 800px) {
   .aside {

@@ -33,35 +33,47 @@
   },
   "env": {
     "preview": {
+      "account_id": "00000000000000000000000000000000",
       "name": "ruiding-crm-preview",
       "vars": {
         "ENVIRONMENT": "preview",
         "APP_VERSION": "0.1.0",
-        "APP_ORIGIN": "https://preview.example.invalid"
+        "APP_ORIGIN": "https://preview.crm.reading.trade"
       },
+      "routes": [
+        {
+          "pattern": "preview.crm.reading.trade",
+          "custom_domain": true
+        }
+      ],
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "ruiding-crm-preview",
-          // Preview placeholder. Replace with the real preview D1 ID at deploy time.
-          "database_id": "00000000-0000-0000-0000-000000000002",
+          "database_id": "11111111-1111-4111-8111-111111111111",
           "migrations_dir": "migrations"
         }
       ]
     },
     "production": {
+      "account_id": "00000000000000000000000000000000",
       "name": "ruiding-crm",
       "vars": {
         "ENVIRONMENT": "production",
         "APP_VERSION": "0.1.0",
-        "APP_ORIGIN": "https://crm.example.invalid"
+        "APP_ORIGIN": "https://crm.reading.trade"
       },
+      "routes": [
+        {
+          "pattern": "crm.reading.trade",
+          "custom_domain": true
+        }
+      ],
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "ruiding-crm-prod",
-          // Production placeholder. Replace with the real production D1 ID at deploy time.
-          "database_id": "00000000-0000-0000-0000-000000000003",
+          "database_id": "22222222-2222-4222-8222-222222222222",
           "migrations_dir": "migrations"
         }
       ]

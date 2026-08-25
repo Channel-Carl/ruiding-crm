@@ -1,7 +1,14 @@
 import type { TimelineEvent, TimelineEventType, TimelineRootType } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { TimelineEventCollector } from './timeline-collectors';
-import { MODULE_PRIORITY, type RawEvent } from './timeline-shared';
+import {
+  collectOrgSubtree,
+  MODULE_PRIORITY,
+  stableEventId,
+  type CollectorContext,
+  type RawEvent,
+  type TimelineModule,
+} from './timeline-shared';
 
 const SEPARATOR = '~';
 
@@ -33,12 +40,54 @@ function decodeCursor(cursor: string): ReturnType<typeof toAnchor> {
   };
 }
 
+function dedupeEvents(events: RawEvent[]): RawEvent[] {
+  const seen = new Map<string, RawEvent>();
+  for (const event of events) {
+    const id = stableEventId(event);
+    if (!seen.has(id)) {
+      seen.set(id, event);
+    }
+  }
+  return [...seen.values()];
+}
+
+function toTimelineEvent(
+  event: RawEvent,
+  rootEntity: { type: TimelineRootType; id: number },
+): TimelineEvent {
+  const item: TimelineEvent = {
+    eventId: stableEventId(event),
+    occurredAt: event.occurredAt as TimelineEvent['occurredAt'],
+    eventType: event.eventType,
+    category: categoryOfModule(event.module),
+    title: event.title,
+    summary: event.summary,
+    actorAccountId: event.actorAccountId,
+    rootEntity,
+    sourceEntity: { type: event.sourceType, id: event.sourceId },
+    sourceId: event.sourceId,
+    link: linkForModule(event.module),
+  };
+  if (event.metadata?.isVoided) {
+    item.isVoided = true;
+  }
+  return item;
+}
+
 export class TimelineService {
   constructor(private readonly db: D1Database) {}
 
   private async allowedModules(accountId: number | undefined, isAdmin: boolean): Promise<Set<string>> {
     if (isAdmin) {
-      return new Set(['work', 'research', 'opportunity', 'customer_map']);
+      return new Set([
+        'work',
+        'research',
+        'opportunity',
+        'customer_map',
+        'contract',
+        'asset',
+        'service',
+      ]);
     }
     if (!accountId) {
       return new Set();
@@ -51,7 +100,10 @@ export class TimelineService {
   }
 
   /** < 0 when event sorts strictly before the anchor (older or lower priority). */
-  private compare(event: RawEvent, anchor: { occurredAt: string; prio: number; sourceType: string; sourceId: number }): number {
+  private compare(
+    event: RawEvent,
+    anchor: { occurredAt: string; prio: number; sourceType: string; sourceId: number },
+  ): number {
     const cmpTime = event.occurredAt.localeCompare(anchor.occurredAt);
     if (cmpTime !== 0) return cmpTime;
     const prio = MODULE_PRIORITY[event.module];
@@ -68,18 +120,36 @@ export class TimelineService {
     cursor?: string;
     eventType?: TimelineEventType;
     limit: number;
+    includeSubtree?: boolean;
     accountId?: number;
     isAdmin: boolean;
   }): Promise<{ items: TimelineEvent[]; nextCursor: string | null }> {
     const collector = new TimelineEventCollector(this.db);
+    const rootEntity = { type: input.entityType, id: input.entityId };
+
+    let collectorCtx: CollectorContext | undefined;
+    if (input.entityType === 'organization_unit') {
+      const includeSubtree = input.includeSubtree ?? true;
+      collectorCtx = {
+        orgIds: includeSubtree
+          ? await collectOrgSubtree(this.db, input.entityId)
+          : [input.entityId],
+      };
+    }
+
+    const collect = (fn: (c: TimelineEventCollector) => Promise<RawEvent[]>) => fn(collector);
     const all = await Promise.all([
-      collector.activities(input.entityType, input.entityId),
-      collector.tasks(input.entityType, input.entityId),
-      collector.opportunityStages(input.entityType, input.entityId),
-      collector.projectNeedAudits(input.entityType, input.entityId),
-      collector.creations(input.entityType, input.entityId),
+      collect((c) => c.activities(input.entityType, input.entityId, collectorCtx)),
+      collect((c) => c.tasks(input.entityType, input.entityId, collectorCtx)),
+      collect((c) => c.opportunityStages(input.entityType, input.entityId, collectorCtx)),
+      collect((c) => c.projectNeedAudits(input.entityType, input.entityId)),
+      collect((c) => c.creations(input.entityType, input.entityId)),
+      collect((c) => c.assetHistory(input.entityType, input.entityId, collectorCtx)),
+      collect((c) => c.serviceCaseEvents(input.entityType, input.entityId, collectorCtx)),
+      collect((c) => c.contractEvents(input.entityType, input.entityId, collectorCtx)),
     ]);
-    let merged = all.flat();
+
+    let merged = dedupeEvents(all.flat());
     if (input.eventType) {
       merged = merged.filter((event) => event.eventType === input.eventType);
     }
@@ -96,29 +166,36 @@ export class TimelineService {
       if (items.length >= input.limit) break;
       if (!allowed.has(event.module)) continue;
       lastRaw = event;
-      items.push({
-        eventId: `${event.sourceType}:${event.sourceId}:${event.eventType}`,
-        occurredAt: event.occurredAt,
-        eventType: event.eventType,
-        category:
-          event.module === 'opportunity'
-            ? 'opportunity'
-            : event.module === 'research'
-              ? 'research'
-              : 'work',
-        title: event.title,
-        summary: event.summary,
-        actorAccountId: event.actorAccountId,
-        rootEntity: { type: input.entityType, id: input.entityId },
-        sourceId: event.sourceId,
-        link: `/${event.module}`,
-      } as TimelineEvent);
+      items.push(toTimelineEvent(event, rootEntity));
     }
+
     const remaining =
       lastRaw === null
         ? false
-        : merged.some((event) => this.compare(event, toAnchor(lastRaw!)) > 0);
+        : merged.some((event) => {
+            if (!allowed.has(event.module)) return false;
+            return this.compare(event, toAnchor(lastRaw!)) < 0;
+          });
     const nextCursor = remaining && lastRaw ? encodeCursor(lastRaw) : null;
     return { items, nextCursor };
   }
+}
+
+function categoryOfModule(module: TimelineModule): TimelineEvent['category'] {
+  if (module === 'opportunity') return 'opportunity';
+  if (module === 'research') return 'research';
+  if (module === 'contract') return 'contract';
+  if (module === 'asset') return 'asset';
+  if (module === 'service') return 'service';
+  return 'work';
+}
+
+function linkForModule(module: TimelineModule): string {
+  if (module === 'customer_map') return '/organizations';
+  if (module === 'contract') return '/contracts';
+  if (module === 'asset') return '/assets';
+  if (module === 'service') return '/service-cases';
+  if (module === 'opportunity') return '/opportunities';
+  if (module === 'research') return '/research';
+  return '/workbench';
 }

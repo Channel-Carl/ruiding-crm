@@ -145,3 +145,39 @@ export const servicePartInputSchema = z.object({
   unitPriceCents: nonNegativeCentsSchema,
   remark: z.string().max(500).nullable().optional(),
 });
+
+export const serviceCaseListQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  q: z.string().max(200).optional(),
+  status: serviceCaseStatusSchema.optional(),
+  priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
+  ownerAccountId: z.coerce.number().int().positive().optional(),
+  assetId: z.coerce.number().int().positive().optional(),
+  installedOrganizationUnitId: z.coerce.number().int().positive().optional(),
+  type: serviceCaseTypeSchema.optional(),
+  chargeType: chargeTypeSchema.optional(),
+  scheduledFrom: utcDateTimeSchema.optional(),
+  scheduledTo: utcDateTimeSchema.optional(),
+  reportedFrom: utcDateTimeSchema.optional(),
+  reportedTo: utcDateTimeSchema.optional(),
+  overdue: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  archived: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+});
+export type ServiceCaseListQuery = z.infer<typeof serviceCaseListQuerySchema>;
+
+export const restoreServiceCaseRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});
+
+export const archiveServiceCaseRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
+  reason: z.string().min(1).max(500),
+});

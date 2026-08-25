@@ -17,6 +17,21 @@ export const notificationPublicSchema = z.object({
 });
 export type NotificationPublic = z.infer<typeof notificationPublicSchema>;
 
+export const notificationListQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  unreadOnly: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  resolvedOnly: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  type: notificationTypeSchema.optional(),
+});
+export type NotificationListQuery = z.infer<typeof notificationListQuerySchema>;
+
 export const jobRunPublicSchema = z.object({
   id: z.number().int().positive(),
   jobName: z.string(),
@@ -31,3 +46,7 @@ export const jobRunPublicSchema = z.object({
   finishedAt: z.string().nullable(),
 });
 export type JobRunPublic = z.infer<typeof jobRunPublicSchema>;
+
+export const resolveNotificationRequestSchema = z.object({
+  reason: z.string().max(500).optional(),
+});

@@ -22,5 +22,7 @@ export * from './schemas/payment';
 export * from './schemas/asset';
 export * from './schemas/service-case';
 export * from './schemas/notification';
+export * from './schemas/dashboard';
+export * from './schemas/data-quality';
 export * from './lib/normalize';
 export * from './permissions/modules';

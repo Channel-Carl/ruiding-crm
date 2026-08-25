@@ -46,8 +46,11 @@ describe('repository secret scan', () => {
       const relative = path.relative(ROOT, file);
       if (relative === path.join('wrangler.jsonc')) {
         const source = readFileSync(file, 'utf8');
-        expect(source).toContain('00000000-0000-0000-0000-000000000000');
-        expect(source).not.toMatch(/database_id":\s*"[0-9a-f]{8}-[0-9a-f]{4}-[1-9a-f]/i);
+        // Local binding must use the documented nil UUID placeholder.
+        expect(source).toMatch(
+          /"database_name":\s*"ruiding-crm-local"[\s\S]*?"database_id":\s*"00000000-0000-0000-0000-000000000000"/,
+        );
+        // Preview/production env blocks may declare real Cloudflare D1 resource IDs (not secrets).
         continue;
       }
       if (file.endsWith('.png') || file.endsWith('.woff') || file.endsWith('.woff2')) {

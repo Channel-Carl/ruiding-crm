@@ -2,57 +2,155 @@ import { createRouter, createWebHistory } from 'vue-router';
 import type { AccountPublic } from '@ruiding/shared';
 import { useAuthStore } from '../stores/auth';
 import AppLayout from '../layouts/AppLayout.vue';
-import FoundationHomePage from '../modules/foundation/FoundationHomePage.vue';
-import SetupPage from '../modules/auth/SetupPage.vue';
-import LoginPage from '../modules/auth/LoginPage.vue';
-import ChangePasswordPage from '../modules/auth/ChangePasswordPage.vue';
-import AccountsPage from '../modules/system/AccountsPage.vue';
-import ProductsPage from '../modules/system/ProductsPage.vue';
-import TopicsPage from '../modules/system/TopicsPage.vue';
-import OrganizationMapPage from '../modules/organization/OrganizationMapPage.vue';
-import ContactsPage from '../modules/contact/ContactsPage.vue';
-import DataQualityPage from '../modules/foundation/DataQualityPage.vue';
-import AuditLogsPage from '../modules/system/AuditLogsPage.vue';
-import ResearchProjectsPage from '../modules/research/ResearchProjectsPage.vue';
-import ResearchProjectDetailPage from '../modules/research/ResearchProjectDetailPage.vue';
-import ProcurementNeedsPage from '../modules/research/ProcurementNeedsPage.vue';
-import ProcurementNeedDetailPage from '../modules/research/ProcurementNeedDetailPage.vue';
-import OpportunitiesPipelinePage from '../modules/opportunity/OpportunitiesPipelinePage.vue';
-import OpportunityDetailPage from '../modules/opportunity/OpportunityDetailPage.vue';
-import WorkbenchPage from '../modules/work/WorkbenchPage.vue';
-import ContractsPage from '../modules/contract/ContractsPage.vue';
-import ContractDetailPage from '../modules/contract/ContractDetailPage.vue';
-import PaymentsLedgerPage from '../modules/contract/PaymentsLedgerPage.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/setup', name: 'setup', component: SetupPage, meta: { public: true } },
-    { path: '/login', name: 'login', component: LoginPage, meta: { public: true } },
-    { path: '/change-password', name: 'change-password', component: ChangePasswordPage, meta: { auth: true } },
+    {
+      path: '/setup',
+      name: 'setup',
+      component: () => import('../modules/auth/SetupPage.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/login',
+      name: 'login',
+      component: () => import('../modules/auth/LoginPage.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/change-password',
+      name: 'change-password',
+      component: () => import('../modules/auth/ChangePasswordPage.vue'),
+      meta: { auth: true },
+    },
     {
       path: '/',
       component: AppLayout,
       meta: { auth: true },
       children: [
-        { path: '', name: 'home', component: FoundationHomePage },
-        { path: 'system/accounts', name: 'accounts', component: AccountsPage, meta: { module: 'system' } },
-        { path: 'system/products', name: 'products', component: ProductsPage },
-        { path: 'system/topics', name: 'topics', component: TopicsPage },
-        { path: 'customer-map', name: 'customer-map', component: OrganizationMapPage, meta: { module: 'customer_map' } },
-        { path: 'contacts', name: 'contacts', component: ContactsPage, meta: { module: 'customer_map' } },
-        { path: 'data-quality', name: 'data-quality', component: DataQualityPage, meta: { module: 'customer_map' } },
-        { path: 'research/projects', name: 'research-projects', component: ResearchProjectsPage, meta: { module: 'research' } },
-        { path: 'research/projects/:id', name: 'research-project-detail', component: ResearchProjectDetailPage, meta: { module: 'research' } },
-        { path: 'research/needs', name: 'procurement-needs', component: ProcurementNeedsPage, meta: { module: 'research' } },
-        { path: 'research/needs/:id', name: 'procurement-need-detail', component: ProcurementNeedDetailPage, meta: { module: 'research' } },
-        { path: 'opportunities', name: 'opportunities-pipeline', component: OpportunitiesPipelinePage, meta: { module: 'opportunity' } },
-        { path: 'opportunities/:id', name: 'opportunity-detail', component: OpportunityDetailPage, meta: { module: 'opportunity' } },
-        { path: 'workbench', name: 'workbench', component: WorkbenchPage, meta: { module: 'work' } },
-        { path: 'contracts', name: 'contracts', component: ContractsPage, meta: { module: 'contract' } },
-        { path: 'contracts/:id', name: 'contract-detail', component: ContractDetailPage, meta: { module: 'contract' } },
-        { path: 'payments', name: 'payments-ledger', component: PaymentsLedgerPage, meta: { module: 'contract' } },
-        { path: 'system/audit', name: 'audit', component: AuditLogsPage, meta: { module: 'system' } },
+        { path: '', name: 'home', component: () => import('../modules/foundation/FoundationHomePage.vue') },
+        {
+          path: 'system/accounts',
+          name: 'accounts',
+          component: () => import('../modules/system/AccountsPage.vue'),
+          meta: { module: 'system' },
+        },
+        { path: 'system/products', name: 'products', component: () => import('../modules/system/ProductsPage.vue') },
+        { path: 'system/topics', name: 'topics', component: () => import('../modules/system/TopicsPage.vue') },
+        {
+          path: 'customer-map',
+          name: 'customer-map',
+          component: () => import('../modules/organization/OrganizationMapPage.vue'),
+          meta: { module: 'customer_map' },
+        },
+        {
+          path: 'contacts',
+          name: 'contacts',
+          component: () => import('../modules/contact/ContactsPage.vue'),
+          meta: { module: 'customer_map' },
+        },
+        {
+          path: 'data-quality',
+          name: 'data-quality',
+          component: () => import('../modules/foundation/DataQualityPage.vue'),
+          meta: { module: 'customer_map' },
+        },
+        {
+          path: 'research/projects',
+          name: 'research-projects',
+          component: () => import('../modules/research/ResearchProjectsPage.vue'),
+          meta: { module: 'research' },
+        },
+        {
+          path: 'research/projects/:id',
+          name: 'research-project-detail',
+          component: () => import('../modules/research/ResearchProjectDetailPage.vue'),
+          meta: { module: 'research' },
+        },
+        {
+          path: 'research/needs',
+          name: 'procurement-needs',
+          component: () => import('../modules/research/ProcurementNeedsPage.vue'),
+          meta: { module: 'research' },
+        },
+        {
+          path: 'research/needs/:id',
+          name: 'procurement-need-detail',
+          component: () => import('../modules/research/ProcurementNeedDetailPage.vue'),
+          meta: { module: 'research' },
+        },
+        {
+          path: 'opportunities',
+          name: 'opportunities-pipeline',
+          component: () => import('../modules/opportunity/OpportunitiesPipelinePage.vue'),
+          meta: { module: 'opportunity' },
+        },
+        {
+          path: 'opportunities/:id',
+          name: 'opportunity-detail',
+          component: () => import('../modules/opportunity/OpportunityDetailPage.vue'),
+          meta: { module: 'opportunity' },
+        },
+        {
+          path: 'workbench',
+          name: 'workbench',
+          component: () => import('../modules/work/WorkbenchPage.vue'),
+          meta: { module: 'work' },
+        },
+        {
+          path: 'contracts',
+          name: 'contracts',
+          component: () => import('../modules/contract/ContractsPage.vue'),
+          meta: { module: 'contract' },
+        },
+        {
+          path: 'contracts/:id',
+          name: 'contract-detail',
+          component: () => import('../modules/contract/ContractDetailPage.vue'),
+          meta: { module: 'contract' },
+        },
+        {
+          path: 'payments',
+          name: 'payments-ledger',
+          component: () => import('../modules/contract/PaymentsLedgerPage.vue'),
+          meta: { module: 'contract' },
+        },
+        {
+          path: 'assets',
+          name: 'assets',
+          component: () => import('../modules/asset/AssetsPage.vue'),
+          meta: { module: 'asset' },
+        },
+        {
+          path: 'assets/:id',
+          name: 'asset-detail',
+          component: () => import('../modules/asset/AssetDetailPage.vue'),
+          meta: { module: 'asset' },
+        },
+        {
+          path: 'service-cases',
+          name: 'service-cases',
+          component: () => import('../modules/service/ServiceCasesPage.vue'),
+          meta: { module: 'service' },
+        },
+        {
+          path: 'service-cases/:id',
+          name: 'service-case-detail',
+          component: () => import('../modules/service/ServiceCaseDetailPage.vue'),
+          meta: { module: 'service' },
+        },
+        {
+          path: 'notifications',
+          name: 'notifications',
+          component: () => import('../modules/notification/NotificationsPage.vue'),
+        },
+        {
+          path: 'system/audit',
+          name: 'audit',
+          component: () => import('../modules/system/AuditLogsPage.vue'),
+          meta: { module: 'system' },
+        },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

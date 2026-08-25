@@ -19,6 +19,11 @@ import { taskRoutes } from './modules/work/task.route';
 import { timelineRoutes } from './modules/work/timeline.route';
 import { contractRoutes } from './modules/contract/contract.route';
 import { paymentRoutes } from './modules/contract/payment.route';
+import { assetRoutes } from './modules/asset/asset.route';
+import { serviceCaseRoutes } from './modules/service/service-case.route';
+import { dashboardRoutes } from './modules/dashboard/dashboard.route';
+import { notificationRoutes } from './modules/notification/notification.route';
+import { dataQualityRoutes } from './modules/data-quality/data-quality.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -45,6 +50,11 @@ export function createApp() {
   v1.route('/', timelineRoutes);
   v1.route('/', contractRoutes);
   v1.route('/', paymentRoutes);
+  v1.route('/', assetRoutes);
+  v1.route('/', serviceCaseRoutes);
+  v1.route('/', dashboardRoutes);
+  v1.route('/', notificationRoutes);
+  v1.route('/', dataQualityRoutes);
   app.route('/api/v1', v1);
 
   return app;
