@@ -11,6 +11,8 @@ import {
   SLICE02_TABLES,
   SLICE03_INDEXES,
   SLICE03_TABLES,
+  SLICE04_INDEXES,
+  SLICE04_TABLES,
 } from '../fixtures/slice01-schema';
 
 interface TableInfoRow {
@@ -58,6 +60,13 @@ const drizzleTables = {
   contract_item: schema.contractItem,
   payment_installment: schema.paymentInstallment,
   payment_receipt: schema.paymentReceipt,
+  job_run: schema.jobRun,
+  asset: schema.asset,
+  asset_history: schema.assetHistory,
+  service_case: schema.serviceCase,
+  service_action: schema.serviceAction,
+  service_part: schema.servicePart,
+  notification: schema.notification,
 } as Record<string, unknown>;
 
 describe('slice 1 schema', () => {
@@ -70,7 +79,7 @@ describe('slice 1 schema', () => {
          AND name != 'd1_migrations'
        ORDER BY name`,
     ).all<{ name: string }>();
-    const expected = [...SLICE01_TABLES, ...SLICE02_TABLES, ...SLICE03_TABLES];
+    const expected = [...SLICE01_TABLES, ...SLICE02_TABLES, ...SLICE03_TABLES, ...SLICE04_TABLES];
     expect(rows.results.map((row) => row.name).sort()).toEqual(expected.sort());
   });
 
@@ -84,7 +93,7 @@ describe('slice 1 schema', () => {
       `SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`,
     ).all<IndexListRow>();
     const names = rows.results.map((row) => row.name);
-    for (const indexName of [...SLICE01_INDEXES, ...SLICE02_INDEXES, ...SLICE03_INDEXES]) {
+    for (const indexName of [...SLICE01_INDEXES, ...SLICE02_INDEXES, ...SLICE03_INDEXES, ...SLICE04_INDEXES]) {
       expect(names).toContain(indexName);
     }
   });

@@ -13,6 +13,7 @@ import { organizationUnit } from './organization';
 import { researchProject } from './sales-project';
 import { procurementNeed } from './sales-need';
 import { opportunity } from './sales-opportunity';
+import { serviceCase } from './service';
 
 export const activity = sqliteTable(
   'activity',
@@ -97,6 +98,9 @@ export const task = sqliteTable(
     opportunityId: integer('opportunity_id').references(() => opportunity.id, {
       onDelete: 'restrict',
     }),
+    serviceCaseId: integer('service_case_id').references(() => serviceCase.id, {
+      onDelete: 'restrict',
+    }),
     sourceActivityId: integer('source_activity_id').references(
       (): AnySQLiteColumn => activity.id,
       { onDelete: 'set null' },
@@ -123,7 +127,8 @@ export const task = sqliteTable(
     check(
       'task_business_link_required',
       sql`${table.organizationUnitId} IS NOT NULL OR ${table.contactId} IS NOT NULL
-        OR ${table.procurementNeedId} IS NOT NULL OR ${table.opportunityId} IS NOT NULL`,
+        OR ${table.procurementNeedId} IS NOT NULL OR ${table.opportunityId} IS NOT NULL
+        OR ${table.serviceCaseId} IS NOT NULL`,
     ),
     check(
       'task_completed_requires_completed_at',
@@ -131,3 +136,5 @@ export const task = sqliteTable(
     ),
   ],
 );
+
+// idx_task_service added in slice 4 rebuild.

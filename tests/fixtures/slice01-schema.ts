@@ -96,6 +96,39 @@ export const SLICE02_INDEXES = [
   'idx_task_opportunity',
 ] as const;
 
+export const SLICE04_TABLES = [
+  'job_run',
+  'asset',
+  'asset_history',
+  'service_case',
+  'service_action',
+  'service_part',
+  'notification',
+] as const;
+
+export const SLICE04_INDEXES = [
+  'uq_job_run_scheduled',
+  'idx_job_run_started',
+  'uq_asset_serial',
+  'idx_asset_installed_org',
+  'idx_asset_owner_org',
+  'idx_asset_product',
+  'idx_asset_warranty',
+  'idx_asset_service_due',
+  'idx_asset_history_asset',
+  'uq_service_case_no',
+  'idx_case_asset',
+  'idx_case_open_owner',
+  'idx_case_schedule',
+  'idx_service_action_case',
+  'idx_service_part_case',
+  'uq_notification_dedup',
+  'idx_notification_unread',
+  'idx_notification_recipient',
+  'idx_notification_entity',
+  'idx_task_service',
+] as const;
+
 export const SLICE03_TABLES = [
   'business_number_counter',
   'contract',
