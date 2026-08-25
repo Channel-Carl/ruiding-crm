@@ -21,6 +21,7 @@ export const handleError: ErrorHandler<AppBindings> = (error, c) => {
         route: c.req.path,
         method: c.req.method,
         errorCode: code,
+        detail: error instanceof Error ? error.message : String(error),
       }),
     );
   }

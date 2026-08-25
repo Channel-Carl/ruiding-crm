@@ -14,6 +14,9 @@ import { foundationRoutes } from './modules/foundation/foundation.route';
 import { researchProjectRoutes } from './modules/research/research-project.route';
 import { procurementNeedRoutes } from './modules/research/procurement-need.route';
 import { opportunityRoutes } from './modules/research/opportunity.route';
+import { activityRoutes } from './modules/work/activity.route';
+import { taskRoutes } from './modules/work/task.route';
+import { timelineRoutes } from './modules/work/timeline.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -35,6 +38,9 @@ export function createApp() {
   v1.route('/', researchProjectRoutes);
   v1.route('/', procurementNeedRoutes);
   v1.route('/', opportunityRoutes);
+  v1.route('/', activityRoutes);
+  v1.route('/', taskRoutes);
+  v1.route('/', timelineRoutes);
   app.route('/api/v1', v1);
 
   return app;

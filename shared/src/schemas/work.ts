@@ -8,11 +8,11 @@ export const taskStatusSchema = z.enum(TASK_STATUSES);
 
 /** At least one of the five business object links (slice 2: four objects). */
 const businessLinks = {
-  organizationUnitId: z.number().int().positive().nullable(),
-  contactId: z.number().int().positive().nullable(),
-  researchProjectId: z.number().int().positive().nullable(),
-  procurementNeedId: z.number().int().positive().nullable(),
-  opportunityId: z.number().int().positive().nullable(),
+  organizationUnitId: z.number().int().positive().nullable().optional(),
+  contactId: z.number().int().positive().nullable().optional(),
+  researchProjectId: z.number().int().positive().nullable().optional(),
+  procurementNeedId: z.number().int().positive().nullable().optional(),
+  opportunityId: z.number().int().positive().nullable().optional(),
 };
 
 export const activityPublicSchema = z.object({
@@ -143,7 +143,6 @@ export type TaskPublic = z.infer<typeof taskPublicSchema>;
 const createTaskBusinessLinks = {
   organizationUnitId: z.number().int().positive().nullable().optional(),
   contactId: z.number().int().positive().nullable().optional(),
-  researchProjectId: z.number().int().positive().nullable().optional(),
   procurementNeedId: z.number().int().positive().nullable().optional(),
   opportunityId: z.number().int().positive().nullable().optional(),
 };
@@ -228,3 +227,57 @@ export const taskListQuerySchema = z.object({
     .optional(),
 });
 export type TaskListQuery = z.infer<typeof taskListQuerySchema>;
+
+// ---------------------------------------------------------------------------
+// Unified sales timeline (slice 2D scope)
+// ---------------------------------------------------------------------------
+
+export const TIMELINE_EVENT_TYPES = [
+  'activity',
+  'task_created',
+  'task_completed',
+  'task_cancelled',
+  'project_created',
+  'project_status',
+  'need_created',
+  'need_fulfilled',
+  'need_cancelled',
+  'opportunity_created',
+  'opportunity_stage',
+  'opportunity_won',
+  'opportunity_lost',
+  'opportunity_hold',
+  'opportunity_resume',
+] as const;
+export type TimelineEventType = (typeof TIMELINE_EVENT_TYPES)[number];
+
+export const TIMELINE_ROOT_TYPES = [
+  'organization_unit',
+  'contact',
+  'research_project',
+  'procurement_need',
+  'opportunity',
+] as const;
+export type TimelineRootType = (typeof TIMELINE_ROOT_TYPES)[number];
+
+export const timelineEventSchema = z.object({
+  eventId: z.string(),
+  occurredAt: utcDateTimeSchema,
+  eventType: z.enum(TIMELINE_EVENT_TYPES),
+  category: z.enum(['work', 'research', 'opportunity']),
+  title: z.string(),
+  summary: z.string().nullable(),
+  actorAccountId: z.number().int().positive().nullable(),
+  rootEntity: z.object({ type: z.enum(TIMELINE_ROOT_TYPES), id: z.number().int().positive() }),
+  sourceId: z.number().int().positive(),
+  link: z.string(),
+});
+export type TimelineEvent = z.infer<typeof timelineEventSchema>;
+
+export const timelineQuerySchema = z.object({
+  entityType: z.enum(TIMELINE_ROOT_TYPES),
+  entityId: z.coerce.number().int().positive(),
+  cursor: z.string().max(300).optional(),
+  eventType: z.enum(TIMELINE_EVENT_TYPES).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});

@@ -1,0 +1,359 @@
+import type { TaskPriority, TaskStatus } from '@ruiding/shared';
+import { AppError } from '../../lib/errors';
+import { auditStatement } from '../../db/transaction/audit-and-settings';
+import type { AccountRow } from '../../db/repositories/account.repository';
+import {
+  taskSortColumn,
+  WorkRepository,
+  type TaskRow,
+} from '../../db/repositories/work.repository';
+import type { ServiceBase } from './activity.service';
+import { ActivityService } from './activity.service';
+
+export function toPublicTask(row: TaskRow) {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    assigneeAccountId: row.assignee_account_id,
+    dueAt: row.due_at,
+    priority: row.priority as TaskPriority,
+    status: row.status as TaskStatus,
+    completedAt: row.completed_at,
+    organizationUnitId: row.organization_unit_id,
+    contactId: row.contact_id,
+    procurementNeedId: row.procurement_need_id,
+    opportunityId: row.opportunity_id,
+    sourceActivityId: row.source_activity_id,
+    createdByAccountId: row.created_by_account_id,
+    rowVersion: row.row_version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+  };
+}
+
+export class TaskService {
+  constructor(private readonly db: D1Database) {}
+
+  private repo(): WorkRepository {
+    return new WorkRepository(this.db);
+  }
+
+  private helper(): ActivityService {
+    return new ActivityService(this.db);
+  }
+
+  private async writeAudit(input: {
+    actor: AccountRow;
+    action: string;
+    entityId: number;
+    before?: unknown;
+    after?: unknown;
+    reason: string | null;
+    now: string;
+    requestId: string;
+    ipHash: string | null;
+  }) {
+    const statement = auditStatement({
+      accountId: input.actor.id,
+      action: input.action,
+      entityType: 'task',
+      entityId: input.entityId,
+      before: input.before,
+      after: input.after,
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
+    await this.db.prepare(statement.sql).bind(...statement.params).run();
+  }
+
+  async createTask(
+    input: ServiceBase & {
+      title: string;
+      description?: string | null;
+      assigneeAccountId?: number;
+      dueAt: string;
+      priority?: TaskPriority;
+      sourceActivityId?: number | null;
+    } & {
+      organizationUnitId?: number | null;
+      contactId?: number | null;
+      procurementNeedId?: number | null;
+      opportunityId?: number | null;
+    },
+  ) {
+    const hasLink =
+      !!input.organizationUnitId ||
+      !!input.contactId ||
+      !!input.procurementNeedId ||
+      !!input.opportunityId;
+    if (!hasLink) {
+      throw new AppError('TASK_BUSINESS_LINK_REQUIRED', '待办必须至少关联一个业务对象');
+    }
+    const assignee = input.assigneeAccountId ?? input.actor.id;
+    await this.helper().validateAssignee(assignee);
+    const insert = await this.db
+      .prepare(
+        `INSERT INTO task (
+           title, description, assignee_account_id, due_at, priority,
+           organization_unit_id, contact_id, procurement_need_id, opportunity_id,
+           source_activity_id, created_by_account_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        input.title.trim(),
+        input.description ?? null,
+        assignee,
+        input.dueAt,
+        input.priority ?? 'normal',
+        input.organizationUnitId ?? null,
+        input.contactId ?? null,
+        input.procurementNeedId ?? null,
+        input.opportunityId ?? null,
+        input.sourceActivityId ?? null,
+        input.actor.id,
+        input.now,
+        input.now,
+      )
+      .run();
+    const id = Number(insert.meta.last_row_id);
+    await this.writeAudit({
+      actor: input.actor,
+      action: 'task.create',
+      entityId: id,
+      after: { title: input.title.trim(), dueAt: input.dueAt },
+      reason: null,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    return this.getTask(id);
+  }
+
+  async getTask(id: number) {
+    const row = await this.repo().findTaskById(id);
+    if (!row) {
+      throw new AppError('NOT_FOUND', '待办不存在');
+    }
+    return toPublicTask(row);
+  }
+
+  async listTasks(input: {
+    assigneeAccountId?: number;
+    mineAccountId?: number;
+    status?: TaskStatus;
+    priority?: TaskPriority;
+    dueFrom?: string;
+    dueTo?: string;
+    overdue?: boolean;
+    today?: boolean;
+    organizationUnitId?: number;
+    contactId?: number;
+    procurementNeedId?: number;
+    opportunityId?: number;
+    archived?: boolean;
+    sort?: string;
+    sortDirection?: 'ASC' | 'DESC';
+    page: number;
+    pageSize: number;
+    nowIso: string;
+    shanghaiDayStartUtc: string;
+    shanghaiDayEndUtc: string;
+  }) {
+    const effectiveAssignee = input.mineAccountId ?? input.assigneeAccountId;
+    const { rows, total } = await this.repo().listTasks({
+      ...input,
+      assigneeAccountId: effectiveAssignee,
+      sortColumn: taskSortColumn(input.sort),
+      sortDirection: input.sortDirection ?? 'DESC',
+    });
+    return { items: rows.map(toPublicTask), page: input.page, pageSize: input.pageSize, total };
+  }
+
+  private async loadMutable(id: number, rowVersion: number): Promise<TaskRow> {
+    const current = await this.repo().findTaskById(id);
+    if (!current || current.archived_at) {
+      throw new AppError('NOT_FOUND', '待办不存在');
+    }
+    if (current.row_version !== rowVersion) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    return current;
+  }
+
+  async patchTask(
+    input: ServiceBase & {
+      id: number;
+      title?: string;
+      description?: string | null;
+      dueAt?: string;
+      priority?: TaskPriority;
+      assigneeAccountId?: number;
+      rowVersion: number;
+    },
+  ) {
+    const current = await this.loadMutable(input.id, input.rowVersion);
+    const nextAssignee = input.assigneeAccountId ?? current.assignee_account_id;
+    if (nextAssignee !== current.assignee_account_id) {
+      await this.helper().validateAssignee(nextAssignee);
+    }
+    const updateResult = await this.db
+      .prepare(
+        `UPDATE task SET title = ?, description = ?, due_at = ?, priority = ?, assignee_account_id = ?,
+           updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
+      )
+      .bind(
+        input.title === undefined ? current.title : input.title.trim(),
+        input.description === undefined ? current.description : input.description,
+        input.dueAt ?? current.due_at,
+        input.priority ?? current.priority,
+        nextAssignee,
+        input.now,
+        input.id,
+        input.rowVersion,
+      )
+      .run();
+    if ((updateResult.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    await this.writeAudit({
+      actor: input.actor,
+      action: 'task.update',
+      entityId: current.id,
+      before: { title: current.title, dueAt: current.due_at },
+      after: {
+        title: input.title === undefined ? current.title : input.title.trim(),
+        dueAt: input.dueAt ?? current.due_at,
+      },
+      reason: null,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    return this.getTask(input.id);
+  }
+
+  /** Terminal state transitions run as one guarded batch. */
+  private async transition(input: ServiceBase & {
+    id: number;
+    rowVersion: number;
+    fieldSql: string;
+    fields: Record<string, unknown>;
+    action: string;
+    auditAfter: Record<string, unknown>;
+    reason?: string | null;
+    requireStatus?: string;
+  }) {
+    const current = await this.loadMutable(input.id, input.rowVersion);
+    if (input.requireStatus && current.status !== input.requireStatus) {
+      throw new AppError('TASK_STATUS_TRANSITION_INVALID', `只有 ${input.requireStatus} 状态的待办可以执行该动作`);
+    }
+    const statements = [
+      this.db
+        .prepare(
+          `UPDATE task SET ${input.fieldSql}, updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
+        )
+        .bind(...Object.values(input.fields), input.now, input.id, input.rowVersion),
+    ];
+    const audit = auditStatement({
+      accountId: input.actor.id,
+      action: input.action,
+      entityType: 'task',
+      entityId: current.id,
+      before: { status: current.status },
+      after: input.auditAfter,
+      reason: input.reason ?? null,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('CHECK constraint failed') && message.includes('completed')) {
+        throw new AppError('INTERNAL_ERROR', '待办状态变更未能生效');
+      }
+      throw error;
+    }
+    return this.getTask(input.id);
+  }
+
+  async complete(input: ServiceBase & { id: number; rowVersion: number }) {
+    return this.transition({
+      ...input,
+      fieldSql: "status = ?, completed_at = ?",
+      fields: { status: 'completed', completed_at: input.now },
+      action: 'task.complete',
+      auditAfter: { status: 'completed' },
+      requireStatus: 'pending',
+    });
+  }
+
+  async cancel(input: ServiceBase & { id: number; rowVersion: number; reason: string }) {
+    return this.transition({
+      ...input,
+      fieldSql: 'status = ?, completed_at = NULL',
+      fields: { status: 'cancelled' },
+      action: 'task.cancel',
+      auditAfter: { status: 'cancelled' },
+      reason: input.reason,
+      requireStatus: 'pending',
+    });
+  }
+
+  async reopen(input: ServiceBase & { id: number; rowVersion: number; dueAt?: string }) {
+    const current = await this.loadMutable(input.id, input.rowVersion);
+    if (current.status !== 'completed' && current.status !== 'cancelled') {
+      throw new AppError('TASK_STATUS_TRANSITION_INVALID', '只有已完成或已取消的待办可以重新打开');
+    }
+    return this.transition({
+      ...input,
+      fieldSql:
+        input.dueAt !== undefined
+          ? "status = 'pending', completed_at = NULL, due_at = ?"
+          : "status = 'pending', completed_at = NULL",
+      fields: input.dueAt !== undefined ? { due_at: input.dueAt } : {},
+      action: 'task.reopen',
+      auditAfter: { status: 'pending', dueAt: input.dueAt ?? current.due_at },
+    });
+  }
+
+  async archive(input: ServiceBase & { id: number; rowVersion: number; restore: boolean; reason: string }) {
+    const current = await this.loadMutable(input.id, input.rowVersion);
+    const result = await this.db
+      .prepare(
+        `UPDATE task SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+      )
+      .bind(
+        input.restore ? null : input.now,
+        input.restore ? null : input.actor.id,
+        input.now,
+        input.id,
+        input.rowVersion,
+      )
+      .run();
+    if ((result.meta.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+    await this.writeAudit({
+      actor: input.actor,
+      action: input.restore ? 'task.restore' : 'task.archive',
+      entityId: current.id,
+      before: { archivedAt: current.archived_at },
+      after: { archivedAt: input.restore ? null : input.now },
+      reason: input.reason,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    return this.getTask(input.id);
+  }
+}

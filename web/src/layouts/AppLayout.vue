@@ -25,6 +25,7 @@ async function onLogout() {
         <el-menu-item v-if="auth.canView('research')" index="/research/projects">科研项目</el-menu-item>
         <el-menu-item v-if="auth.canView('research')" index="/research/needs">采购需求</el-menu-item>
         <el-menu-item v-if="auth.canView('opportunity')" index="/opportunities">商机 Pipeline</el-menu-item>
+        <el-menu-item v-if="auth.canView('work')" index="/workbench">跟进与待办</el-menu-item>
         <el-menu-item index="/system/products">产品型号</el-menu-item>
         <el-menu-item index="/system/topics">研究方向</el-menu-item>
         <el-menu-item v-if="auth.canView('system')" index="/system/accounts">账号管理</el-menu-item>

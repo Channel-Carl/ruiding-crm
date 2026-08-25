@@ -635,6 +635,9 @@ export class OpportunityService {
     if (fromStage === input.toStage) {
       throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '目标阶段与当前阶段相同');
     }
+    if (input.toStage !== 'lead' && !current.procurement_need_id) {
+      throw new AppError('OPPORTUNITY_NEED_REQUIRED', '商机离开潜在线索阶段前必须关联采购需求');
+    }
     if (
       (isBackwardStageMove(fromStage, input.toStage) || isLargeStageJump(fromStage, input.toStage)) &&
       !input.reason?.trim()
