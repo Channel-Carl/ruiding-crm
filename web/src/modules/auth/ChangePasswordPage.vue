@@ -33,7 +33,12 @@ async function onSubmit() {
 </script>
 
 <template>
-  <el-card class="auth-card">
+  <div class="auth-shell">
+    <section class="auth-panel">
+      <p class="auth-panel-mark">瑞顶</p>
+      <p class="auth-panel-line">请先改掉临时密码，再进入作战台</p>
+    </section>
+    <el-card class="auth-card">
     <template #header>修改临时密码</template>
     <el-form label-position="top" @submit.prevent="onSubmit">
       <el-form-item label="当前密码">
@@ -48,5 +53,6 @@ async function onSubmit() {
       <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
       <el-button type="primary" native-type="submit" :loading="loading" data-testid="change-submit">保存</el-button>
     </el-form>
-  </el-card>
+    </el-card>
+  </div>
 </template>

@@ -29,6 +29,7 @@ const q = computed(() => String(route.query.q ?? ''));
 const statusFilter = computed(() => String(route.query.lifecycleStatus ?? ''));
 const sourceFilter = computed(() => String(route.query.sourceType ?? ''));
 const warrantyExpiring = computed(() => route.query.warrantyExpiring === 'true');
+const sortKey = computed(() => String(route.query.sort ?? 'warrantyUntil'));
 const competitor = computed(() => route.query.competitor === 'true');
 const page = computed(() => Number(route.query.page ?? '1') || 1);
 
@@ -68,6 +69,7 @@ async function load() {
       sourceType: sourceFilter.value || undefined,
       warrantyExpiring: warrantyExpiring.value || undefined,
       competitor: competitor.value || undefined,
+      sort: sortKey.value || undefined,
       page: page.value,
       pageSize: 20,
     });
@@ -82,7 +84,7 @@ async function load() {
 }
 
 onMounted(load);
-watch([q, statusFilter, sourceFilter, warrantyExpiring, competitor, page], load);
+watch([q, statusFilter, sourceFilter, warrantyExpiring, competitor, sortKey, page], load);
 
 async function onCreate() {
   try {
@@ -119,7 +121,7 @@ async function onCreate() {
       />
       <el-select
         :model-value="statusFilter"
-        placeholder="生命周期"
+        placeholder="设备状态"
         clearable
         @update:model-value="setQuery({ lifecycleStatus: $event ?? '', page: 1 })"
       >
@@ -193,10 +195,10 @@ async function onCreate() {
         <el-form-item label="品牌"><el-input v-model="form.brand" /></el-form-item>
         <el-form-item label="型号"><el-input v-model="form.model" /></el-form-item>
         <el-form-item label="序列号（可空）"><el-input v-model="form.serialNo" /></el-form-item>
-        <el-form-item label="产权单位 ID">
+        <el-form-item label="产权单位编号">
           <el-input v-model="form.ownerOrganizationUnitId" />
         </el-form-item>
-        <el-form-item label="安装单位 ID">
+        <el-form-item label="安装单位编号">
           <el-input v-model="form.installedOrganizationUnitId" />
         </el-form-item>
       </el-form>

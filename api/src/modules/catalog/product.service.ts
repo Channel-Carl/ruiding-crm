@@ -1,5 +1,6 @@
 import { normalizeProductPart } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText } from '../../lib/form-defaults';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
 import { ProductRepository, type ProductRow } from '../../db/repositories/product.repository';
 import type { AccountRow } from '../../db/repositories/account.repository';
@@ -59,17 +60,21 @@ export class ProductService {
 
   async create(input: {
     actor: AccountRow;
-    brand: string;
-    model: string;
-    name: string;
-    category: string;
+    brand?: string;
+    model?: string;
+    name?: string;
+    category?: string;
     description?: string | null;
     now: string;
     requestId: string;
     ipHash: string | null;
   }) {
-    const brandNormalized = normalizeProductPart(input.brand);
-    const modelNormalized = normalizeProductPart(input.model);
+    const brand = defaultText(input.brand, '待定');
+    const model = defaultText(input.model, '待定');
+    const name = defaultText(input.name, '未命名产品');
+    const category = defaultText(input.category, '未分类');
+    const brandNormalized = normalizeProductPart(brand);
+    const modelNormalized = normalizeProductPart(model);
     if (!brandNormalized || !modelNormalized) {
       throw new AppError('VALIDATION_ERROR', '品牌或型号规范化后为空');
     }
@@ -93,12 +98,12 @@ export class ProductService {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
           )
           .bind(
-            input.brand.trim(),
+            brand,
             brandNormalized,
-            input.model.trim(),
+            model,
             modelNormalized,
-            input.name.trim(),
-            input.category.trim(),
+            name,
+            category,
             input.description?.trim() || null,
             input.now,
             input.now,
@@ -111,10 +116,10 @@ export class ProductService {
               entityType: 'product',
               entityId: null,
               after: {
-                brand: input.brand.trim(),
-                model: input.model.trim(),
-                name: input.name.trim(),
-                category: input.category.trim(),
+                brand,
+                model,
+                name,
+                category,
               },
               requestId: input.requestId,
               ipHash: input.ipHash,
@@ -128,10 +133,10 @@ export class ProductService {
               entityType: 'product',
               entityId: null,
               after: {
-                brand: input.brand.trim(),
-                model: input.model.trim(),
-                name: input.name.trim(),
-                category: input.category.trim(),
+                brand,
+                model,
+                name,
+                category,
               },
               requestId: input.requestId,
               ipHash: input.ipHash,

@@ -8,6 +8,7 @@ import {
   resetAccountPassword,
   type AccountPublic,
 } from '../../api/auth';
+import { PERMISSION_MODULE_LABELS, labelOf } from '@ruiding/shared';
 import { ApiClientError } from '../../api/client';
 
 const accounts = ref<AccountPublic[]>([]);
@@ -153,9 +154,11 @@ async function savePermissions() {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="permissionOpen" title="权限矩阵">
+    <el-dialog v-model="permissionOpen" title="权限设置">
       <el-table v-if="permissionTarget" :data="permissionTarget.permissions">
-        <el-table-column prop="module" label="模块" />
+        <el-table-column label="功能">
+          <template #default="{ row }">{{ labelOf(PERMISSION_MODULE_LABELS, row.module) }}</template>
+        </el-table-column>
         <el-table-column label="查看">
           <template #default="{ row }"><el-switch v-model="row.canView" :data-testid="`perm-${row.module}-view`" /></template>
         </el-table-column>
@@ -168,7 +171,7 @@ async function savePermissions() {
       </el-table>
       <template #footer>
         <el-button @click="permissionTarget = null">取消</el-button>
-        <el-button type="primary" data-testid="permission-save" @click="savePermissions">保存完整矩阵</el-button>
+        <el-button type="primary" data-testid="permission-save" @click="savePermissions">保存权限</el-button>
       </template>
     </el-dialog>
   </el-card>

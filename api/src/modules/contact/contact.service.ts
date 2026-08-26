@@ -1,5 +1,6 @@
 import { normalizeEmail, normalizePhone } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
@@ -149,7 +150,7 @@ export class ContactService {
 
   async create(input: {
     actor: AccountRow;
-    name: string;
+    name?: string;
     title?: string | null;
     phone?: string | null;
     email?: string | null;
@@ -159,7 +160,7 @@ export class ContactService {
     ownerAccountId?: number | null;
     remark?: string | null;
     confirmDuplicate?: boolean;
-    affiliation: {
+    affiliation?: {
       organizationUnitId: number;
       position?: string | null;
       isPrimary?: boolean;
@@ -170,18 +171,21 @@ export class ContactService {
     requestId: string;
     ipHash: string | null;
   }) {
-    const org = await new OrganizationRepository(this.db).findById(
-      input.affiliation.organizationUnitId,
-    );
-    if (!org) {
-      throw new AppError('NOT_FOUND', '任职机构不存在');
+    const displayName = defaultText(input.name, '未命名联系人');
+    if (input.affiliation) {
+      const org = await new OrganizationRepository(this.db).findById(
+        input.affiliation.organizationUnitId,
+      );
+      if (!org) {
+        throw new AppError('NOT_FOUND', '任职机构不存在');
+      }
+      if (input.affiliation.endDate) {
+        throw new AppError('VALIDATION_ERROR', '新建联系人必须包含一条当前任职', {
+          affiliation: 'endDate 必须为空',
+        });
+      }
+      assertDateOrder(input.affiliation.startDate, input.affiliation.endDate);
     }
-    if (input.affiliation.endDate) {
-      throw new AppError('VALIDATION_ERROR', '新建联系人必须包含一条当前任职', {
-        affiliation: 'endDate 必须为空',
-      });
-    }
-    assertDateOrder(input.affiliation.startDate, input.affiliation.endDate);
     const phoneNormalized = input.phone ? normalizePhone(input.phone) || null : null;
     const emailNormalized = input.email ? normalizeEmail(input.email) || null : null;
     const wechat = input.wechat?.trim() || null;
@@ -194,7 +198,7 @@ export class ContactService {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)`,
       )
       .bind(
-        input.name.trim(),
+        displayName,
         input.title?.trim() || null,
         input.phone?.trim() || null,
         phoneNormalized,
@@ -210,21 +214,23 @@ export class ContactService {
       )
       .run();
     const contactId = Number(inserted.meta.last_row_id);
-    await this.db
-      .prepare(
-        `INSERT INTO contact_affiliation (
-          contact_id, organization_unit_id, position, is_primary, start_date, end_date, created_at, updated_at
-        ) VALUES (?, ?, ?, 1, ?, NULL, ?, ?)`,
-      )
-      .bind(
-        contactId,
-        input.affiliation.organizationUnitId,
-        input.affiliation.position?.trim() || null,
-        input.affiliation.startDate ?? null,
-        input.now,
-        input.now,
-      )
-      .run();
+    if (input.affiliation) {
+      await this.db
+        .prepare(
+          `INSERT INTO contact_affiliation (
+            contact_id, organization_unit_id, position, is_primary, start_date, end_date, created_at, updated_at
+          ) VALUES (?, ?, ?, 1, ?, NULL, ?, ?)`,
+        )
+        .bind(
+          contactId,
+          input.affiliation.organizationUnitId,
+          input.affiliation.position?.trim() || null,
+          input.affiliation.startDate ?? null,
+          input.now,
+          input.now,
+        )
+        .run();
+    }
     await this.db
       .prepare(
         auditStatement({
@@ -233,8 +239,8 @@ export class ContactService {
           entityType: 'contact',
           entityId: contactId,
           after: {
-            name: input.name.trim(),
-            organizationUnitId: input.affiliation.organizationUnitId,
+            name: displayName,
+            organizationUnitId: input.affiliation?.organizationUnitId ?? null,
           },
           requestId: input.requestId,
           ipHash: input.ipHash,
@@ -248,8 +254,8 @@ export class ContactService {
           entityType: 'contact',
           entityId: contactId,
           after: {
-            name: input.name.trim(),
-            organizationUnitId: input.affiliation.organizationUnitId,
+            name: displayName,
+            organizationUnitId: input.affiliation?.organizationUnitId ?? null,
           },
           requestId: input.requestId,
           ipHash: input.ipHash,

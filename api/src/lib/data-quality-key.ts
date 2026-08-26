@@ -43,10 +43,6 @@ export function entityHref(entityType: DataQualityEntityType, entityId: number, 
       return `/customer-map?id=${entityId}`;
     case 'contact':
       return `/contacts?q=${encodeURIComponent(name)}`;
-    case 'research_project':
-      return `/research/projects/${entityId}`;
-    case 'procurement_need':
-      return `/research/needs/${entityId}`;
     case 'opportunity':
       return `/opportunities/${entityId}`;
     case 'contract':

@@ -1,0 +1,378 @@
+/** User-facing Chinese labels. Internal enum keys stay English in APIs and the database. */
+
+export function labelOf(
+  map: Record<string, string>,
+  key: string | null | undefined,
+  fallback = '—',
+): string {
+  if (key == null || key === '') {
+    return fallback;
+  }
+  return map[key] ?? key;
+}
+
+export function parseLabeledValue<T extends string>(
+  map: Record<T, string>,
+  input: string | null | undefined,
+): T | null {
+  if (input == null) {
+    return null;
+  }
+  const trimmed = input.trim();
+  if ((Object.keys(map) as T[]).includes(trimmed as T)) {
+    return trimmed as T;
+  }
+  const hit = (Object.entries(map) as [T, string][]).find(([, label]) => label === trimmed);
+  return hit?.[0] ?? null;
+}
+
+export const PERMISSION_MODULE_LABELS: Record<string, string> = {
+  customer_map: '客户与机构',
+  // slice-06: legacy module kept for compatibility; grants the same sales opportunity access.
+  research: '销售机会（兼容）',
+  opportunity: '销售机会',
+  work: '跟进与待办',
+  contract: '合同与回款',
+  asset: '设备台账',
+  service: '售后',
+  dashboard: '经营看板',
+  system: '系统管理',
+};
+
+export const ORGANIZATION_TYPE_LABELS: Record<string, string> = {
+  university: '大学',
+  research_institute: '研究所',
+  college: '学院',
+  department: '系/部门',
+  laboratory: '实验室',
+  research_group: '课题组',
+  station: '台站',
+  enterprise: '企业',
+  government: '政府机构',
+  other: '其他',
+};
+
+export const ORGANIZATION_IMPORTANCE_LABELS: Record<string, string> = {
+  key: '重点',
+  normal: '普通',
+  low: '一般',
+};
+
+export const RESEARCH_PROJECT_STATUS_LABELS: Record<string, string> = {
+  planning: '规划中',
+  applying: '申报中',
+  approved: '已批复',
+  active: '执行中',
+  completed: '已结题',
+  cancelled: '已取消',
+};
+
+export const RESEARCH_PROJECT_TYPE_LABELS: Record<string, string> = {
+  fund: '基金项目',
+  key_laboratory: '重点实验室',
+  platform: '平台建设',
+  research: '科研课题',
+  other: '其他',
+};
+
+export const NEED_STATUS_LABELS: Record<string, string> = {
+  identified: '已识别',
+  validating: '验证中',
+  active: '推进中',
+  fulfilled: '已完结',
+  cancelled: '已取消',
+};
+
+export const NEED_BUDGET_STATUS_LABELS: Record<string, string> = {
+  unknown: '未知',
+  applying: '申请中',
+  pending: '待批复',
+  approved: '已批复',
+  available: '可用',
+  insufficient: '不足',
+  cancelled: '已取消',
+};
+
+export const NEED_PROCUREMENT_METHOD_LABELS: Record<string, string> = {
+  undecided: '未定',
+  direct: '直接采购',
+  inquiry: '询价',
+  competitive: '竞争性谈判',
+  tender: '招标',
+  other: '其他',
+};
+
+export const OPPORTUNITY_STAGE_LABELS: Record<string, string> = {
+  lead: '潜在线索',
+  need_confirmed: '需求确认',
+  project_formed: '项目形成',
+  budget_confirmed: '预算确认',
+  solution_proposed: '技术方案',
+  spec_aligned: '参数锁定',
+  procurement: '采购/招标',
+  commercial: '商务确认',
+};
+
+export const OPPORTUNITY_STATUS_LABELS: Record<string, string> = {
+  open: '进行中',
+  on_hold: '已暂停',
+  won: '已成交',
+  lost: '已失败',
+};
+
+export const OPPORTUNITY_HEALTH_LABELS: Record<string, string> = {
+  healthy: '正常',
+  attention: '需关注',
+  stale: '停滞',
+  blocked: '受阻',
+};
+
+export const OPPORTUNITY_LOST_REASON_LABELS: Record<string, string> = {
+  no_budget: '没有预算',
+  project_cancelled: '项目取消',
+  competitor: '被竞品拿走',
+  technical_mismatch: '技术不符',
+  price: '价格原因',
+  relationship: '关系不够',
+  timing: '时机不对',
+  other: '其他',
+};
+
+export const STAKEHOLDER_ROLE_LABELS: Record<string, string> = {
+  user: '使用人',
+  technical_selector: '技术选型人',
+  project_leader: '课题负责人',
+  budget_owner: '经费负责人',
+  procurement: '采购人员',
+  decision_maker: '决策人',
+  tender_agent: '招标代理',
+  other: '其他',
+};
+
+export const INFLUENCE_LEVEL_LABELS: Record<string, string> = {
+  low: '低',
+  medium: '中',
+  high: '高',
+  unknown: '未知',
+};
+
+export const STAKEHOLDER_ATTITUDE_LABELS: Record<string, string> = {
+  supportive: '支持',
+  neutral: '中立',
+  opposed: '反对',
+  unknown: '未知',
+};
+
+export const COMPETITOR_STATUS_LABELS: Record<string, string> = {
+  active: '跟进中',
+  withdrawn: '已退出',
+  won: '对方成交',
+  lost: '我方领先',
+  unknown: '未知',
+};
+
+export const ACTIVITY_TYPE_LABELS: Record<string, string> = {
+  phone: '电话',
+  wechat: '微信',
+  email: '邮件',
+  visit: '拜访',
+  demo: '演示',
+  proposal: '方案',
+  meeting: '会议',
+  tender: '招标',
+  contract: '合同',
+  delivery: '交付',
+  service: '售后',
+  note: '备注',
+};
+
+export const TASK_PRIORITY_LABELS: Record<string, string> = {
+  low: '低',
+  normal: '普通',
+  high: '高',
+  urgent: '紧急',
+};
+
+export const TASK_STATUS_LABELS: Record<string, string> = {
+  pending: '待办',
+  completed: '已完成',
+  cancelled: '已取消',
+};
+
+export const CONTRACT_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  signed: '已签署',
+  performing: '执行中',
+  completed: '已完成',
+  cancelled: '已作废',
+};
+
+export const CONTRACT_PARTY_ROLE_LABELS: Record<string, string> = {
+  seller: '销售方',
+  buyer: '购买方',
+  payer: '付款方',
+  invoice_party: '开票方',
+  end_user: '最终用户',
+  receiver: '收货方',
+};
+
+export const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  bank_transfer: '银行转账',
+  cash: '现金',
+  other: '其他',
+};
+
+export const INSTALLMENT_STATUS_LABELS: Record<string, string> = {
+  upcoming: '未到期',
+  due: '待回款',
+  partial: '部分回款',
+  paid: '已结清',
+  overdue: '已逾期',
+};
+
+export const ASSET_LIFECYCLE_LABELS: Record<string, string> = {
+  planned: '计划中',
+  delivering: '交付中',
+  installing: '安装中',
+  active: '在用',
+  repairing: '维修中',
+  idle: '闲置',
+  transferred: '已调拨',
+  retired: '已退役',
+};
+
+export const ASSET_HISTORY_EVENT_LABELS: Record<string, string> = {
+  created: '建档',
+  delivery: '交付',
+  installation: '安装',
+  acceptance: '验收',
+  transfer: '调拨',
+  status_change: '状态变更',
+  service_summary: '售后摘要',
+  retirement: '退役',
+  correction: '更正',
+};
+
+export const SERVICE_STATUS_LABELS: Record<string, string> = {
+  new: '新建',
+  diagnosing: '诊断中',
+  waiting_customer: '待客户',
+  waiting_part: '待配件',
+  scheduled: '已预约',
+  in_progress: '处理中',
+  resolved: '已解决',
+  closed: '已关闭',
+  cancelled: '已取消',
+};
+
+export const SERVICE_CASE_TYPE_LABELS: Record<string, string> = {
+  repair: '维修',
+  maintenance: '保养',
+  calibration: '校准',
+  consumable: '耗材',
+  installation: '安装',
+  training: '培训',
+  inspection: '巡检',
+  other: '其他',
+};
+
+export function isServiceCaseDone(status: string): boolean {
+  return status === 'resolved' || status === 'closed';
+}
+
+export function serviceCaseDoneLabel(status: string): string {
+  if (status === 'cancelled') return '已取消';
+  return isServiceCaseDone(status) ? '已完成' : '未完成';
+}
+
+export const CHARGE_TYPE_LABELS: Record<string, string> = {
+  warranty: '保修',
+  paid: '收费',
+  free_service: '免费服务',
+  undecided: '未定',
+};
+
+export const ENTITY_TYPE_LABELS: Record<string, string> = {
+  organization_unit: '机构',
+  contact: '联系人',
+  research_project: '科研项目',
+  procurement_need: '采购需求',
+  opportunity: '商机',
+  contract: '合同',
+  payment_installment: '回款期次',
+  payment_receipt: '回款记录',
+  asset: '设备',
+  service_case: '售后',
+  task: '待办',
+  activity: '跟进',
+  account: '账号',
+  product: '产品',
+  research_topic: '研究方向',
+  system: '系统',
+};
+
+const AUDIT_ACTION_VERB_LABELS: Record<string, string> = {
+  create: '新建',
+  update: '更新',
+  patch: '更新',
+  archive: '归档',
+  restore: '恢复',
+  merge: '合并',
+  move: '移动',
+  sign: '签署',
+  start: '开始执行',
+  complete: '完成',
+  cancel: '取消',
+  void: '作废',
+  reverse: '冲销更正',
+  reopen: '重新打开',
+  login: '登录',
+  login_failed: '登录失败',
+  logout: '退出',
+  reset_password: '重置密码',
+  change_password: '修改密码',
+  permissions: '调整权限',
+};
+
+export function auditActionLabel(action: string): string {
+  const mapped = {
+    'organization.merge': '合并机构',
+    'organization.archive': '归档机构',
+    'organization.restore': '恢复机构',
+    'setup.admin': '初始化管理员',
+    'auth.login': '登录成功',
+    'auth.login_failed': '登录失败',
+    'account.permissions': '调整权限',
+  }[action];
+  if (mapped) {
+    return mapped;
+  }
+  const parts = action.split('.');
+  const entity = parts[0] ?? action;
+  const verb = parts[1];
+  const rest = parts.slice(2);
+  const entityLabel = ENTITY_TYPE_LABELS[entity] ?? entity;
+  const verbLabel = verb ? (AUDIT_ACTION_VERB_LABELS[verb] ?? verb) : '';
+  if (!verb) {
+    return entityLabel;
+  }
+  const extra = rest.length > 0 ? `（${rest.join(' ')}）` : '';
+  return `${verbLabel}${entityLabel}${extra}`;
+}
+
+export function formatDisplayValue(value: unknown): string {
+  if (value == null) {
+    return '空';
+  }
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => formatDisplayValue(item)).join('、');
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}

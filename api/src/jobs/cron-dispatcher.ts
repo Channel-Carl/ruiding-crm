@@ -1,5 +1,5 @@
 import type { JobName, JobRunStatus, OpportunityStage } from '@ruiding/shared';
-import { JOB_NAMES } from '@ruiding/shared';
+import { JOB_NAMES, OPPORTUNITY_STAGE_LABELS, labelOf } from '@ruiding/shared';
 import { JobRunRepository } from '../db/repositories/job-run.repository';
 import { NotificationRepository } from '../db/repositories/notification.repository';
 import { NotificationService } from '../modules/notification/notification.service';
@@ -593,7 +593,7 @@ async function runOpportunityStaleJob(ctx: CronContext): Promise<JobStats> {
             recipientAccountId: opp.owner_account_id,
             type: 'opportunity_stale',
             title: '商机停滞提醒',
-            message: `商机「${opp.title}」在阶段 ${stage} 已超过 ${threshold} 天未推进`,
+            message: `商机「${opp.title}」在「${labelOf(OPPORTUNITY_STAGE_LABELS, stage)}」阶段已超过 ${threshold} 天未推进`,
             entityType: 'opportunity',
             entityId: opp.id,
             dedupKey,

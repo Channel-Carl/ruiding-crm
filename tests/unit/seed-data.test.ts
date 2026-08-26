@@ -15,17 +15,14 @@ describe('slice-02 seed data', () => {
     expect(sql).toContain('example.test');
   });
 
-  it('covers two research projects and three procurement needs', () => {
-    const projectCount = sql.match(/INSERT INTO research_project \(/g)?.length ?? 0;
-    expect(projectCount).toBeGreaterThanOrEqual(1);
-    const needCount = sql.match(/INSERT INTO procurement_need \(/g)?.length ?? 0;
-    expect(needCount).toBeGreaterThanOrEqual(1);
+  it('seeds unified sales opportunities with project fields (slice 06)', () => {
+    expect(sql).not.toContain('INSERT INTO research_project');
+    expect(sql).not.toContain('INSERT INTO procurement_need');
     for (const name of [
       '土壤碳通量长期观测平台',
       '区域温室气体监测网络建设',
-      '高精度土壤碳通量测定系统',
-      '开路式温室气体分析仪',
-      '光合作用测定系统',
+      'DEMO-FUND-001',
+      '虚构国家自然科学基金',
     ]) {
       expect(sql).toContain(name);
     }
@@ -67,5 +64,23 @@ describe('slice-02 seed data', () => {
     expect(sql).toContain("'completed'");
     expect(sql).toContain("'cancelled'");
     expect(sql).toContain("'pending'");
+  });
+
+  it('seeds contracts, payments, assets and service cases for end-to-end demo', () => {
+    expect(sql).toContain('INSERT INTO contract');
+    expect(sql).toContain('光合测定系统供货合同（已完成）');
+    expect(sql).toContain('土壤碳通量系统采购合同（草稿）');
+    expect(sql).toContain('INSERT INTO payment_installment');
+    expect(sql).toContain('INSERT INTO asset');
+    expect(sql).toContain('DEMO-PS200-001');
+    expect(sql).toContain('INSERT INTO service_case');
+    expect(sql).toContain('SV260820001');
+  });
+
+  it('preview mode skips account creation', () => {
+    const previewSql = buildSeedSql({ includeAccounts: false, seedKind: 'preview' });
+    expect(previewSql).not.toContain("INSERT INTO account");
+    expect(previewSql).toContain('seed.preview');
+    expect(previewSql).toContain('虚构北方生态大学');
   });
 });

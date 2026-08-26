@@ -81,7 +81,6 @@ export class TimelineService {
     if (isAdmin) {
       return new Set([
         'work',
-        'research',
         'opportunity',
         'customer_map',
         'contract',
@@ -142,8 +141,6 @@ export class TimelineService {
       collect((c) => c.activities(input.entityType, input.entityId, collectorCtx)),
       collect((c) => c.tasks(input.entityType, input.entityId, collectorCtx)),
       collect((c) => c.opportunityStages(input.entityType, input.entityId, collectorCtx)),
-      collect((c) => c.projectNeedAudits(input.entityType, input.entityId)),
-      collect((c) => c.creations(input.entityType, input.entityId)),
       collect((c) => c.assetHistory(input.entityType, input.entityId, collectorCtx)),
       collect((c) => c.serviceCaseEvents(input.entityType, input.entityId, collectorCtx)),
       collect((c) => c.contractEvents(input.entityType, input.entityId, collectorCtx)),
@@ -183,7 +180,6 @@ export class TimelineService {
 
 function categoryOfModule(module: TimelineModule): TimelineEvent['category'] {
   if (module === 'opportunity') return 'opportunity';
-  if (module === 'research') return 'research';
   if (module === 'contract') return 'contract';
   if (module === 'asset') return 'asset';
   if (module === 'service') return 'service';
@@ -196,6 +192,5 @@ function linkForModule(module: TimelineModule): string {
   if (module === 'asset') return '/assets';
   if (module === 'service') return '/service-cases';
   if (module === 'opportunity') return '/opportunities';
-  if (module === 'research') return '/research';
   return '/workbench';
 }

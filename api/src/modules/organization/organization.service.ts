@@ -1,5 +1,6 @@
 import { normalizeName, type OrganizationImportance, type OrganizationType } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
@@ -135,8 +136,8 @@ export class OrganizationService {
   async create(input: {
     actor: AccountRow;
     parentId?: number | null;
-    type: OrganizationType;
-    name: string;
+    type?: OrganizationType;
+    name?: string;
     shortName?: string | null;
     province?: string | null;
     city?: string | null;
@@ -159,7 +160,9 @@ export class OrganizationService {
         throw new AppError('NOT_FOUND', '父节点不存在');
       }
     }
-    const normalizedName = normalizeName(input.name);
+    const displayName = defaultText(input.name, '未命名机构');
+    const orgType = input.type ?? 'other';
+    const normalizedName = normalizeName(displayName);
     if (!normalizedName) {
       throw new AppError('VALIDATION_ERROR', '名称规范化后为空', { name: '名称无效' });
     }
@@ -173,8 +176,8 @@ export class OrganizationService {
       )
       .bind(
         parentId,
-        input.type,
-        input.name.trim(),
+        orgType,
+        displayName,
         input.shortName?.trim() || null,
         normalizedName,
         input.province?.trim() || null,

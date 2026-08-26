@@ -46,9 +46,10 @@ function baseInput(c: { req: { query: (key: string) => string | undefined } }) {
     today: (c.req.query('today') || undefined) as 'true' | 'false' | undefined,
     organizationUnitId: c.req.query('organizationUnitId'),
     contactId: c.req.query('contactId'),
-    procurementNeedId: c.req.query('procurementNeedId'),
     opportunityId: c.req.query('opportunityId'),
     serviceCaseId: c.req.query('serviceCaseId'),
+    parentTaskId: c.req.query('parentTaskId'),
+    rootsOnly: (c.req.query('rootsOnly') || undefined) as 'true' | 'false' | undefined,
     archived: (c.req.query('archived') || undefined) as 'true' | 'false' | undefined,
   };
 }

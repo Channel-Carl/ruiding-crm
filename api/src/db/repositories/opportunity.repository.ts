@@ -3,8 +3,8 @@ import type { OpportunityHealth, OpportunityParameterInfluence, OpportunityStage
 export type OpportunityRow = {
   id: number;
   previous_opportunity_id: number | null;
-  procurement_need_id: number | null;
   organization_unit_id: number;
+  primary_contact_id: number | null;
   title: string;
   owner_account_id: number;
   status: string;
@@ -24,6 +24,10 @@ export type OpportunityRow = {
   lost_reason: string | null;
   hold_reason: string | null;
   resume_date: string | null;
+  project_name: string | null;
+  project_code: string | null;
+  funding_source: string | null;
+  source_label: string | null;
   source: string;
   remark: string | null;
   row_version: number;
@@ -91,10 +95,9 @@ export class OpportunityRepository {
     ownerAccountId?: number;
     stage?: OpportunityStage;
     status?: OpportunityOutcome;
-    budgetStatus?: string;
+    trackingStatus?: string;
     parameterInfluence?: OpportunityParameterInfluence;
     productId?: number;
-    topicId?: number;
     expectedCloseFrom?: string;
     expectedCloseTo?: string;
     health?: OpportunityHealth;
@@ -113,9 +116,17 @@ export class OpportunityRepository {
       where.push('o.archived_at IS NULL');
     }
     if (input.q) {
-      where.push(`(o.title LIKE ? ESCAPE '\\' OR IFNULL(o.remark, '') LIKE ? ESCAPE '\\')`);
+      where.push(
+        `(o.title LIKE ? ESCAPE '\\' OR IFNULL(o.remark, '') LIKE ? ESCAPE '\\'
+          OR IFNULL(o.project_name, '') LIKE ? ESCAPE '\\'
+          OR IFNULL(o.project_code, '') LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM organization_unit ou
+                     WHERE ou.id = o.organization_unit_id AND ou.name LIKE ? ESCAPE '\\')
+          OR EXISTS (SELECT 1 FROM contact ct
+                     WHERE ct.id = o.primary_contact_id AND ct.name LIKE ? ESCAPE '\\'))`,
+      );
       const like = `%${input.q}%`;
-      params.push(like, like);
+      params.push(like, like, like, like, like, like);
     }
     if (input.organizationUnitId) {
       where.push('o.organization_unit_id = ?');
@@ -133,35 +144,19 @@ export class OpportunityRepository {
       where.push('o.status = ?');
       params.push(input.status);
     }
+    if (input.trackingStatus) {
+      where.push("IFNULL(TRIM(o.current_blocker), '') = ?");
+      params.push(input.trackingStatus.trim());
+    }
     if (input.parameterInfluence) {
       where.push('o.parameter_influence = ?');
       params.push(input.parameterInfluence);
     }
-    if (input.budgetStatus) {
-      where.push(
-        'EXISTS (SELECT 1 FROM procurement_need n WHERE n.id = o.procurement_need_id AND n.budget_status = ?)',
-      );
-      params.push(input.budgetStatus);
-    }
     if (input.productId) {
-      where.push('EXISTS (SELECT 1 FROM opportunity_product op WHERE op.opportunity_id = o.id AND op.product_id = ?)');
-      params.push(input.productId);
-    }
-    if (input.topicId) {
       where.push(
-        `(EXISTS (
-           SELECT 1 FROM procurement_need_topic nt
-           WHERE nt.procurement_need_id = o.procurement_need_id AND nt.research_topic_id = ?
-         ) OR EXISTS (
-           SELECT 1 FROM research_project_topic pt
-           JOIN procurement_need n2 ON n2.research_project_id = pt.research_project_id
-           WHERE n2.id = o.procurement_need_id AND pt.research_topic_id = ?
-         ) OR EXISTS (
-           SELECT 1 FROM organization_topic ot
-           WHERE ot.organization_unit_id = o.organization_unit_id AND ot.research_topic_id = ?
-         ))`,
+        'EXISTS (SELECT 1 FROM opportunity_product op WHERE op.opportunity_id = o.id AND op.product_id = ?)',
       );
-      params.push(input.topicId, input.topicId, input.topicId);
+      params.push(input.productId);
     }
     if (input.expectedCloseFrom) {
       where.push('o.expected_close_date >= ?');

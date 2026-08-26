@@ -69,7 +69,7 @@ async function load() {
     total.value = listData.total;
   } catch (error) {
     errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载数据质量';
+      error instanceof ApiClientError ? error.envelope.error.message : '无法加载待补资料';
   } finally {
     loading.value = false;
   }
@@ -83,7 +83,7 @@ watch([categoryFilter, severityFilter, page], load);
 
 <template>
   <el-card>
-    <template #header>数据质量工作台</template>
+    <template #header>待补资料</template>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
 
     <div v-if="summary" class="summary">
@@ -110,7 +110,7 @@ watch([categoryFilter, severityFilter, page], load);
       <el-select
         :model-value="severityFilter"
         clearable
-        placeholder="严重级别"
+        placeholder="紧急程度"
         @update:model-value="(v: string) => setQuery({ severity: v, page: 1 })"
       >
         <el-option
@@ -123,7 +123,7 @@ watch([categoryFilter, severityFilter, page], load);
     </div>
 
     <el-skeleton v-if="loading" :rows="8" animated />
-    <el-empty v-else-if="items.length === 0" description="当前没有数据质量问题" />
+    <el-empty v-else-if="items.length === 0" description="当前没有需要补充的资料" />
     <template v-else>
       <el-table :data="items">
         <el-table-column label="级别" width="90">
@@ -134,10 +134,10 @@ watch([categoryFilter, severityFilter, page], load);
         <el-table-column label="类别" width="90">
           <template #default="{ row }">{{ CATEGORY_LABELS[row.category] }}</template>
         </el-table-column>
-        <el-table-column prop="title" label="规则" min-width="140" />
+        <el-table-column prop="title" label="问题" min-width="140" />
         <el-table-column prop="name" label="对象" min-width="120" />
-        <el-table-column prop="detectedValue" label="检测值" min-width="140" />
-        <el-table-column prop="suggestion" label="建议动作" min-width="180" />
+        <el-table-column prop="detectedValue" label="当前情况" min-width="140" />
+        <el-table-column prop="suggestion" label="建议" min-width="180" />
         <el-table-column label="操作" width="80">
           <template #default="{ row }">
             <RouterLink :to="row.href">查看</RouterLink>

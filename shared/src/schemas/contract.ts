@@ -34,8 +34,8 @@ export const contractPublicSchema = z.object({
 export type ContractPublic = z.infer<typeof contractPublicSchema>;
 
 export const createContractRequestSchema = z.object({
-  title: z.string().min(1).max(200),
-  amountCents: nonNegativeCentsSchema,
+  title: z.string().max(200).optional(),
+  amountCents: nonNegativeCentsSchema.optional(),
   ownerAccountId: z.number().int().positive().optional(),
   paymentTerms: z.string().max(2000).nullable().optional(),
   deliveryRequirement: z.string().max(2000).nullable().optional(),
@@ -79,18 +79,18 @@ export const contractPartyInputSchema = z.object({
 });
 
 export const putContractPartiesRequestSchema = z.object({
-  parties: z.array(contractPartyInputSchema).min(1).max(20),
+  parties: z.array(contractPartyInputSchema).max(20),
   rowVersion: rowVersionSchema,
 });
 
 export const contractItemInputSchema = z.object({
   seqNo: z.number().int().positive(),
   productId: z.number().int().positive().nullable().optional(),
-  brandSnapshot: z.string().min(1).max(100),
-  modelSnapshot: z.string().min(1).max(100),
-  description: z.string().min(1).max(500),
-  quantity: z.number().int().positive(),
-  unitPriceCents: nonNegativeCentsSchema,
+  brandSnapshot: z.string().max(100).optional(),
+  modelSnapshot: z.string().max(100).optional(),
+  description: z.string().max(500).optional(),
+  quantity: z.number().int().positive().optional(),
+  unitPriceCents: nonNegativeCentsSchema.optional(),
   warrantyMonths: z.number().int().min(0).max(240).optional(),
   warrantyStartRule: warrantyStartRuleSchema.optional(),
   specifiedWarrantyStartDate: businessDateSchema.nullable().optional(),
@@ -143,4 +143,47 @@ export const contractListQuerySchema = z.object({
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
     .optional(),
+});
+
+export const contractShipmentPublicSchema = z.object({
+  id: z.number().int().positive(),
+  contractId: z.number().int().positive(),
+  trackingNo: z.string().nullable(),
+  shippedAt: businessDateSchema.nullable(),
+  recipientAddress: z.string().nullable(),
+  recipientContact: z.string().nullable(),
+  remark: z.string().nullable(),
+  rowVersion: rowVersionSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ContractShipmentPublic = z.infer<typeof contractShipmentPublicSchema>;
+
+export const contractShipmentInputSchema = z.object({
+  trackingNo: z.string().max(100).nullable().optional(),
+  shippedAt: businessDateSchema.nullable().optional(),
+  recipientAddress: z.string().max(500).nullable().optional(),
+  recipientContact: z.string().max(200).nullable().optional(),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const putContractShipmentsRequestSchema = z.object({
+  items: z.array(contractShipmentInputSchema).max(50),
+  rowVersion: rowVersionSchema,
+});
+
+export const contractReceivablePublicSchema = contractPublicSchema.extend({
+  receivedTotalCents: nonNegativeCentsSchema,
+  outstandingCents: nonNegativeCentsSchema,
+});
+export type ContractReceivablePublic = z.infer<typeof contractReceivablePublicSchema>;
+
+export const contractReceivablesQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  outstandingOnly: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+  q: z.string().max(100).optional(),
 });

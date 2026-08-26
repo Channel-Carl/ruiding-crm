@@ -37,8 +37,8 @@ export const organizationAliasSchema = z.object({
 
 export const createOrganizationRequestSchema = z.object({
   parentId: z.number().int().positive().nullable().optional(),
-  type: organizationTypeSchema,
-  name: z.string().min(1).max(200),
+  type: organizationTypeSchema.optional(),
+  name: z.string().max(200).optional(),
   shortName: z.string().max(100).nullable().optional(),
   province: z.string().max(50).nullable().optional(),
   city: z.string().max(50).nullable().optional(),
@@ -83,3 +83,63 @@ export const mergeOrganizationRequestSchema = z.object({
   previewHash: z.string().min(16).max(128),
   reason: z.string().min(1).max(500),
 });
+
+// ---------------------------------------------------------------------------
+// slice-06 6D: customer map 360 overview (one call, five blocks)
+// ---------------------------------------------------------------------------
+
+export const overviewContactSchema = z.object({
+  id: z.number().int().positive(),
+  name: z.string(),
+});
+
+export const overviewOpportunitySchema = z.object({
+  id: z.number().int().positive(),
+  title: z.string(),
+  trackingStatus: z.string().nullable(),
+});
+
+export const overviewContractSchema = z.object({
+  id: z.number().int().positive(),
+  contractNo: z.string(),
+  title: z.string().nullable(),
+  outstandingCents: z.number().int().nonnegative(),
+});
+
+export const overviewAssetSchema = z.object({
+  id: z.number().int().positive(),
+  brand: z.string(),
+  model: z.string(),
+  serialNo: z.string().nullable(),
+  warrantyUntil: z.string().nullable(),
+});
+
+export const overviewServiceCaseSchema = z.object({
+  id: z.number().int().positive(),
+  caseNo: z.string(),
+  subject: z.string(),
+  scheduledAt: z.string().nullable(),
+});
+
+function overviewBlock<T extends { id: number }>(itemSchema: z.ZodType<T>) {
+  return z.object({
+    items: z.array(itemSchema),
+    total: z.number().int().nonnegative(),
+    forbidden: z.boolean().optional(),
+  });
+}
+
+export const organizationOverviewSchema = z.object({
+  contacts: overviewBlock(overviewContactSchema),
+  opportunities: overviewBlock(overviewOpportunitySchema),
+  contracts: overviewBlock(overviewContractSchema),
+  assets: overviewBlock(overviewAssetSchema),
+  serviceCases: overviewBlock(overviewServiceCaseSchema),
+});
+
+export type OrganizationOverviewContact = z.infer<typeof overviewContactSchema>;
+export type OrganizationOverviewOpportunity = z.infer<typeof overviewOpportunitySchema>;
+export type OrganizationOverviewContract = z.infer<typeof overviewContractSchema>;
+export type OrganizationOverviewAsset = z.infer<typeof overviewAssetSchema>;
+export type OrganizationOverviewServiceCase = z.infer<typeof overviewServiceCaseSchema>;
+export type OrganizationOverview = z.infer<typeof organizationOverviewSchema>;

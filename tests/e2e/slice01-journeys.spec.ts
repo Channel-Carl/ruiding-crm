@@ -17,11 +17,16 @@ test.use({ viewport: { width: 1280, height: 800 } });
 test.setTimeout(60_000);
 
 async function createOrg(page: Page, name: string, type: string) {
+  const typeLabels: Record<string, string> = {
+    university: '大学',
+    college: '学院',
+    research_group: '课题组',
+  };
   await page.getByTestId('org-create').click();
   const dialog = page.getByRole('dialog', { name: '新建机构' });
   await dialog.getByTestId('org-name').fill(name);
   await dialog.getByTestId('org-type').click({ force: true });
-  await page.getByRole('option', { name: type, exact: true }).click();
+  await page.getByRole('option', { name: typeLabels[type] ?? type, exact: true }).click();
   await dialog.getByTestId('org-save').click();
   await expect(dialog).toBeHidden();
   await expect(page.getByText(name).first()).toBeVisible();
@@ -53,7 +58,7 @@ test('F01-1: empty setup, login, create account and grant permissions', async ({
   await page.getByTestId('perm-customer_map-edit').click({ force: true });
   await page.getByTestId('perm-dashboard-view').click({ force: true });
   await page.getByTestId('permission-save').click();
-  await expect(page.getByRole('dialog', { name: '权限矩阵' })).toBeHidden();
+  await expect(page.getByRole('dialog', { name: '权限设置' })).toBeHidden();
 });
 
 test('F01-2: first login forces password change then customer map is reachable', async ({ page }) => {
@@ -83,7 +88,7 @@ test('F01-3: create university, college, group and a research topic', async ({ p
   await createOrg(page, 'E2E环境学院', 'college');
   await page.getByText('E2E环境学院').first().click();
   await createOrg(page, 'E2E课题组', 'research_group');
-  await expect(page.getByTestId('org-detail-type')).toHaveText('research_group');
+  await expect(page.getByTestId('org-detail-type')).toHaveText('课题组');
   await page.getByTestId('org-topics').click();
   await page.getByRole('option', { name: /E2E通量观测/ }).click();
   await page.keyboard.press('Escape');
@@ -121,7 +126,7 @@ test('F01-5: view-only account can see but not create organizations', async ({ p
   await page.getByRole('row', { name: new RegExp(VIEWER.username) }).getByRole('button', { name: '权限' }).click();
   await page.getByTestId('perm-customer_map-view').click({ force: true });
   await page.getByTestId('permission-save').click();
-  await expect(page.getByRole('dialog', { name: '权限矩阵' })).toBeHidden();
+  await expect(page.getByRole('dialog', { name: '权限设置' })).toBeHidden();
   await logout(page);
 
   await login(page, VIEWER.username, VIEWER.tempPassword);
@@ -168,7 +173,7 @@ test('F01-7: admin previews and merges duplicate organizations', async ({ page }
 
 test('F01-8: admin can read matching audit logs', async ({ page }) => {
   await login(page, ADMIN.username, ADMIN.password);
-  await page.getByRole('menuitem', { name: '系统审计' }).click();
+  await page.getByRole('menuitem', { name: '操作记录' }).click();
   await page.getByTestId('audit-action').fill('organization.merge');
-  await expect(page.getByTestId('audit-table').getByText('organization.merge')).toBeVisible();
+  await expect(page.getByTestId('audit-table').getByText('合并机构')).toBeVisible();
 });

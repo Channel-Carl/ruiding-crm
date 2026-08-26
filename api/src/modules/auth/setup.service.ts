@@ -24,7 +24,7 @@ export class SetupService {
     ipHash: string | null;
   }): Promise<{ id: number }> {
     if (!input.expectedToken || input.bootstrapToken !== input.expectedToken) {
-      throw new AppError('FORBIDDEN', '初始化令牌无效');
+      throw new AppError('FORBIDDEN', '开通口令不正确');
     }
 
     const usernameNormalized = normalizeUsername(input.username);

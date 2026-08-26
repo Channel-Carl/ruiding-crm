@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { OPPORTUNITY_STAGES } from '@ruiding/shared';
+import { OPPORTUNITY_STAGES, OPPORTUNITY_STAGE_LABELS, OPPORTUNITY_HEALTH_LABELS, OPPORTUNITY_LOST_REASON_LABELS, parseLabeledValue } from '@ruiding/shared';
 import {
   changeStage,
   createOpp,
@@ -31,12 +31,14 @@ const createForm = ref({ title: '', organizationUnitId: '', procurementNeedId: '
 async function onCreate() {
   try {
     await createOpp({
-      title: createForm.value.title,
-      organizationUnitId: Number(createForm.value.organizationUnitId),
+      title: createForm.value.title || undefined,
+      organizationUnitId: createForm.value.organizationUnitId
+        ? Number(createForm.value.organizationUnitId)
+        : undefined,
       procurementNeedId: createForm.value.procurementNeedId
         ? Number(createForm.value.procurementNeedId)
         : null,
-      source: createForm.value.source,
+      source: createForm.value.source || undefined,
     });
     createOpen.value = false;
     createForm.value = { title: '', organizationUnitId: '', procurementNeedId: '', source: 'outbound' };
@@ -47,23 +49,8 @@ async function onCreate() {
   }
 }
 
-const STAGE_LABELS: Record<string, string> = {
-  lead: '潜在线索',
-  need_confirmed: '需求确认',
-  project_formed: '项目形成',
-  budget_confirmed: '预算确认',
-  solution_proposed: '技术方案',
-  spec_aligned: '参数锁定',
-  procurement: '采购/招标',
-  commercial: '商务确认',
-};
-
-const HEALTH_LABELS: Record<string, string> = {
-  healthy: '健康',
-  attention: '关注',
-  stale: '停滞',
-  blocked: '受阻',
-};
+const STAGE_LABELS = OPPORTUNITY_STAGE_LABELS;
+const HEALTH_LABELS = OPPORTUNITY_HEALTH_LABELS;
 
 async function load() {
   loading.value = true;
@@ -73,7 +60,7 @@ async function load() {
     stages.value = data.stages;
   } catch (error) {
     errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载商机管道';
+      error instanceof ApiClientError ? error.envelope.error.message : '无法加载商机看板';
   } finally {
     loading.value = false;
   }
@@ -156,12 +143,14 @@ async function onWin(card: PipelineCardDto) {
 async function onLose(card: PipelineCardDto) {
   try {
     const { value } = await ElMessageBox.prompt(
-      '失败日期（YYYY-MM-DD）与原因（no_budget/project_cancelled/competitor/technical_mismatch/price/relationship/timing/other），用逗号分隔：',
+      `失败日期（年-月-日，可空）与失败原因（${Object.values(OPPORTUNITY_LOST_REASON_LABELS).join(' / ')}，可空），用逗号分隔：`,
       '标记失败',
-      { confirmButtonText: '确定', cancelButtonText: '取消', inputPattern: /^[^,]+,\s*[a-z_]+$/ },
+      { confirmButtonText: '确定', cancelButtonText: '取消' },
     );
-    const [datePart, reasonPart] = value.split(',').map((part: string) => part.trim());
-    await loseOpp(card.id, { lostDate: datePart, lostReason: reasonPart, rowVersion: await rowVersionOf(card.id) });
+    const [datePart = '', reasonPart = ''] = value.split(',').map((part: string) => part.trim());
+    const lostReason = parseLabeledValue(OPPORTUNITY_LOST_REASON_LABELS, reasonPart) ?? 'other';
+    const lostDate = datePart || new Date().toISOString().slice(0, 10);
+    await loseOpp(card.id, { lostDate, lostReason, rowVersion: await rowVersionOf(card.id) });
     ElMessage.success('已标记失败');
     await load();
   } catch (error) {
@@ -194,7 +183,7 @@ async function onHold(card: PipelineCardDto) {
   <el-card>
     <template #header>
       <div class="header-row">
-        <span>商机 Pipeline</span>
+        <span>商机看板</span>
         <div>
           <el-button v-if="canEdit" type="primary" @click="createOpen = true">新建商机</el-button>
           <el-button @click="router.push('/opportunities')">列表视图</el-button>
@@ -204,8 +193,8 @@ async function onHold(card: PipelineCardDto) {
     <el-dialog v-model="createOpen" title="新建商机" width="480px">
       <el-form label-position="top">
         <el-form-item label="标题"><el-input v-model="createForm.title" data-testid="opp-title" /></el-form-item>
-        <el-form-item label="组织节点 ID"><el-input v-model="createForm.organizationUnitId" data-testid="opp-org" /></el-form-item>
-        <el-form-item label="关联需求 ID"><el-input v-model="createForm.procurementNeedId" data-testid="opp-need" placeholder="可空（潜在线索）" /></el-form-item>
+        <el-form-item label="所属机构编号"><el-input v-model="createForm.organizationUnitId" data-testid="opp-org" /></el-form-item>
+        <el-form-item label="关联采购需求编号"><el-input v-model="createForm.procurementNeedId" data-testid="opp-need" placeholder="可空（潜在线索阶段可不填）" /></el-form-item>
         <el-form-item label="来源">
           <el-select v-model="createForm.source">
             <el-option label="展会" value="exhibition" />
@@ -249,7 +238,7 @@ async function onHold(card: PipelineCardDto) {
           <div class="card-row">金额：{{ yuan(card.amountCents) }} 元（{{ card.winProbability }}%）</div>
           <div class="card-row">预计：{{ card.expectedCloseDate ?? '未知' }}</div>
           <div class="card-row">
-            健康度：<el-tag :type="card.health === 'healthy' ? 'success' : card.health === 'attention' ? 'warning' : 'danger'" size="small">
+            推进情况：<el-tag :type="card.health === 'healthy' ? 'success' : card.health === 'attention' ? 'warning' : 'danger'" size="small">
               {{ HEALTH_LABELS[card.health] ?? card.health }}
             </el-tag>
             <span v-if="card.missingNextAction" class="warn">缺下一步</span>
@@ -290,47 +279,56 @@ async function onHold(card: PipelineCardDto) {
 }
 .board {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   overflow-x: auto;
+  padding-bottom: 8px;
 }
 .column {
-  min-width: 220px;
-  width: 220px;
+  min-width: 228px;
+  width: 228px;
   flex-shrink: 0;
-  background: #f5f7fa;
-  border-radius: 6px;
-  padding: 8px;
+  background: color-mix(in srgb, var(--rd-paper) 70%, #fff);
+  border-radius: var(--rd-radius);
+  padding: 10px;
 }
 .column-header {
   display: flex;
   flex-direction: column;
-  margin-bottom: 8px;
+  gap: 2px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--rd-accent);
 }
 .summary {
-  color: #909399;
+  color: var(--rd-muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .card {
-  background: #fff;
-  border: 1px solid #e4e7ed;
-  border-radius: 4px;
-  padding: 8px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  padding: 10px;
   margin-bottom: 8px;
   cursor: pointer;
 }
+.card:hover {
+  border-color: color-mix(in srgb, var(--rd-accent) 40%, var(--rd-line));
+}
 .card-title {
   font-weight: 600;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
+  letter-spacing: -0.02em;
 }
 .card-row {
   font-size: 12px;
-  color: #606266;
+  color: var(--rd-ink-soft);
   display: flex;
   gap: 6px;
   align-items: center;
 }
 .warn {
-  color: #e6a23c;
+  color: var(--rd-watch);
 }
 .card-actions {
   display: flex;
@@ -340,8 +338,9 @@ async function onHold(card: PipelineCardDto) {
 }
 .empty-column {
   text-align: center;
-  color: #c0c4cc;
+  color: var(--rd-muted);
   font-size: 12px;
+  padding: 16px 0;
 }
 @media (max-width: 800px) {
   .column {

@@ -2,22 +2,31 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import type { ProductPublic, ReceiptPublic } from '@ruiding/shared';
+import {
+  CONTRACT_STATUS_LABELS,
+  PAYMENT_METHOD_LABELS,
+  labelOf,
+} from '@ruiding/shared';
 import {
   cancelContract,
   completeContract,
   createReceipt,
   getContract,
-  putInstallments,
+  listInstallments,
+  listReceipts,
+  patchContract,
   putItems,
+  putOpportunities,
   putParties,
-  reverseReceipt,
+  putShipments,
   signContract,
   startPerformance,
-  voidReceipt,
+  putInstallments,
 } from '../../api/contract';
-import type { InstallmentWithDerived, ReceiptPublic } from '@ruiding/shared';
-import { listReceipts } from '../../api/contract';
-import { generateAssetsFromContractItem } from '../../api/asset';
+import { listProducts, createProduct } from '../../api/catalog';
+import { searchOrgs, getOrg } from '../../api/organization';
+import { listOpps, getOpp } from '../../api/opportunity';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -25,41 +34,119 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('contract'));
-const canEditAsset = computed(() => auth.canEdit('asset'));
-const canGenerateAssets = computed(
-  () =>
-    canEditAsset.value &&
-    detail.value &&
-    ['signed', 'performing', 'completed'].includes(detail.value.status),
-);
 
-const STATUS_LABELS: Record<string, string> = {
-  draft: '草稿',
-  signed: '已签署',
-  performing: '履约中',
-  completed: '已完成',
-  cancelled: '已作废',
-};
+const STATUS_LABELS = CONTRACT_STATUS_LABELS;
+const METHOD_OPTIONS = Object.entries(PAYMENT_METHOD_LABELS).map(([value, label]) => ({ value, label }));
 
-const ROLE_LABELS: Record<string, string> = {
-  seller: '销售方',
-  buyer: '购买方',
-  payer: '付款方',
-  invoice_party: '开票方',
-  end_user: '最终用户',
-  receiver: '收货方',
+type ProductRow = {
+  seqNo: number;
+  productId: number | null;
+  brandSnapshot: string;
+  modelSnapshot: string;
+  description: string;
+  quantity: number;
+  unitPriceYuan: string;
 };
 
 const detail = ref<Awaited<ReturnType<typeof getContract>> | null>(null);
-const installments = ref<InstallmentWithDerived[]>([]);
-const receiptsByInstallment = ref<Record<number, ReceiptPublic[]>>({});
 const loading = ref(false);
 const errorMessage = ref('');
 const notFound = ref(false);
 
-const partiesText = ref('');
-const itemsText = ref('');
-const installmentsText = ref('');
+const editTitle = ref('');
+const editAmountYuan = ref('');
+const buyerOrgId = ref(0);
+const buyerOrgLabel = ref('');
+const linkedOpportunityId = ref<number | null>(null);
+const linkedOpportunityLabel = ref('');
+const productRows = ref<ProductRow[]>([]);
+const warrantyStart = ref('');
+const warrantyEnd = ref('');
+const shipmentRows = ref<
+  Array<{
+    trackingNo: string;
+    shippedAt: string;
+    recipientAddress: string;
+    recipientContact: string;
+    remark: string;
+  }>
+>([]);
+
+const receipts = ref<ReceiptPublic[]>([]);
+const receiptDialogOpen = ref(false);
+const receiptForm = ref({ receivedDate: '', amountYuan: '', method: 'bank_transfer' as string });
+
+const productPickerOpen = ref(false);
+const productPickerRow = ref(-1);
+const productSearchQ = ref('');
+const productHits = ref<ProductPublic[]>([]);
+const quickProductOpen = ref(false);
+const quickProduct = ref({ brand: '', model: '', name: '' });
+
+function yuan(cents: number): string {
+  return (cents / 100).toLocaleString();
+}
+
+function syncFromDetail() {
+  if (!detail.value) return;
+  editTitle.value = detail.value.title;
+  editAmountYuan.value = detail.value.amountCents ? String(detail.value.amountCents / 100) : '';
+  const buyer =
+    detail.value.parties.find((p) => p.role === 'buyer') ??
+    detail.value.parties.find((p) => p.role === 'end_user');
+  buyerOrgId.value = buyer?.organizationUnitId ?? 0;
+  buyerOrgLabel.value = buyer?.nameSnapshot ?? '';
+  productRows.value = detail.value.items.map((item) => ({
+    seqNo: item.seqNo,
+    productId: item.productId,
+    brandSnapshot: item.brandSnapshot,
+    modelSnapshot: item.modelSnapshot,
+    description: item.description,
+    quantity: item.quantity,
+    unitPriceYuan: item.unitPriceCents ? String(item.unitPriceCents / 100) : '',
+  }));
+  const firstItem = detail.value.items[0];
+  warrantyStart.value = firstItem?.specifiedWarrantyStartDate ?? '';
+  if (firstItem?.specifiedWarrantyStartDate && firstItem.warrantyMonths) {
+    const start = new Date(firstItem.specifiedWarrantyStartDate);
+    start.setMonth(start.getMonth() + firstItem.warrantyMonths);
+    warrantyEnd.value = start.toISOString().slice(0, 10);
+  } else {
+    warrantyEnd.value = '';
+  }
+  shipmentRows.value = (detail.value.shipments ?? []).map((row) => ({
+    trackingNo: row.trackingNo ?? '',
+    shippedAt: row.shippedAt ?? '',
+    recipientAddress: row.recipientAddress ?? '',
+    recipientContact: row.recipientContact ?? '',
+    remark: row.remark ?? '',
+  }));
+}
+
+async function resolveLinkedOpportunity() {
+  linkedOpportunityId.value = null;
+  linkedOpportunityLabel.value = '';
+  const oppId = detail.value?.opportunityIds[0];
+  if (!oppId) return;
+  try {
+    const opp = await getOpp(oppId);
+    linkedOpportunityId.value = opp.id;
+    linkedOpportunityLabel.value = opp.title;
+  } catch {
+    /* optional */
+  }
+}
+
+async function loadReceipts() {
+  if (!detail.value) return;
+  const feed = await listInstallments(detail.value.id);
+  const all: ReceiptPublic[] = [];
+  for (const inst of feed.items) {
+    const batch = await listReceipts(inst.id);
+    all.push(...batch.items.filter((r) => !r.voidedAt));
+  }
+  receipts.value = all;
+}
 
 async function load() {
   loading.value = true;
@@ -67,11 +154,9 @@ async function load() {
   errorMessage.value = '';
   try {
     detail.value = await getContract(Number(route.params.id));
-    const feed = await import('../../api/contract').then((module) => module.listInstallments(detail.value!.id));
-    installments.value = feed.items;
-    for (const installment of installments.value) {
-      receiptsByInstallment.value[incrementKey(installment.id)] = (await listReceipts(installment.id)).items;
-    }
+    syncFromDetail();
+    await resolveLinkedOpportunity();
+    await loadReceipts();
   } catch (error) {
     if (error instanceof ApiClientError && error.status === 404) notFound.value = true;
     else
@@ -82,15 +167,7 @@ async function load() {
   }
 }
 
-function incrementKey(id: number): number {
-  return id;
-}
-
 onMounted(load);
-
-function yuan(cents: number): string {
-  return (cents / 100).toLocaleString();
-}
 
 async function run(action: () => Promise<unknown>, successText: string) {
   try {
@@ -99,6 +176,241 @@ async function run(action: () => Promise<unknown>, successText: string) {
     await load();
   } catch (error) {
     ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '操作失败');
+  }
+}
+
+async function searchOrganization(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+  if (!query.trim()) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await searchOrgs({ q: query, limit: '10' });
+    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
+  } catch {
+    cb([]);
+  }
+}
+
+function onPickBuyer(item: { id: number; value: string }) {
+  buyerOrgId.value = item.id;
+  buyerOrgLabel.value = item.value;
+}
+
+/** slice-06: link contracts directly to sales opportunities. */
+async function searchOpportunity(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+  if (!query.trim()) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await listOpps({ q: query, pageSize: 10 });
+    cb(data.items.map((item) => ({ value: item.title, id: item.id })));
+  } catch {
+    cb([]);
+  }
+}
+
+function onPickOpportunity(item: { id: number; value: string }) {
+  linkedOpportunityId.value = item.id;
+  linkedOpportunityLabel.value = item.value;
+}
+
+function warrantyMonthsFromDates(): number {
+  if (!warrantyStart.value || !warrantyEnd.value) return 0;
+  const start = new Date(warrantyStart.value);
+  const end = new Date(warrantyEnd.value);
+  const months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+  return Math.max(0, months);
+}
+
+async function onSaveBasics() {
+  if (!detail.value) return;
+  await run(async () => {
+    let rowVersion = detail.value!.rowVersion;
+    await patchContract(detail.value!.id, {
+      title: editTitle.value.trim() || '未命名合同',
+      amountCents: editAmountYuan.value.trim()
+        ? Math.round(Number(editAmountYuan.value) * 100)
+        : 0,
+      rowVersion,
+    });
+    detail.value = await getContract(detail.value!.id);
+    rowVersion = detail.value.rowVersion;
+
+    if (buyerOrgId.value) {
+      const org = await getOrg(buyerOrgId.value);
+      const name = org.path[org.path.length - 1] ?? buyerOrgLabel.value;
+      await putParties(
+        detail.value.id,
+        [
+          { organizationUnitId: buyerOrgId.value, role: 'buyer', nameSnapshot: name },
+          { organizationUnitId: buyerOrgId.value, role: 'end_user', nameSnapshot: name },
+        ],
+        rowVersion,
+      );
+      detail.value = await getContract(detail.value.id);
+      rowVersion = detail.value.rowVersion;
+    }
+
+    if (linkedOpportunityId.value) {
+      await putOpportunities(detail.value.id, [linkedOpportunityId.value], rowVersion);
+      detail.value = await getContract(detail.value.id);
+      rowVersion = detail.value.rowVersion;
+    }
+
+    const months = warrantyMonthsFromDates();
+    const items = productRows.value
+      .filter((row) => row.brandSnapshot.trim() && row.modelSnapshot.trim())
+      .map((row, index) => {
+        const unitCents = Math.round(Number(row.unitPriceYuan || 0) * 100);
+        const qty = row.quantity > 0 ? row.quantity : 1;
+        return {
+          seqNo: index + 1,
+          productId: row.productId,
+          brandSnapshot: row.brandSnapshot.trim(),
+          modelSnapshot: row.modelSnapshot.trim(),
+          description: row.description.trim() || `${row.brandSnapshot} ${row.modelSnapshot}`,
+          quantity: qty,
+          unitPriceCents: unitCents,
+          warrantyMonths: months,
+          warrantyStartRule: warrantyStart.value ? ('specified' as const) : ('installation' as const),
+          specifiedWarrantyStartDate: warrantyStart.value || null,
+        };
+      });
+    if (items.length) {
+      await putItems(detail.value.id, items, rowVersion);
+    }
+  }, '已保存');
+}
+
+function addProductRow() {
+  productRows.value.push({
+    seqNo: productRows.value.length + 1,
+    productId: null,
+    brandSnapshot: '',
+    modelSnapshot: '',
+    description: '',
+    quantity: 1,
+    unitPriceYuan: '',
+  });
+}
+
+function removeProductRow(index: number) {
+  productRows.value.splice(index, 1);
+}
+
+async function searchProducts() {
+  if (!productSearchQ.value.trim()) {
+    productHits.value = [];
+    return;
+  }
+  const data = await listProducts({ q: productSearchQ.value, pageSize: 10 });
+  productHits.value = data.items;
+}
+
+function openProductPicker(index: number) {
+  productPickerRow.value = index;
+  productSearchQ.value = '';
+  productHits.value = [];
+  productPickerOpen.value = true;
+}
+
+function pickProduct(product: ProductPublic) {
+  const row = productRows.value[productPickerRow.value];
+  if (!row) return;
+  row.productId = product.id;
+  row.brandSnapshot = product.brand;
+  row.modelSnapshot = product.model;
+  row.description = product.name;
+  productPickerOpen.value = false;
+}
+
+async function onQuickCreateProduct() {
+  try {
+    const created = await createProduct({
+      brand: quickProduct.value.brand.trim(),
+      model: quickProduct.value.model.trim(),
+      name: quickProduct.value.name.trim() || `${quickProduct.value.brand} ${quickProduct.value.model}`,
+      category: 'instrument',
+    });
+    pickProduct(created);
+    quickProductOpen.value = false;
+    quickProduct.value = { brand: '', model: '', name: '' };
+    ElMessage.success('产品已加入产品库');
+  } catch (error) {
+    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '创建失败');
+  }
+}
+
+function addShipmentRow() {
+  shipmentRows.value.push({
+    trackingNo: '',
+    shippedAt: '',
+    recipientAddress: '',
+    recipientContact: '',
+    remark: '',
+  });
+}
+
+async function onSaveShipments() {
+  if (!detail.value) return;
+  await run(
+    () =>
+      putShipments(
+        detail.value!.id,
+        shipmentRows.value.map((row) => ({
+          trackingNo: row.trackingNo || null,
+          shippedAt: row.shippedAt || null,
+          recipientAddress: row.recipientAddress || null,
+          recipientContact: row.recipientContact || null,
+          remark: row.remark || null,
+        })),
+        detail.value!.rowVersion,
+      ),
+    '发货信息已保存',
+  );
+}
+
+async function ensureDefaultInstallment(): Promise<number> {
+  if (!detail.value) throw new Error('no contract');
+  const feed = await listInstallments(detail.value.id);
+  if (feed.items[0]) return feed.items[0].id;
+  const amount = detail.value.amountCents || Math.round(Number(editAmountYuan.value || 0) * 100);
+  await putInstallments(
+    detail.value.id,
+    [
+      {
+        seqNo: 1,
+        name: '合同到款',
+        dueDate: new Date().toISOString().slice(0, 10),
+        amountCents: amount || 999_999_999_00,
+      },
+    ],
+    detail.value.rowVersion,
+  );
+  detail.value = await getContract(detail.value.id);
+  const next = await listInstallments(detail.value.id);
+  return next.items[0]!.id;
+}
+
+async function onRegisterReceipt() {
+  if (!detail.value) return;
+  try {
+    const installmentId = await ensureDefaultInstallment();
+    await createReceipt(installmentId, {
+      receivedDate: receiptForm.value.receivedDate || undefined,
+      amountCents: receiptForm.value.amountYuan
+        ? Math.round(Number(receiptForm.value.amountYuan) * 100)
+        : undefined,
+      method: receiptForm.value.method,
+    });
+    receiptDialogOpen.value = false;
+    receiptForm.value = { receivedDate: '', amountYuan: '', method: 'bank_transfer' };
+    ElMessage.success('到款已登记');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '登记失败');
   }
 }
 
@@ -116,21 +428,46 @@ async function onSign() {
   const date = await promptInput('签署日期（YYYY-MM-DD）：', /^\d{4}-\d{2}-\d{2}$/);
   if (date === null) return;
   await run(
-    () => signContract(detail.value!.id, { signDate: date, markLinkedOpportunitiesWon: true, rowVersion: detail.value!.rowVersion }),
-    '已签署并联动商机成交',
+    () =>
+      signContract(detail.value!.id, {
+        signDate: date,
+        markLinkedOpportunitiesWon: true,
+        rowVersion: detail.value!.rowVersion,
+      }),
+    '已签署',
   );
 }
 
 async function onStart() {
   if (!detail.value) return;
-  await run(() => startPerformance(detail.value!.id, detail.value!.rowVersion), '已开始履约');
+  await run(() => startPerformance(detail.value!.id, detail.value!.rowVersion), '已开始执行');
 }
 
 async function onComplete() {
   if (!detail.value) return;
-  const note = await promptInput('完成说明（提前完成必须填写原因）：');
+  const note = await promptInput('完成说明（提前完成须填写原因，可留空）：');
   if (note === null) return;
-  await run(() => completeContract(detail.value!.id, { rowVersion: detail.value!.rowVersion, completionNote: note }), '已完成');
+  await run(async () => {
+    try {
+      await completeContract(detail.value!.id, {
+        rowVersion: detail.value!.rowVersion,
+        completionNote: note || undefined,
+      });
+    } catch (error) {
+      const code = error instanceof ApiClientError ? error.envelope.error.code : '';
+      if (!auth.isAdmin || (code !== 'CONTRACT_ACCEPTANCE_INCOMPLETE' && code !== 'CONTRACT_HAS_EFFECTIVE_RECEIPTS')) {
+        throw error;
+      }
+      await ElMessageBox.confirm('完成条件未满足，确认以管理员身份提前完成？', '提前完成', {
+        type: 'warning',
+      });
+      await completeContract(detail.value!.id, {
+        rowVersion: detail.value!.rowVersion,
+        completionNote: note || '管理员提前完成',
+        overrideUnmetConditions: true,
+      });
+    }
+  }, '已完成');
 }
 
 async function onCancel() {
@@ -143,161 +480,36 @@ async function onCancel() {
   );
 }
 
-async function onSaveParties() {
-  if (!detail.value) return;
-  const parties = partiesText.value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [organizationUnitId, role, nameSnapshot] = line.split(',').map((part) => part.trim());
-      return { organizationUnitId: Number(organizationUnitId), role, nameSnapshot };
-    });
-  await run(() => putParties(detail.value!.id, parties, detail.value!.rowVersion), '合同方已保存');
-}
-
-async function onSaveItems() {
-  if (!detail.value) return;
-  const items = itemsText.value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [seqNo, brand, model, description, quantity, unitYuan] = line.split(',').map((part) => part.trim());
-      const quantityN = Number(quantity);
-      const unitCents = Math.round(Number(unitYuan) * 100);
-      return {
-        seqNo: Number(seqNo),
-        brandSnapshot: brand,
-        modelSnapshot: model,
-        description,
-        quantity: quantityN,
-        unitPriceCents: unitCents,
-        amountCents: quantityN * unitCents,
-      };
-    });
-  await run(() => putItems(detail.value!.id, items, detail.value!.rowVersion), '明细已保存');
-}
-
-async function onSaveInstallments() {
-  if (!detail.value) return;
-  const parsed = installmentsText.value
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [name = '', dueDate = '', yuanAmount = '0'] = line.split(',').map((part) => part.trim());
-      return { seqNo: installments.value.length + 1, name, dueDate, amountCents: Math.round(Number(yuanAmount) * 100) };
-    });
-  await run(() => putInstallments(detail.value!.id, parsed, detail.value!.rowVersion), '回款计划已保存');
-}
-
-const expandedReceipts = ref<number | null>(null);
-
-const shownReceipts = computed(() => {
-  if (expandedReceipts.value === null) return {};
-  const entry = receiptsByInstallment.value[expandedReceipts.value];
-  return entry ? { [expandedReceipts.value]: entry } : {};
-});
-
-async function toggleReceipts(installmentId: number) {
-  if (expandedReceipts.value === installmentId) {
-    expandedReceipts.value = null;
-    return;
-  }
-  expandedReceipts.value = installmentId;
-  if (!receiptsByInstallment.value[installmentId]) {
-    receiptsByInstallment.value[installmentId] = (await listReceipts(installmentId)).items;
-  }
-}
-
-async function onRegisterReceipt(installment: InstallmentWithDerived) {  const raw = await promptInput(
-    '登记回款',
-    /^\d{4}-\d{2}-\d{2},\d+(\.\d+)?,(bank_transfer|cash|other)$/,
-    '格式：日期(YYYY-MM-DD),金额(元),方式(bank_transfer/cash/other)',
-  );
-  if (raw === null || !detail.value) return;
-  const [receivedDate, yuanAmount, method] = raw.split(',').map((part) => part.trim());
-  await run(
-    () =>
-      createReceipt(installment.id, {
-        receivedDate,
-        amountCents: Math.round(Number(yuanAmount) * 100),
-        method,
-      }),
-    '回款已登记',
-  );
-  await toggleReceipts(installment.id);
-  await toggleReceipts(installment.id);
-}
-
-function receiptById(installmentId: number, receiptId: number): ReceiptPublic | null {
-  return receiptsByInstallment.value[installmentId]?.find((receipt) => receipt.id === receiptId) ?? null;
-}
-
-async function onVoidReceipt(receipt: ReceiptPublic | null, installmentId: number) {
-  if (!receipt) return;
-  const reason = await promptInput('作废原因（不可恢复为未作废）：', /.+/, '必须填写原因');
-  if (reason === null) return;
-  await run(() => voidReceipt(receipt.id, reason), '已作废');
-  receiptsByInstallment.value[installmentId] = (await listReceipts(installmentId)).items;
-}
-
-async function onReverseReceipt(receipt: ReceiptPublic | null, installmentId: number) {
-  if (!receipt) return;
-  const date = await promptInput('冲正日期（YYYY-MM-DD）：', /^\d{4}-\d{2}-\d{2}$/);
-  if (date === null) return;
-  await run(() => reverseReceipt(receipt.id, { receivedDate: date }), '已冲正');
-  receiptsByInstallment.value[installmentId] = (await listReceipts(installmentId)).items;
-}
-
-async function onGenerateAssets(item: { id: number; quantity: number }) {
-  if (!detail.value) return;
-  const endUser = detail.value.parties.find((party) => party.role === 'end_user');
-  if (!endUser) {
-    ElMessage.error('合同缺少最终用户，无法生成设备');
-    return;
-  }
-  const raw = await promptInput(
-    '生成设备',
-    /^\d+,(per_unit|batch)$/,
-    `格式：数量(≤${item.quantity}),模式(per_unit|batch)`,
-  );
-  if (raw === null) return;
-  const [quantityText, mode] = raw.split(',').map((part) => part.trim());
-  const quantity = Number(quantityText);
-  if (!Number.isFinite(quantity) || quantity <= 0 || quantity > item.quantity) {
-    ElMessage.error('数量无效');
-    return;
-  }
-  try {
-    const result = await generateAssetsFromContractItem(item.id, {
-      quantity,
-      mode: mode as 'per_unit' | 'batch',
-      confirmEndUserOrganizationId: endUser.organizationUnitId,
-    });
-    ElMessage.success(`已生成 ${result.createdIds.length} 条设备记录`);
-  } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '生成失败');
-  }
-}
+const isEditable = computed(
+  () => canEdit.value && detail.value && !detail.value.archivedAt && detail.value.status === 'draft',
+);
+const canRegisterPayment = computed(
+  () =>
+    canEdit.value &&
+    detail.value &&
+    !detail.value.archivedAt &&
+    !['completed', 'cancelled'].includes(detail.value.status),
+);
 </script>
 
 <template>
   <el-card v-loading="loading">
     <template #header>
       <div class="header-row">
-        <span>合同详情 {{ detail?.contractNo }}</span>
-        <div v-if="canEdit && detail && !detail.archivedAt">
+        <span>合同 {{ detail?.contractNo }}</span>
+        <div v-if="canEdit && detail && !detail.archivedAt" class="header-actions">
           <el-button v-if="detail.status === 'draft'" type="success" @click="onSign">签署</el-button>
-          <el-button v-if="detail.status === 'signed'" @click="onStart">开始履约</el-button>
+          <el-button v-if="detail.status === 'signed'" @click="onStart">开始执行</el-button>
           <el-button v-if="detail.status === 'performing'" type="primary" plain @click="onComplete">完成</el-button>
-          <el-button v-if="!['completed','cancelled'].includes(detail.status)" type="danger" plain @click="onCancel">作废</el-button>
+          <el-button v-if="!['completed', 'cancelled'].includes(detail.status)" type="danger" plain @click="onCancel">
+            作废
+          </el-button>
           <el-button @click="router.back()">返回</el-button>
         </div>
         <el-button v-else @click="router.back()">返回</el-button>
       </div>
     </template>
+
     <el-empty v-if="notFound" description="合同不存在或已归档" />
     <el-alert v-else-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
     <template v-else-if="detail">
@@ -311,118 +523,211 @@ async function onGenerateAssets(item: { id: number; quantity: number }) {
       />
 
       <section class="block">
-        <h4>概览</h4>
-        <el-descriptions :column="2" border>
-          <el-descriptions-item label="标题">{{ detail.title }}</el-descriptions-item>
-          <el-descriptions-item label="状态">{{ STATUS_LABELS[detail.status] ?? detail.status }}</el-descriptions-item>
-          <el-descriptions-item label="金额">{{ yuan(detail.amountCents) }} 元</el-descriptions-item>
-          <el-descriptions-item label="签约/生效">{{ detail.signDate ?? '—' }} / {{ detail.effectiveDate ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="明细合计">{{ yuan(detail.derived.itemTotalCents) }} 元</el-descriptions-item>
-          <el-descriptions-item label="计划/实收/未收">
-            {{ yuan(detail.derived.plannedTotalCents) }} / {{ yuan(detail.derived.receivedTotalCents) }} /
-            {{ yuan(detail.derived.outstandingCents) }} 元
-          </el-descriptions-item>
-          <el-descriptions-item label="付款条款">{{ detail.paymentTerms ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="关联商机">{{ detail.opportunityIds.join(', ') || '无' }}</el-descriptions-item>
-        </el-descriptions>
-      </section>
-
-      <section class="block">
-        <h4>合同方</h4>
-        <el-table :data="detail.parties" size="small">
-          <el-table-column label="角色" width="110">
-            <template #default="{ row }">{{ ROLE_LABELS[row.role as string] ?? row.role }}</template>
-          </el-table-column>
-          <el-table-column prop="nameSnapshot" label="名称快照" />
-        </el-table>
-        <template v-if="canEdit && detail.status === 'draft'">
-          <el-input v-model="partiesText" type="textarea" :rows="2" placeholder="每行：组织ID,角色(seller/buyer/end_user/payer/invoice_party/receiver),名称快照" />
-          <el-button class="mt" size="small" type="primary" @click="onSaveParties">保存合同方</el-button>
-        </template>
+        <h4>基本信息</h4>
+        <el-form label-position="top" class="form-grid">
+          <el-form-item label="合同主题">
+            <el-input v-model="editTitle" :disabled="!isEditable" placeholder="可空" />
+          </el-form-item>
+          <el-form-item label="状态">
+            <span>{{ STATUS_LABELS[detail.status] ?? detail.status }}</span>
+          </el-form-item>
+          <el-form-item label="合同甲方（机构）">
+            <el-autocomplete
+              v-model="buyerOrgLabel"
+              :fetch-suggestions="searchOrganization"
+              placeholder="搜索机构名称"
+              :disabled="!isEditable"
+              @select="onPickBuyer"
+            />
+          </el-form-item>
+          <el-form-item label="关联销售机会">
+            <el-autocomplete
+              v-model="linkedOpportunityLabel"
+              :fetch-suggestions="searchOpportunity"
+              placeholder="搜索销售机会主题（可空）"
+              :disabled="!isEditable"
+              clearable
+              @select="onPickOpportunity"
+              @clear="linkedOpportunityId = null"
+            />
+          </el-form-item>
+          <el-form-item label="合同总金额（元）">
+            <el-input v-model="editAmountYuan" :disabled="!isEditable" placeholder="可空" />
+          </el-form-item>
+          <el-form-item label="签约 / 生效">
+            {{ detail.signDate ?? '—' }} / {{ detail.effectiveDate ?? '—' }}
+          </el-form-item>
+          <el-form-item label="质保起始">
+            <el-input v-model="warrantyStart" :disabled="!isEditable" placeholder="YYYY-MM-DD，可空" />
+          </el-form-item>
+          <el-form-item label="质保截止">
+            <el-input v-model="warrantyEnd" :disabled="!isEditable" placeholder="YYYY-MM-DD，可空" />
+          </el-form-item>
+        </el-form>
+        <el-button v-if="isEditable" type="primary" size="small" @click="onSaveBasics">保存基本信息与产品</el-button>
       </section>
 
       <section class="block">
         <h4>产品明细</h4>
-        <el-table :data="detail.items" size="small">
-          <el-table-column prop="seqNo" label="#" width="60" />
-          <el-table-column prop="brandSnapshot" label="品牌" width="100" />
-          <el-table-column prop="modelSnapshot" label="型号" width="100" />
-          <el-table-column prop="description" label="描述" />
-          <el-table-column prop="quantity" label="数量" width="70" />
-          <el-table-column label="单价（元）" width="110">
-            <template #default="{ row }">{{ yuan(row.unitPriceCents) }}</template>
-          </el-table-column>
-          <el-table-column label="行金额（元）" width="120">
-            <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
-          </el-table-column>
-          <el-table-column v-if="canGenerateAssets" label="设备" width="110">
+        <el-table :data="productRows" size="small">
+          <el-table-column label="品牌" width="100">
             <template #default="{ row }">
-              <el-button
-                size="small"
-                link
-                type="primary"
-                data-testid="generate-assets"
-                @click="onGenerateAssets(row)"
-              >
-                生成设备
-              </el-button>
+              <el-input v-if="isEditable" v-model="row.brandSnapshot" size="small" />
+              <span v-else>{{ row.brandSnapshot }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="型号" width="100">
+            <template #default="{ row }">
+              <el-input v-if="isEditable" v-model="row.modelSnapshot" size="small" />
+              <span v-else>{{ row.modelSnapshot }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="产品名称" min-width="120">
+            <template #default="{ row }">
+              <el-input v-if="isEditable" v-model="row.description" size="small" />
+              <span v-else>{{ row.description }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="数量" width="70">
+            <template #default="{ row }">
+              <el-input v-if="isEditable" v-model.number="row.quantity" size="small" type="number" />
+              <span v-else>{{ row.quantity }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="成交价（元）" width="110">
+            <template #default="{ row }">
+              <el-input v-if="isEditable" v-model="row.unitPriceYuan" size="small" />
+              <span v-else>{{ row.unitPriceYuan }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="isEditable" label="" width="140">
+            <template #default="{ $index }">
+              <el-button size="small" link type="primary" @click="openProductPicker($index)">从产品库选</el-button>
+              <el-button size="small" link type="danger" @click="removeProductRow($index)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
-        <template v-if="canEdit && detail.status === 'draft'">
-          <el-input v-model="itemsText" type="textarea" :rows="2" placeholder="每行：序号,品牌,型号,描述,数量,单价（元）" />
-          <el-button class="mt" size="small" type="primary" @click="onSaveItems">保存明细</el-button>
-        </template>
+        <div v-if="isEditable" class="mt">
+          <el-button size="small" @click="addProductRow">添加产品行</el-button>
+        </div>
+        <p v-else-if="productRows.length === 0" class="hint">暂无产品明细</p>
       </section>
 
       <section class="block">
-        <h4>回款计划与记录</h4>
-        <el-table :data="installments" size="small">
-          <el-table-column prop="seqNo" label="#" width="60" />
-          <el-table-column prop="name" label="期次" />
-          <el-table-column prop="dueDate" label="到期日" width="120" />
-          <el-table-column label="应收（元）" width="110">
+        <h4>到款</h4>
+        <p class="summary">
+          合同 {{ yuan(detail.amountCents) }} 元 · 已到 {{ yuan(detail.derived.receivedTotalCents) }} 元 · 未收
+          {{ yuan(detail.derived.outstandingCents) }} 元
+        </p>
+        <el-table v-if="receipts.length" :data="receipts" size="small">
+          <el-table-column prop="receivedDate" label="日期" width="110" />
+          <el-table-column label="金额（元）" width="110">
             <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
-            <template #default="{ row }">{{ row.status }}</template>
+          <el-table-column label="方式" width="100">
+            <template #default="{ row }">{{ labelOf(PAYMENT_METHOD_LABELS, row.method) }}</template>
           </el-table-column>
-          <el-table-column label="实收（元）" width="110">
-            <template #default="{ row }">{{ yuan(row.receivedCents) }}</template>
-          </el-table-column>
-          <el-table-column v-if="canEdit && !['completed','cancelled'].includes(detail?.status ?? '')" label="操作" width="180">
+        </el-table>
+        <p v-else class="hint">暂无到款记录</p>
+        <el-button v-if="canRegisterPayment" class="mt" size="small" type="primary" @click="receiptDialogOpen = true">
+          登记到款
+        </el-button>
+      </section>
+
+      <section class="block">
+        <h4>发货信息</h4>
+        <el-table :data="shipmentRows" size="small">
+          <el-table-column label="快递单号" min-width="120">
             <template #default="{ row }">
-              <el-button size="small" link type="primary" data-testid="register-receipt" @click="onRegisterReceipt(row)">登记</el-button>
-              <el-button size="small" link @click="toggleReceipts(row.id)">明细</el-button>
+              <el-input
+                v-if="canEdit && !['completed', 'cancelled'].includes(detail.status)"
+                v-model="row.trackingNo"
+                size="small"
+              />
+              <span v-else>{{ row.trackingNo || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="发货时间" width="140">
+            <template #default="{ row }">
+              <el-input
+                v-if="canEdit && !['completed', 'cancelled'].includes(detail.status)"
+                v-model="row.shippedAt"
+                size="small"
+                placeholder="YYYY-MM-DD"
+              />
+              <span v-else>{{ row.shippedAt || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="收件地址" min-width="140">
+            <template #default="{ row }">
+              <el-input
+                v-if="canEdit && !['completed', 'cancelled'].includes(detail.status)"
+                v-model="row.recipientAddress"
+                size="small"
+              />
+              <span v-else>{{ row.recipientAddress || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="收件联系人" width="120">
+            <template #default="{ row }">
+              <el-input
+                v-if="canEdit && !['completed', 'cancelled'].includes(detail.status)"
+                v-model="row.recipientContact"
+                size="small"
+              />
+              <span v-else>{{ row.recipientContact || '—' }}</span>
             </template>
           </el-table-column>
         </el-table>
-        <div v-for="(receipts, installmentId) in shownReceipts" :key="installmentId">
-          <el-table :data="receipts" size="small" class="mt">
-            <el-table-column prop="receivedDate" label="日期" width="110" />
-            <el-table-column label="金额（元）" width="110">
-              <template #default="{ row }">{{ yuan(row.amountCents) }}{{ row.reversalOfReceiptId ? '（冲正）' : '' }}</template>
-            </el-table-column>
-            <el-table-column prop="method" label="方式" width="120" />
-            <el-table-column label="状态" width="80">
-              <template #default="{ row }">{{ row.voidedAt ? '已作废' : '有效' }}</template>
-            </el-table-column>
-            <el-table-column v-if="canEdit" label="操作" width="140">
-              <template #default="{ row: receiptRow }">
-                <template v-if="!receiptRow.voidedAt && !receiptRow.reversalOfReceiptId">
-                  <el-button size="small" link type="warning" @click="onVoidReceipt(receiptById(Number(installmentId), receiptRow.id), Number(installmentId))">作废</el-button>
-                  <el-button size="small" link type="danger" @click="onReverseReceipt(receiptById(Number(installmentId), receiptRow.id), Number(installmentId))">冲正</el-button>
-                </template>
-              </template>
-            </el-table-column>
-          </el-table>
+        <div v-if="canEdit && !['completed', 'cancelled'].includes(detail.status)" class="mt">
+          <el-button size="small" @click="addShipmentRow">添加发货记录</el-button>
+          <el-button size="small" type="primary" @click="onSaveShipments">保存发货信息</el-button>
         </div>
-        <template v-if="canEdit && detail.status === 'draft'">
-          <el-input v-model="installmentsText" type="textarea" :rows="2" placeholder="每行追加一期：名称,到期日(YYYY-MM-DD),金额（元）" />
-          <el-button class="mt" size="small" type="primary" @click="onSaveInstallments">保存回款计划</el-button>
-        </template>
+        <p v-else-if="shipmentRows.length === 0" class="hint">暂无发货记录</p>
       </section>
     </template>
+
+    <el-dialog v-model="receiptDialogOpen" title="登记到款" width="400px">
+      <el-form label-position="top">
+        <el-form-item label="到款日期">
+          <el-input v-model="receiptForm.receivedDate" placeholder="YYYY-MM-DD" />
+        </el-form-item>
+        <el-form-item label="金额（元）">
+          <el-input v-model="receiptForm.amountYuan" />
+        </el-form-item>
+        <el-form-item label="方式">
+          <el-select v-model="receiptForm.method">
+            <el-option v-for="item in METHOD_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="receiptDialogOpen = false">取消</el-button>
+        <el-button type="primary" @click="onRegisterReceipt">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="productPickerOpen" title="从产品库选择" width="520px">
+      <el-input v-model="productSearchQ" placeholder="搜索品牌/型号/名称" @input="searchProducts" />
+      <el-table :data="productHits" size="small" class="mt" max-height="240" @row-click="pickProduct">
+        <el-table-column prop="brand" label="品牌" width="90" />
+        <el-table-column prop="model" label="型号" width="90" />
+        <el-table-column prop="name" label="名称" />
+      </el-table>
+      <el-button class="mt" link type="primary" @click="quickProductOpen = true">找不到？新建产品</el-button>
+    </el-dialog>
+
+    <el-dialog v-model="quickProductOpen" title="新建产品" width="400px" append-to-body>
+      <el-form label-position="top">
+        <el-form-item label="品牌"><el-input v-model="quickProduct.brand" /></el-form-item>
+        <el-form-item label="型号"><el-input v-model="quickProduct.model" /></el-form-item>
+        <el-form-item label="名称"><el-input v-model="quickProduct.name" placeholder="可空，默认品牌+型号" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickProductOpen = false">取消</el-button>
+        <el-button type="primary" @click="onQuickCreateProduct">保存并选用</el-button>
+      </template>
+    </el-dialog>
   </el-card>
 </template>
 
@@ -431,12 +736,34 @@ async function onGenerateAssets(item: { id: number; quantity: number }) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 0;
+}
+.header-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .block {
-  margin-top: 16px;
+  margin-top: 20px;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0 16px;
 }
 .mt {
   margin-top: 8px;
+}
+.hint {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+.summary {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+h4 {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
 }
 </style>

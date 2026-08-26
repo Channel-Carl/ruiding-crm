@@ -1,5 +1,6 @@
 import { normalizeName, type ResearchTopicPublic } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
 import {
@@ -54,14 +55,15 @@ export class ResearchTopicService {
 
   async create(input: {
     actor: AccountRow;
-    name: string;
+    name?: string;
     parentId?: number | null;
     sortOrder?: number;
     now: string;
     requestId: string;
     ipHash: string | null;
   }) {
-    const normalizedName = normalizeName(input.name);
+    const displayName = defaultText(input.name, '未命名方向');
+    const normalizedName = normalizeName(displayName);
     if (!normalizedName) {
       throw new AppError('VALIDATION_ERROR', '研究方向规范化后为空', { name: '名称无效' });
     }
@@ -89,7 +91,7 @@ export class ResearchTopicService {
               parent_id, name, normalized_name, is_active, sort_order, row_version, created_at, updated_at
             ) VALUES (?, ?, ?, 1, ?, 1, ?, ?)`,
           )
-          .bind(parentId, input.name.trim(), normalizedName, sortOrder, input.now, input.now),
+          .bind(parentId, displayName, normalizedName, sortOrder, input.now, input.now),
         this.db
           .prepare(
             auditStatement({
@@ -97,7 +99,7 @@ export class ResearchTopicService {
               action: 'research_topic.create',
               entityType: 'research_topic',
               entityId: null,
-              after: { name: input.name.trim(), parentId, sortOrder },
+              after: { name: displayName, parentId, sortOrder },
               requestId: input.requestId,
               ipHash: input.ipHash,
               createdAt: input.now,
@@ -109,7 +111,7 @@ export class ResearchTopicService {
               action: 'research_topic.create',
               entityType: 'research_topic',
               entityId: null,
-              after: { name: input.name.trim(), parentId, sortOrder },
+              after: { name: displayName, parentId, sortOrder },
               requestId: input.requestId,
               ipHash: input.ipHash,
               createdAt: input.now,
@@ -120,7 +122,7 @@ export class ResearchTopicService {
       const message = error instanceof Error ? error.message : '';
       if (message.toLowerCase().includes('unique')) {
         const dup = await repo.findByNormalizedName(normalizedName);
-        throw new AppError('DUPLICATE_TOPIC', `已存在相同研究方向：${dup?.name ?? input.name}`, {
+        throw new AppError('DUPLICATE_TOPIC', `已存在相同研究方向：${dup?.name ?? displayName}`, {
           existingId: dup ? String(dup.id) : '',
           existingName: dup?.name ?? '',
         });

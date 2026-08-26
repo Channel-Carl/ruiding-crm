@@ -22,10 +22,10 @@ export function toPublicTask(row: TaskRow) {
     completedAt: row.completed_at,
     organizationUnitId: row.organization_unit_id,
     contactId: row.contact_id,
-    procurementNeedId: row.procurement_need_id,
     opportunityId: row.opportunity_id,
     serviceCaseId: row.service_case_id,
     sourceActivityId: row.source_activity_id,
+    parentTaskId: row.parent_task_id,
     createdByAccountId: row.created_by_account_id,
     rowVersion: row.row_version,
     createdAt: row.created_at,
@@ -73,51 +73,65 @@ export class TaskService {
 
   async createTask(
     input: ServiceBase & {
-      title: string;
+      title?: string;
       description?: string | null;
       assigneeAccountId?: number;
-      dueAt: string;
+      dueAt?: string;
       priority?: TaskPriority;
       sourceActivityId?: number | null;
+      parentTaskId?: number;
     } & {
       organizationUnitId?: number | null;
       contactId?: number | null;
-      procurementNeedId?: number | null;
       opportunityId?: number | null;
       serviceCaseId?: number | null;
     },
   ) {
-    const hasLink =
-      !!input.organizationUnitId ||
-      !!input.contactId ||
-      !!input.procurementNeedId ||
-      !!input.opportunityId ||
-      !!input.serviceCaseId;
-    if (!hasLink) {
-      throw new AppError('TASK_BUSINESS_LINK_REQUIRED', '待办必须至少关联一个业务对象');
+    let organizationUnitId = input.organizationUnitId ?? null;
+    let contactId = input.contactId ?? null;
+    let opportunityId = input.opportunityId ?? null;
+    let serviceCaseId = input.serviceCaseId ?? null;
+    let parentTaskId: number | null = null;
+
+    if (input.parentTaskId) {
+      const parent = await this.repo().findTaskById(input.parentTaskId);
+      if (!parent || parent.archived_at) {
+        throw new AppError('NOT_FOUND', '上级待办不存在');
+      }
+      if (parent.parent_task_id) {
+        throw new AppError('VALIDATION_ERROR', '子待办不能再挂子待办，请选择顶级待办');
+      }
+      parentTaskId = parent.id;
+      organizationUnitId = parent.organization_unit_id;
+      contactId = parent.contact_id;
+      opportunityId = parent.opportunity_id;
+      serviceCaseId = parent.service_case_id;
     }
+
+    const title = input.title?.trim() || '未命名待办';
+    const dueAt = input.dueAt ?? input.now;
     const assignee = input.assigneeAccountId ?? input.actor.id;
     await this.helper().validateAssignee(assignee);
     const insert = await this.db
       .prepare(
         `INSERT INTO task (
            title, description, assignee_account_id, due_at, priority,
-           organization_unit_id, contact_id, procurement_need_id, opportunity_id, service_case_id,
-           source_activity_id, created_by_account_id, created_at, updated_at
+           organization_unit_id, contact_id, opportunity_id, service_case_id,
+           source_activity_id, parent_task_id, created_by_account_id, created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
-        input.title.trim(),
+        title,
         input.description ?? null,
         assignee,
-        input.dueAt,
+        dueAt,
         input.priority ?? 'normal',
-        input.organizationUnitId ?? null,
-        input.contactId ?? null,
-        input.procurementNeedId ?? null,
-        input.opportunityId ?? null,
-        input.serviceCaseId ?? null,
+        organizationUnitId,
+        contactId,
+        opportunityId,
+        serviceCaseId,
         input.sourceActivityId ?? null,
+        parentTaskId,
         input.actor.id,
         input.now,
         input.now,
@@ -128,7 +142,7 @@ export class TaskService {
       actor: input.actor,
       action: 'task.create',
       entityId: id,
-      after: { title: input.title.trim(), dueAt: input.dueAt },
+      after: { title, dueAt },
       reason: null,
       now: input.now,
       requestId: input.requestId,
@@ -156,9 +170,10 @@ export class TaskService {
     today?: boolean;
     organizationUnitId?: number;
     contactId?: number;
-    procurementNeedId?: number;
     opportunityId?: number;
     serviceCaseId?: number;
+    parentTaskId?: number;
+    rootsOnly?: boolean;
     archived?: boolean;
     sort?: string;
     sortDirection?: 'ASC' | 'DESC';
@@ -175,7 +190,29 @@ export class TaskService {
       sortColumn: taskSortColumn(input.sort),
       sortDirection: input.sortDirection ?? 'DESC',
     });
-    return { items: rows.map(toPublicTask), page: input.page, pageSize: input.pageSize, total };
+
+    if (!input.rootsOnly) {
+      return { items: rows.map(toPublicTask), page: input.page, pageSize: input.pageSize, total };
+    }
+
+    const subtaskRows = await this.repo().listSubtasksByParentIds(rows.map((row) => row.id));
+    const subtasksByParent = new Map<number, TaskRow[]>();
+    for (const row of subtaskRows) {
+      if (!row.parent_task_id) continue;
+      const bucket = subtasksByParent.get(row.parent_task_id) ?? [];
+      bucket.push(row);
+      subtasksByParent.set(row.parent_task_id, bucket);
+    }
+
+    return {
+      items: rows.map((row) => ({
+        ...toPublicTask(row),
+        subtasks: (subtasksByParent.get(row.id) ?? []).map(toPublicTask),
+      })),
+      page: input.page,
+      pageSize: input.pageSize,
+      total,
+    };
   }
 
   private async loadMutable(id: number, rowVersion: number): Promise<TaskRow> {

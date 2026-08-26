@@ -48,7 +48,7 @@ const filteredTree = computed(() => {
 const selectableParents = computed(() => allNodes.value.filter((node) => node.isActive));
 const moveTargetPath = computed(() => {
   if (moveParentId.value === null) {
-    return '根节点';
+    return '无上级（作为顶级）';
   }
   return allNodes.value.find((node) => node.id === moveParentId.value)?.path.join(' / ') ?? '';
 });
@@ -104,7 +104,7 @@ async function onToggle(node: ResearchTopicPublic) {
   try {
     if (node.isActive) {
       if (node.children.length > 0) {
-        await ElMessageBox.confirm('停用父节点不会自动停用子节点，子节点仍可被选择或继续使用。', '确认停用');
+        await ElMessageBox.confirm('停用上级分类不会自动停用下级，下级仍可继续使用。', '确认停用');
       }
       await deactivateTopic(node.id, node.rowVersion);
     } else {
@@ -174,8 +174,8 @@ async function onMove() {
     <el-dialog v-model="createOpen" title="新建研究方向">
       <el-form label-position="top">
         <el-form-item label="名称"><el-input v-model="createForm.name" data-testid="topic-name" /></el-form-item>
-        <el-form-item label="父节点">
-          <el-select v-model="createForm.parentId" clearable filterable placeholder="根节点（仅启用项）">
+        <el-form-item label="上级分类">
+          <el-select v-model="createForm.parentId" clearable filterable placeholder="无上级（作为顶级，仅显示启用项）">
             <el-option
               v-for="node in selectableParents"
               :key="node.id"
@@ -193,8 +193,8 @@ async function onMove() {
 
     <el-dialog v-model="moveOpen" title="移动研究方向">
       <p v-if="moving">当前路径：{{ moving.path.join(' / ') }}</p>
-      <el-form-item label="新父节点">
-        <el-select v-model="moveParentId" clearable filterable placeholder="根节点">
+      <el-form-item label="新的上级分类">
+        <el-select v-model="moveParentId" clearable filterable placeholder="无上级（作为顶级）">
           <el-option
             v-for="node in selectableParents.filter((item) => item.id !== moving?.id)"
             :key="node.id"

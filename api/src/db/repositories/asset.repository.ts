@@ -33,6 +33,8 @@ export type AssetRow = {
   updated_at: string;
   archived_at: string | null;
   archived_by_account_id: number | null;
+  contract_no?: string | null;
+  source_contract_id?: number | null;
 };
 
 export type AssetHistoryRow = {
@@ -64,7 +66,16 @@ export class AssetRepository {
   constructor(private readonly db: D1Database) {}
 
   findById(id: number): Promise<AssetRow | null> {
-    return this.db.prepare('SELECT * FROM asset WHERE id = ?').bind(id).first<AssetRow>();
+    return this.db
+      .prepare(
+        `SELECT a.*, c.id AS source_contract_id, c.contract_no AS contract_no
+         FROM asset a
+         LEFT JOIN contract_item ci ON ci.id = a.contract_item_id
+         LEFT JOIN contract c ON c.id = ci.contract_id
+         WHERE a.id = ?`,
+      )
+      .bind(id)
+      .first<AssetRow>();
   }
 
   async generatedQuantityForItem(contractItemId: number): Promise<number> {
@@ -216,10 +227,17 @@ export class AssetRepository {
       .prepare(`SELECT COUNT(*) AS count FROM asset a ${whereClause}`)
       .bind(...params)
       .first<{ count: number }>();
+    const sortDir = input.sortColumn === 'a.warranty_until' ? 'ASC' : 'DESC';
+    const nullsLast =
+      input.sortColumn === 'a.warranty_until' ? 'a.warranty_until IS NULL, ' : '';
     const rows = await this.db
       .prepare(
-        `SELECT a.* FROM asset a ${whereClause}
-         ORDER BY ${input.sortColumn} DESC, a.id DESC LIMIT ? OFFSET ?`,
+        `SELECT a.*, c.contract_no, c.id AS source_contract_id
+         FROM asset a
+         LEFT JOIN contract_item ci ON ci.id = a.contract_item_id
+         LEFT JOIN contract c ON c.id = ci.contract_id
+         ${whereClause}
+         ORDER BY ${nullsLast}${input.sortColumn} ${sortDir}, a.id DESC LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
       .all<AssetRow>();

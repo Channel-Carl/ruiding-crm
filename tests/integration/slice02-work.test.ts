@@ -63,20 +63,11 @@ async function fixture() {
   });
   const contactId = ((await contact.json()) as { data: { id: number } }).data.id;
 
-  const needResponse = await call('/api/v1/procurement-needs', {
-    method: 'POST',
-    headers: { Cookie: cookie },
-    body: JSON.stringify({ organizationUnitId: orgId, title: `工作台需求-${Date.now()}` }),
-  });
-  expect(needResponse.status).toBe(201);
-  const needId = ((await needResponse.json()) as { data: { id: number } }).data.id;
-
   const oppResponse = await call('/api/v1/opportunities', {
     method: 'POST',
     headers: { Cookie: cookie },
     body: JSON.stringify({
       organizationUnitId: orgId,
-      procurementNeedId: needId,
       title: `跟进商机-${Date.now()}`,
       source: 'outbound',
     }),
@@ -92,14 +83,14 @@ async function fixture() {
   });
   expect(inactiveAccount.status).toBe(201);
 
-  return { cookie, orgId, contactId, needId, opp };
+  return { cookie, orgId, contactId, opp };
 }
 
 describe('slice-2 work module (2D)', () => {
   it('2D01/2D02: link checks and atomic activity+task creation', async () => {
     const fx = await fixture();
 
-    // meaningful without opportunity rejected
+    // meaningful without opportunity is accepted but downgraded to a plain note (service guard).
     const badMeaningful = await call('/api/v1/activities', {
       method: 'POST',
       headers: { Cookie: fx.cookie },
@@ -112,12 +103,14 @@ describe('slice-2 work module (2D)', () => {
         isMeaningfulProgress: true,
       }),
     });
-    expect(badMeaningful.status).toBe(422);
-    expect(((await badMeaningful.json()) as { error: { code: string } }).error.code).toBe(
-      'ACTIVITY_MEANINGFUL_OPPORTUNITY_REQUIRED',
-    );
+    expect(badMeaningful.status).toBe(201);
+    const badMeaningfulData = (await badMeaningful.json()) as {
+      data: { isMeaningfulProgress: boolean; opportunityId: number | null };
+    };
+    expect(badMeaningfulData.data.isMeaningfulProgress).toBe(false);
+    expect(badMeaningfulData.data.opportunityId).toBeNull();
 
-    // no business link rejected at the DTO layer before reaching the service
+    // migration 0008 allows follow-ups without any business link.
     const noLink = await call('/api/v1/activities', {
       method: 'POST',
       headers: { Cookie: fx.cookie },
@@ -128,10 +121,13 @@ describe('slice-2 work module (2D)', () => {
         content: '正文',
       }),
     });
-    expect(noLink.status).toBe(422);
-    expect(((await noLink.json()) as { error: { code: string } }).error.code).toBe(
-      'VALIDATION_ERROR',
-    );
+    expect(noLink.status).toBe(201);
+    const noLinkData = (await noLink.json()) as {
+      data: { opportunityId: number | null; procurementNeedId?: unknown; researchProjectId?: unknown };
+    };
+    expect(noLinkData.data.opportunityId).toBeNull();
+    expect(noLinkData.data.procurementNeedId).toBeUndefined();
+    expect(noLinkData.data.researchProjectId).toBeUndefined();
 
     // combined activity + task creation updates derived dates atomically
     const combined = await call('/api/v1/activities', {

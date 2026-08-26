@@ -9,8 +9,6 @@ export { organizationAlias, organizationUnit } from './organization';
 export { product } from './product';
 export { contactTopic, organizationTopic, researchTopic } from './research';
 export { auditLog, systemSetting } from './system';
-export { researchProject, researchProjectTopic } from './sales-project';
-export { procurementNeed, procurementNeedTopic } from './sales-need';
 export {
   opportunity,
   opportunityCompetitor,

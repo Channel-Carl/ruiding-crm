@@ -329,7 +329,7 @@ export class AccountService {
     }
     const modules = new Set(input.permissions.map((item) => item.module));
     if (modules.size !== PERMISSION_MODULES.length) {
-      throw new AppError('VALIDATION_ERROR', '必须提交完整权限矩阵');
+      throw new AppError('VALIDATION_ERROR', '必须一次保存全部功能的权限');
     }
     for (const item of input.permissions) {
       if ((item.canEdit || item.canArchive) && !item.canView) {

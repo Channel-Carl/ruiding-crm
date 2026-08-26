@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { OrganizationUnitPublic, ResearchTopicPublic } from '@ruiding/shared';
-import { ORGANIZATION_TYPES } from '@ruiding/shared';
+import { ORGANIZATION_TYPES, ORGANIZATION_TYPE_LABELS, ORGANIZATION_IMPORTANCE_LABELS, labelOf } from '@ruiding/shared';
 import {
   archiveOrg,
   createOrg,
@@ -18,6 +18,8 @@ import {
   searchOrgs,
 } from '../../api/organization';
 import { getTopicTree } from '../../api/catalog';
+import { getOrgOverview } from '../../api/organization';
+import type { OrganizationOverview } from '@ruiding/shared';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -60,7 +62,21 @@ const loading = ref(false);
 const errorMessage = ref('');
 const detail = ref<Awaited<ReturnType<typeof getOrg>> | null>(null);
 const createOpen = ref(false);
-const form = ref({ name: '', type: 'university' as OrganizationUnitPublic['type'], parentId: null as number | null });
+const form = ref({
+  name: '',
+  type: 'university' as OrganizationUnitPublic['type'],
+  parentId: null as number | null,
+  parentLabel: '',
+});
+const orgContacts = ref<Array<{ id: number; name: string }>>([]);
+const orgNeeds = ref<Array<{ id: number; title: string }>>([]);
+const overview = ref<OrganizationOverview | null>(null);
+const moveOpen = ref(false);
+const moveParentId = ref<number | null>(null);
+const moveParentLabel = ref('');
+const mergeOpen = ref(false);
+const mergeTargetId = ref(0);
+const mergeTargetLabel = ref('');
 const selectedId = computed(() => Number(route.query.id || 0) || null);
 const q = computed(() => String(route.query.q ?? ''));
 const searchHits = ref<OrganizationUnitPublic[]>([]);
@@ -98,8 +114,61 @@ function openCreate() {
     name: '',
     type: selectedId.value ? 'college' : 'university',
     parentId: selectedId.value,
+    parentLabel: detail.value?.path.join(' / ') ?? '',
   };
   createOpen.value = true;
+}
+
+async function searchParentOrg(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+  if (!query.trim()) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await searchOrgs({ q: query, limit: '10' });
+    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
+  } catch {
+    cb([]);
+  }
+}
+
+function onPickParent(item: { id: number; value: string }) {
+  form.value.parentId = item.id;
+  form.value.parentLabel = item.value;
+}
+
+async function resolveParentId(label: string): Promise<number | null> {
+  const query = label.trim();
+  if (!query) return null;
+  const result = await searchOrgs({ q: query, limit: '10' });
+  const exact = result.items.find(
+    (item) => item.path.join(' / ') === query || item.name === query,
+  );
+  return exact?.id ?? result.items[0]?.id ?? null;
+}
+
+async function ensureNodeInTree(orgId: number): Promise<void> {
+  const org = await getOrg(orgId);
+  if (org.parentId) {
+    await ensureNodeInTree(org.parentId);
+    const parentNode = findNode(tree.value, org.parentId);
+    if (parentNode?.hasChildren) {
+      const onlyPlaceholder =
+        !parentNode.children || parentNode.children.every((item) => item.id < 0);
+      if (onlyPlaceholder) {
+        await onExpand(parentNode);
+      }
+    }
+  }
+}
+
+function buildCreatePayload(parentId: number | null, confirmSimilar = false) {
+  return {
+    name: form.value.name.trim(),
+    type: form.value.type,
+    parentId,
+    confirmSimilar,
+  };
 }
 
 async function loadRoots() {
@@ -141,6 +210,11 @@ async function openDetail(id: number) {
   void router.replace({ query: { ...route.query, id: String(id) } });
   try {
     detail.value = await getOrg(id);
+    // slice-06 6D: one overview call feeds all five blocks (contacts/opps/contracts/assets/service).
+    const data = await getOrgOverview(id);
+    overview.value = data;
+    orgContacts.value = data.contacts.items.map((c) => ({ id: c.id, name: c.name }));
+    orgNeeds.value = data.opportunities.items.map((n) => ({ id: n.id, title: n.title }));
   } catch (error) {
     errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法读取详情';
   }
@@ -167,18 +241,24 @@ watch(q, async (value) => {
   searchHits.value = result.items;
 });
 
+async function refreshTreeAfterChange(parentId: number | null) {
+  await loadRoots();
+  if (parentId) {
+    await ensureNodeInTree(parentId);
+    await refreshChildren(parentId);
+  }
+}
+
 async function onCreate() {
+  const parentLabel = form.value.parentLabel.trim();
+  let parentId = form.value.parentId;
+  if (parentLabel) {
+    parentId = (await resolveParentId(parentLabel)) ?? parentId;
+  }
   try {
-    const created = await createOrg({
-      ...form.value,
-      parentId: form.value.parentId && form.value.parentId > 0 ? form.value.parentId : null,
-      confirmSimilar: false,
-    });
+    const created = await createOrg(buildCreatePayload(parentId, false));
     createOpen.value = false;
-    await loadRoots();
-    if (created.parentId) {
-      await refreshChildren(created.parentId);
-    }
+    await refreshTreeAfterChange(created.parentId);
     await openDetail(created.id);
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmSimilar) {
@@ -187,12 +267,9 @@ async function onCreate() {
           `同级已有：${error.envelope.error.fields.similarNames}。仍要保存吗？`,
           '近似名称',
         );
-        const created = await createOrg({ ...form.value, confirmSimilar: true });
+        const created = await createOrg(buildCreatePayload(parentId, true));
         createOpen.value = false;
-        await loadRoots();
-        if (created.parentId) {
-          await refreshChildren(created.parentId);
-        }
+        await refreshTreeAfterChange(created.parentId);
         await openDetail(created.id);
       } catch {
         /* cancelled */
@@ -226,31 +303,63 @@ async function onArchive() {
 
 async function onMove() {
   if (!detail.value) return;
-  const { value } = await ElMessageBox.prompt('新父节点 ID，空表示根', '移动');
-  const parentId = value.trim() === '' ? null : Number(value);
-  await moveOrg(detail.value.id, parentId, detail.value.rowVersion);
-  await loadRoots();
-  await openDetail(detail.value.id);
+  moveParentId.value = null;
+  moveParentLabel.value = '';
+  moveOpen.value = true;
+}
+
+async function confirmMove() {
+  if (!detail.value) return;
+  const parentLabel = moveParentLabel.value.trim();
+  let parentId = moveParentId.value;
+  if (parentLabel) {
+    parentId = (await resolveParentId(parentLabel)) ?? parentId;
+  }
+  try {
+    const oldParentId = detail.value.parentId;
+    await moveOrg(detail.value.id, parentId, detail.value.rowVersion);
+    moveOpen.value = false;
+    await refreshTreeAfterChange(parentId);
+    if (oldParentId && oldParentId !== parentId) {
+      const oldParent = findNode(tree.value, oldParentId);
+      if (oldParent) await refreshChildren(oldParentId);
+    }
+    await openDetail(detail.value.id);
+  } catch (error) {
+    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '移动失败');
+  }
 }
 
 async function onMerge() {
   if (!detail.value || !auth.isAdmin) return;
-  const { value } = await ElMessageBox.prompt('目标机构 ID', '合并');
-  const targetId = Number(value);
-  const preview = await previewOrgMerge(detail.value.id, targetId);
-  await ElMessageBox.confirm(
-    `将 ${preview.sourceName} 合并入 ${preview.targetName}。别名 ${preview.aliasCount}，任职 ${preview.affiliationCount}，研究方向 ${preview.topicCount}，子节点 ${preview.childCount}。`,
-    '确认合并',
-  );
-  await mergeOrg(detail.value.id, {
-    targetId,
-    rowVersion: preview.sourceRowVersion,
-    targetRowVersion: preview.targetRowVersion,
-    previewHash: preview.previewHash,
-    reason: '界面合并',
-  });
-  await loadRoots();
-  await openDetail(targetId);
+  mergeTargetId.value = 0;
+  mergeTargetLabel.value = '';
+  mergeOpen.value = true;
+}
+
+async function confirmMerge() {
+  if (!detail.value || !mergeTargetId.value) return;
+  try {
+    const preview = await previewOrgMerge(detail.value.id, mergeTargetId.value);
+    await ElMessageBox.confirm(
+      `将 ${preview.sourceName} 合并入 ${preview.targetName}。别名 ${preview.aliasCount}，任职 ${preview.affiliationCount}，研究方向 ${preview.topicCount}，下级机构 ${preview.childCount}。`,
+      '确认合并',
+    );
+    await mergeOrg(detail.value.id, {
+      targetId: mergeTargetId.value,
+      rowVersion: preview.sourceRowVersion,
+      targetRowVersion: preview.targetRowVersion,
+      previewHash: preview.previewHash,
+      reason: '界面合并',
+    });
+    mergeOpen.value = false;
+    await loadRoots();
+    await openDetail(mergeTargetId.value);
+  } catch (error) {
+    if (!(error instanceof Error && error.message === 'cancel')) {
+      ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '合并失败');
+    }
+  }
 }
 
 async function onTopics(topicIds: number[]) {
@@ -261,8 +370,8 @@ async function onTopics(topicIds: number[]) {
 </script>
 
 <template>
-  <el-container class="map">
-    <el-aside width="320px">
+  <div class="page-split">
+    <aside class="page-split__aside">
       <el-input :model-value="q" placeholder="搜索名称/简称/别名" @update:model-value="router.replace({ query: { ...route.query, q: $event } })" />
       <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
       <el-skeleton v-if="loading" :rows="8" animated />
@@ -281,20 +390,66 @@ async function onTopics(topicIds: number[]) {
         @node-expand="onExpand"
       />
       <el-button v-if="canEdit" class="create" type="primary" data-testid="org-create" @click="openCreate">新建机构</el-button>
-    </el-aside>
-    <el-main>
+    </aside>
+    <main class="page-split__main">
       <el-empty v-if="!detail" description="选择左侧机构查看详情" />
       <el-card v-else>
         <template #header>{{ detail.path.join(' / ') }}</template>
         <el-descriptions :column="1" border>
-          <el-descriptions-item label="类型"><span data-testid="org-detail-type">{{ detail.type }}</span></el-descriptions-item>
-          <el-descriptions-item label="重要性">{{ detail.importance }}</el-descriptions-item>
+          <el-descriptions-item label="类型"><span data-testid="org-detail-type">{{ labelOf(ORGANIZATION_TYPE_LABELS, detail.type) }}</span></el-descriptions-item>
+          <el-descriptions-item label="重要性">{{ labelOf(ORGANIZATION_IMPORTANCE_LABELS, detail.importance) }}</el-descriptions-item>
           <el-descriptions-item label="地区">{{ detail.province }} {{ detail.city }}</el-descriptions-item>
           <el-descriptions-item label="归档">{{ detail.archivedAt ? '已归档' : '有效' }}</el-descriptions-item>
           <el-descriptions-item label="当前任职">{{ detail.currentAffiliationCount ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="别名">{{ detail.aliases.map((item) => item.alias).join('、') || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="子节点">{{ detail.children.map((item) => item.name).join('、') || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="下级机构">{{ detail.children.map((item) => item.name).join('、') || '—' }}</el-descriptions-item>
         </el-descriptions>
+        <h4>联系人<span v-if="overview && overview.contacts.total > overview.contacts.items.length">（{{ overview.contacts.total }}）</span></h4>
+        <ul v-if="orgContacts.length" class="mini-list">
+          <li v-for="item in orgContacts" :key="item.id">
+            <el-button link @click="router.push({ path: '/contacts', query: { contactId: String(item.id) } })">
+              {{ item.name }}
+            </el-button>
+          </li>
+        </ul>
+        <p v-else class="hint">暂无</p>
+        <h4>销售机会<span v-if="overview && overview.opportunities.total > overview.opportunities.items.length">（{{ overview.opportunities.total }}）</span></h4>
+        <ul v-if="orgNeeds.length" class="mini-list">
+          <li v-for="item in orgNeeds" :key="item.id">
+            <el-button link @click="router.push(`/opportunities/${item.id}`)">{{ item.title }}</el-button>
+          </li>
+        </ul>
+        <p v-else class="hint">暂无</p>
+        <template v-if="overview">
+          <h4>合同<span v-if="!overview.contracts.forbidden && overview.contracts.total > overview.contracts.items.length">（{{ overview.contracts.total }}）</span></h4>
+          <ul v-if="overview.contracts.items.length" class="mini-list">
+            <li v-for="item in overview.contracts.items" :key="item.id">
+              <el-button link @click="router.push(`/contracts/${item.id}`)">
+                {{ item.contractNo }}<span v-if="item.outstandingCents > 0"> · 未收 {{ (item.outstandingCents / 100).toLocaleString() }} 元</span>
+              </el-button>
+            </li>
+          </ul>
+          <p v-else-if="overview.contracts.forbidden" class="hint">无合同查看权限</p>
+          <p v-else class="hint">暂无</p>
+          <h4>设备<span v-if="overview.assets.total > overview.assets.items.length">（{{ overview.assets.total }}）</span></h4>
+          <ul v-if="overview.assets.items.length" class="mini-list">
+            <li v-for="item in overview.assets.items" :key="item.id">
+              <el-button link @click="router.push(`/assets/${item.id}`)">
+                {{ item.brand }} {{ item.model }}<span v-if="item.serialNo"> · {{ item.serialNo }}</span><span v-if="item.warrantyUntil"> · 过保 {{ item.warrantyUntil }}</span>
+              </el-button>
+            </li>
+          </ul>
+          <p v-else class="hint">暂无</p>
+          <h4>售后<span v-if="overview.serviceCases.total > overview.serviceCases.items.length">（{{ overview.serviceCases.total }}）</span></h4>
+          <ul v-if="overview.serviceCases.items.length" class="mini-list">
+            <li v-for="item in overview.serviceCases.items" :key="item.id">
+              <el-button link @click="router.push(`/service-cases/${item.id}`)">
+                {{ item.subject }}<span v-if="item.scheduledAt"> · 预约 {{ item.scheduledAt.slice(0, 16).replace('T', ' ') }}</span>
+              </el-button>
+            </li>
+          </ul>
+          <p v-else class="hint">暂无</p>
+        </template>
         <h4>研究方向</h4>
         <el-select
           :model-value="detail.topicIds ?? []"
@@ -320,28 +475,78 @@ async function onTopics(topicIds: number[]) {
           <el-button v-if="auth.isAdmin" type="danger" @click="onMerge">合并机构</el-button>
         </div>
       </el-card>
-    </el-main>
+    </main>
     <el-dialog v-model="createOpen" title="新建机构">
       <el-form label-position="top">
         <el-form-item label="名称"><el-input v-model="form.name" data-testid="org-name" /></el-form-item>
         <el-form-item label="类型">
           <el-select v-model="form.type" data-testid="org-type">
-            <el-option v-for="item in ORGANIZATION_TYPES" :key="item" :label="item" :value="item" />
+            <el-option v-for="item in ORGANIZATION_TYPES" :key="item" :label="labelOf(ORGANIZATION_TYPE_LABELS, item)" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="父节点 ID"><el-input v-model.number="form.parentId" data-testid="org-parent-id" /></el-form-item>
+        <el-form-item label="上级机构">
+          <el-autocomplete
+            v-model="form.parentLabel"
+            :fetch-suggestions="searchParentOrg"
+            placeholder="搜索并点选上级机构（可空）"
+            clearable
+            style="width: 100%"
+            @select="onPickParent"
+            @clear="() => { form.parentId = null; form.parentLabel = '' }"
+            @input="() => { form.parentId = null }"
+          />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createOpen = false">取消</el-button>
         <el-button type="primary" data-testid="org-save" @click="onCreate">保存</el-button>
       </template>
     </el-dialog>
-  </el-container>
+    <el-dialog v-model="moveOpen" title="移动机构" width="420px">
+      <el-form label-position="top">
+        <el-form-item label="新的上级机构">
+          <el-autocomplete
+            v-model="moveParentLabel"
+            :fetch-suggestions="searchParentOrg"
+            placeholder="搜索并点选，留空放到最上级"
+            clearable
+            style="width: 100%"
+            @select="(item: { id: number; value: string }) => { moveParentId = item.id; moveParentLabel = item.value }"
+            @clear="() => { moveParentId = null; moveParentLabel = '' }"
+            @input="() => { moveParentId = null }"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="moveOpen = false">取消</el-button>
+        <el-button type="primary" @click="confirmMove">确定</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="mergeOpen" title="合并机构" width="420px">
+      <el-form label-position="top">
+        <el-form-item label="并入目标机构">
+          <el-autocomplete
+            v-model="mergeTargetLabel"
+            :fetch-suggestions="searchParentOrg"
+            placeholder="搜索要并入的机构"
+            style="width: 100%"
+            @select="(item: { id: number; value: string }) => { mergeTargetId = item.id; mergeTargetLabel = item.value }"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="mergeOpen = false">取消</el-button>
+        <el-button type="primary" :disabled="!mergeTargetId" @click="confirmMerge">确定</el-button>
+      </template>
+    </el-dialog>
+  </div>
 </template>
 
 <style scoped>
-.map { min-height: 70vh; }
-.hits { list-style: none; padding: 8px; }
-.create { margin: 12px; }
-.actions { margin-top: 16px; display: flex; gap: 8px; }
+.hits { list-style: none; padding: 8px 0; margin: 0; }
+.create { margin-top: 12px; width: 100%; }
+.actions { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+h4 { margin: 16px 0 8px; font-size: 14px; font-weight: 600; }
+.mini-list { list-style: none; padding: 0; margin: 0 0 8px; }
+.hint { color: var(--rd-muted); font-size: 12px; margin: 0 0 8px; }
 </style>

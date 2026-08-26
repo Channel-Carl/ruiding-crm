@@ -1,5 +1,6 @@
-import type { ChargeType, ServiceCaseStatus, ServiceCaseType, TaskPriority } from '@ruiding/shared';
+import { SERVICE_STATUS_LABELS, labelOf, type ChargeType, type ServiceCaseStatus, type ServiceCaseType, type TaskPriority } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText, firstAssetId } from '../../lib/form-defaults';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
 import { allocateServiceCaseNo } from '../../db/transaction/business-number';
 import type { AccountRow } from '../../db/repositories/account.repository';
@@ -58,6 +59,8 @@ export function toPublicServiceCase(row: ServiceCaseRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
+    assetName: row.asset_brand && row.asset_model ? `${row.asset_brand} ${row.asset_model}` : row.asset_brand ?? row.asset_model ?? null,
+    serialNo: row.asset_serial_no ?? null,
   };
 }
 
@@ -66,6 +69,29 @@ export class ServiceCaseService {
 
   private repo(): ServiceCaseRepository {
     return new ServiceCaseRepository(this.db);
+  }
+
+  private async schedulingWarnings(
+    ownerAccountId: number,
+    scheduledAt: string | null | undefined,
+    excludeId?: number,
+  ): Promise<string[]> {
+    if (!scheduledAt) return [];
+    const day = scheduledAt.slice(0, 10);
+    const rows = await this.db
+      .prepare(
+        `SELECT case_no, subject FROM service_case
+         WHERE owner_account_id = ?
+           AND scheduled_at IS NOT NULL
+           AND date(scheduled_at) = date(?)
+           AND status NOT IN ('closed', 'cancelled', 'resolved')
+           AND archived_at IS NULL
+           AND (? IS NULL OR id != ?)
+         LIMIT 5`,
+      )
+      .bind(ownerAccountId, day, excludeId ?? null, excludeId ?? null)
+      .all<{ case_no: string; subject: string }>();
+    return (rows.results ?? []).map((row) => `同日已有预约：${row.case_no} ${row.subject}`);
   }
 
   private audit(input: ServiceBase & {
@@ -119,6 +145,7 @@ export class ServiceCaseService {
     reportedTo?: string;
     overdue?: boolean;
     archived?: boolean;
+    done?: boolean;
     sort?: string;
     page: number;
     pageSize: number;
@@ -140,18 +167,22 @@ export class ServiceCaseService {
 
   async create(
     input: ServiceBase & {
-      assetId: number;
+      assetId?: number;
       relatedCaseId?: number | null;
       reportedByContactId?: number | null;
-      type: ServiceCaseType;
+      type?: ServiceCaseType;
       priority?: TaskPriority;
-      subject: string;
-      problemDescription: string;
+      subject?: string;
+      problemDescription?: string;
       ownerAccountId?: number;
       scheduledAt?: string | null;
     },
   ) {
-    const asset = await this.db.prepare('SELECT id FROM asset WHERE id = ?').bind(input.assetId).first();
+    const assetId = input.assetId ?? (await firstAssetId(this.db));
+    const caseType = input.type ?? 'other';
+    const subject = defaultText(input.subject, '未填主题');
+    const problemDescription = defaultText(input.problemDescription, '—');
+    const asset = await this.db.prepare('SELECT id FROM asset WHERE id = ?').bind(assetId).first();
     if (!asset) throw new AppError('NOT_FOUND', '设备不存在');
     const caseNo = await allocateServiceCaseNo(this.db, input.now);
     const owner = input.ownerAccountId ?? input.actor.id;
@@ -164,13 +195,13 @@ export class ServiceCaseService {
       )
       .bind(
         caseNo,
-        input.assetId,
+        assetId,
         input.relatedCaseId ?? null,
         input.reportedByContactId ?? null,
-        input.type,
+        caseType,
         input.priority ?? 'normal',
-        input.subject.trim(),
-        input.problemDescription.trim(),
+        subject,
+        problemDescription,
         owner,
         input.now,
         input.scheduledAt ?? null,
@@ -181,7 +212,29 @@ export class ServiceCaseService {
     const id = Number(insert.meta.last_row_id);
     const audit = this.audit({ ...input, action: 'service_case.create', entityId: id, after: { caseNo } });
     await this.db.prepare(audit.sql).bind(...audit.params).run();
-    return this.get(id);
+    const assetOrg = await this.db
+      .prepare('SELECT installed_organization_unit_id FROM asset WHERE id = ?')
+      .bind(assetId)
+      .first<{ installed_organization_unit_id: number }>();
+    await this.db
+      .prepare(
+        `INSERT INTO task (title, assignee_account_id, due_at, status, service_case_id, organization_unit_id,
+           created_by_account_id, created_at, updated_at)
+         VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        `售后：${subject}`,
+        owner,
+        input.scheduledAt ?? input.now,
+        id,
+        assetOrg?.installed_organization_unit_id ?? null,
+        input.actor.id,
+        input.now,
+        input.now,
+      )
+      .run();
+    const warnings = await this.schedulingWarnings(owner, input.scheduledAt ?? null);
+    return { ...(await this.get(id)), schedulingWarnings: warnings.length ? warnings : undefined };
   }
 
   async patch(
@@ -229,7 +282,10 @@ export class ServiceCaseService {
     if ((result.meta.changes ?? 0) === 0) throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     const audit = this.audit({ ...input, action: 'service_case.patch', entityId: input.id });
     await this.db.prepare(audit.sql).bind(...audit.params).run();
-    return this.get(input.id);
+    const nextOwner = input.ownerAccountId ?? current.owner_account_id;
+    const nextScheduled = input.scheduledAt === undefined ? current.scheduled_at : input.scheduledAt;
+    const warnings = await this.schedulingWarnings(nextOwner, nextScheduled, input.id);
+    return { ...(await this.get(input.id)), schedulingWarnings: warnings.length ? warnings : undefined };
   }
 
   async changeStatus(
@@ -238,7 +294,7 @@ export class ServiceCaseService {
     const current = await this.loadMutable(input.id, input.rowVersion);
     const allowed = ALLOWED[current.status] ?? [];
     if (!allowed.includes(input.toStatus)) {
-      throw new AppError('SERVICE_STATUS_TRANSITION_INVALID', `不能从 ${current.status} 变更为 ${input.toStatus}`);
+      throw new AppError('SERVICE_STATUS_TRANSITION_INVALID', `不能从「${labelOf(SERVICE_STATUS_LABELS, current.status)}」变更为「${labelOf(SERVICE_STATUS_LABELS, input.toStatus)}」`);
     }
     if (input.toStatus === 'cancelled' && !input.reason?.trim()) {
       throw new AppError('VALIDATION_ERROR', '取消必须填写原因');
@@ -269,20 +325,19 @@ export class ServiceCaseService {
     if (current.status === 'closed' || current.status === 'cancelled') {
       throw new AppError('SERVICE_CLOSED_IMMUTABLE', '已结案事件不可再解决');
     }
-    if (current.charge_type === 'undecided') {
-      throw new AppError('SERVICE_CHARGE_UNDECIDED', '解决前必须确定收费类型');
-    }
+    const chargeType = current.charge_type === 'undecided' ? 'free_service' : current.charge_type;
     const resolvedAt = input.resolvedAt ?? input.now;
     const result = await this.db
       .prepare(
-        `UPDATE service_case SET status='resolved', resolution=?, resolved_at=?, updated_at=?, row_version=row_version+1
+        `UPDATE service_case SET status='resolved', resolution=?, resolved_at=?, charge_type=?, updated_at=?, row_version=row_version+1
          WHERE id=? AND row_version=?`,
       )
-      .bind(input.resolution.trim(), resolvedAt, input.now, input.id, input.rowVersion)
+      .bind(input.resolution.trim(), resolvedAt, chargeType, input.now, input.id, input.rowVersion)
       .run();
     if ((result.meta.changes ?? 0) === 0) throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     const audit = this.audit({ ...input, action: 'service_case.resolve', entityId: input.id });
     await this.db.prepare(audit.sql).bind(...audit.params).run();
+    await this.completeRelatedTasks(input.id, input.now);
     return this.get(input.id);
   }
 
@@ -306,7 +361,18 @@ export class ServiceCaseService {
       reason: '用户确认处理结果、费用和客户确认已补齐',
     });
     await this.db.prepare(audit.sql).bind(...audit.params).run();
+    await this.completeRelatedTasks(input.id, input.now);
     return this.get(input.id);
+  }
+
+  private async completeRelatedTasks(serviceCaseId: number, now: string) {
+    await this.db
+      .prepare(
+        `UPDATE task SET status = 'completed', completed_at = ?, updated_at = ?, row_version = row_version + 1
+         WHERE service_case_id = ? AND status = 'pending' AND archived_at IS NULL`,
+      )
+      .bind(now, now, serviceCaseId)
+      .run();
   }
 
   async cancel(input: ServiceBase & { id: number; rowVersion: number; reason: string }) {

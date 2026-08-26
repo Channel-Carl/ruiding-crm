@@ -26,6 +26,9 @@ export type ServiceCaseRow = {
   updated_at: string;
   archived_at: string | null;
   archived_by_account_id: number | null;
+  asset_brand?: string | null;
+  asset_model?: string | null;
+  asset_serial_no?: string | null;
 };
 
 const SORT_COLUMNS: Record<string, string> = {
@@ -42,7 +45,13 @@ export class ServiceCaseRepository {
   constructor(private readonly db: D1Database) {}
 
   findById(id: number): Promise<ServiceCaseRow | null> {
-    return this.db.prepare('SELECT * FROM service_case WHERE id = ?').bind(id).first<ServiceCaseRow>();
+    return this.db
+      .prepare(
+        `SELECT sc.*, a.brand AS asset_brand, a.model AS asset_model, a.serial_no AS asset_serial_no
+         FROM service_case sc LEFT JOIN asset a ON a.id = sc.asset_id WHERE sc.id = ?`,
+      )
+      .bind(id)
+      .first<ServiceCaseRow>();
   }
 
   async list(input: {
@@ -60,6 +69,7 @@ export class ServiceCaseRepository {
     reportedTo?: string;
     overdue?: boolean;
     archived?: boolean;
+    done?: boolean;
     sortColumn: string;
     page: number;
     pageSize: number;
@@ -69,9 +79,12 @@ export class ServiceCaseRepository {
     const params: unknown[] = [];
     if (!input.archived) where.push('sc.archived_at IS NULL');
     if (input.q) {
-      where.push(`(sc.case_no LIKE ? ESCAPE '\\' OR sc.subject LIKE ? ESCAPE '\\')`);
+      where.push(
+        `(sc.case_no LIKE ? ESCAPE '\\' OR sc.subject LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM asset a WHERE a.id = sc.asset_id AND IFNULL(a.serial_no,'') LIKE ? ESCAPE '\\'))`,
+      );
       const like = `%${input.q}%`;
-      params.push(like, like);
+      params.push(like, like, like);
     }
     if (input.status) {
       where.push('sc.status = ?');
@@ -125,6 +138,11 @@ export class ServiceCaseRepository {
       );
       params.push(input.nowIso);
     }
+    if (input.done === true) {
+      where.push(`sc.status IN ('resolved','closed')`);
+    } else if (input.done === false) {
+      where.push(`sc.status NOT IN ('resolved','closed','cancelled')`);
+    }
     const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const countRow = await this.db
       .prepare(`SELECT COUNT(*) AS count FROM service_case sc ${whereClause}`)
@@ -132,7 +150,10 @@ export class ServiceCaseRepository {
       .first<{ count: number }>();
     const rows = await this.db
       .prepare(
-        `SELECT sc.* FROM service_case sc ${whereClause}
+        `SELECT sc.*, a.brand AS asset_brand, a.model AS asset_model, a.serial_no AS asset_serial_no
+         FROM service_case sc
+         LEFT JOIN asset a ON a.id = sc.asset_id
+         ${whereClause}
          ORDER BY CASE WHEN sc.status IN ('closed','cancelled') THEN 1 ELSE 0 END,
            CASE sc.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
            ${input.sortColumn} DESC, sc.id DESC

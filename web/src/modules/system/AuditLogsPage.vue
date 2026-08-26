@@ -2,6 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { AuditLogPublic } from '@ruiding/shared';
+import {
+  ENTITY_TYPE_LABELS,
+  auditActionLabel,
+  formatDisplayValue,
+  labelOf,
+} from '@ruiding/shared';
 import { listAuditLogs } from '../../api/foundation';
 import { ApiClientError } from '../../api/client';
 
@@ -41,7 +47,7 @@ async function load(cursor?: string) {
     items.value = cursor ? [...items.value, ...data.items] : data.items;
     nextCursor.value = data.page.nextCursor;
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载审计日志';
+    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载操作记录';
   } finally {
     loading.value = false;
   }
@@ -57,30 +63,34 @@ watch([entityType, accountId, action, from, to], () => {
 
 <template>
   <el-card>
-    <template #header>系统审计</template>
+    <template #header>操作记录</template>
     <div class="filters">
-      <el-input :model-value="entityType" placeholder="实体类型" @update:model-value="setQuery({ entityType: $event })" />
-      <el-input :model-value="accountId" placeholder="操作者账号 ID" @update:model-value="setQuery({ accountId: $event })" />
-      <el-input :model-value="action" placeholder="动作" data-testid="audit-action" @update:model-value="setQuery({ action: $event })" />
-      <el-input :model-value="from" placeholder="起始时间 UTC" @update:model-value="setQuery({ from: $event })" />
-      <el-input :model-value="to" placeholder="结束时间 UTC" @update:model-value="setQuery({ to: $event })" />
+      <el-input :model-value="entityType" placeholder="记录类型" @update:model-value="setQuery({ entityType: $event })" />
+      <el-input :model-value="accountId" placeholder="操作人编号" @update:model-value="setQuery({ accountId: $event })" />
+      <el-input :model-value="action" placeholder="操作" data-testid="audit-action" @update:model-value="setQuery({ action: $event })" />
+      <el-input :model-value="from" placeholder="开始时间" @update:model-value="setQuery({ from: $event })" />
+      <el-input :model-value="to" placeholder="结束时间" @update:model-value="setQuery({ to: $event })" />
     </div>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
     <el-skeleton v-if="loading && items.length === 0" :rows="6" animated />
-    <el-empty v-else-if="items.length === 0" description="没有匹配的审计记录" />
+    <el-empty v-else-if="items.length === 0" description="没有匹配的操作记录" />
     <el-table v-else :data="items" data-testid="audit-table">
       <el-table-column prop="createdAt" label="时间" width="200" />
-      <el-table-column prop="action" label="动作" />
-      <el-table-column prop="entityType" label="实体" />
-      <el-table-column prop="entityId" label="对象 ID" width="100" />
-      <el-table-column prop="accountId" label="操作者" width="100" />
-      <el-table-column label="字段差异">
+      <el-table-column label="操作">
+        <template #default="{ row }">{{ auditActionLabel(row.action) }}</template>
+      </el-table-column>
+      <el-table-column label="对象类型">
+        <template #default="{ row }">{{ labelOf(ENTITY_TYPE_LABELS, row.entityType) }}</template>
+      </el-table-column>
+      <el-table-column prop="entityId" label="对象编号" width="100" />
+      <el-table-column prop="accountId" label="操作人" width="100" />
+      <el-table-column label="改了什么">
         <template #default="{ row }">
-          <el-empty v-if="row.diffs.length === 0" description="无字段变化" />
+          <el-empty v-if="row.diffs.length === 0" description="没有字段变化" />
           <ul v-else>
             <li v-for="diff in row.diffs" :key="diff.field">
-              {{ diff.field }}：{{ diff.before == null ? '空' : JSON.stringify(diff.before) }} →
-              {{ diff.after == null ? '空' : JSON.stringify(diff.after) }}
+              {{ diff.field }}：{{ formatDisplayValue(diff.before) }} →
+              {{ formatDisplayValue(diff.after) }}
             </li>
           </ul>
         </template>

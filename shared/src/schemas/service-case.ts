@@ -38,17 +38,19 @@ export const serviceCasePublicSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
+  assetName: z.string().nullable().optional(),
+  serialNo: z.string().nullable().optional(),
 });
 export type ServiceCasePublic = z.infer<typeof serviceCasePublicSchema>;
 
 const createFields = {
-  assetId: z.number().int().positive(),
+  assetId: z.number().int().positive().optional(),
   relatedCaseId: z.number().int().positive().nullable().optional(),
   reportedByContactId: z.number().int().positive().nullable().optional(),
-  type: serviceCaseTypeSchema,
+  type: serviceCaseTypeSchema.optional(),
   priority: z.enum(TASK_PRIORITIES).optional(),
-  subject: z.string().min(1).max(200),
-  problemDescription: z.string().min(1).max(10000),
+  subject: z.string().max(200).optional(),
+  problemDescription: z.string().max(10000).optional(),
   ownerAccountId: z.number().int().positive().optional(),
   scheduledAt: utcDateTimeSchema.nullable().optional(),
 };
@@ -162,6 +164,10 @@ export const serviceCaseListQuerySchema = z.object({
   reportedFrom: utcDateTimeSchema.optional(),
   reportedTo: utcDateTimeSchema.optional(),
   overdue: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  done: z
     .enum(['true', 'false'])
     .transform((v) => v === 'true')
     .optional(),

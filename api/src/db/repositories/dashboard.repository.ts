@@ -1,18 +1,6 @@
-import {
-  NEED_STATUSES,
-  OPPORTUNITY_STAGES,
-  RESEARCH_PROJECT_STATUSES,
-  type OpportunityStage,
-} from '@ruiding/shared';
+import { OPPORTUNITY_STAGES, type OpportunityStage } from '@ruiding/shared';
 import { DEFAULT_STALE_DAYS_BY_STAGE } from '@ruiding/shared';
 import { shanghaiToday } from '../../lib/payment-status';
-
-const ACTIVE_PROJECT_STATUSES = RESEARCH_PROJECT_STATUSES.filter((s) =>
-  ['planning', 'applying', 'approved', 'active'].includes(s),
-);
-const ACTIVE_NEED_STATUSES = NEED_STATUSES.filter((s) =>
-  ['identified', 'validating', 'active'].includes(s),
-);
 
 export type DashboardContext = {
   asOf: string;
@@ -92,10 +80,6 @@ function staleCaseExpression(config: Record<OpportunityStage, number>): string {
     ([stage, days]) => `WHEN o.stage = '${stage}' THEN ${Number(days)}`,
   );
   return `CASE ${parts.join(' ')} ELSE ${DEFAULT_STALE_DAYS_BY_STAGE.lead} END`;
-}
-
-function inList(values: readonly string[]): string {
-  return values.map((value) => `'${value}'`).join(', ');
 }
 
 export class DashboardRepository {
@@ -281,21 +265,12 @@ export class DashboardRepository {
     return { total: row?.total ?? 0, related: row?.related ?? 0 };
   }
 
-  async activeProjects(): Promise<number> {
-    const row = await this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM research_project
-         WHERE archived_at IS NULL AND status IN (${inList(ACTIVE_PROJECT_STATUSES)})`,
-      )
-      .first<{ count: number }>();
-    return row?.count ?? 0;
-  }
-
+  /** slice-06: open (in-progress) opportunities; the legacy research widget was removed. */
   async activeNeeds(): Promise<number> {
     const row = await this.db
       .prepare(
-        `SELECT COUNT(*) AS count FROM procurement_need
-         WHERE archived_at IS NULL AND status IN (${inList(ACTIVE_NEED_STATUSES)})`,
+        `SELECT COUNT(*) AS count FROM opportunity
+         WHERE archived_at IS NULL AND status = 'open'`,
       )
       .first<{ count: number }>();
     return row?.count ?? 0;
@@ -329,7 +304,7 @@ export class DashboardRepository {
     const result = await this.db
       .prepare(
         `WITH active_opps AS (
-           SELECT id, procurement_need_id, organization_unit_id, amount_cents
+           SELECT id, organization_unit_id, amount_cents
            FROM opportunity
            WHERE archived_at IS NULL AND status = 'open'
          ),
@@ -337,34 +312,24 @@ export class DashboardRepository {
            SELECT o.id,
                   o.amount_cents,
                   COALESCE(
-                    (SELECT nt.research_topic_id
-                     FROM procurement_need_topic nt
-                     WHERE nt.procurement_need_id = o.procurement_need_id
-                     ORDER BY nt.research_topic_id ASC LIMIT 1),
-                    (SELECT pt.research_topic_id
-                     FROM procurement_need n
-                     JOIN research_project_topic pt ON pt.research_project_id = n.research_project_id
-                     WHERE n.id = o.procurement_need_id
-                     ORDER BY pt.research_topic_id ASC LIMIT 1),
                     (SELECT ot.research_topic_id
                      FROM organization_topic ot
                      WHERE ot.organization_unit_id = o.organization_unit_id
-                     ORDER BY ot.research_topic_id ASC LIMIT 1)
+                     ORDER BY ot.research_topic_id ASC LIMIT 1),
+                    (SELECT ct.research_topic_id
+                     FROM contact_topic ct
+                     WHERE ct.contact_id = o.primary_contact_id
+                     ORDER BY ct.research_topic_id ASC LIMIT 1)
                   ) AS topic_id,
                   CASE
-                    WHEN o.procurement_need_id IS NOT NULL AND EXISTS (
-                      SELECT 1 FROM procurement_need_topic nt
-                      WHERE nt.procurement_need_id = o.procurement_need_id
-                    ) THEN 'procurement_need'
-                    WHEN o.procurement_need_id IS NOT NULL AND EXISTS (
-                      SELECT 1 FROM procurement_need n
-                      JOIN research_project_topic pt ON pt.research_project_id = n.research_project_id
-                      WHERE n.id = o.procurement_need_id
-                    ) THEN 'research_project'
                     WHEN EXISTS (
                       SELECT 1 FROM organization_topic ot
                       WHERE ot.organization_unit_id = o.organization_unit_id
                     ) THEN 'organization'
+                    WHEN o.primary_contact_id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM contact_topic ct
+                      WHERE ct.contact_id = o.primary_contact_id
+                    ) THEN 'contact'
                     ELSE 'unattributed'
                   END AS attribution
            FROM active_opps o

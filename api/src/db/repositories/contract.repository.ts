@@ -63,6 +63,23 @@ export type InstallmentRow = {
   updated_at: string;
 };
 
+export type ContractShipmentRow = {
+  id: number;
+  contract_id: number;
+  tracking_no: string | null;
+  shipped_at: string | null;
+  recipient_address: string | null;
+  recipient_contact: string | null;
+  remark: string | null;
+  row_version: number;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+  archived_by_account_id: number | null;
+};
+
+export type ContractReceivableRow = ContractRow & { received_cents: number };
+
 const SORT_COLUMNS: Record<string, string> = {
   signDate: 'c.sign_date',
   createdAt: 'c.created_at',
@@ -187,6 +204,72 @@ export class ContractRepository {
       .then((result) => result.results as never);
   }
 
+  shipments(contractId: number): Promise<ContractShipmentRow[]> {
+    return this.db
+      .prepare(
+        `SELECT * FROM contract_shipment
+         WHERE contract_id = ? AND archived_at IS NULL
+         ORDER BY (shipped_at IS NULL) ASC, shipped_at DESC, id DESC`,
+      )
+      .bind(contractId)
+      .all()
+      .then((result) => result.results as never);
+  }
+
+  async listReceivables(input: {
+    q?: string;
+    outstandingOnly?: boolean;
+    page: number;
+    pageSize: number;
+  }): Promise<{ rows: ContractReceivableRow[]; total: number }> {
+    const where: string[] = [
+      'c.archived_at IS NULL',
+      "c.status IN ('signed', 'performing', 'completed')",
+    ];
+    const params: unknown[] = [];
+    if (input.q) {
+      where.push(`(c.title LIKE ? ESCAPE '\\' OR c.contract_no LIKE ? ESCAPE '\\')`);
+      const like = `%${input.q}%`;
+      params.push(like, like);
+    }
+    const receivedSubquery = `(
+      SELECT i.contract_id, COALESCE(SUM(r.amount_cents), 0) AS received_cents
+      FROM payment_receipt r
+      JOIN payment_installment i ON i.id = r.payment_installment_id
+      WHERE r.voided_at IS NULL
+        AND r.reversal_of_receipt_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM payment_receipt rev
+          WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+        )
+      GROUP BY i.contract_id
+    )`;
+    if (input.outstandingOnly) {
+      where.push(`c.amount_cents > COALESCE(rec.received_cents, 0)`);
+    }
+    const whereClause = `WHERE ${where.join(' AND ')}`;
+    const countRow = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM contract c
+         LEFT JOIN ${receivedSubquery} rec ON rec.contract_id = c.id
+         ${whereClause}`,
+      )
+      .bind(...params)
+      .first<{ count: number }>();
+    const rows = await this.db
+      .prepare(
+        `SELECT c.*, COALESCE(rec.received_cents, 0) AS received_cents
+         FROM contract c
+         LEFT JOIN ${receivedSubquery} rec ON rec.contract_id = c.id
+         ${whereClause}
+         ORDER BY (c.amount_cents - COALESCE(rec.received_cents, 0)) DESC, c.sign_date DESC, c.id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
+      .all<ContractReceivableRow>();
+    return { rows: rows.results, total: countRow?.count ?? 0 };
+  }
+
   /** Effective received total for a contract: non-void originals without valid reversal. */
   async effectiveReceivedCents(contractId: number): Promise<number> {
     const row = await this.db
@@ -208,6 +291,41 @@ export class ContractRepository {
 
   hasEffectiveReceipts(contractId: number): Promise<boolean> {
     return this.effectiveReceivedCents(contractId).then((total) => total > 0);
+  }
+
+  /**
+   * Contract-complete gate: every line item is fully generated, and every live
+   * our-contract asset from those items has an acceptance date.
+   */
+  async assetsAcceptedForCompletion(contractId: number): Promise<boolean> {
+    const quantityGap = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM contract_item ci
+         LEFT JOIN (
+           SELECT contract_item_id, COALESCE(SUM(quantity), 0) AS generated
+           FROM asset
+           WHERE archived_at IS NULL AND contract_item_id IS NOT NULL
+           GROUP BY contract_item_id
+         ) g ON g.contract_item_id = ci.id
+         WHERE ci.contract_id = ? AND COALESCE(g.generated, 0) < ci.quantity`,
+      )
+      .bind(contractId)
+      .first<{ count: number }>();
+    if ((quantityGap?.count ?? 0) > 0) {
+      return false;
+    }
+    const unaccepted = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM asset a
+         JOIN contract_item ci ON ci.id = a.contract_item_id
+         WHERE ci.contract_id = ?
+           AND a.archived_at IS NULL
+           AND a.source_type = 'our_contract'
+           AND a.acceptance_date IS NULL`,
+      )
+      .bind(contractId)
+      .first<{ count: number }>();
+    return (unaccepted?.count ?? 0) === 0;
   }
 
   /** Open/on_hold linked opportunities eligible for batch win on signing. */

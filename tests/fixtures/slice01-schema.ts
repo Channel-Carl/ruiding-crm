@@ -52,10 +52,6 @@ export const SLICE01_INDEXES = [
 ] as const;
 
 export const SLICE02_TABLES = [
-  'research_project',
-  'research_project_topic',
-  'procurement_need',
-  'procurement_need_topic',
   'opportunity',
   'opportunity_product',
   'opportunity_stakeholder',
@@ -66,19 +62,10 @@ export const SLICE02_TABLES = [
 ] as const;
 
 export const SLICE02_INDEXES = [
-  'idx_project_org_active',
-  'idx_project_owner_status',
-  'idx_project_code',
-  'idx_research_project_topic_topic',
-  'idx_need_org_status',
-  'idx_need_owner_status',
-  'idx_need_budget_purchase',
-  'idx_need_active_purchase',
-  'idx_procurement_need_topic_topic',
   'idx_opp_pipeline',
   'idx_opp_owner_pipeline',
   'idx_opp_org_active',
-  'idx_opp_need',
+  'idx_opp_primary_contact',
   'idx_opp_stale',
   'idx_opp_next_action',
   'uq_opportunity_product',
@@ -89,8 +76,6 @@ export const SLICE02_INDEXES = [
   'idx_activity_opportunity',
   'idx_activity_org',
   'idx_activity_contact',
-  'idx_activity_project',
-  'idx_activity_need',
   'idx_activity_creator',
   'idx_task_assignee_open',
   'idx_task_opportunity',
@@ -135,6 +120,7 @@ export const SLICE03_TABLES = [
   'contract_opportunity',
   'contract_party',
   'contract_item',
+  'contract_shipment',
   'payment_installment',
   'payment_receipt',
 ] as const;
@@ -150,6 +136,7 @@ export const SLICE03_INDEXES = [
   'idx_contract_party_org',
   'uq_contract_item_seq',
   'idx_contract_item_product',
+  'idx_contract_shipment_contract',
   'uq_payment_installment_seq',
   'idx_installment_contract',
   'idx_installment_due',

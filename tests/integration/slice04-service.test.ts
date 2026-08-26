@@ -253,11 +253,13 @@ describe('slice-4 service case module', () => {
     const actionId = actionsBody.data.items[0]?.id;
     expect(actionId).toBeTruthy();
 
-    const taskCount = await env.DB
-      .prepare('SELECT COUNT(*) AS count FROM task WHERE service_case_id = ?')
+    // One follow-up task comes from case creation ("售后：…") plus the action's task.
+    const tasks = await env.DB
+      .prepare('SELECT title FROM task WHERE service_case_id = ?')
       .bind(caseData.data.id)
-      .first<{ count: number }>();
-    expect(taskCount?.count).toBe(1);
+      .all<{ title: string }>();
+    expect(tasks.results.length).toBe(2);
+    expect(tasks.results.some((row) => row.title === '回访客户确认')).toBe(true);
 
     const part = await call(`/api/v1/service-cases/${caseData.data.id}/parts`, {
       method: 'POST',

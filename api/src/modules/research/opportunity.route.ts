@@ -21,13 +21,14 @@ import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
-import { requireAuth, requireModule } from '../../middleware/session';
+import { requireAuth, requireModuleAny } from '../../middleware/session';
 import { OpportunityService } from './opportunity.service';
 
 export const opportunityRoutes = new Hono<AppBindings>();
-const view = requireModule('opportunity', 'view');
-const edit = requireModule('opportunity', 'edit');
-const archive = requireModule('opportunity', 'archive');
+// slice-06 §2.4: legacy `research` permission keeps granting sales opportunity access.
+const view = requireModuleAny(['opportunity', 'research'], 'view');
+const edit = requireModuleAny(['opportunity', 'research'], 'edit');
+const archive = requireModuleAny(['opportunity', 'research'], 'archive');
 
 opportunityRoutes.get('/opportunities', requireAuth, view, async (c) => {
   const query = opportunityListQuerySchema.parse({
@@ -38,10 +39,9 @@ opportunityRoutes.get('/opportunities', requireAuth, view, async (c) => {
     ownerAccountId: c.req.query('ownerAccountId'),
     stage: c.req.query('stage') || undefined,
     status: c.req.query('status') || undefined,
-    budgetStatus: c.req.query('budgetStatus') || undefined,
+    trackingStatus: c.req.query('trackingStatus') || undefined,
     parameterInfluence: c.req.query('parameterInfluence') || undefined,
     productId: c.req.query('productId'),
-    topicId: c.req.query('topicId'),
     expectedCloseFrom: c.req.query('expectedCloseFrom') || undefined,
     expectedCloseTo: c.req.query('expectedCloseTo') || undefined,
     health: c.req.query('health') || undefined,
@@ -65,6 +65,22 @@ opportunityRoutes.get('/opportunities/pipeline', requireAuth, view, async (c) =>
     nowIso: nowUtc(),
   });
   return c.json(success(data, c.get('requestId')));
+});
+
+// slice-06 URL compatibility: resolve legacy procurement-need ids via entity_merge_map.
+opportunityRoutes.get('/opportunities/resolve-legacy', requireAuth, view, async (c) => {
+  const type = c.req.query('type') ?? '';
+  const id = Number(c.req.query('id') ?? 0);
+  let opportunityId: number | null = null;
+  if (type === 'procurement_need' && Number.isInteger(id) && id > 0) {
+    const row = await c.env.DB.prepare(
+      "SELECT target_id FROM entity_merge_map WHERE entity_type = 'procurement_need' AND source_id = ?",
+    )
+      .bind(id)
+      .first<{ target_id: number }>();
+    opportunityId = row?.target_id ?? null;
+  }
+  return c.json(success({ opportunityId }, c.get('requestId')));
 });
 
 opportunityRoutes.post('/opportunities', requireAuth, edit, async (c) => {

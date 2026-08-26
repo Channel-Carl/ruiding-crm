@@ -2,7 +2,6 @@ import type { TimelineEventType, TimelineRootType } from '@ruiding/shared';
 
 export type TimelineModule =
   | 'work'
-  | 'research'
   | 'opportunity'
   | 'customer_map'
   | 'contract'
@@ -72,7 +71,6 @@ export function stableEventId(event: Pick<RawEvent, 'sourceType' | 'sourceId' | 
 
 export const MODULE_PRIORITY: Record<TimelineModule, number> = {
   customer_map: 0,
-  research: 1,
   opportunity: 2,
   work: 3,
   contract: 4,
@@ -84,8 +82,6 @@ export const MODULE_PRIORITY: Record<TimelineModule, number> = {
 export const ACTIVITY_LINK_COLUMN: Record<TimelineRootType, string | null> = {
   organization_unit: 'organization_unit_id',
   contact: 'contact_id',
-  research_project: 'research_project_id',
-  procurement_need: 'procurement_need_id',
   opportunity: 'opportunity_id',
   contract: null,
   asset: null,
@@ -96,8 +92,6 @@ export const ACTIVITY_LINK_COLUMN: Record<TimelineRootType, string | null> = {
 export const TASK_LINK_COLUMN: Record<TimelineRootType, string | null> = {
   organization_unit: 'organization_unit_id',
   contact: 'contact_id',
-  research_project: null,
-  procurement_need: 'procurement_need_id',
   opportunity: 'opportunity_id',
   contract: null,
   asset: null,
@@ -151,10 +145,7 @@ export function serviceAuditEventType(action: string): TimelineEventType {
 
 export function moduleOfLinks(row: {
   opportunity_id: number | null;
-  research_project_id: number | null;
-  procurement_need_id: number | null;
 }): RawEvent['module'] {
   if (row.opportunity_id) return 'opportunity';
-  if (row.research_project_id || row.procurement_need_id) return 'research';
   return 'customer_map';
 }

@@ -55,6 +55,13 @@ export async function getOpp(id: number) {
   return apiRequest<OpportunityDetail>(`/api/v1/opportunities/${id}`);
 }
 
+/** Resolve a legacy procurement-need id to its unified opportunity id (slice-06). */
+export async function resolveLegacyNeed(id: number) {
+  return apiRequest<{ opportunityId: number | null }>(
+    `/api/v1/opportunities/resolve-legacy?type=procurement_need&id=${id}`,
+  );
+}
+
 export async function createOpp(input: Record<string, unknown>) {
   return apiRequest<OpportunityDetail>('/api/v1/opportunities', {
     method: 'POST',
@@ -108,6 +115,13 @@ export async function reopenOpp(id: number, input: Record<string, unknown>) {
   return apiRequest<OpportunityDetail>(`/api/v1/opportunities/${id}/reopen`, {
     method: 'POST',
     body: JSON.stringify(input),
+  });
+}
+
+export async function archiveOpp(id: number, rowVersion: number, reason: string, restore = false) {
+  return apiRequest<OpportunityDetail>(`/api/v1/opportunities/${id}/${restore ? 'restore' : 'archive'}`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
   });
 }
 

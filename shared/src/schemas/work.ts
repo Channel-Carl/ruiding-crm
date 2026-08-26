@@ -6,12 +6,10 @@ export const activityTypeSchema = z.enum(ACTIVITY_TYPES);
 export const taskPrioritySchema = z.enum(TASK_PRIORITIES);
 export const taskStatusSchema = z.enum(TASK_STATUSES);
 
-/** At least one of the five business object links (slice 2: four objects). */
+/** Business object links (slice 06: opportunity is the only sales link). */
 const businessLinks = {
   organizationUnitId: z.number().int().positive().nullable().optional(),
   contactId: z.number().int().positive().nullable().optional(),
-  researchProjectId: z.number().int().positive().nullable().optional(),
-  procurementNeedId: z.number().int().positive().nullable().optional(),
   opportunityId: z.number().int().positive().nullable().optional(),
 };
 
@@ -21,8 +19,6 @@ export const activityPublicSchema = z.object({
   occurredAt: utcDateTimeSchema,
   organizationUnitId: z.number().int().positive().nullable(),
   contactId: z.number().int().positive().nullable(),
-  researchProjectId: z.number().int().positive().nullable(),
-  procurementNeedId: z.number().int().positive().nullable(),
   opportunityId: z.number().int().positive().nullable(),
   subject: z.string(),
   content: z.string(),
@@ -37,33 +33,23 @@ export const activityPublicSchema = z.object({
 export type ActivityPublic = z.infer<typeof activityPublicSchema>;
 
 export const createActivityTaskInputSchema = z.object({
-  title: z.string().min(1).max(200),
+  title: z.string().max(200).optional(),
   description: z.string().max(5000).nullable().optional(),
   assigneeAccountId: z.number().int().positive().optional(),
-  dueAt: utcDateTimeSchema,
+  dueAt: utcDateTimeSchema.optional(),
   priority: taskPrioritySchema.optional(),
 });
 
-export const createActivityRequestSchema = z
-  .object({
-    type: activityTypeSchema,
-    occurredAt: utcDateTimeSchema,
-    ...businessLinks,
-    subject: z.string().min(1).max(200),
-    content: z.string().min(1).max(10000),
-    outcome: z.string().max(5000).nullable().optional(),
-    isMeaningfulProgress: z.boolean().optional(),
-    createTask: createActivityTaskInputSchema.nullable().optional(),
-  })
-  .refine(
-    (value) =>
-      value.organizationUnitId != null ||
-      value.contactId != null ||
-      value.researchProjectId != null ||
-      value.procurementNeedId != null ||
-      value.opportunityId != null,
-    { message: '至少关联一个业务对象' },
-  );
+export const createActivityRequestSchema = z.object({
+  type: activityTypeSchema.optional(),
+  occurredAt: utcDateTimeSchema.optional(),
+  ...businessLinks,
+  subject: z.string().max(200).optional(),
+  content: z.string().max(10000).optional(),
+  outcome: z.string().max(5000).nullable().optional(),
+  isMeaningfulProgress: z.boolean().optional(),
+  createTask: createActivityTaskInputSchema.nullable().optional(),
+});
 export type CreateActivityRequest = z.infer<typeof createActivityRequestSchema>;
 
 const patchFields = {
@@ -100,8 +86,6 @@ export const activityListQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
   organizationUnitId: z.coerce.number().int().positive().optional(),
   contactId: z.coerce.number().int().positive().optional(),
-  researchProjectId: z.coerce.number().int().positive().optional(),
-  procurementNeedId: z.coerce.number().int().positive().optional(),
   opportunityId: z.coerce.number().int().positive().optional(),
   createdByAccountId: z.coerce.number().int().positive().optional(),
   type: activityTypeSchema.optional(),
@@ -129,10 +113,10 @@ export const taskPublicSchema = z.object({
   completedAt: utcDateTimeSchema.nullable(),
   organizationUnitId: z.number().int().positive().nullable(),
   contactId: z.number().int().positive().nullable(),
-  procurementNeedId: z.number().int().positive().nullable(),
   opportunityId: z.number().int().positive().nullable(),
   serviceCaseId: z.number().int().positive().nullable(),
   sourceActivityId: z.number().int().positive().nullable(),
+  parentTaskId: z.number().int().positive().nullable(),
   createdByAccountId: z.number().int().positive(),
   rowVersion: rowVersionSchema,
   createdAt: z.string(),
@@ -141,21 +125,26 @@ export const taskPublicSchema = z.object({
 });
 export type TaskPublic = z.infer<typeof taskPublicSchema>;
 
+export const taskListItemSchema = taskPublicSchema.extend({
+  subtasks: z.array(taskPublicSchema).optional(),
+});
+export type TaskListItem = z.infer<typeof taskListItemSchema>;
+
 const createTaskBusinessLinks = {
   organizationUnitId: z.number().int().positive().nullable().optional(),
   contactId: z.number().int().positive().nullable().optional(),
-  procurementNeedId: z.number().int().positive().nullable().optional(),
   opportunityId: z.number().int().positive().nullable().optional(),
   serviceCaseId: z.number().int().positive().nullable().optional(),
 };
 
 export const createTaskRequestSchema = z.object({
-  title: z.string().min(1).max(200),
+  title: z.string().max(200).optional(),
   description: z.string().max(5000).nullable().optional(),
   assigneeAccountId: z.number().int().positive().optional(),
-  dueAt: utcDateTimeSchema,
+  dueAt: utcDateTimeSchema.optional(),
   priority: taskPrioritySchema.optional(),
   status: taskStatusSchema.optional(),
+  parentTaskId: z.number().int().positive().optional(),
   ...createTaskBusinessLinks,
   sourceActivityId: z.number().int().positive().nullable().optional(),
 });
@@ -221,9 +210,13 @@ export const taskListQuerySchema = z.object({
     .optional(),
   organizationUnitId: z.coerce.number().int().positive().optional(),
   contactId: z.coerce.number().int().positive().optional(),
-  procurementNeedId: z.coerce.number().int().positive().optional(),
   opportunityId: z.coerce.number().int().positive().optional(),
   serviceCaseId: z.coerce.number().int().positive().optional(),
+  parentTaskId: z.coerce.number().int().positive().optional(),
+  rootsOnly: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
   archived: z
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
@@ -240,11 +233,6 @@ export const TIMELINE_EVENT_TYPES = [
   'task_created',
   'task_completed',
   'task_cancelled',
-  'project_created',
-  'project_status',
-  'need_created',
-  'need_fulfilled',
-  'need_cancelled',
   'opportunity_created',
   'opportunity_stage',
   'opportunity_won',
@@ -276,8 +264,6 @@ export type TimelineEventType = (typeof TIMELINE_EVENT_TYPES)[number];
 export const TIMELINE_ROOT_TYPES = [
   'organization_unit',
   'contact',
-  'research_project',
-  'procurement_need',
   'opportunity',
   'contract',
   'asset',
@@ -289,7 +275,7 @@ export const timelineEventSchema = z.object({
   eventId: z.string(),
   occurredAt: utcDateTimeSchema,
   eventType: z.enum(TIMELINE_EVENT_TYPES),
-  category: z.enum(['work', 'research', 'opportunity', 'contract', 'asset', 'service']),
+  category: z.enum(['work', 'opportunity', 'contract', 'asset', 'service']),
   title: z.string(),
   summary: z.string().nullable(),
   actorAccountId: z.number().int().positive().nullable(),

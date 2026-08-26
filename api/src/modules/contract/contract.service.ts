@@ -1,5 +1,6 @@
-import type { ContractStatus } from '@ruiding/shared';
+import { CONTRACT_STATUS_LABELS, OPPORTUNITY_STATUS_LABELS, labelOf, type ContractStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText } from '../../lib/form-defaults';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
@@ -7,10 +8,13 @@ import {
   type ContractItemRow,
   type ContractPartyRow,
   type ContractRow,
+  type ContractShipmentRow,
   contractSortColumn,
 } from '../../db/repositories/contract.repository';
 import { allocateContractNo } from '../../db/transaction/business-number';
 import { sumLineAmounts } from '../../lib/opportunity-math';
+import { AssetService } from '../asset/asset.service';
+import { AssetRepository } from '../../db/repositories/asset.repository';
 
 export interface ServiceBase {
   actor: AccountRow;
@@ -72,6 +76,21 @@ export function toPublicParty(row: ContractPartyRow) {
   };
 }
 
+export function toPublicShipment(row: ContractShipmentRow) {
+  return {
+    id: row.id,
+    contractId: row.contract_id,
+    trackingNo: row.tracking_no,
+    shippedAt: row.shipped_at,
+    recipientAddress: row.recipient_address,
+    recipientContact: row.recipient_contact,
+    remark: row.remark,
+    rowVersion: row.row_version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 const REQUIRED_ROLES = ['seller', 'buyer', 'end_user'];
 
 export class ContractService {
@@ -85,12 +104,13 @@ export class ContractService {
     const repo = this.repo();
     const row = await repo.findById(id);
     if (!row) throw new AppError('NOT_FOUND', '合同不存在');
-    const [opportunityIds, parties, items, installments, receivedTotal] = await Promise.all([
+    const [opportunityIds, parties, items, installments, receivedTotal, shipments] = await Promise.all([
       repo.opportunityIds(id),
       repo.parties(id),
       repo.items(id),
       repo.installments(id),
       repo.effectiveReceivedCents(id),
+      repo.shipments(id),
     ]);
     const itemTotal = sumLineAmounts(
       items.map((item) => ({ quantity: item.quantity, unitPriceCents: item.unit_price_cents })),
@@ -122,7 +142,7 @@ export class ContractService {
         itemTotalCents: itemTotal,
         plannedTotalCents: plannedTotal,
         receivedTotalCents: receivedTotal,
-        outstandingCents: Math.max(0, plannedTotal - receivedTotal),
+        outstandingCents: Math.max(0, row.amount_cents - receivedTotal),
         amountDifferenceCents:
           items.length === 0 ? null : itemTotal - row.amount_cents,
         planDifferenceCents:
@@ -131,6 +151,26 @@ export class ContractService {
         hasOverdueInstallment: false, // refined in 3C ledger
       },
       warnings,
+      shipments: shipments.map(toPublicShipment),
+    };
+  }
+
+  async listReceivables(input: {
+    q?: string;
+    outstandingOnly?: boolean;
+    page: number;
+    pageSize: number;
+  }) {
+    const { rows, total } = await this.repo().listReceivables(input);
+    return {
+      items: rows.map((row) => ({
+        ...toPublicContract(row),
+        receivedTotalCents: row.received_cents,
+        outstandingCents: Math.max(0, row.amount_cents - row.received_cents),
+      })),
+      page: input.page,
+      pageSize: input.pageSize,
+      total,
     };
   }
 
@@ -161,8 +201,8 @@ export class ContractService {
   }
 
   async create(input: ServiceBase & {
-    title: string;
-    amountCents: number;
+    title?: string;
+    amountCents?: number;
     ownerAccountId?: number;
     paymentTerms?: string | null;
     deliveryRequirement?: string | null;
@@ -182,7 +222,7 @@ export class ContractService {
       if (opp.status === 'won' || opp.status === 'lost') {
         throw new AppError(
           'CONTRACT_LINKED_OPPORTUNITY_INVALID',
-          `商机 ${oppId} 已是 ${opp.status} 结局，不能关联合同`,
+          `商机 ${oppId} 已是「${labelOf(OPPORTUNITY_STATUS_LABELS, opp.status)}」，不能关联合同`,
         );
       }
     }
@@ -198,8 +238,8 @@ export class ContractService {
       )
       .bind(
         contractNo,
-        input.title.trim(),
-        input.amountCents,
+        (input.title?.trim() || '未命名合同'),
+        input.amountCents ?? 0,
         input.ownerAccountId ?? input.actor.id,
         input.paymentTerms?.trim() || null,
         input.deliveryRequirement?.trim() || null,
@@ -219,7 +259,7 @@ export class ContractService {
       action: 'contract.create',
       entityType: 'contract',
       entityId: id,
-      after: { contractNo, title: input.title.trim(), amountCents: input.amountCents },
+      after: { contractNo, title: input.title?.trim() || '未命名合同', amountCents: input.amountCents ?? 0 },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -228,12 +268,47 @@ export class ContractService {
     return this.get(id);
   }
 
-  private async replaceOpportunityLinks(
+  private async runGuardedBatch(statements: D1PreparedStatement[]): Promise<void> {
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('FOREIGN KEY constraint failed') || message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
+  }
+
+  private guardedContractAudit(
+    input: ServiceBase & {
+      action: string;
+      entityId: number;
+      rowVersion: number;
+      after?: unknown;
+      before?: unknown;
+    },
+  ) {
+    return guardedAuditStatement({
+      accountId: input.actor.id,
+      action: input.action,
+      entityType: 'contract',
+      entityId: input.entityId,
+      before: input.before,
+      after: input.after,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'contract', id: input.entityId, expectedRowVersion: input.rowVersion }],
+    });
+  }
+
+  private opportunityLinkStatements(
     contractId: number,
     opportunityIds: number[],
     actorId: number,
     now: string,
-  ): Promise<void> {
+  ): D1PreparedStatement[] {
     const statements: D1PreparedStatement[] = [
       this.db.prepare('DELETE FROM contract_opportunity WHERE contract_id = ?').bind(contractId),
     ];
@@ -247,7 +322,16 @@ export class ContractService {
           .bind(contractId, oppId, now, actorId),
       );
     }
-    await this.db.batch(statements);
+    return statements;
+  }
+
+  private async replaceOpportunityLinks(
+    contractId: number,
+    opportunityIds: number[],
+    actorId: number,
+    now: string,
+  ): Promise<void> {
+    await this.db.batch(this.opportunityLinkStatements(contractId, opportunityIds, actorId, now));
   }
 
   async patch(input: ServiceBase & {
@@ -269,7 +353,7 @@ export class ContractService {
     }
     const terminal = current.status === 'completed' || current.status === 'cancelled';
     if (terminal) {
-      throw new AppError('CONTRACT_TERMINAL_EDIT_FORBIDDEN', `${current.status} 合同不能编辑`);
+      throw new AppError('CONTRACT_TERMINAL_EDIT_FORBIDDEN', `「${labelOf(CONTRACT_STATUS_LABELS, current.status)}」合同不能编辑`);
     }
     const signedLocked = current.status !== 'draft';
     const financialTouched =
@@ -357,22 +441,21 @@ export class ContractService {
         throw new AppError('CONTRACT_LINKED_OPPORTUNITY_INVALID', `商机 ${oppId} 不可关联合同`);
       }
     }
-    await this.replaceOpportunityLinks(current.id, input.opportunityIds, input.actor.id, input.now);
-    await this.db
-      .prepare('UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?')
-      .bind(input.now, current.id, input.rowVersion)
-      .run();
-    const statement = auditStatement({
-      accountId: input.actor.id,
+    const uniqueIds = [...new Set(input.opportunityIds)];
+    const audit = this.guardedContractAudit({
+      ...input,
       action: 'contract.opportunities',
-      entityType: 'contract',
       entityId: current.id,
-      after: { opportunityIds: [...new Set(input.opportunityIds)] },
-      requestId: input.requestId,
-      ipHash: input.ipHash,
-      createdAt: input.now,
+      after: { opportunityIds: uniqueIds },
     });
-    await this.db.prepare(statement.sql).bind(...statement.params).run();
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      ...this.opportunityLinkStatements(current.id, uniqueIds, input.actor.id, input.now),
+      this.db
+        .prepare('UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?')
+        .bind(input.now, current.id, input.rowVersion),
+    ];
+    await this.runGuardedBatch(statements);
     return this.get(input.id);
   }
 
@@ -433,30 +516,14 @@ export class ContractService {
         .prepare('UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?')
         .bind(input.now, current.id, input.rowVersion),
     );
-    const statement = auditStatement({
-      accountId: input.actor.id,
+    const audit = this.guardedContractAudit({
+      ...input,
       action: 'contract.parties',
-      entityType: 'contract',
       entityId: current.id,
       after: { count: input.parties.length },
-      requestId: input.requestId,
-      ipHash: input.ipHash,
-      createdAt: input.now,
     });
-    statements.unshift(this.db.prepare(statement.sql).bind(...statement.params));
-    let results: Array<{ meta: { changes?: number } }>;
-    try {
-      results = await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('FOREIGN KEY constraint failed') || message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
-    if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
-      throw new AppError('INTERNAL_ERROR', '合同方替换未能生效');
-    }
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    await this.runGuardedBatch(statements);
     return this.get(input.id);
   }
 
@@ -466,11 +533,11 @@ export class ContractService {
     items: Array<{
       seqNo: number;
       productId?: number | null;
-      brandSnapshot: string;
-      modelSnapshot: string;
-      description: string;
-      quantity: number;
-      unitPriceCents: number;
+      brandSnapshot?: string;
+      modelSnapshot?: string;
+      description?: string;
+      quantity?: number;
+      unitPriceCents?: number;
       warrantyMonths?: number;
       warrantyStartRule?: string;
       specifiedWarrantyStartDate?: string | null;
@@ -487,7 +554,7 @@ export class ContractService {
         throw new AppError('VALIDATION_ERROR', `明细序号重复：${item.seqNo}`, { items: String(item.seqNo) });
       }
       seenSeq.add(item.seqNo);
-      const line = item.quantity * item.unitPriceCents;
+      const line = (item.quantity ?? 1) * (item.unitPriceCents ?? 0);
       if (!Number.isSafeInteger(line)) {
         throw new AppError('CONTRACT_ITEM_AMOUNT_MISMATCH', `序号 ${item.seqNo} 行金额溢出安全整数范围`);
       }
@@ -508,6 +575,11 @@ export class ContractService {
       this.db.prepare('DELETE FROM contract_item WHERE contract_id = ?').bind(current.id),
     ];
     for (const item of input.items) {
+      const brandSnapshot = defaultText(item.brandSnapshot, '待定');
+      const modelSnapshot = defaultText(item.modelSnapshot, '待定');
+      const description = defaultText(item.description, '—');
+      const quantity = item.quantity ?? 1;
+      const unitPriceCents = item.unitPriceCents ?? 0;
       statements.push(
         this.db
           .prepare(
@@ -520,12 +592,12 @@ export class ContractService {
             current.id,
             item.seqNo,
             item.productId ?? null,
-            item.brandSnapshot.trim(),
-            item.modelSnapshot.trim(),
-            item.description.trim(),
-            item.quantity,
-            item.unitPriceCents,
-            item.quantity * item.unitPriceCents,
+            brandSnapshot,
+            modelSnapshot,
+            description,
+            quantity,
+            unitPriceCents,
+            quantity * unitPriceCents,
             item.warrantyMonths ?? 0,
             item.warrantyStartRule ?? 'installation',
             item.warrantyStartRule === 'specified' ? item.specifiedWarrantyStartDate! : null,
@@ -539,32 +611,80 @@ export class ContractService {
         .prepare('UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?')
         .bind(input.now, current.id, input.rowVersion),
     );
-    const statement = auditStatement({
-      accountId: input.actor.id,
+    const audit = this.guardedContractAudit({
+      ...input,
       action: 'contract.items',
-      entityType: 'contract',
       entityId: current.id,
       after: { count: input.items.length },
-      requestId: input.requestId,
-      ipHash: input.ipHash,
-      createdAt: input.now,
     });
-    statements.unshift(this.db.prepare(statement.sql).bind(...statement.params));
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('FOREIGN KEY constraint failed') || message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    await this.runGuardedBatch(statements);
+    return this.get(input.id);
+  }
+
+  /** Replace shipment records; allowed until contract is completed/cancelled. */
+  async replaceShipments(input: ServiceBase & {
+    id: number;
+    items: Array<{
+      trackingNo?: string | null;
+      shippedAt?: string | null;
+      recipientAddress?: string | null;
+      recipientContact?: string | null;
+      remark?: string | null;
+    }>;
+    rowVersion: number;
+  }) {
+    const current = await this.loadMutable(input.id, input.rowVersion);
+    if (['completed', 'cancelled'].includes(current.status)) {
+      throw new AppError('CONTRACT_TERMINAL_EDIT_FORBIDDEN', '已完成或已作废合同不能修改发货信息');
     }
+    const statements: D1PreparedStatement[] = [
+      this.db
+        .prepare(
+          `UPDATE contract_shipment SET archived_at = ?, archived_by_account_id = ?, updated_at = ?
+           WHERE contract_id = ? AND archived_at IS NULL`,
+        )
+        .bind(input.now, input.actor.id, input.now, current.id),
+    ];
+    for (const item of input.items) {
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO contract_shipment (
+               contract_id, tracking_no, shipped_at, recipient_address, recipient_contact, remark,
+               created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            current.id,
+            item.trackingNo?.trim() || null,
+            item.shippedAt ?? null,
+            item.recipientAddress?.trim() || null,
+            item.recipientContact?.trim() || null,
+            item.remark?.trim() || null,
+            input.now,
+            input.now,
+          ),
+      );
+    }
+    statements.push(
+      this.db
+        .prepare('UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?')
+        .bind(input.now, current.id, input.rowVersion),
+    );
+    const audit = this.guardedContractAudit({
+      ...input,
+      action: 'contract.shipments',
+      entityId: current.id,
+      after: { count: input.items.length },
+    });
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    await this.runGuardedBatch(statements);
     return this.get(input.id);
   }
 
   /**
-   * Signing gate: three-way amounts + required roles + zero-amount ban, then one
-   * batch that signs the contract and optionally batch-wins linked opportunities.
+   * Signing: draft → signed; incomplete data is warned in get() but does not block sign.
    */
   async sign(input: ServiceBase & {
     id: number;
@@ -575,26 +695,7 @@ export class ContractService {
   }) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     if (current.status !== 'draft') {
-      throw new AppError('CONTRACT_STATUS_TRANSITION_INVALID', `只有草稿可以签署（当前 ${current.status}）`);
-    }
-    const detail = await this.get(input.id);
-    if (current.amount_cents === 0) {
-      throw new AppError('CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE', '0 元合同不允许签署');
-    }
-    const derived = detail.derived as {
-      itemTotalCents: number;
-      plannedTotalCents: number;
-      missingRoles: string[];
-    };
-    if (detail.items.length === 0 || derived.itemTotalCents !== current.amount_cents) {
-      throw new AppError('CONTRACT_TOTAL_MISMATCH', '明细总额必须等于合同金额');
-    }
-    if (detail.installmentCount === 0 || derived.plannedTotalCents !== current.amount_cents) {
-      throw new AppError('PAYMENT_PLAN_TOTAL_MISMATCH', '未取消回款计划总额必须等于合同金额');
-    }    if (derived.missingRoles.length > 0) {
-      throw new AppError('CONTRACT_PARTY_REQUIRED', `缺少必需合同方角色：${derived.missingRoles.join('/')}`, {
-        roles: derived.missingRoles.join(','),
-      });
+      throw new AppError('CONTRACT_STATUS_TRANSITION_INVALID', `只有草稿可以签署（当前为「${labelOf(CONTRACT_STATUS_LABELS, current.status)}」）`);
     }
 
     const markWon = input.markLinkedOpportunitiesWon !== false;
@@ -645,7 +746,38 @@ export class ContractService {
       }
       throw error;
     }
+    await this.autoGenerateAssetsFromContract(input, current.id);
     return this.get(input.id);
+  }
+
+  /** After sign, create placeholder assets per contract line (serial no. filled later). */
+  private async autoGenerateAssetsFromContract(input: ServiceBase, contractId: number) {
+    const endUser = await this.db
+      .prepare(`SELECT organization_unit_id FROM contract_party WHERE contract_id = ? AND role = 'end_user' LIMIT 1`)
+      .bind(contractId)
+      .first<{ organization_unit_id: number }>();
+    if (!endUser) return;
+
+    const items = await this.repo().items(contractId);
+    const assetService = new AssetService(this.db);
+    const assetRepo = new AssetRepository(this.db);
+
+    for (const item of items) {
+      const existing = await assetRepo.generatedQuantityForItem(item.id);
+      const remaining = item.quantity - existing;
+      if (remaining <= 0) continue;
+      try {
+        await assetService.generateFromContractItem({
+          ...input,
+          contractItemId: item.id,
+          quantity: remaining,
+          mode: 'per_unit',
+          confirmEndUserOrganizationId: endUser.organization_unit_id,
+        });
+      } catch {
+        // Signing succeeds even if asset generation fails for a line (e.g. quantity edge case).
+      }
+    }
   }
 
   async startPerformance(input: ServiceBase & { id: number; rowVersion: number }) {
@@ -698,15 +830,19 @@ export class ContractService {
       .bind(current.id)
       .first<{ total: number }>();
     const settled = (planRow?.total ?? 0) > 0 && outstanding >= (planRow?.total ?? 0);
+    const assetsAccepted = await this.repo().assetsAcceptedForCompletion(current.id);
     const note = input.completionNote?.trim() || null;
-    if (!settled) {
-      if (!isAdmin) {
+    const unmet = !settled || !assetsAccepted;
+    if (unmet) {
+      const canOverride = isAdmin && Boolean(input.overrideUnmetConditions) && Boolean(note);
+      if (!canOverride) {
+        if (!assetsAccepted) {
+          throw new AppError(
+            'CONTRACT_ACCEPTANCE_INCOMPLETE',
+            '应验收设备尚未全部验收（含未按明细生成），完成需管理员执行并填写原因',
+          );
+        }
         throw new AppError('CONTRACT_HAS_EFFECTIVE_RECEIPTS', '回款尚未全部结清，完成需管理员执行并填写原因');
-      }
-      if (!(input.overrideUnmetConditions && note)) {
-        throw new AppError('VALIDATION_ERROR', '提前完成必须勾选 override 并填写原因', {
-          completionNote: '必填',
-        });
       }
     }
     const result = await this.db
@@ -722,10 +858,10 @@ export class ContractService {
     }
     const statement = auditStatement({
       accountId: input.actor.id,
-      action: settled ? 'contract.complete' : 'contract.complete_override',
+      action: unmet ? 'contract.complete_override' : 'contract.complete',
       entityType: 'contract',
       entityId: current.id,
-      before: { status: 'performing', receivedTotal: outstanding },
+      before: { status: 'performing', receivedTotal: outstanding, assetsAccepted },
       after: { status: 'completed', note },
       reason: note,
       requestId: input.requestId,
@@ -744,7 +880,7 @@ export class ContractService {
   }) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     if (current.status === 'completed' || current.status === 'cancelled') {
-      throw new AppError('CONTRACT_TERMINAL_EDIT_FORBIDDEN', `${current.status} 合同不能取消`);
+      throw new AppError('CONTRACT_TERMINAL_EDIT_FORBIDDEN', `「${labelOf(CONTRACT_STATUS_LABELS, current.status)}」合同不能取消`);
     }
     const hasReceipts = await this.repo().hasEffectiveReceipts(current.id);
     if (hasReceipts && !(input.actor.is_admin === 1 && input.forceWithOutstandingFinancialRecords)) {

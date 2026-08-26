@@ -1,5 +1,6 @@
 import type { ActivityType, TaskPriority } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText } from '../../lib/form-defaults';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
@@ -18,8 +19,6 @@ export interface ServiceBase {
 interface LinkInput {
   organizationUnitId?: number | null;
   contactId?: number | null;
-  researchProjectId?: number | null;
-  procurementNeedId?: number | null;
   opportunityId?: number | null;
 }
 
@@ -30,8 +29,6 @@ export function toPublicActivity(row: ActivityRow) {
     occurredAt: row.occurred_at,
     organizationUnitId: row.organization_unit_id,
     contactId: row.contact_id,
-    researchProjectId: row.research_project_id,
-    procurementNeedId: row.procurement_need_id,
     opportunityId: row.opportunity_id,
     subject: row.subject,
     content: row.content,
@@ -43,27 +40,6 @@ export function toPublicActivity(row: ActivityRow) {
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
   };
-}
-
-function assertHasLink(input: LinkInput): void {
-  const has =
-    !!input.organizationUnitId ||
-    !!input.contactId ||
-    !!input.researchProjectId ||
-    !!input.procurementNeedId ||
-    !!input.opportunityId;
-  if (!has) {
-    throw new AppError('ACTIVITY_BUSINESS_LINK_REQUIRED', '跟进必须至少关联一个业务对象');
-  }
-}
-
-function assertMeaningfulNeedsOpportunity(
-  meaningful: boolean,
-  opportunityId: number | null | undefined,
-): void {
-  if (meaningful && !opportunityId) {
-    throw new AppError('ACTIVITY_MEANINGFUL_OPPORTUNITY_REQUIRED', '有意义推进必须关联商机');
-  }
 }
 
 export class ActivityService {
@@ -101,47 +77,49 @@ export class ActivityService {
 
   async createActivity(
     input: ServiceBase & {
-      type: ActivityType;
-      occurredAt: string;
-      subject: string;
-      content: string;
+      type?: ActivityType;
+      occurredAt?: string;
+      subject?: string;
+      content?: string;
       outcome?: string | null;
       isMeaningfulProgress?: boolean;
       createTask?: {
-        title: string;
+        title?: string;
         description?: string | null;
         assigneeAccountId?: number;
-        dueAt: string;
+        dueAt?: string;
         priority?: TaskPriority;
       } | null;
     } & LinkInput,
   ) {
-    assertHasLink(input);
-    assertMeaningfulNeedsOpportunity(!!input.isMeaningfulProgress, input.opportunityId);
+    const type = input.type ?? 'note';
+    const occurredAt = input.occurredAt ?? input.now;
+    const subject = defaultText(input.subject, '跟进记录');
+    const content = defaultText(input.content, '—');
+    const meaningfulProgress =
+      !!input.isMeaningfulProgress && !!input.opportunityId;
     if (input.createTask) {
       await this.validateAssignee(input.createTask.assigneeAccountId ?? input.actor.id);
     }
-    const meaningful = input.isMeaningfulProgress ? 1 : 0;
+    const meaningful = meaningfulProgress ? 1 : 0;
 
     const statements: D1PreparedStatement[] = [
       this.db
         .prepare(
           `INSERT INTO activity (
-             type, occurred_at, organization_unit_id, contact_id, research_project_id,
-             procurement_need_id, opportunity_id, subject, content, outcome,
+             type, occurred_at, organization_unit_id, contact_id, opportunity_id,
+             subject, content, outcome,
              is_meaningful_progress, created_by_account_id, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
-          input.type,
-          input.occurredAt,
+          type,
+          occurredAt,
           input.organizationUnitId ?? null,
           input.contactId ?? null,
-          input.researchProjectId ?? null,
-          input.procurementNeedId ?? null,
           input.opportunityId ?? null,
-          input.subject.trim(),
-          input.content,
+          subject,
+          content,
           input.outcome?.trim() || null,
           meaningful,
           input.actor.id,
@@ -154,7 +132,7 @@ export class ActivityService {
       action: 'activity.create',
       entityType: 'activity',
       entityId: null,
-      after: { subject: input.subject.trim(), type: input.type, meaningful },
+      after: { subject, type, meaningful },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -178,18 +156,18 @@ export class ActivityService {
         .prepare(
           `INSERT INTO task (
              title, description, assignee_account_id, due_at, priority,
-             organization_unit_id, contact_id, procurement_need_id, opportunity_id,
+             organization_unit_id, contact_id, opportunity_id,
              source_activity_id, created_by_account_id, created_at, updated_at
            )
-           SELECT ?, ?, ?, ?, ?, organization_unit_id, contact_id, procurement_need_id, opportunity_id,
+           SELECT ?, ?, ?, ?, ?, organization_unit_id, contact_id, opportunity_id,
              id, ?, ?, ?
            FROM activity WHERE id = ?`,
         )
         .bind(
-          input.createTask.title.trim(),
+          defaultText(input.createTask.title, '未命名待办'),
           input.createTask.description ?? null,
           input.createTask.assigneeAccountId ?? input.actor.id,
-          input.createTask.dueAt,
+          input.createTask.dueAt ?? input.now,
           input.createTask.priority ?? 'normal',
           input.actor.id,
           input.now,
@@ -213,8 +191,6 @@ export class ActivityService {
   async listActivities(input: {
     organizationUnitId?: number;
     contactId?: number;
-    researchProjectId?: number;
-    procurementNeedId?: number;
     opportunityId?: number;
     createdByAccountId?: number;
     type?: ActivityType;
@@ -261,10 +237,6 @@ export class ActivityService {
       organizationUnitId:
         input.organizationUnitId === undefined ? current.organization_unit_id : input.organizationUnitId,
       contactId: input.contactId === undefined ? current.contact_id : input.contactId,
-      researchProjectId:
-        input.researchProjectId === undefined ? current.research_project_id : input.researchProjectId,
-      procurementNeedId:
-        input.procurementNeedId === undefined ? current.procurement_need_id : input.procurementNeedId,
       opportunityId: input.opportunityId === undefined ? current.opportunity_id : input.opportunityId,
       subject: input.subject === undefined ? current.subject : input.subject.trim(),
       content: input.content === undefined ? current.content : input.content,
@@ -276,13 +248,14 @@ export class ActivityService {
             ? 1
             : 0,
     };
-    assertHasLink(next);
-    assertMeaningfulNeedsOpportunity(next.meaningful === 1, next.opportunityId);
+    if (next.meaningful === 1 && !next.opportunityId) {
+      next.meaningful = 0;
+    }
 
     const updateResult = await this.db
       .prepare(
         `UPDATE activity SET type = ?, occurred_at = ?, organization_unit_id = ?, contact_id = ?,
-           research_project_id = ?, procurement_need_id = ?, opportunity_id = ?, subject = ?,
+           opportunity_id = ?, subject = ?,
            content = ?, outcome = ?, is_meaningful_progress = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
       )
@@ -291,8 +264,6 @@ export class ActivityService {
         next.occurredAt,
         next.organizationUnitId,
         next.contactId,
-        next.researchProjectId,
-        next.procurementNeedId,
         next.opportunityId,
         next.subject,
         next.content,

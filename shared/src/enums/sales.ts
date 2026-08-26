@@ -135,6 +135,10 @@ export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export const TASK_STATUSES = ['pending', 'completed', 'cancelled'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** Daily tracking status presets stored in opportunity.current_blocker (slice 06). */
+export const TRACKING_STATUS_PRESETS = ['跟进中', '已报价', '等结果', '已成交', '丢单'] as const;
+export type TrackingStatusPreset = (typeof TRACKING_STATUS_PRESETS)[number];
+
 /** Frozen default win probability per pipeline stage (slice-2 task pack §3.1). */
 export const STAGE_DEFAULT_PROBABILITY: Record<OpportunityStage, number> = {
   lead: 5,

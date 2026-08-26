@@ -1,6 +1,6 @@
 ﻿import type { InstallmentViewStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   deriveStatus,
@@ -132,7 +132,7 @@ export class PaymentService {
         .prepare('UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?')
         .bind(input.now, contract.id, input.rowVersion),
     );
-    const statement = auditStatement({
+    const statement = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'payment_plan.replace',
       entityType: 'contract',
@@ -141,6 +141,7 @@ export class PaymentService {
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [{ table: 'contract', id: contract.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(statement.sql).bind(...statement.params));
     try {
@@ -306,9 +307,9 @@ export class PaymentService {
    */
   async registerReceipt(input: ServiceBase & {
     installmentId: number;
-    receivedDate: string;
-    amountCents: number;
-    method: string;
+    receivedDate?: string;
+    amountCents?: number;
+    method?: string;
     referenceNo?: string | null;
     remark?: string | null;
   }) {
@@ -319,14 +320,17 @@ export class PaymentService {
       throw new AppError('INSTALLMENT_STATUS_CONFLICT', '已取消期次不能登记回款');
     }
     const today = shanghaiToday(input.now);
-    if (input.receivedDate > today) {
+    const receivedDate = input.receivedDate ?? today;
+    const amountCents = input.amountCents ?? 0;
+    const method = input.method ?? 'bank_transfer';
+    if (receivedDate > today) {
       throw new AppError('PAYMENT_FUTURE_DATE_INVALID', '回款日期不能是未来日期');
     }
     const effectiveBefore = await repo.effectiveReceived(current.id);
-    if (effectiveBefore + input.amountCents > current.amount_cents) {
+    if (effectiveBefore + amountCents > current.amount_cents) {
       throw new AppError(
         'PAYMENT_OVER_RECEIPT',
-        `累计有效实收将超过期次金额（已收 ${effectiveBefore}，本次 ${input.amountCents}，上限 ${current.amount_cents}）`,
+        `累计有效实收将超过期次金额（已收 ${effectiveBefore}，本次 ${amountCents}，上限 ${current.amount_cents}）`,
       );
     }
     const insert = this.db
@@ -337,9 +341,9 @@ export class PaymentService {
       )
       .bind(
         current.id,
-        input.receivedDate,
-        input.amountCents,
-        input.method,
+        receivedDate,
+        amountCents,
+        method,
         input.referenceNo ?? null,
         input.remark ?? null,
         input.actor.id,

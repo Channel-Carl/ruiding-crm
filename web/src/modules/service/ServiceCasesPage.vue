@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { ElMessage } from 'element-plus';
 import type { ServiceCasePublic } from '@ruiding/shared';
-import { createServiceCase, listServiceCases } from '../../api/service-case';
+import {
+  SERVICE_CASE_TYPE_LABELS,
+  isServiceCaseDone,
+  labelOf,
+  serviceCaseDoneLabel,
+} from '@ruiding/shared';
+import { getAsset, listAssets } from '../../api/asset';
+import { createServiceCase, listServiceCases, resolveServiceCase, closeServiceCase } from '../../api/service-case';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -17,50 +25,19 @@ const loading = ref(false);
 const errorMessage = ref('');
 const editorOpen = ref(false);
 const form = ref({
-  assetId: '',
+  assetId: 0,
+  assetLabel: '',
   type: 'repair',
   subject: '',
   problemDescription: '',
-  priority: 'normal',
+  scheduledAt: '',
 });
 
 const q = computed(() => String(route.query.q ?? ''));
-const statusFilter = computed(() => String(route.query.status ?? ''));
-const priorityFilter = computed(() => String(route.query.priority ?? ''));
+const doneFilter = computed(() => String(route.query.done ?? ''));
 const typeFilter = computed(() => String(route.query.type ?? ''));
-const overdue = computed(() => route.query.overdue === 'true');
 const assetId = computed(() => String(route.query.assetId ?? ''));
 const page = computed(() => Number(route.query.page ?? '1') || 1);
-
-const STATUS_LABELS: Record<string, string> = {
-  new: '新建',
-  diagnosing: '诊断中',
-  waiting_customer: '待客户',
-  waiting_part: '待配件',
-  scheduled: '已预约',
-  in_progress: '处理中',
-  resolved: '已解决',
-  closed: '已关闭',
-  cancelled: '已取消',
-};
-
-const TYPE_LABELS: Record<string, string> = {
-  repair: '维修',
-  maintenance: '保养',
-  calibration: '校准',
-  consumable: '耗材',
-  installation: '安装',
-  training: '培训',
-  inspection: '巡检',
-  other: '其他',
-};
-
-const PRIORITY_LABELS: Record<string, string> = {
-  low: '低',
-  normal: '普通',
-  high: '高',
-  urgent: '紧急',
-};
 
 function setQuery(next: Record<string, string | number | undefined>) {
   const merged = { ...route.query, ...next };
@@ -70,16 +47,42 @@ function setQuery(next: Record<string, string | number | undefined>) {
   void router.replace({ query: merged });
 }
 
+function formatScheduled(value: string | null): string {
+  if (!value) return '—';
+  return value.replace('T', ' ').slice(0, 16);
+}
+
+async function searchAsset(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+  if (!query.trim()) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await listAssets({ q: query, pageSize: 10 });
+    cb(
+      data.items.map((asset) => ({
+        value: `${asset.brand} ${asset.model}${asset.serialNo ? ` / ${asset.serialNo}` : ''}`,
+        id: asset.id,
+      })),
+    );
+  } catch {
+    cb([]);
+  }
+}
+
+function pickAsset(item: { id: number; value: string }) {
+  form.value.assetId = item.id;
+  form.value.assetLabel = item.value;
+}
+
 async function load() {
   loading.value = true;
   errorMessage.value = '';
   try {
     const data = await listServiceCases({
       q: q.value || undefined,
-      status: statusFilter.value || undefined,
-      priority: priorityFilter.value || undefined,
+      done: doneFilter.value === 'true' ? true : doneFilter.value === 'false' ? false : undefined,
       type: typeFilter.value || undefined,
-      overdue: overdue.value || undefined,
       assetId: assetId.value || undefined,
       page: page.value,
       pageSize: 20,
@@ -88,32 +91,66 @@ async function load() {
     total.value = data.total;
   } catch (error) {
     errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载售后事件';
+      error instanceof ApiClientError ? error.envelope.error.message : '无法加载售后记录';
   } finally {
     loading.value = false;
   }
 }
 
-onMounted(() => {
+function openCreate() {
+  form.value = {
+    assetId: 0,
+    assetLabel: '',
+    type: 'repair',
+    subject: '',
+    problemDescription: '',
+    scheduledAt: '',
+  };
+  editorOpen.value = true;
+}
+
+onMounted(async () => {
   if (route.query.createForAsset) {
-    form.value.assetId = String(route.query.createForAsset);
+    const id = Number(route.query.createForAsset);
+    try {
+      const asset = await getAsset(id);
+      form.value.assetId = asset.id;
+      form.value.assetLabel = `${asset.brand} ${asset.model}${asset.serialNo ? ` / ${asset.serialNo}` : ''}`;
+    } catch {
+      form.value.assetId = id;
+    }
     editorOpen.value = true;
     const { createForAsset: _, ...rest } = route.query;
     void router.replace({ query: rest });
   }
   void load();
 });
-watch([q, statusFilter, priorityFilter, typeFilter, overdue, assetId, page], load);
+watch([q, doneFilter, typeFilter, assetId, page], load);
+
+async function onMarkDone(row: ServiceCasePublic) {
+  if (!canEdit.value) return;
+  try {
+    const resolved = await resolveServiceCase(row.id, { resolution: '已完成', rowVersion: row.rowVersion });
+    await closeServiceCase(resolved.id, resolved.rowVersion);
+    ElMessage.success('已标记完成');
+    await load();
+  } catch (error) {
+    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '操作失败');
+  }
+}
 
 async function onCreate() {
   try {
     const created = await createServiceCase({
-      assetId: Number(form.value.assetId),
+      assetId: form.value.assetId || undefined,
       type: form.value.type,
-      subject: form.value.subject,
-      problemDescription: form.value.problemDescription,
-      priority: form.value.priority,
-    });
+      subject: form.value.subject.trim() || '未填主题',
+      problemDescription: form.value.problemDescription.trim() || '—',
+      scheduledAt: form.value.scheduledAt ? new Date(form.value.scheduledAt).toISOString() : null,
+    }) as ServiceCasePublic & { schedulingWarnings?: string[] };
+    if (created.schedulingWarnings?.length) {
+      ElMessage.warning(created.schedulingWarnings.join('；'));
+    }
     editorOpen.value = false;
     void router.push(`/service-cases/${created.id}`);
   } catch (error) {
@@ -128,67 +165,79 @@ async function onCreate() {
     <template #header>
       <div class="header-row">
         <span>售后中心</span>
-        <el-button v-if="canEdit" type="primary" @click="editorOpen = true">新建事件</el-button>
+        <el-button v-if="canEdit" type="primary" @click="openCreate">新建售后</el-button>
       </div>
     </template>
     <div class="filters">
       <el-input
         :model-value="q"
-        placeholder="搜索编号/主题"
+        placeholder="搜索主题 / 序列号"
+        clearable
         @update:model-value="setQuery({ q: $event, page: 1 })"
       />
       <el-select
-        :model-value="statusFilter"
+        :model-value="doneFilter"
         placeholder="状态"
         clearable
-        @update:model-value="setQuery({ status: $event ?? '', page: 1 })"
+        @update:model-value="setQuery({ done: $event ?? '', page: 1 })"
       >
-        <el-option v-for="(label, key) in STATUS_LABELS" :key="key" :label="label" :value="key" />
-      </el-select>
-      <el-select
-        :model-value="priorityFilter"
-        placeholder="优先级"
-        clearable
-        @update:model-value="setQuery({ priority: $event ?? '', page: 1 })"
-      >
-        <el-option v-for="(label, key) in PRIORITY_LABELS" :key="key" :label="label" :value="key" />
+        <el-option label="未完成" value="false" />
+        <el-option label="已完成" value="true" />
       </el-select>
       <el-select
         :model-value="typeFilter"
-        placeholder="类型"
+        placeholder="售后类型"
         clearable
         @update:model-value="setQuery({ type: $event ?? '', page: 1 })"
       >
-        <el-option v-for="(label, key) in TYPE_LABELS" :key="key" :label="label" :value="key" />
+        <el-option
+          v-for="(label, key) in SERVICE_CASE_TYPE_LABELS"
+          :key="key"
+          :label="label"
+          :value="key"
+        />
       </el-select>
-      <el-checkbox
-        :model-value="overdue"
-        @update:model-value="setQuery({ overdue: $event ? 'true' : '', page: 1 })"
-      >
-        逾期未处理
-      </el-checkbox>
     </div>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
     <el-skeleton v-if="loading" :rows="5" animated />
-    <el-empty v-else-if="items.length === 0" description="没有匹配的售后事件" />
+    <el-empty v-else-if="items.length === 0" description="没有匹配的售后记录" />
     <el-table
       v-else
       :data="items"
       @row-click="(row: ServiceCasePublic) => router.push(`/service-cases/${row.id}`)"
     >
-      <el-table-column prop="caseNo" label="编号" width="140" />
-      <el-table-column prop="subject" label="主题" min-width="200" />
-      <el-table-column label="类型" width="90">
-        <template #default="{ row }">{{ TYPE_LABELS[row.type] ?? row.type }}</template>
+      <el-table-column prop="subject" label="主题" min-width="160" />
+      <el-table-column label="设备名称" min-width="140">
+        <template #default="{ row }">{{ row.assetName ?? '—' }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="100">
-        <template #default="{ row }">{{ STATUS_LABELS[row.status] ?? row.status }}</template>
+      <el-table-column label="产品序列号" width="130">
+        <template #default="{ row }">{{ row.serialNo ?? '—' }}</template>
       </el-table-column>
-      <el-table-column label="优先级" width="80">
-        <template #default="{ row }">{{ PRIORITY_LABELS[row.priority] ?? row.priority }}</template>
+      <el-table-column label="售后类型" width="90">
+        <template #default="{ row }">{{ labelOf(SERVICE_CASE_TYPE_LABELS, row.type) }}</template>
       </el-table-column>
-      <el-table-column prop="assetId" label="设备 ID" width="90" />
-      <el-table-column prop="reportedAt" label="报告时间" width="170" />
+      <el-table-column label="问题描述" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.problemDescription }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">{{ serviceCaseDoneLabel(row.status) }}</template>
+      </el-table-column>
+      <el-table-column label="预约时间" width="150">
+        <template #default="{ row }">{{ formatScheduled(row.scheduledAt) }}</template>
+      </el-table-column>
+      <el-table-column v-if="canEdit" label="操作" width="100" @click.stop>
+        <template #default="{ row }">
+          <el-button
+            v-if="!isServiceCaseDone(row.status) && row.status !== 'cancelled'"
+            size="small"
+            link
+            type="primary"
+            @click.stop="onMarkDone(row)"
+          >
+            标记完成
+          </el-button>
+        </template>
+      </el-table-column>
     </el-table>
     <el-pagination
       v-if="total > 20"
@@ -199,22 +248,35 @@ async function onCreate() {
       @current-change="setQuery({ page: $event })"
     />
 
-    <el-dialog v-model="editorOpen" title="新建售后事件" width="560px">
+    <el-dialog v-model="editorOpen" title="新建售后" width="560px">
       <el-form label-position="top">
-        <el-form-item label="设备 ID"><el-input v-model="form.assetId" /></el-form-item>
-        <el-form-item label="类型">
-          <el-select v-model="form.type">
-            <el-option v-for="(label, key) in TYPE_LABELS" :key="key" :label="label" :value="key" />
+        <el-form-item label="设备">
+          <el-autocomplete
+            v-model="form.assetLabel"
+            :fetch-suggestions="searchAsset"
+            placeholder="搜索品牌 / 型号 / 序列号"
+            style="width: 100%"
+            @select="pickAsset"
+          />
+        </el-form-item>
+        <el-form-item label="主题">
+          <el-input v-model="form.subject" placeholder="可空" />
+        </el-form-item>
+        <el-form-item label="售后类型">
+          <el-select v-model="form.type" style="width: 100%">
+            <el-option
+              v-for="(label, key) in SERVICE_CASE_TYPE_LABELS"
+              :key="key"
+              :label="label"
+              :value="key"
+            />
           </el-select>
         </el-form-item>
-        <el-form-item label="优先级">
-          <el-select v-model="form.priority">
-            <el-option v-for="(label, key) in PRIORITY_LABELS" :key="key" :label="label" :value="key" />
-          </el-select>
+        <el-form-item label="预约时间">
+          <el-input v-model="form.scheduledAt" placeholder="年-月-日 时:分，可空" />
         </el-form-item>
-        <el-form-item label="主题"><el-input v-model="form.subject" /></el-form-item>
         <el-form-item label="问题描述">
-          <el-input v-model="form.problemDescription" type="textarea" :rows="4" />
+          <el-input v-model="form.problemDescription" type="textarea" :rows="4" placeholder="可空" />
         </el-form-item>
       </el-form>
       <template #footer>

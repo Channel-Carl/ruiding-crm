@@ -4,7 +4,8 @@
   OPPORTUNITY_STAGES,
   STAGE_DEFAULT_PROBABILITY,
   weightedAmountCents,
-  type NeedStatus,
+  OPPORTUNITY_STATUS_LABELS,
+  labelOf,
   type OpportunityHealth,
   type OpportunityOutcome,
   type OpportunityParameterInfluence,
@@ -12,12 +13,9 @@
   type OpportunityStage,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
-import {
-  ProcurementNeedRepository,
-  type ProcurementNeedRow,
-} from '../../db/repositories/procurement-need.repository';
 import {
   computeOpportunityHealth,
   isMissingNextAction,
@@ -40,6 +38,15 @@ interface ServiceBase {
   ipHash: string | null;
 }
 
+/** Daily tracking presets that drive status transitions (slice 06). */
+const TRACKING_WON = '已成交';
+const TRACKING_LOST = '丢单';
+
+/** Beijing calendar date for a UTC ISO timestamp. */
+function beijingDate(nowIso: string): string {
+  return new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
@@ -48,8 +55,8 @@ function toPublic(row: OpportunityRow) {
   return {
     id: row.id,
     previousOpportunityId: row.previous_opportunity_id,
-    procurementNeedId: row.procurement_need_id,
     organizationUnitId: row.organization_unit_id,
+    primaryContactId: row.primary_contact_id,
     title: row.title,
     ownerAccountId: row.owner_account_id,
     status: row.status as OpportunityOutcome,
@@ -69,6 +76,10 @@ function toPublic(row: OpportunityRow) {
     lostReason: row.lost_reason,
     holdReason: row.hold_reason,
     resumeDate: row.resume_date,
+    projectName: row.project_name,
+    projectCode: row.project_code,
+    fundingSource: row.funding_source,
+    sourceLabel: row.source_label,
     source: row.source as OpportunitySource,
     remark: row.remark,
     rowVersion: row.row_version,
@@ -156,7 +167,7 @@ export class OpportunityService {
     const repo = this.repo();
     const row = await repo.findById(id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '销售机会不存在');
     }
     const [products, stakeholders, competitors] = await Promise.all([
       repo.products(id),
@@ -167,11 +178,11 @@ export class OpportunityService {
       .prepare('SELECT name FROM organization_unit WHERE id = ?')
       .bind(row.organization_unit_id)
       .first<{ name: string }>();
-    const needRow = row.procurement_need_id
+    const contactRow = row.primary_contact_id
       ? await this.db
-          .prepare('SELECT title FROM procurement_need WHERE id = ?')
-          .bind(row.procurement_need_id)
-          .first<{ title: string }>()
+          .prepare('SELECT name FROM contact WHERE id = ?')
+          .bind(row.primary_contact_id)
+          .first<{ name: string }>()
       : null;
     const staleDaysByStage = await this.staleConfig();
     const warnings = await this.stakeholderWarnings(
@@ -181,7 +192,7 @@ export class OpportunityService {
     return {
       ...toPublic(row),
       organizationName: orgRow?.name ?? '',
-      needTitle: needRow?.title ?? null,
+      primaryContactName: contactRow?.name ?? null,
       products: products.map(toPublicProduct),
       stakeholders: stakeholders.map(toPublicStakeholder),
       competitors: competitors.map(toPublicCompetitor),
@@ -196,10 +207,9 @@ export class OpportunityService {
     ownerAccountId?: number;
     stage?: OpportunityStage;
     status?: OpportunityOutcome;
-    budgetStatus?: string;
+    trackingStatus?: string;
     parameterInfluence?: OpportunityParameterInfluence;
     productId?: number;
-    topicId?: number;
     expectedCloseFrom?: string;
     expectedCloseTo?: string;
     health?: OpportunityHealth;
@@ -217,10 +227,9 @@ export class OpportunityService {
       ownerAccountId: input.ownerAccountId,
       stage: input.stage,
       status: input.status,
-      budgetStatus: input.budgetStatus,
+      trackingStatus: input.trackingStatus,
       parameterInfluence: input.parameterInfluence,
       productId: input.productId,
-      topicId: input.topicId,
       expectedCloseFrom: input.expectedCloseFrom,
       expectedCloseTo: input.expectedCloseTo,
       health: input.health,
@@ -273,31 +282,28 @@ export class OpportunityService {
     organizationUnitId: number,
     contactIds: number[],
   ): Promise<string[]> {
-    const needRepo = new ProcurementNeedRepository(this.db);
     const warnings: string[] = [];
     for (const contactId of [...new Set(contactIds)]) {
-      const inTree = await needRepo.contactHasAffiliationInTree(contactId, organizationUnitId);
-      if (!inTree) {
-        warnings.push(`干系人 ${contactId} 在商机组织树内没有当前任职，请核实`);
+      const row = await this.db
+        .prepare(
+          `WITH RECURSIVE subtree(id) AS (
+             SELECT id FROM organization_unit WHERE id = ?
+             UNION ALL
+             SELECT u.id FROM organization_unit u JOIN subtree s ON u.parent_id = s.id
+           )
+           SELECT 1 AS hit
+           FROM contact_affiliation a
+           WHERE a.contact_id = ? AND a.end_date IS NULL
+             AND a.organization_unit_id IN (SELECT id FROM subtree)
+           LIMIT 1`,
+        )
+        .bind(organizationUnitId, contactId)
+        .first<{ hit: number }>();
+      if (!row) {
+        warnings.push(`相关人员 ${contactId} 在该销售机会所属机构下没有当前任职，请核实`);
       }
     }
     return warnings;
-  }
-
-  /** Need org must equal the opp org or be its ancestor/descendant. */
-  private async assertNeedOrgRelation(need: ProcurementNeedRow, organizationUnitId: number): Promise<void> {
-    if ((need.status as NeedStatus) === 'cancelled') {
-      throw new AppError('OPPORTUNITY_NEED_REQUIRED', '不能关联已取消的采购需求');
-    }
-    const needRepo = new ProcurementNeedRepository(this.db);
-    const forward = await needRepo.isSameOrDescendant(organizationUnitId, need.organization_unit_id);
-    if (forward) {
-      return;
-    }
-    const backward = await needRepo.isSameOrDescendant(need.organization_unit_id, organizationUnitId);
-    if (!backward) {
-      throw new AppError('NEED_ORGANIZATION_MISMATCH', '商机组织与采购需求组织必须一致或互为上下级');
-    }
   }
 
   private validateProbability(
@@ -321,9 +327,9 @@ export class OpportunityService {
   async create(
     input: ServiceBase & {
       previousOpportunityId?: number | null;
-      procurementNeedId?: number | null;
-      organizationUnitId: number;
-      title: string;
+      organizationUnitId?: number;
+      primaryContactId?: number | null;
+      title?: string;
       ownerAccountId?: number;
       stage?: OpportunityStage;
       amountCents?: number | null;
@@ -333,29 +339,51 @@ export class OpportunityService {
       probabilityOverrideReason?: string | null;
       parameterInfluence?: OpportunityParameterInfluence;
       currentBlocker?: string | null;
+      lostReason?: string;
       nextActionSummary?: string | null;
       nextActionDueDate?: string | null;
-      source: OpportunitySource;
+      projectName?: string | null;
+      projectCode?: string | null;
+      fundingSource?: string | null;
+      sourceLabel?: string | null;
+      source?: OpportunitySource;
       remark?: string | null;
     },
   ) {
+    const organizationUnitId =
+      input.organizationUnitId ?? (await firstOrganizationUnitId(this.db));
+    const title = defaultText(input.title, '未命名销售机会');
+    const source = input.source ?? 'other';
     const stage = input.stage ?? 'lead';
+    const currentBlocker = input.currentBlocker?.trim() || null;
     const org = await this.db
       .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
-      .bind(input.organizationUnitId)
+      .bind(organizationUnitId)
       .first<{ id: number }>();
     if (!org) {
-      throw new AppError('NOT_FOUND', '组织节点不存在或已归档');
+      throw new AppError('NOT_FOUND', '所属机构不存在或已归档');
     }
-    if (input.procurementNeedId) {
-      const needRow = await new ProcurementNeedRepository(this.db).findById(input.procurementNeedId);
-      if (!needRow || needRow.archived_at) {
-        throw new AppError('NOT_FOUND', '关联采购需求不存在');
+    if (input.primaryContactId) {
+      const contact = await this.db
+        .prepare('SELECT id FROM contact WHERE id = ?')
+        .bind(input.primaryContactId)
+        .first<{ id: number }>();
+      if (!contact) {
+        throw new AppError('NOT_FOUND', '主要联系人不存在');
       }
-      await this.assertNeedOrgRelation(needRow, input.organizationUnitId);
     }
-    if (stage !== 'lead' && !input.procurementNeedId) {
-      throw new AppError('OPPORTUNITY_NEED_REQUIRED', '商机离开潜在线索阶段前必须关联采购需求');
+    // Tracking status drives the outcome fields (slice-06 §3.1).
+    let status: 'open' | 'won' | 'lost' = 'open';
+    let wonDate: string | null = null;
+    let lostDate: string | null = null;
+    let lostReason: string | null = null;
+    if (currentBlocker === TRACKING_WON) {
+      status = 'won';
+      wonDate = beijingDate(input.now);
+    } else if (currentBlocker === TRACKING_LOST) {
+      status = 'lost';
+      lostDate = beijingDate(input.now);
+      lostReason = input.lostReason ?? 'other';
     }
     const winProbability = this.validateProbability(
       stage,
@@ -366,30 +394,40 @@ export class OpportunityService {
     const insertResult = await this.db
       .prepare(
         `INSERT INTO opportunity (
-           previous_opportunity_id, procurement_need_id, organization_unit_id, title,
+           previous_opportunity_id, organization_unit_id, primary_contact_id, title,
            owner_account_id, status, stage, amount_cents, expected_close_date,
            win_probability, probability_override_reason, parameter_influence,
-           current_blocker, next_action_summary, next_action_due_date, source, remark,
+           current_blocker, next_action_summary, next_action_due_date,
+           project_name, project_code, funding_source, source_label,
+           source, remark, won_date, lost_date, lost_reason,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         input.previousOpportunityId ?? null,
-        input.procurementNeedId ?? null,
-        input.organizationUnitId,
-        input.title.trim(),
+        organizationUnitId,
+        input.primaryContactId ?? null,
+        title,
         input.ownerAccountId ?? input.actor.id,
+        status,
         stage,
         input.amountCents ?? 0,
         input.expectedCloseDate ?? null,
         winProbability,
         input.probabilityOverrideReason ?? null,
         input.parameterInfluence ?? 'none',
-        input.currentBlocker?.trim() || null,
+        currentBlocker,
         input.nextActionSummary?.trim() || null,
         input.nextActionDueDate ?? null,
-        input.source,
+        input.projectName?.trim() || null,
+        input.projectCode?.trim() || null,
+        input.fundingSource?.trim() || null,
+        input.sourceLabel?.trim() || null,
+        source,
         input.remark?.trim() || null,
+        wonDate,
+        lostDate,
+        lostReason,
         input.now,
         input.now,
       )
@@ -406,7 +444,7 @@ export class OpportunityService {
       action: 'opportunity.create',
       entityType: 'opportunity',
       entityId: id,
-      after: { title: input.title.trim(), stage },
+      after: { title, stage },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -430,19 +468,24 @@ export class OpportunityService {
       probabilityOverrideReason?: string | null;
       parameterInfluence?: OpportunityParameterInfluence;
       currentBlocker?: string | null;
+      lostReason?: string;
       nextActionSummary?: string | null;
       nextActionDueDate?: string | null;
+      primaryContactId?: number | null;
+      projectName?: string | null;
+      projectCode?: string | null;
+      fundingSource?: string | null;
+      sourceLabel?: string | null;
       source?: OpportunitySource;
       remark?: string | null;
       organizationUnitId?: number;
-      procurementNeedId?: number | null;
       rowVersion: number;
     },
   ) {
     const repo = this.repo();
     const current = await repo.findById(input.id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '销售机会不存在');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -450,7 +493,6 @@ export class OpportunityService {
     const terminal = current.status !== 'open';
     const coreFieldsTouched =
       input.organizationUnitId !== undefined ||
-      input.procurementNeedId !== undefined ||
       input.amountCents !== undefined ||
       input.amountOverrideReason !== undefined ||
       input.expectedCloseDate !== undefined ||
@@ -458,13 +500,70 @@ export class OpportunityService {
       input.source !== undefined ||
       input.winProbability !== undefined ||
       input.nextActionSummary !== undefined ||
-      input.nextActionDueDate !== undefined;
+      input.nextActionDueDate !== undefined ||
+      input.primaryContactId !== undefined ||
+      input.projectName !== undefined ||
+      input.projectCode !== undefined ||
+      input.fundingSource !== undefined ||
+      input.sourceLabel !== undefined;
     if (terminal && coreFieldsTouched) {
       throw new AppError(
         'OPPORTUNITY_TERMINAL_EDIT_FORBIDDEN',
-        `商机处于 ${current.status} 状态，只能修改标题、负责人、备注和阻塞说明`,
+        `销售机会处于「${labelOf(OPPORTUNITY_STATUS_LABELS, current.status)}」状态，只能修改标题、负责人、备注和跟进状态`,
         { status: current.status },
       );
+    }
+
+    // Tracking status ↔ outcome sync (slice-06 §3.1): saving a preset label must
+    // keep status/won/lost fields consistent without bypassing the DB CHECKs.
+    const nextBlocker =
+      input.currentBlocker === undefined ? current.current_blocker : input.currentBlocker?.trim() || null;
+    let outcomeSql = '';
+    const outcomeBinds: unknown[] = [];
+    if (input.currentBlocker !== undefined) {
+      if (nextBlocker === TRACKING_WON) {
+        if (current.status === 'lost') {
+          throw new AppError(
+            'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+            '已丢单的销售机会不能改回「已成交」，请先重新开启后续机会',
+          );
+        }
+        if (current.status === 'on_hold') {
+          throw new AppError(
+            'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+            '暂停中的销售机会不能直接标记为已成交，请先恢复跟进',
+          );
+        }
+        if (current.status !== 'won') {
+          outcomeSql = ', status = ?, won_date = ?, lost_date = NULL, lost_reason = NULL, hold_reason = NULL, resume_date = NULL';
+          outcomeBinds.push('won', beijingDate(input.now));
+        }
+      } else if (nextBlocker === TRACKING_LOST) {
+        if (current.status === 'won') {
+          throw new AppError(
+            'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+            '已成交的销售机会不能改成「丢单」，请先重新开启后续机会',
+          );
+        }
+        if (current.status === 'on_hold') {
+          throw new AppError(
+            'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+            '暂停中的销售机会不能直接标记为丢单，请先恢复跟进',
+          );
+        }
+        if (current.status !== 'lost') {
+          outcomeSql = ', status = ?, lost_date = ?, lost_reason = ?, won_date = NULL, hold_reason = NULL, resume_date = NULL';
+          outcomeBinds.push('lost', beijingDate(input.now), input.lostReason ?? 'other');
+        } else if (input.lostReason !== undefined && input.lostReason !== current.lost_reason) {
+          outcomeSql = ', lost_reason = ?';
+          outcomeBinds.push(input.lostReason);
+        }
+      } else if (terminal) {
+        throw new AppError(
+          'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+          '已成交或已丢单的销售机会只能保持「已成交/丢单」跟进状态，继续跟进请使用「重新开启后续机会」',
+        );
+      }
     }
 
     const nextOrg = input.organizationUnitId ?? current.organization_unit_id;
@@ -474,18 +573,16 @@ export class OpportunityService {
         .bind(nextOrg)
         .first<{ id: number }>();
       if (!org) {
-        throw new AppError('NOT_FOUND', '组织节点不存在或已归档');
+        throw new AppError('NOT_FOUND', '所属机构不存在或已归档');
       }
     }
-    let nextNeedId = current.procurement_need_id;
-    if (input.procurementNeedId !== undefined) {
-      nextNeedId = input.procurementNeedId;
-      if (nextNeedId) {
-        const needRow = await new ProcurementNeedRepository(this.db).findById(nextNeedId);
-        if (!needRow || needRow.archived_at) {
-          throw new AppError('NOT_FOUND', '关联采购需求不存在');
-        }
-        await this.assertNeedOrgRelation(needRow, nextOrg);
+    if (input.primaryContactId !== undefined && input.primaryContactId !== null) {
+      const contact = await this.db
+        .prepare('SELECT id FROM contact WHERE id = ?')
+        .bind(input.primaryContactId)
+        .first<{ id: number }>();
+      if (!contact) {
+        throw new AppError('NOT_FOUND', '主要联系人不存在');
       }
     }
 
@@ -531,7 +628,9 @@ export class OpportunityService {
            title = ?, owner_account_id = ?, amount_cents = ?, amount_override_reason = ?,
            expected_close_date = ?, win_probability = ?, probability_override_reason = ?,
            parameter_influence = ?, current_blocker = ?, next_action_summary = ?, next_action_due_date = ?,
-           source = ?, remark = ?, organization_unit_id = ?, procurement_need_id = ?,
+           primary_contact_id = ?, project_name = ?, project_code = ?, funding_source = ?,
+           source_label = ?, source = ?, remark = ?, organization_unit_id = ?
+           ${outcomeSql},
            updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
       )
@@ -546,15 +645,20 @@ export class OpportunityService {
           ? current.probability_override_reason
           : input.probabilityOverrideReason,
         input.parameterInfluence ?? current.parameter_influence,
-        input.currentBlocker === undefined ? current.current_blocker : input.currentBlocker?.trim() || null,
+        nextBlocker,
         input.nextActionSummary === undefined
           ? current.next_action_summary
           : input.nextActionSummary?.trim() || null,
         input.nextActionDueDate === undefined ? current.next_action_due_date : input.nextActionDueDate,
+        input.primaryContactId === undefined ? current.primary_contact_id : input.primaryContactId,
+        input.projectName === undefined ? current.project_name : input.projectName?.trim() || null,
+        input.projectCode === undefined ? current.project_code : input.projectCode?.trim() || null,
+        input.fundingSource === undefined ? current.funding_source : input.fundingSource?.trim() || null,
+        input.sourceLabel === undefined ? current.source_label : input.sourceLabel?.trim() || null,
         input.source ?? current.source,
         input.remark === undefined ? current.remark : input.remark?.trim() || null,
         nextOrg,
-        nextNeedId,
+        ...outcomeBinds,
         input.now,
         input.id,
         input.rowVersion,
@@ -571,6 +675,7 @@ export class OpportunityService {
       after: {
         title: input.title === undefined ? current.title : input.title.trim(),
         amountCents: nextAmount,
+        currentBlocker: nextBlocker,
       },
       reason: null,
       now: input.now,
@@ -615,7 +720,7 @@ export class OpportunityService {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     if (row.status !== 'open') {
-      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', `商机处于 ${row.status} 状态，不能执行该动作`);
+      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', `商机处于「${labelOf(OPPORTUNITY_STATUS_LABELS, row.status)}」状态，不能执行该动作`);
     }
     return row;
   }
@@ -634,9 +739,6 @@ export class OpportunityService {
     const fromStage = current.stage as OpportunityStage;
     if (fromStage === input.toStage) {
       throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '目标阶段与当前阶段相同');
-    }
-    if (input.toStage !== 'lead' && !current.procurement_need_id) {
-      throw new AppError('OPPORTUNITY_NEED_REQUIRED', '商机离开潜在线索阶段前必须关联采购需求');
     }
     if (
       (isBackwardStageMove(fromStage, input.toStage) || isLargeStageJump(fromStage, input.toStage)) &&
@@ -867,17 +969,22 @@ export class OpportunityService {
     const insertNew = this.db
       .prepare(
         `INSERT INTO opportunity (
-           previous_opportunity_id, procurement_need_id, organization_unit_id, title,
+           previous_opportunity_id, organization_unit_id, primary_contact_id, title,
            owner_account_id, status, stage, amount_cents, win_probability, parameter_influence,
+           project_name, project_code, funding_source, source_label,
            source, remark, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, 'open', 'lead', 0, 5, 'none', ?, NULL, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, 'open', 'lead', 0, 5, 'none', ?, ?, ?, ?, ?, NULL, ?, ?)`,
       )
       .bind(
         original.id,
-        original.procurement_need_id,
         original.organization_unit_id,
+        original.primary_contact_id,
         newTitle,
         original.owner_account_id,
+        original.project_name,
+        original.project_code,
+        original.funding_source,
+        original.source_label,
         original.source,
         input.now,
         input.now,
@@ -1137,7 +1244,7 @@ export class OpportunityService {
       throw error;
     }
     if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
-      throw new AppError('INTERNAL_ERROR', '干系人替换未能生效');
+      throw new AppError('INTERNAL_ERROR', '相关人员保存未能生效');
     }
     return this.get(input.id, input.now);
   }

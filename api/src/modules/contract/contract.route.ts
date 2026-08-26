@@ -4,11 +4,13 @@ import {
   cancelContractRequestSchema,
   completeContractRequestSchema,
   contractListQuerySchema,
+  contractReceivablesQuerySchema,
   createContractRequestSchema,
   patchContractRequestSchema,
   putContractItemsRequestSchema,
   putContractOpportunitiesRequestSchema,
   putContractPartiesRequestSchema,
+  putContractShipmentsRequestSchema,
   signContractRequestSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
@@ -47,6 +49,21 @@ contractRoutes.get('/contracts', requireAuth, view, async (c) => {
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
     sort: c.req.query('sort') || undefined,
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+
+contractRoutes.get('/contracts/receivables', requireAuth, view, async (c) => {
+  const query = contractReceivablesQuerySchema.parse({
+    page: c.req.query('page'),
+    pageSize: c.req.query('pageSize'),
+    q: c.req.query('q') || undefined,
+    outstandingOnly: (c.req.query('outstandingOnly') || undefined) as 'true' | 'false' | undefined,
+  });
+  const data = await new ContractService(c.env.DB).listReceivables({
+    ...query,
+    page: query.page ?? 1,
+    pageSize: query.pageSize ?? 20,
   });
   return c.json(success(data, c.get('requestId')));
 });
@@ -117,6 +134,21 @@ contractRoutes.put('/contracts/:id/items', requireAuth, edit, async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id);
   const body = await parseJson(c.req.raw, putContractItemsRequestSchema);
   const updated = await new ContractService(c.env.DB).replaceItems({
+    actor,
+    id: Number(c.req.param('id')),
+    items: body.items,
+    rowVersion: body.rowVersion,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+  });
+  return c.json(success(updated, c.get('requestId')));
+});
+
+contractRoutes.put('/contracts/:id/shipments', requireAuth, edit, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const body = await parseJson(c.req.raw, putContractShipmentsRequestSchema);
+  const updated = await new ContractService(c.env.DB).replaceShipments({
     actor,
     id: Number(c.req.param('id')),
     items: body.items,

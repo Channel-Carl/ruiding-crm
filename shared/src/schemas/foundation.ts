@@ -42,6 +42,7 @@ export const foundationDashboardSchema = z.object({
     }),
   ),
   myQualityIssues: z.array(foundationQualityIssueSchema),
+  qualityIssueTotal: z.number().int().nonnegative(),
   canViewCustomerMap: z.boolean(),
 });
 

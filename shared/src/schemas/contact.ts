@@ -45,7 +45,7 @@ export const createAffiliationRequestSchema = z.object({
 });
 
 export const createContactRequestSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: z.string().max(100).optional(),
   title: z.string().max(100).nullable().optional(),
   phone: z.string().max(30).nullable().optional(),
   email: z.string().max(200).nullable().optional(),
@@ -55,7 +55,7 @@ export const createContactRequestSchema = z.object({
   ownerAccountId: z.number().int().positive().nullable().optional(),
   remark: z.string().max(2000).nullable().optional(),
   confirmDuplicate: z.boolean().optional(),
-  affiliation: createAffiliationRequestSchema,
+  affiliation: createAffiliationRequestSchema.optional(),
 });
 
 export const patchContactRequestSchema = z.object({

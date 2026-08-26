@@ -58,39 +58,34 @@ export const router = createRouter({
         },
         {
           path: 'research/projects',
-          name: 'research-projects',
-          component: () => import('../modules/research/ResearchProjectsPage.vue'),
-          meta: { module: 'research' },
+          redirect: '/opportunities',
         },
         {
           path: 'research/projects/:id',
-          name: 'research-project-detail',
-          component: () => import('../modules/research/ResearchProjectDetailPage.vue'),
-          meta: { module: 'research' },
+          name: 'legacy-research-project',
+          component: () => import('../modules/research/ResearchRedirectPage.vue'),
         },
         {
           path: 'research/needs',
-          name: 'procurement-needs',
-          component: () => import('../modules/research/ProcurementNeedsPage.vue'),
-          meta: { module: 'research' },
+          redirect: '/opportunities',
         },
         {
           path: 'research/needs/:id',
-          name: 'procurement-need-detail',
-          component: () => import('../modules/research/ProcurementNeedDetailPage.vue'),
-          meta: { module: 'research' },
+          name: 'legacy-procurement-need',
+          component: () => import('../modules/research/ResearchRedirectPage.vue'),
         },
         {
           path: 'opportunities',
-          name: 'opportunities-pipeline',
-          component: () => import('../modules/opportunity/OpportunitiesPipelinePage.vue'),
-          meta: { module: 'opportunity' },
+          name: 'opportunities',
+          component: () => import('../modules/opportunity/OpportunitiesPage.vue'),
+          // slice-06 §2.4: opportunity or legacy research permission both grant access.
+          meta: { module: ['opportunity', 'research'] },
         },
         {
           path: 'opportunities/:id',
           name: 'opportunity-detail',
           component: () => import('../modules/opportunity/OpportunityDetailPage.vue'),
-          meta: { module: 'opportunity' },
+          meta: { module: ['opportunity', 'research'] },
         },
         {
           path: 'workbench',
@@ -171,7 +166,17 @@ router.beforeEach(async (to) => {
   if (auth.mustChangePassword && to.name !== 'change-password') {
     return { path: '/change-password' };
   }
-  if (to.meta.module && !auth.canView(to.meta.module as AccountPublic['permissions'][number]['module'])) {
+  if (Array.isArray(to.meta.module)) {
+    const allowed = to.meta.module.some((moduleName) =>
+      auth.canView(moduleName as AccountPublic['permissions'][number]['module']),
+    );
+    if (!allowed) {
+      return { path: '/' };
+    }
+  } else if (
+    to.meta.module &&
+    !auth.canView(to.meta.module as AccountPublic['permissions'][number]['module'])
+  ) {
     return { path: '/' };
   }
   return true;

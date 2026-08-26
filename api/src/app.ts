@@ -11,8 +11,6 @@ import { catalogRoutes } from './modules/catalog/catalog.route';
 import { organizationRoutes } from './modules/organization/organization.route';
 import { contactRoutes } from './modules/contact/contact.route';
 import { foundationRoutes } from './modules/foundation/foundation.route';
-import { researchProjectRoutes } from './modules/research/research-project.route';
-import { procurementNeedRoutes } from './modules/research/procurement-need.route';
 import { opportunityRoutes } from './modules/research/opportunity.route';
 import { activityRoutes } from './modules/work/activity.route';
 import { taskRoutes } from './modules/work/task.route';
@@ -24,6 +22,7 @@ import { serviceCaseRoutes } from './modules/service/service-case.route';
 import { dashboardRoutes } from './modules/dashboard/dashboard.route';
 import { notificationRoutes } from './modules/notification/notification.route';
 import { dataQualityRoutes } from './modules/data-quality/data-quality.route';
+import { searchRoutes } from './modules/search/search.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -42,8 +41,6 @@ export function createApp() {
   v1.route('/', organizationRoutes);
   v1.route('/', contactRoutes);
   v1.route('/', foundationRoutes);
-  v1.route('/', researchProjectRoutes);
-  v1.route('/', procurementNeedRoutes);
   v1.route('/', opportunityRoutes);
   v1.route('/', activityRoutes);
   v1.route('/', taskRoutes);
@@ -55,6 +52,7 @@ export function createApp() {
   v1.route('/', dashboardRoutes);
   v1.route('/', notificationRoutes);
   v1.route('/', dataQualityRoutes);
+  v1.route('/', searchRoutes);
   app.route('/api/v1', v1);
 
   return app;

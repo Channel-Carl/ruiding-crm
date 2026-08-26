@@ -1,5 +1,9 @@
-import type { OrganizationUnitPublic } from '@ruiding/shared';
+import type { OrganizationOverview, OrganizationUnitPublic } from '@ruiding/shared';
 import { apiRequest } from './client';
+
+export async function getOrgOverview(id: number) {
+  return apiRequest<OrganizationOverview>(`/api/v1/organization-units/${id}/overview`);
+}
 
 export async function listOrgRoots(includeArchived = false) {
   const q = includeArchived ? '?includeArchived=true' : '';

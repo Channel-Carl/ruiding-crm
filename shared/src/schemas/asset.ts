@@ -36,18 +36,20 @@ export const assetPublicSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
+  contractId: z.number().int().positive().nullable().optional(),
+  contractNo: z.string().nullable().optional(),
 });
 export type AssetPublic = z.infer<typeof assetPublicSchema>;
 
 const createFields = {
-  sourceType: assetSourceTypeSchema,
+  sourceType: assetSourceTypeSchema.optional(),
   contractItemId: z.number().int().positive().nullable().optional(),
   productId: z.number().int().positive().nullable().optional(),
-  brand: z.string().min(1).max(100),
-  model: z.string().min(1).max(100),
+  brand: z.string().max(100).optional(),
+  model: z.string().max(100).optional(),
   serialNo: z.string().max(100).nullable().optional(),
-  ownerOrganizationUnitId: z.number().int().positive(),
-  installedOrganizationUnitId: z.number().int().positive(),
+  ownerOrganizationUnitId: z.number().int().positive().optional(),
+  installedOrganizationUnitId: z.number().int().positive().optional(),
   custodianContactId: z.number().int().positive().nullable().optional(),
   quantity: z.number().int().positive().optional(),
   purchaseDate: businessDateSchema.nullable().optional(),

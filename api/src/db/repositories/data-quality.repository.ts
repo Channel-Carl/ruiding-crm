@@ -135,49 +135,6 @@ export class DataQualityRepository {
           ctx.nowIso,
           ctx.nowIso,
         );
-      case 'project_active_no_leader':
-        return this.count(
-          `SELECT COUNT(*) AS count FROM research_project
-           WHERE archived_at IS NULL AND status IN ('planning','applying','approved','active')
-             AND leader_contact_id IS NULL`,
-        );
-      case 'project_active_no_topic':
-        return this.count(
-          `SELECT COUNT(*) AS count FROM research_project p
-           WHERE p.archived_at IS NULL AND p.status IN ('planning','applying','approved','active')
-             AND NOT EXISTS (SELECT 1 FROM research_project_topic t WHERE t.research_project_id = p.id)`,
-        );
-      case 'need_no_contact':
-        return this.count(
-          `SELECT COUNT(*) AS count FROM procurement_need
-           WHERE archived_at IS NULL AND status IN ('identified','validating','active')
-             AND primary_contact_id IS NULL`,
-        );
-      case 'need_budget_unknown_stale':
-        return this.count(
-          `SELECT COUNT(*) AS count FROM procurement_need
-           WHERE archived_at IS NULL AND status IN ('identified','validating','active')
-             AND budget_status = 'unknown' AND created_at < datetime(?, '-90 days')`,
-          ctx.nowIso,
-        );
-      case 'need_expected_purchase_past':
-        return this.count(
-          `SELECT COUNT(*) AS count FROM procurement_need
-           WHERE archived_at IS NULL AND status IN ('identified','validating','active')
-             AND expected_purchase_date IS NOT NULL AND expected_purchase_date < ?`,
-          ctx.today,
-        );
-      case 'need_fulfilled_incomplete':
-        return this.count(
-          `SELECT COUNT(*) AS count FROM procurement_need
-           WHERE archived_at IS NULL AND status = 'fulfilled'
-             AND (fulfillment_result IS NULL OR fulfilled_date IS NULL)`,
-        );
-      case 'opp_without_need':
-        return this.count(
-          `SELECT COUNT(*) AS count FROM opportunity
-           WHERE archived_at IS NULL AND status = 'open' AND stage != 'lead' AND procurement_need_id IS NULL`,
-        );
       case 'opp_no_product':
         return this.count(
           `SELECT COUNT(*) AS count FROM opportunity o
@@ -492,72 +449,6 @@ export class DataQualityRepository {
           limit,
           ctx.nowIso,
           ctx.nowIso,
-        );
-      case 'project_active_no_leader':
-        return this.list(
-          `SELECT id AS entity_id, name, owner_account_id, status AS detected_value, updated_at
-           FROM research_project
-           WHERE archived_at IS NULL AND status IN ('planning','applying','approved','active')
-             AND leader_contact_id IS NULL
-           ORDER BY id`,
-          limit,
-        );
-      case 'project_active_no_topic':
-        return this.list(
-          `SELECT p.id AS entity_id, p.name, p.owner_account_id, p.status AS detected_value, p.updated_at
-           FROM research_project p
-           WHERE p.archived_at IS NULL AND p.status IN ('planning','applying','approved','active')
-             AND NOT EXISTS (SELECT 1 FROM research_project_topic t WHERE t.research_project_id = p.id)
-           ORDER BY p.id`,
-          limit,
-        );
-      case 'need_no_contact':
-        return this.list(
-          `SELECT id AS entity_id, title AS name, owner_account_id, status AS detected_value, updated_at
-           FROM procurement_need
-           WHERE archived_at IS NULL AND status IN ('identified','validating','active')
-             AND primary_contact_id IS NULL
-           ORDER BY id`,
-          limit,
-        );
-      case 'need_budget_unknown_stale':
-        return this.list(
-          `SELECT id AS entity_id, title AS name, owner_account_id, budget_status AS detected_value, updated_at
-           FROM procurement_need
-           WHERE archived_at IS NULL AND status IN ('identified','validating','active')
-             AND budget_status = 'unknown' AND created_at < datetime(?, '-90 days')
-           ORDER BY id`,
-          limit,
-          ctx.nowIso,
-        );
-      case 'need_expected_purchase_past':
-        return this.list(
-          `SELECT id AS entity_id, title AS name, owner_account_id, expected_purchase_date AS detected_value, updated_at
-           FROM procurement_need
-           WHERE archived_at IS NULL AND status IN ('identified','validating','active')
-             AND expected_purchase_date IS NOT NULL AND expected_purchase_date < ?
-           ORDER BY expected_purchase_date, id`,
-          limit,
-          ctx.today,
-        );
-      case 'need_fulfilled_incomplete':
-        return this.list(
-          `SELECT id AS entity_id, title AS name, owner_account_id,
-                  COALESCE(fulfillment_result, '') || ' ' || COALESCE(fulfilled_date, '') AS detected_value,
-                  updated_at
-           FROM procurement_need
-           WHERE archived_at IS NULL AND status = 'fulfilled'
-             AND (fulfillment_result IS NULL OR fulfilled_date IS NULL)
-           ORDER BY id`,
-          limit,
-        );
-      case 'opp_without_need':
-        return this.list(
-          `SELECT id AS entity_id, title AS name, owner_account_id, stage AS detected_value, updated_at
-           FROM opportunity
-           WHERE archived_at IS NULL AND status = 'open' AND stage != 'lead' AND procurement_need_id IS NULL
-           ORDER BY id`,
-          limit,
         );
       case 'opp_no_product':
         return this.list(

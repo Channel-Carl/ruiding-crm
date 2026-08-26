@@ -16,10 +16,10 @@ export const productPublicSchema = z.object({
 export type ProductPublic = z.infer<typeof productPublicSchema>;
 
 export const createProductRequestSchema = z.object({
-  brand: z.string().min(1).max(100),
-  model: z.string().min(1).max(100),
-  name: z.string().min(1).max(200),
-  category: z.string().min(1).max(100),
+  brand: z.string().max(100).optional(),
+  model: z.string().max(100).optional(),
+  name: z.string().max(200).optional(),
+  category: z.string().max(100).optional(),
   description: z.string().max(2000).nullable().optional(),
 });
 
@@ -62,7 +62,7 @@ export type ResearchTopicPublic = z.infer<typeof researchTopicPublicSchema> & {
 };
 
 export const createResearchTopicRequestSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: z.string().max(100).optional(),
   parentId: z.number().int().positive().nullable().optional(),
   sortOrder: z.number().int().optional(),
 });

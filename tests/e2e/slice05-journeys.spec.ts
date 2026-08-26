@@ -14,7 +14,7 @@ test('5F-10a: home dashboard widgets render and drill-down opens opportunities',
   await expect(widget).toBeVisible({ timeout: 15_000 });
   await widget.click();
   await expect(page).toHaveURL(/\/opportunities/);
-  await expect(page.getByRole('main').getByText('商机 Pipeline')).toBeVisible();
+  await expect(page.getByRole('main').getByText('商机看板')).toBeVisible();
 });
 
 test('5F-10b: data quality page smoke test', async ({ page }) => {
@@ -22,9 +22,9 @@ test('5F-10b: data quality page smoke test', async ({ page }) => {
   await login(page, ADMIN.username, ADMIN.password);
 
   await page.goto('/data-quality');
-  await expect(page.getByRole('main').getByText('数据质量工作台')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('main').getByText('待补资料')).toBeVisible({ timeout: 15_000 });
   await expect(
-    page.getByRole('main').getByText('共').or(page.getByRole('main').getByText('当前没有数据质量问题')),
+    page.getByRole('main').getByText('共').or(page.getByRole('main').getByText('当前没有需要补充的资料')),
   ).toBeVisible({ timeout: 15_000 });
 });
 
@@ -32,7 +32,6 @@ test('5F-10c: system health card visible on home', async ({ page }) => {
   await ensureBootstrap(page);
   await login(page, ADMIN.username, ADMIN.password);
 
-  await expect(page.getByText('系统状态')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText('版本')).toBeVisible();
-  await expect(page.getByText('数据库')).toBeVisible();
+  await expect(page.getByText('运行情况')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('系统运行正常')).toBeVisible();
 });

@@ -122,3 +122,39 @@ export function requireModule(moduleName: string, level: 'view' | 'edit' | 'arch
     await next();
   });
 }
+
+/**
+ * slice-06: sales opportunities accept the legacy `research` permission as an
+ * alternative to `opportunity`, so old accounts keep their access. The enum
+ * itself is frozen and must not change.
+ */
+export function requireModuleAny(moduleNames: string[], level: 'view' | 'edit' | 'archive') {
+  return createMiddleware<AppBindings>(async (c, next) => {
+    const account = c.get('account');
+    if (!account) {
+      throw new AppError('UNAUTHENTICATED', '请先登录');
+    }
+    if (account.isAdmin === 1) {
+      await next();
+      return;
+    }
+    const placeholders = moduleNames.map(() => '?').join(', ');
+    const rows = await c.env.DB.prepare(
+      `SELECT module, can_view, can_edit, can_archive FROM account_permission
+       WHERE account_id = ? AND module IN (${placeholders})`,
+    )
+      .bind(account.id, ...moduleNames)
+      .all<{ module: string; can_view: number; can_edit: number; can_archive: number }>();
+    const allowed = rows.results.some((row) =>
+      level === 'view'
+        ? row.can_view === 1
+        : level === 'edit'
+          ? row.can_edit === 1
+          : row.can_archive === 1,
+    );
+    if (!allowed) {
+      throw new AppError('FORBIDDEN', '没有权限执行该操作');
+    }
+    await next();
+  });
+}

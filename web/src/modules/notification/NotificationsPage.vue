@@ -8,6 +8,7 @@ import {
   markNotificationRead,
   markNotificationUnread,
 } from '../../api/notification';
+import { getTask } from '../../api/work';
 import { ApiClientError } from '../../api/client';
 
 const route = useRoute();
@@ -48,7 +49,7 @@ function entityLink(item: NotificationPublic): string | null {
     case 'service_case':
       return `/service-cases/${item.entityId}`;
     case 'opportunity':
-      return `/opportunities/${item.entityId}`;
+      return null;
     case 'task':
       return '/workbench?tab=tasks';
     case 'payment_installment':
@@ -111,7 +112,29 @@ async function onReadAll() {
   }
 }
 
-function goToEntity(item: NotificationPublic) {
+async function goToEntity(item: NotificationPublic) {
+  if (!item.entityId) return;
+  if (item.entityType === 'task') {
+    try {
+      const task = await getTask(item.entityId);
+      if (task.opportunityId) {
+        void router.push(`/opportunities/${task.opportunityId}`);
+        return;
+      }
+      if (task.serviceCaseId) {
+        void router.push(`/service-cases/${task.serviceCaseId}`);
+        return;
+      }
+    } catch {
+      /* fall through */
+    }
+    void router.push('/workbench?tab=tasks');
+    return;
+  }
+  if (item.entityType === 'opportunity') {
+    void router.push(`/opportunities/${item.entityId}`);
+    return;
+  }
   const link = entityLink(item);
   if (link) void router.push(link);
 }

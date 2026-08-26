@@ -44,6 +44,7 @@ function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
     reportedFrom: c.req.query('reportedFrom') || undefined,
     reportedTo: c.req.query('reportedTo') || undefined,
     overdue: (c.req.query('overdue') || undefined) as 'true' | 'false' | undefined,
+    done: (c.req.query('done') || undefined) as 'true' | 'false' | undefined,
     archived: (c.req.query('archived') || undefined) as 'true' | 'false' | undefined,
   });
 }

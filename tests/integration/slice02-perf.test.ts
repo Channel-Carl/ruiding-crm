@@ -58,14 +58,14 @@ describe('slice-02 synthetic scale smoke (2E04 local proxy)', () => {
       for (let i = 0; i < 100; i += 1) {
         const oppId = firstOppId + ((batch * 100 + i) % OPPORTUNITIES);
         values.push(
-          `('note', '${NOW}', NULL, NULL, NULL, NULL, ${oppId}, 'synthetic-${batch}-${i}', 'bulk', NULL, 0, ${parentAccount}, '${NOW}', '${NOW}')`,
+          `('note', '${NOW}', NULL, NULL, ${oppId}, 'synthetic-${batch}-${i}', 'bulk', NULL, 0, ${parentAccount}, '${NOW}', '${NOW}')`,
         );
       }
       statements.push(
         db.prepare(
           `INSERT INTO activity (
-             type, occurred_at, organization_unit_id, contact_id, research_project_id,
-             procurement_need_id, opportunity_id, subject, content, outcome,
+             type, occurred_at, organization_unit_id, contact_id, opportunity_id,
+             subject, content, outcome,
              is_meaningful_progress, created_by_account_id, created_at, updated_at
            ) VALUES ${values.join(',')}`,
         ),
@@ -76,14 +76,14 @@ describe('slice-02 synthetic scale smoke (2E04 local proxy)', () => {
       for (let i = 0; i < 100; i += 1) {
         const oppId = firstOppId + ((batch * 100 + i) % OPPORTUNITIES);
         values.push(
-          `('synthetic task ${batch}-${i}', ${parentAccount}, '${NOW}', 'normal', 'pending', NULL, NULL, NULL, NULL, ${oppId}, NULL, ${parentAccount}, '${NOW}', '${NOW}')`,
+          `('synthetic task ${batch}-${i}', ${parentAccount}, '${NOW}', 'normal', 'pending', NULL, NULL, NULL, ${oppId}, NULL, ${parentAccount}, '${NOW}', '${NOW}')`,
         );
       }
       statements.push(
         db.prepare(
           `INSERT INTO task (
              title, assignee_account_id, due_at, priority, status, completed_at,
-             organization_unit_id, contact_id, procurement_need_id, opportunity_id,
+             organization_unit_id, contact_id, opportunity_id,
              source_activity_id, created_by_account_id, created_at, updated_at
            ) VALUES ${values.join(',')}`,
         ),

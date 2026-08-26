@@ -50,7 +50,7 @@ export const DEFAULT_SYSTEM_SETTINGS: Array<{ key: string; value: unknown; descr
     {
       key: 'company.internal_organization_unit_id',
       value: null,
-      description: '内部公司组织节点',
+      description: '本公司内部机构',
     },
   ];
 
@@ -100,14 +100,13 @@ const GUARDABLE_TABLES: ReadonlySet<string> = new Set([
   'account',
   'contact',
   'organization_unit',
-  'research_project',
-  'procurement_need',
   'opportunity',
   'activity',
   'task',
   'contract',
   'payment_installment',
   'payment_receipt',
+  'asset',
 ]);
 
 export type AuditVersionGuard = {

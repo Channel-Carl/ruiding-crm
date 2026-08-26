@@ -16,6 +16,7 @@ import { loadActor, requestIpHash } from '../../lib/actor';
 import { queryFlag, queryInt } from '../../lib/query';
 import { requireAdmin, requireAuth, requireModule } from '../../middleware/session';
 import { OrganizationService } from './organization.service';
+import { OrganizationOverviewService } from './organization-overview.service';
 
 export const organizationRoutes = new Hono<AppBindings>();
 const view = requireModule('customer_map', 'view');
@@ -72,6 +73,16 @@ organizationRoutes.get('/organization-units/:id/merge-preview', requireAuth, req
 
 organizationRoutes.get('/organization-units/:id', requireAuth, view, async (c) => {
   const data = await new OrganizationService(c.env.DB).get(Number(c.req.param('id')));
+  return c.json(success(data, c.get('requestId')));
+});
+
+// slice-06 6D: customer map 360 overview (contacts/opportunities/contracts/assets/service).
+organizationRoutes.get('/organization-units/:id/overview', requireAuth, view, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const data = await new OrganizationOverviewService(c.env.DB).overview(
+    actor,
+    Number(c.req.param('id')),
+  );
   return c.json(success(data, c.get('requestId')));
 });
 

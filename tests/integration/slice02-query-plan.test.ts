@@ -11,18 +11,18 @@ async function plan(sql: string): Promise<string[]> {
 }
 
 describe('slice-02 key query plans (2E03)', () => {
-  it('projects by organization uses idx_project_org_active', async () => {
+  it('opportunities by organization use idx_opp_org_active', async () => {
     const details = await plan(
-      'SELECT p.* FROM research_project p WHERE p.organization_unit_id = 1 AND p.status = "active" AND p.archived_at IS NULL',
+      'SELECT o.* FROM opportunity o WHERE o.organization_unit_id = 1 AND o.status = "open" AND o.archived_at IS NULL',
     );
-    expect(details.join(' ')).toContain('idx_project_org_active');
+    expect(details.join(' ')).toContain('idx_opp_org_active');
   });
 
-  it('needs by budget and purchase date uses idx_need_budget_purchase', async () => {
+  it('opportunities by primary contact use idx_opp_primary_contact', async () => {
     const details = await plan(
-      'SELECT n.* FROM procurement_need n WHERE n.budget_status = "approved" AND n.expected_purchase_date >= "2026-01-01" AND n.archived_at IS NULL',
+      'SELECT o.* FROM opportunity o WHERE o.primary_contact_id = 1',
     );
-    expect(details.join(' ')).toContain('idx_need_budget_purchase');
+    expect(details.join(' ')).toContain('idx_opp_primary_contact');
   });
 
   it('pipeline stage scan uses idx_opp_pipeline', async () => {

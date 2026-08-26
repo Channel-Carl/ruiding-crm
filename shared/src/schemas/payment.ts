@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { businessDateSchema, positiveCentsSchema, rowVersionSchema, utcDateTimeSchema } from './common';
+import { businessDateSchema, nonNegativeCentsSchema, positiveCentsSchema, rowVersionSchema, utcDateTimeSchema } from './common';
 import { paymentMethodSchema } from './contract';
 
 export const installmentPublicSchema = z.object({
@@ -76,9 +76,9 @@ export const receiptPublicSchema = z.object({
 export type ReceiptPublic = z.infer<typeof receiptPublicSchema>;
 
 export const createReceiptRequestSchema = z.object({
-  receivedDate: businessDateSchema,
-  amountCents: positiveCentsSchema,
-  method: paymentMethodSchema,
+  receivedDate: businessDateSchema.optional(),
+  amountCents: nonNegativeCentsSchema.optional(),
+  method: paymentMethodSchema.optional(),
   referenceNo: z.string().max(100).nullable().optional(),
   remark: z.string().max(500).nullable().optional(),
 });

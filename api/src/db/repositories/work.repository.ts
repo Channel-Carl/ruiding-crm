@@ -6,8 +6,6 @@ export type ActivityRow = {
   occurred_at: string;
   organization_unit_id: number | null;
   contact_id: number | null;
-  research_project_id: number | null;
-  procurement_need_id: number | null;
   opportunity_id: number | null;
   subject: string;
   content: string;
@@ -32,10 +30,10 @@ export type TaskRow = {
   completed_at: string | null;
   organization_unit_id: number | null;
   contact_id: number | null;
-  procurement_need_id: number | null;
   opportunity_id: number | null;
   service_case_id: number | null;
   source_activity_id: number | null;
+  parent_task_id: number | null;
   created_by_account_id: number;
   row_version: number;
   created_at: string;
@@ -81,8 +79,6 @@ export class WorkRepository {
   async listActivities(input: {
     organizationUnitId?: number;
     contactId?: number;
-    researchProjectId?: number;
-    procurementNeedId?: number;
     opportunityId?: number;
     createdByAccountId?: number;
     type?: ActivityType;
@@ -102,8 +98,6 @@ export class WorkRepository {
     const linkFilters: Array<[string, unknown]> = [
       ['a.organization_unit_id', input.organizationUnitId],
       ['a.contact_id', input.contactId],
-      ['a.research_project_id', input.researchProjectId],
-      ['a.procurement_need_id', input.procurementNeedId],
       ['a.opportunity_id', input.opportunityId],
     ];
     for (const [column, value] of linkFilters) {
@@ -156,9 +150,10 @@ export class WorkRepository {
     today?: boolean;
     organizationUnitId?: number;
     contactId?: number;
-    procurementNeedId?: number;
     opportunityId?: number;
     serviceCaseId?: number;
+    parentTaskId?: number;
+    rootsOnly?: boolean;
     archived?: boolean;
     sortColumn: string;
     sortDirection: 'ASC' | 'DESC';
@@ -204,7 +199,6 @@ export class WorkRepository {
     const linkFilters: Array<[string, unknown]> = [
       ['t.organization_unit_id', input.organizationUnitId],
       ['t.contact_id', input.contactId],
-      ['t.procurement_need_id', input.procurementNeedId],
       ['t.opportunity_id', input.opportunityId],
       ['t.service_case_id', input.serviceCaseId],
     ];
@@ -213,6 +207,12 @@ export class WorkRepository {
         where.push(`${column} = ?`);
         params.push(value);
       }
+    }
+    if (input.parentTaskId) {
+      where.push('t.parent_task_id = ?');
+      params.push(input.parentTaskId);
+    } else if (input.rootsOnly) {
+      where.push('t.parent_task_id IS NULL');
     }
     const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const countRow = await this.db
@@ -228,6 +228,20 @@ export class WorkRepository {
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
       .all<TaskRow>();
     return { rows: rows.results, total: countRow?.count ?? 0 };
+  }
+
+  async listSubtasksByParentIds(parentIds: number[]): Promise<TaskRow[]> {
+    if (parentIds.length === 0) return [];
+    const placeholders = parentIds.map(() => '?').join(', ');
+    const rows = await this.db
+      .prepare(
+        `SELECT t.* FROM task t
+         WHERE t.parent_task_id IN (${placeholders}) AND t.archived_at IS NULL
+         ORDER BY t.due_at ASC, t.id ASC`,
+      )
+      .bind(...parentIds)
+      .all<TaskRow>();
+    return rows.results;
   }
 
   /** Max meaningful activity time for an opportunity (unarchived only). */

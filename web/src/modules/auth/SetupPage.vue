@@ -44,11 +44,16 @@ async function onSubmit() {
 </script>
 
 <template>
-  <el-card class="auth-card">
+  <div class="auth-shell">
+    <section class="auth-panel">
+      <p class="auth-panel-mark">瑞顶</p>
+      <p class="auth-panel-line">首次开通内部作战台</p>
+    </section>
+    <el-card class="auth-card">
     <template #header>初始化管理员</template>
     <p class="brand">瑞顶科研仪器 CRM</p>
     <el-form label-position="top" @submit.prevent="onSubmit">
-      <el-form-item label="初始化令牌">
+      <el-form-item label="开通口令">
         <el-input v-model="bootstrapToken" type="password" show-password data-testid="setup-token" />
       </el-form-item>
       <el-form-item label="用户名">
@@ -66,5 +71,6 @@ async function onSubmit() {
       <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
       <el-button type="primary" native-type="submit" :loading="loading" data-testid="setup-submit">创建管理员</el-button>
     </el-form>
-  </el-card>
+    </el-card>
+  </div>
 </template>

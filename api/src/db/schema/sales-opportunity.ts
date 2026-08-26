@@ -13,7 +13,6 @@ import { account } from './account';
 import { contact } from './contact';
 import { product } from './product';
 import { organizationUnit } from './organization';
-import { procurementNeed } from './sales-need';
 
 const STAGE_LIST_SQL =
   "'lead','need_confirmed','project_formed','budget_confirmed','solution_proposed','spec_aligned','procurement','commercial'";
@@ -26,12 +25,12 @@ export const opportunity = sqliteTable(
       (): AnySQLiteColumn => opportunity.id,
       { onDelete: 'restrict' },
     ),
-    procurementNeedId: integer('procurement_need_id').references(() => procurementNeed.id, {
-      onDelete: 'restrict',
-    }),
     organizationUnitId: integer('organization_unit_id')
       .notNull()
       .references(() => organizationUnit.id, { onDelete: 'restrict' }),
+    primaryContactId: integer('primary_contact_id').references(() => contact.id, {
+      onDelete: 'set null',
+    }),
     title: text('title').notNull(),
     ownerAccountId: integer('owner_account_id')
       .notNull()
@@ -53,6 +52,10 @@ export const opportunity = sqliteTable(
     lostReason: text('lost_reason'),
     holdReason: text('hold_reason'),
     resumeDate: text('resume_date'),
+    projectName: text('project_name'),
+    projectCode: text('project_code'),
+    fundingSource: text('funding_source'),
+    sourceLabel: text('source_label'),
     source: text('source').notNull(),
     remark: text('remark'),
     rowVersion: integer('row_version').notNull().default(1),
@@ -72,7 +75,7 @@ export const opportunity = sqliteTable(
       table.expectedCloseDate,
     ),
     index('idx_opp_org_active').on(table.organizationUnitId, table.status, table.archivedAt),
-    index('idx_opp_need').on(table.procurementNeedId),
+    index('idx_opp_primary_contact').on(table.primaryContactId),
     index('idx_opp_stale')
       .on(table.ownerAccountId, table.stage, table.lastMeaningfulActivityAt)
       .where(sql`${table.archivedAt} IS NULL AND ${table.status} = 'open'`),
@@ -123,10 +126,6 @@ export const opportunity = sqliteTable(
           ${table.wonDate} IS NULL AND ${table.lostDate} IS NULL AND ${table.lostReason} IS NULL
           AND ${table.holdReason} IS NULL AND ${table.resumeDate} IS NULL
       END`,
-    ),
-    check(
-      'opportunity_stage_requires_need',
-      sql`${table.stage} = 'lead' OR ${table.procurementNeedId} IS NOT NULL`,
     ),
     check(
       'opportunity_previous_not_self',

@@ -73,7 +73,10 @@ describe('slice-04 migration verification (4A01/4A03/4A04)', () => {
 
     const before = await incr.prepare('SELECT * FROM task WHERE id = 41').first<Record<string, unknown>>();
     expect(before).toBeTruthy();
-    const beforeChecksum = rowChecksum(before ?? {});
+    // procurement_need_id is dropped by slice-06 (0009); exclude it from the verbatim check.
+    const beforeWithoutLegacy = { ...(before ?? {}) };
+    delete beforeWithoutLegacy.procurement_need_id;
+    const beforeChecksum = rowChecksum(beforeWithoutLegacy);
     const beforeSeq = await incr
       .prepare("SELECT seq FROM sqlite_sequence WHERE name = 'task'")
       .first<{ seq: number }>();
@@ -84,11 +87,19 @@ describe('slice-04 migration verification (4A01/4A03/4A04)', () => {
     expect(after && 'service_case_id' in after).toBe(true);
     expect(after?.service_case_id).toBeNull();
 
-    const afterWithoutService = { ...(after ?? {}) };
-    delete afterWithoutService.service_case_id;
-    expect(rowChecksum(afterWithoutService)).toBe(beforeChecksum);
+    const afterWithoutLegacy = { ...(after ?? {}) };
+    delete afterWithoutLegacy.service_case_id;
+    // Columns changed by later rebuilds: 0006 added parent_task_id, slice-06 (0009) dropped procurement_need_id.
+    delete afterWithoutLegacy.parent_task_id;
+    delete afterWithoutLegacy.procurement_need_id;
+    expect(rowChecksum(afterWithoutLegacy)).toBe(beforeChecksum);
 
     for (const [key, value] of Object.entries(before ?? {})) {
+      if (key === 'procurement_need_id') {
+        // Removed by the slice-06 unification; the link now lives on opportunity only.
+        expect(key in (after ?? {})).toBe(false);
+        continue;
+      }
       expect(after?.[key], `column ${key}`).toEqual(value);
     }
 
@@ -353,12 +364,13 @@ describe('slice-04 schema conformance (4A02/4A05/4A06)', () => {
        VALUES (${accountId}, 'task_due', 't', 'm', 'opportunity', 'k-${NOW}', '${NOW}', '${NOW}')`,
       'entity_id required for non-system notification',
     );
-    await expectReject(
-      db,
-      `INSERT INTO task (title, assignee_account_id, due_at, status, created_by_account_id, created_at, updated_at)
-       VALUES ('无关联任务', ${accountId}, '2026-10-01T09:00:00.000Z', 'pending', ${accountId}, '${NOW}', '${NOW}')`,
-      'task requires a business object after rebuild',
-    );
+    // slice-06: link-less tasks are allowed (0007 dropped the link guard).
+    await db
+      .prepare(
+        `INSERT INTO task (title, assignee_account_id, due_at, status, created_by_account_id, created_at, updated_at)
+         VALUES ('无关联任务合法', ${accountId}, '2026-10-01T09:00:00.000Z', 'pending', ${accountId}, '${NOW}', '${NOW}')`,
+      )
+      .run();
   });
 
   it('passes PRAGMA foreign_key_check on the main database', async () => {

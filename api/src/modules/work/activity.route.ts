@@ -25,8 +25,6 @@ activityRoutes.get('/activities', requireAuth, view, async (c) => {
     pageSize: c.req.query('pageSize'),
     organizationUnitId: c.req.query('organizationUnitId'),
     contactId: c.req.query('contactId'),
-    researchProjectId: c.req.query('researchProjectId'),
-    procurementNeedId: c.req.query('procurementNeedId'),
     opportunityId: c.req.query('opportunityId'),
     createdByAccountId: c.req.query('createdByAccountId'),
     type: c.req.query('type') || undefined,

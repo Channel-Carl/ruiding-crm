@@ -106,7 +106,7 @@ export const entityMergeMap = sqliteTable(
     uniqueIndex('uq_entity_merge_source').on(table.entityType, table.sourceId),
     check(
       'entity_merge_map_type',
-      sql`${table.entityType} IN ('organization_unit','contact','asset')`,
+      sql`${table.entityType} IN ('organization_unit','contact','asset','procurement_need')`,
     ),
   ],
 );

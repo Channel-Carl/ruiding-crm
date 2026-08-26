@@ -1,4 +1,4 @@
-import type { ActivityPublic, TaskPublic } from '@ruiding/shared';
+import type { ActivityPublic, TaskListItem, TaskPublic } from '@ruiding/shared';
 import { apiRequest } from './client';
 
 function query(params: Record<string, unknown>): string {
@@ -22,7 +22,13 @@ export async function listActivities(params: Record<string, unknown>) {
 }
 
 export async function listTasks(params: Record<string, unknown>) {
-  return apiRequest<ListResult<TaskPublic>>(`/api/v1/tasks${query(params)}`);
+  return apiRequest<{ items: TaskListItem[]; page: number; pageSize: number; total: number }>(
+    `/api/v1/tasks${query(params)}`,
+  );
+}
+
+export async function getTask(id: number) {
+  return apiRequest<TaskPublic>(`/api/v1/tasks/${id}`);
 }
 
 export async function createActivity(input: Record<string, unknown>) {

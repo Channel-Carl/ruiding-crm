@@ -150,32 +150,11 @@ async function baseFixture() {
   });
   const contactId = ((await contact.json()) as { data: { id: number } }).data.id;
 
-  const need = await call('/api/v1/procurement-needs', {
-    method: 'POST',
-    headers: { Cookie: cookie },
-    body: JSON.stringify({ organizationUnitId: parentOrgId, title: `时间轴需求-${stamp}` }),
-  });
-  const needId = ((await need.json()) as { data: { id: number } }).data.id;
-
-  const project = await call('/api/v1/research-projects', {
-    method: 'POST',
-    headers: { Cookie: cookie },
-    body: JSON.stringify({
-      organizationUnitId: parentOrgId,
-      leaderContactId: contactId,
-      name: `时间轴项目-${stamp}`,
-      projectType: 'fund',
-    }),
-  });
-  expect(project.status).toBe(201);
-  const projectId = ((await project.json()) as { data: { id: number } }).data.id;
-
   const opp = await call('/api/v1/opportunities', {
     method: 'POST',
     headers: { Cookie: cookie },
     body: JSON.stringify({
       organizationUnitId: parentOrgId,
-      procurementNeedId: needId,
       title: `时间轴商机-${stamp}`,
       source: 'outbound',
     }),
@@ -240,7 +219,7 @@ async function baseFixture() {
     }),
   });
 
-  return { cookie, parentOrgId, childOrgId, contactId, needId, projectId, oppId, assetId, serviceCaseId, contractId };
+  return { cookie, parentOrgId, childOrgId, contactId, oppId, assetId, serviceCaseId, contractId };
 }
 
 describe('slice-5B unified timeline', () => {
@@ -275,18 +254,6 @@ describe('slice-5B unified timeline', () => {
     const data = await timeline(fx.cookie, 'contact', fx.contactId);
     expect(data.items.some((event) => event.eventType === 'opportunity_stage')).toBe(true);
     expect(data.items.some((event) => event.eventType === 'service_case_created')).toBe(true);
-  });
-
-  it('5B01: research_project root returns creation event', async () => {
-    const fx = await baseFixture();
-    const data = await timeline(fx.cookie, 'research_project', fx.projectId);
-    expect(data.items.some((event) => event.eventType === 'project_created')).toBe(true);
-  });
-
-  it('5B01: procurement_need root returns creation event', async () => {
-    const fx = await baseFixture();
-    const data = await timeline(fx.cookie, 'procurement_need', fx.needId);
-    expect(data.items.some((event) => event.eventType === 'need_created')).toBe(true);
   });
 
   it('5B01: opportunity root returns stage history', async () => {

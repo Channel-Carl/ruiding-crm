@@ -48,7 +48,6 @@ async function adminCookie(): Promise<string> {
 
 interface Fixture {
   orgId: number;
-  needId: number;
   productId: number;
   contactId: number;
 }
@@ -85,15 +84,7 @@ async function fixture(): Promise<Fixture> {
   });
   const productId = ((await productResponse.json()) as { data: { id: number } }).data.id;
 
-  // A lead opportunity is needed before a need can exist? No: needs are independent.
-  const needResponse = await call('/api/v1/procurement-needs', {
-    method: 'POST',
-    headers: { Cookie: cookie },
-    body: JSON.stringify({ organizationUnitId: orgId, title: `商机需求-${Date.now()}` }),
-  });
-  const needId = ((await needResponse.json()) as { data: { id: number } }).data.id;
-
-  return { orgId, needId, productId, contactId };
+  return { orgId, productId, contactId };
 }
 
 async function createOpp(fixtureData: Fixture, overrides: Record<string, unknown> = {}) {
@@ -115,7 +106,7 @@ async function createOpp(fixtureData: Fixture, overrides: Record<string, unknown
 }
 
 describe('slice-2 opportunity module', () => {
-  it('2C01/2C03: default probabilities per stage, first history row and need requirement', async () => {
+  it('2C01/2C03: default probabilities per stage and first history row (no need gate since slice-06)', async () => {
     const data = await fixture();
     const lead = await createOpp(data);
     expect(lead.stage).toBe('lead');
@@ -129,33 +120,30 @@ describe('slice-2 opportunity module', () => {
       .first<{ from_stage: string | null; to_stage: string }>();
     expect(firstHistory).toMatchObject({ from_stage: null, to_stage: 'lead' });
 
-    const noNeed = await call('/api/v1/opportunities', {
+    // slice-06: opportunities no longer require a procurement_need to leave lead.
+    const advanced = await call('/api/v1/opportunities', {
       method: 'POST',
       headers: { Cookie: await adminCookie() },
       body: JSON.stringify({
         organizationUnitId: data.orgId,
-        title: '无需求进入确认',
+        title: '直接进入确认阶段',
         stage: 'need_confirmed',
         source: 'outbound',
       }),
     });
-    expect(noNeed.status).toBe(422);
-    expect(((await noNeed.json()) as { error: { code: string } }).error.code).toBe(
-      'OPPORTUNITY_NEED_REQUIRED',
-    );
+    expect(advanced.status).toBe(201);
 
-    const withNeed = await createOpp(data, {
+    const withOverride = await createOpp(data, {
       stage: 'budget_confirmed',
-      procurementNeedId: data.needId,
       winProbability: 50,
       probabilityOverrideReason: '客户内部评估更高',
     });
-    expect(withNeed.status).toBe('open');
+    expect(withOverride.status).toBe('open');
   });
 
   it('2C02/2C09: change-stage atomicity with history+audit, terminal actions and reopen lineage', async () => {
     const data = await fixture();
-    const opp = await createOpp(data, { procurementNeedId: data.needId });
+    const opp = await createOpp(data);
 
     const advanced = await call(`/api/v1/opportunities/${opp.id}/change-stage`, {
       method: 'POST',
@@ -338,7 +326,6 @@ describe('slice-2 opportunity module', () => {
     for (const stage of ['lead', 'need_confirmed', 'project_formed'] as const) {
       const opp = await createOpp(data, {
         stage,
-        procurementNeedId: stage === 'lead' ? undefined : data.needId,
         amountCents: 100000,
         winProbability: stage === 'lead' ? 5 : stage === 'need_confirmed' ? 15 : 25,
       });

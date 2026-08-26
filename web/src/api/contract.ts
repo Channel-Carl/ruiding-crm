@@ -36,6 +36,18 @@ export interface ContractDetail extends ContractPublic {
     hasOverdueInstallment: boolean;
   };
   warnings: string[];
+  shipments?: Array<{
+    id: number;
+    contractId: number;
+    trackingNo: string | null;
+    shippedAt: string | null;
+    recipientAddress: string | null;
+    recipientContact: string | null;
+    remark: string | null;
+    rowVersion: number;
+    createdAt: string;
+    updatedAt: string;
+  }>;
 }
 
 export interface ContractListResult {
@@ -58,6 +70,15 @@ export async function listContracts(params: Record<string, unknown>) {
   return apiRequest<ContractListResult>(`/api/v1/contracts${query(params)}`);
 }
 
+export async function listContractReceivables(params: Record<string, unknown>) {
+  return apiRequest<{
+    items: import('@ruiding/shared').ContractReceivablePublic[];
+    page: number;
+    pageSize: number;
+    total: number;
+  }>(`/api/v1/contracts/receivables${query(params)}`);
+}
+
 export async function getContract(id: number) {
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}`);
 }
@@ -76,6 +97,13 @@ export async function patchContract(id: number, input: Record<string, unknown>) 
   });
 }
 
+export async function putOpportunities(id: number, opportunityIds: number[], rowVersion: number) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/opportunities`, {
+    method: 'PUT',
+    body: JSON.stringify({ opportunityIds, rowVersion }),
+  });
+}
+
 export async function putParties(id: number, parties: unknown[], rowVersion: number) {
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/parties`, {
     method: 'PUT',
@@ -85,6 +113,13 @@ export async function putParties(id: number, parties: unknown[], rowVersion: num
 
 export async function putItems(id: number, items: unknown[], rowVersion: number) {
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/items`, {
+    method: 'PUT',
+    body: JSON.stringify({ items, rowVersion }),
+  });
+}
+
+export async function putShipments(id: number, items: unknown[], rowVersion: number) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/shipments`, {
     method: 'PUT',
     body: JSON.stringify({ items, rowVersion }),
   });

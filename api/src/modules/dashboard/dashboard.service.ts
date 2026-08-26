@@ -189,23 +189,15 @@ export class DashboardService {
     };
   }
 
-  private researchWidgets(): WidgetLoader {
+  /** slice-06: research module merged into opportunity; only the open-opportunity count remains. */
+  private salesWidgets(): WidgetLoader {
     return async () => {
-      const repo = this.repo();
-      const [activeProjects, activeNeeds] = await Promise.all([
-        repo.activeProjects(),
-        repo.activeNeeds(),
-      ]);
+      const count = await this.repo().activeNeeds();
       return {
-        activeProjects: {
-          value: null,
-          count: activeProjects,
-          drillDown: { status: 'planning' },
-        },
         activeNeeds: {
           value: null,
-          count: activeNeeds,
-          drillDown: { status: 'identified' },
+          count,
+          drillDown: { status: 'open' },
         },
       };
     };
@@ -285,7 +277,8 @@ export class DashboardService {
     const ctx = await this.context(asOf, nowIso);
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
     if (perms.opportunity) loaders.push({ module: 'opportunity', run: this.opportunityWidgets(ctx) });
-    if (perms.research) loaders.push({ module: 'research', run: this.researchWidgets() });
+    if (perms.opportunity || perms.research)
+      loaders.push({ module: 'research', run: this.salesWidgets() });
     if (perms.customer_map) loaders.push({ module: 'customer_map', run: this.customerMapWidgets(asOf) });
     if (perms.contract) loaders.push({ module: 'contract', run: this.contractWidgets(nowIso) });
     if (perms.asset) loaders.push({ module: 'asset', run: this.assetWidgets(nowIso) });
@@ -445,7 +438,8 @@ export class DashboardService {
     const perms = await this.permissions(actor);
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
     if (perms.customer_map) loaders.push({ module: 'customer_map', run: this.customerMapWidgets(asOf) });
-    if (perms.research) loaders.push({ module: 'research', run: this.researchWidgets() });
+    const salesPerm = perms.opportunity || perms.research;
+    if (salesPerm) loaders.push({ module: 'research', run: this.salesWidgets() });
     const { widgets, partial } = await this.loadWidgets(loaders, perms, requestId);
     return this.envelope(asOf, nowIso, widgets, partial);
   }
@@ -477,7 +471,7 @@ export class DashboardService {
                   rule:
                     dimension === 'product'
                       ? 'opportunity_product'
-                      : 'procurement_need>research_project>organization',
+                      : 'organization>contact',
                 },
               },
             };

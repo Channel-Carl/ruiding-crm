@@ -9,6 +9,11 @@ import {
   recordAssetDelivery,
   recordAssetInstallation,
 } from '../../api/asset';
+import {
+  ASSET_HISTORY_EVENT_LABELS,
+  ASSET_LIFECYCLE_LABELS,
+  labelOf,
+} from '@ruiding/shared';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -123,13 +128,16 @@ async function onRecordAcceptance() {
 
 async function onChangeStatus() {
   if (!detail.value) return;
-  const { value: lifecycleStatus } = await ElMessageBox.prompt('新状态', '变更生命周期', {
+  const { value: lifecycleStatus } = await ElMessageBox.prompt('新状态', '变更设备状态', {
     confirmButtonText: '下一步',
     cancelButtonText: '取消',
-    inputPlaceholder: Object.keys(STATUS_LABELS).join(' / '),
+    inputPlaceholder: Object.values(STATUS_LABELS).join(' / '),
   });
   if (!lifecycleStatus) return;
-  const { value: reason } = await ElMessageBox.prompt('变更原因', '变更生命周期', {
+  const parsedStatus =
+    Object.entries(STATUS_LABELS).find(([, label]) => label === lifecycleStatus.trim())?.[0] ??
+    lifecycleStatus.trim();
+  const { value: reason } = await ElMessageBox.prompt('变更原因', '变更设备状态', {
     confirmButtonText: '确定',
     cancelButtonText: '取消',
   });
@@ -137,7 +145,7 @@ async function onChangeStatus() {
   await run(
     () =>
       changeAssetStatus(detail.value!.id, {
-        lifecycleStatus,
+        lifecycleStatus: parsedStatus,
         reason,
         rowVersion: detail.value!.rowVersion,
       }),
@@ -178,14 +186,14 @@ function goCreateServiceCase() {
               <el-descriptions-item label="来源">
                 {{ SOURCE_LABELS[detail.sourceType] ?? detail.sourceType }}
               </el-descriptions-item>
-              <el-descriptions-item label="生命周期">
+              <el-descriptions-item label="设备状态">
                 {{ STATUS_LABELS[detail.lifecycleStatus] ?? detail.lifecycleStatus }}
               </el-descriptions-item>
               <el-descriptions-item label="数量">{{ detail.quantity }}</el-descriptions-item>
-              <el-descriptions-item label="产权单位 ID">
+              <el-descriptions-item label="产权单位编号">
                 {{ detail.ownerOrganizationUnitId }}
               </el-descriptions-item>
-              <el-descriptions-item label="安装单位 ID">
+              <el-descriptions-item label="安装单位编号">
                 {{ detail.installedOrganizationUnitId }}
               </el-descriptions-item>
               <el-descriptions-item label="交付日期">{{ detail.deliveryDate ?? '—' }}</el-descriptions-item>
@@ -201,12 +209,14 @@ function goCreateServiceCase() {
             <el-empty v-if="!detail.history.length" description="暂无历史" />
             <el-table v-else :data="detail.history">
               <el-table-column prop="eventDate" label="日期" width="120" />
-              <el-table-column prop="eventType" label="类型" width="140" />
+              <el-table-column label="类型" width="140">
+                <template #default="{ row }">{{ labelOf(ASSET_HISTORY_EVENT_LABELS, row.eventType) }}</template>
+              </el-table-column>
               <el-table-column prop="description" label="说明" min-width="240" />
               <el-table-column label="状态变更" width="160">
                 <template #default="{ row }">
                   <span v-if="row.fromStatus || row.toStatus">
-                    {{ row.fromStatus ?? '—' }} → {{ row.toStatus ?? '—' }}
+                    {{ labelOf(ASSET_LIFECYCLE_LABELS, row.fromStatus) }} → {{ labelOf(ASSET_LIFECYCLE_LABELS, row.toStatus) }}
                   </span>
                   <span v-else>—</span>
                 </template>

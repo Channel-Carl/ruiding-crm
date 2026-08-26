@@ -6,12 +6,9 @@ import {
   integer,
   sqliteTable,
   text,
-} from 'drizzle-orm/sqlite-core';
-import { account } from './account';
+} from 'drizzle-orm/sqlite-core';import { account } from './account';
 import { contact } from './contact';
 import { organizationUnit } from './organization';
-import { researchProject } from './sales-project';
-import { procurementNeed } from './sales-need';
 import { opportunity } from './sales-opportunity';
 import { serviceCase } from './service';
 
@@ -25,12 +22,6 @@ export const activity = sqliteTable(
       onDelete: 'restrict',
     }),
     contactId: integer('contact_id').references(() => contact.id, { onDelete: 'restrict' }),
-    researchProjectId: integer('research_project_id').references(() => researchProject.id, {
-      onDelete: 'restrict',
-    }),
-    procurementNeedId: integer('procurement_need_id').references(() => procurementNeed.id, {
-      onDelete: 'restrict',
-    }),
     opportunityId: integer('opportunity_id').references(() => opportunity.id, {
       onDelete: 'restrict',
     }),
@@ -53,8 +44,6 @@ export const activity = sqliteTable(
     index('idx_activity_opportunity').on(table.opportunityId, desc(table.occurredAt), desc(table.id)),
     index('idx_activity_org').on(table.organizationUnitId, desc(table.occurredAt), desc(table.id)),
     index('idx_activity_contact').on(table.contactId, desc(table.occurredAt), desc(table.id)),
-    index('idx_activity_project').on(table.researchProjectId, desc(table.occurredAt), desc(table.id)),
-    index('idx_activity_need').on(table.procurementNeedId, desc(table.occurredAt), desc(table.id)),
     index('idx_activity_creator').on(table.createdByAccountId, table.occurredAt),
     check(
       'activity_type',
@@ -62,12 +51,6 @@ export const activity = sqliteTable(
     ),
     check('activity_meaningful_flag', sql`${table.isMeaningfulProgress} IN (0, 1)`),
     check('activity_row_version', sql`${table.rowVersion} >= 1`),
-    check(
-      'activity_business_link_required',
-      sql`${table.organizationUnitId} IS NOT NULL OR ${table.contactId} IS NOT NULL
-        OR ${table.researchProjectId} IS NOT NULL OR ${table.procurementNeedId} IS NOT NULL
-        OR ${table.opportunityId} IS NOT NULL`,
-    ),
     check(
       'activity_meaningful_requires_opportunity',
       sql`${table.isMeaningfulProgress} = 0 OR ${table.opportunityId} IS NOT NULL`,
@@ -92,9 +75,6 @@ export const task = sqliteTable(
       onDelete: 'restrict',
     }),
     contactId: integer('contact_id').references(() => contact.id, { onDelete: 'restrict' }),
-    procurementNeedId: integer('procurement_need_id').references(() => procurementNeed.id, {
-      onDelete: 'restrict',
-    }),
     opportunityId: integer('opportunity_id').references(() => opportunity.id, {
       onDelete: 'restrict',
     }),
@@ -104,6 +84,10 @@ export const task = sqliteTable(
     sourceActivityId: integer('source_activity_id').references(
       (): AnySQLiteColumn => activity.id,
       { onDelete: 'set null' },
+    ),
+    parentTaskId: integer('parent_task_id').references(
+      (): AnySQLiteColumn => task.id,
+      { onDelete: 'restrict' },
     ),
     createdByAccountId: integer('created_by_account_id')
       .notNull()
@@ -122,15 +106,12 @@ export const task = sqliteTable(
       .where(sql`${table.archivedAt} IS NULL AND ${table.status} = 'pending'`),
     index('idx_task_opportunity').on(table.opportunityId, table.status, table.dueAt),
     index('idx_task_service').on(table.serviceCaseId, table.status, table.dueAt),
+    index('idx_task_parent')
+      .on(table.parentTaskId, table.status, table.dueAt, table.id)
+      .where(sql`${table.archivedAt} IS NULL AND ${table.parentTaskId} IS NOT NULL`),
     check('task_priority', sql`${table.priority} IN ('low','normal','high','urgent')`),
     check('task_status', sql`${table.status} IN ('pending','completed','cancelled')`),
     check('task_row_version', sql`${table.rowVersion} >= 1`),
-    check(
-      'task_business_link_required',
-      sql`${table.organizationUnitId} IS NOT NULL OR ${table.contactId} IS NOT NULL
-        OR ${table.procurementNeedId} IS NOT NULL OR ${table.opportunityId} IS NOT NULL
-        OR ${table.serviceCaseId} IS NOT NULL`,
-    ),
     check(
       'task_completed_requires_completed_at',
       sql`(${table.status} = 'completed') = (${table.completedAt} IS NOT NULL)`,

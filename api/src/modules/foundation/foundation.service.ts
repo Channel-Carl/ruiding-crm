@@ -47,6 +47,7 @@ export class FoundationService {
         recentOrganizations: [],
         recentContacts: [],
         myQualityIssues: [],
+        qualityIssueTotal: 0,
         canViewCustomerMap: false,
       };
     }
@@ -75,6 +76,7 @@ export class FoundationService {
         createdAt: row.created_at,
       })),
       myQualityIssues: issues.filter((item) => item.ownerAccountId === actor.id),
+      qualityIssueTotal: issues.length,
       canViewCustomerMap: true,
     };
   }

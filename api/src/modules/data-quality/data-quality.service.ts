@@ -41,8 +41,6 @@ function emptySummary(generatedAt: string): DataQualitySummary {
   const byCategory = {
     org: 0,
     contact: 0,
-    project: 0,
-    need: 0,
     opportunity: 0,
     contract: 0,
     payment: 0,
@@ -79,11 +77,15 @@ export class DataQualityService {
 
   private async allowedRules(actor: AccountRow): Promise<DataQualityRuleCode[]> {
     const modules = await Promise.all(
-      (['customer_map', 'research', 'opportunity', 'contract', 'asset', 'service'] as const).map(
+      (['customer_map', 'opportunity', 'contract', 'asset', 'service'] as const).map(
         async (module) => [module, await this.canViewModule(actor, module)] as const,
       ),
     );
-    const allowed = new Set(modules.filter(([, ok]) => ok).map(([module]) => module));
+    const allowed = new Set<ModuleName>(modules.filter(([, ok]) => ok).map(([module]) => module));
+    // slice-06: legacy `research` permission keeps working for sales opportunities.
+    if (await this.canViewModule(actor, 'research')) {
+      allowed.add('opportunity');
+    }
     return ALL_RULES.filter((rule) => allowed.has(DATA_QUALITY_RULE_META[rule].module));
   }
 
@@ -127,8 +129,6 @@ export class DataQualityService {
     const byCategory: Record<DataQualityCategory, number> = {
       org: 0,
       contact: 0,
-      project: 0,
-      need: 0,
       opportunity: 0,
       contract: 0,
       payment: 0,
@@ -178,17 +178,17 @@ export class DataQualityService {
   async context(actor: AccountRow, issueKey: string, nowIso: string) {
     const parsed = parseIssueKey(issueKey);
     if (!parsed) {
-      throw new AppError('NOT_FOUND', '数据质量问题不存在');
+      throw new AppError('NOT_FOUND', '待补资料问题不存在');
     }
     const meta = DATA_QUALITY_RULE_META[parsed.ruleCode];
     if (!(await this.canViewModule(actor, meta.module))) {
-      throw new AppError('FORBIDDEN', '无权查看该数据质量问题');
+      throw new AppError('FORBIDDEN', '无权查看该待补资料');
     }
     const ctx = await this.queryContext(nowIso);
     const rows = await this.repo().listRule(parsed.ruleCode, ctx, 500);
     const row = rows.find((item) => item.entity_id === parsed.entityId);
     if (!row) {
-      throw new AppError('NOT_FOUND', '数据质量问题不存在或已修复');
+      throw new AppError('NOT_FOUND', '待补资料问题不存在或已修复');
     }
     const issue = this.rowToIssue(parsed.ruleCode, row);
     return {

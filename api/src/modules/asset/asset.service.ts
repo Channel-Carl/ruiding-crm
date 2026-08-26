@@ -5,13 +5,14 @@ import type {
   WarrantyViewStatus,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
 import { normalizeBrand, normalizeModel, normalizeSerial } from '../../lib/asset-normalize';
 import {
   computeWarrantyUntil,
   deriveWarrantyViewStatus,
   resolveWarrantyStartDate,
 } from '../../lib/warranty';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   AssetRepository,
@@ -67,6 +68,8 @@ export function toPublicAsset(row: AssetRow, nowIso: string) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
+    contractId: row.source_contract_id ?? null,
+    contractNo: row.contract_no ?? null,
     derived: { warrantyView },
   };
 }
@@ -231,14 +234,14 @@ export class AssetService {
 
   async create(
     input: ServiceBase & {
-      sourceType: AssetSourceType;
+      sourceType?: AssetSourceType;
       contractItemId?: number | null;
       productId?: number | null;
-      brand: string;
-      model: string;
+      brand?: string;
+      model?: string;
       serialNo?: string | null;
-      ownerOrganizationUnitId: number;
-      installedOrganizationUnitId: number;
+      ownerOrganizationUnitId?: number;
+      installedOrganizationUnitId?: number;
       custodianContactId?: number | null;
       quantity?: number;
       purchaseDate?: string | null;
@@ -252,7 +255,14 @@ export class AssetService {
       remark?: string | null;
     },
   ) {
-    this.validateSourceRules(input);
+    const ownerOrganizationUnitId =
+      input.ownerOrganizationUnitId ?? (await firstOrganizationUnitId(this.db));
+    const installedOrganizationUnitId =
+      input.installedOrganizationUnitId ?? ownerOrganizationUnitId;
+    const brand = defaultText(input.brand, '待定');
+    const model = defaultText(input.model, '待定');
+    const sourceType = input.sourceType ?? 'unknown';
+    this.validateSourceRules({ sourceType, contractItemId: input.contractItemId });
     const quantity = input.quantity ?? 1;
     const serial = input.serialNo?.trim() || null;
     this.validateSerialQuantity(serial, quantity);
@@ -262,8 +272,8 @@ export class AssetService {
       acceptanceDate: input.acceptanceDate ?? null,
     });
 
-    const brandNorm = normalizeBrand(input.brand);
-    const modelNorm = normalizeModel(input.model);
+    const brandNorm = normalizeBrand(brand);
+    const modelNorm = normalizeModel(model);
     const serialNorm = serial ? normalizeSerial(serial) : null;
     await this.assertSerialUnique(brandNorm, serialNorm);
 
@@ -278,17 +288,17 @@ export class AssetService {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
-        input.sourceType,
+        sourceType,
         input.contractItemId ?? null,
         input.productId ?? null,
-        input.brand.trim(),
+        brand,
         brandNorm,
-        input.model.trim(),
+        model,
         modelNorm,
         serial,
         serialNorm,
-        input.ownerOrganizationUnitId,
-        input.installedOrganizationUnitId,
+        ownerOrganizationUnitId,
+        installedOrganizationUnitId,
         input.custodianContactId ?? null,
         quantity,
         input.purchaseDate ?? null,
@@ -595,7 +605,20 @@ export class AssetService {
     }
 
     const newIds: number[] = [];
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'asset.split',
+      entityType: 'asset',
+      entityId: input.id,
+      after: { quantities: input.quantities },
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'asset', id: input.id, expectedRowVersion: input.rowVersion }],
+    });
     const statements = [
+      this.db.prepare(audit.sql).bind(...audit.params),
       this.db
         .prepare(
           `UPDATE asset SET quantity=?, updated_at=?, row_version=row_version+1 WHERE id=? AND row_version=?`,
@@ -618,9 +641,18 @@ export class AssetService {
         ).bind(input.quantities[i], input.now, input.now, input.id),
       );
     }
-    const results = await this.db.batch(statements);
+    let results: D1Result[];
+    try {
+      results = await this.db.batch(statements);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.includes('NOT NULL constraint failed')) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
     newIds.push(input.id);
-    for (let i = 1; i < input.quantities.length; i += 1) {
+    for (let i = 2; i < results.length; i += 1) {
       newIds.push(Number(results[i]?.meta.last_row_id ?? 0));
     }
 
@@ -633,14 +665,6 @@ export class AssetService {
         .bind(assetId, input.now.slice(0, 10), `拆分：${input.reason}`, input.actor.id, input.now)
         .run();
     }
-    const audit = this.audit({
-      ...input,
-      action: 'asset.split',
-      entityId: input.id,
-      after: { newIds, quantities: input.quantities },
-      reason: input.reason,
-    });
-    await this.db.prepare(audit.sql).bind(...audit.params).run();
     return { assetIds: newIds, items: await Promise.all(newIds.map((id) => this.get(id, input.now))) };
   }
 
