@@ -86,7 +86,8 @@ async function limitedUser(cookie: string, username: string, permissions: Array<
 describe('slice 1 permission matrix', () => {
   it('F02: unauthenticated foundation and audit APIs are 401', async () => {
     expect((await call('/api/v1/dashboard/foundation')).status).toBe(401);
-    expect((await call('/api/v1/data-quality/foundation')).status).toBe(401);
+    // 2026-08-26 待补资料模块下线，端点已停用。
+    // expect((await call('/api/v1/data-quality/foundation')).status).toBe(401);
     expect((await call('/api/v1/system/audit-logs')).status).toBe(401);
     expect((await call('/api/v1/contacts')).status).toBe(401);
   });
@@ -101,9 +102,21 @@ describe('slice 1 permission matrix', () => {
     const dash = (await dashboard.json()) as { data: { canViewCustomerMap: boolean; contactCount: number } };
     expect(dash.data.canViewCustomerMap).toBe(false);
     expect(dash.data.contactCount).toBe(0);
-    expect((await call('/api/v1/data-quality/foundation', { headers: { Cookie: userCookie } })).status).toBe(403);
+    // 2026-08-26 待补资料模块下线，端点已停用。
+    // expect((await call('/api/v1/data-quality/foundation', { headers: { Cookie: userCookie } })).status).toBe(403);
     expect((await call('/api/v1/contacts', { headers: { Cookie: userCookie } })).status).toBe(403);
     expect((await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status).toBe(403);
+  });
+
+  it('F02: system:view without admin cannot read accounts, audit logs or job errors', async () => {
+    const cookie = await adminCookie();
+    const userCookie = await limitedUser(cookie, 'sys.view.only', [
+      { module: 'system', canView: true, canEdit: false, canArchive: false },
+      { module: 'dashboard', canView: true, canEdit: false, canArchive: false },
+    ]);
+    expect((await call('/api/v1/system/accounts', { headers: { Cookie: userCookie } })).status).toBe(403);
+    expect((await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status).toBe(403);
+    expect((await call('/api/v1/system/job-runs', { headers: { Cookie: userCookie } })).status).toBe(403);
   });
 
   it('F02: customer_map view cannot write or archive', async () => {

@@ -1,4 +1,5 @@
 import type { ActivityType, TaskPriority, TaskStatus } from '@ruiding/shared';
+import { escapeLike } from '../../lib/query';
 
 export type ActivityRow = {
   id: number;
@@ -141,6 +142,7 @@ export class WorkRepository {
   }
 
   async listTasks(input: {
+    q?: string;
     assigneeAccountId?: number;
     status?: TaskStatus;
     priority?: TaskPriority;
@@ -167,6 +169,16 @@ export class WorkRepository {
     const params: unknown[] = [];
     if (!input.archived) {
       where.push('t.archived_at IS NULL');
+    }
+    if (input.q) {
+      const like = `%${escapeLike(input.q)}%`;
+      where.push(
+        `(t.title LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM opportunity o WHERE o.id = t.opportunity_id AND o.title LIKE ? ESCAPE '\\')
+          OR EXISTS (SELECT 1 FROM organization_unit org WHERE org.id = t.organization_unit_id AND org.name LIKE ? ESCAPE '\\')
+          OR EXISTS (SELECT 1 FROM contact ct WHERE ct.id = t.contact_id AND ct.name LIKE ? ESCAPE '\\'))`,
+      );
+      params.push(like, like, like, like);
     }
     if (input.assigneeAccountId) {
       where.push('t.assignee_account_id = ?');
@@ -242,6 +254,75 @@ export class WorkRepository {
       .bind(...parentIds)
       .all<TaskRow>();
     return rows.results;
+  }
+
+  /**
+   * Todo stat cards in one scan: pending total / due today / overdue,
+   * each vs the same stock as of the end of yesterday (Shanghai).
+   * A task counted as pending yesterday = created before yesterday ended
+   * AND (still pending OR finished/cancelled after yesterday ended).
+   */
+  async taskStats(input: {
+    nowIso: string;
+    dayStartUtc: string;
+    dayEndUtc: string;
+    prevDayStartUtc: string;
+    prevDayEndUtc: string;
+  }): Promise<{
+    totalNow: number;
+    todayNow: number;
+    overdueNow: number;
+    totalPrev: number;
+    todayPrev: number;
+    overduePrev: number;
+  }> {
+    const { prevDayEndUtc: prevEnd } = input;
+    const pendingAtPrev =
+      '(t.created_at < ? AND (t.status = \'pending\' OR t.completed_at >= ? OR (t.status = \'cancelled\' AND t.updated_at >= ?)))';
+    const row = await this.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END) AS totalNow,
+           SUM(CASE WHEN t.status = 'pending' AND t.due_at >= ? AND t.due_at < ? THEN 1 ELSE 0 END) AS todayNow,
+           SUM(CASE WHEN t.status = 'pending' AND t.due_at < ? THEN 1 ELSE 0 END) AS overdueNow,
+           SUM(CASE WHEN ${pendingAtPrev} THEN 1 ELSE 0 END) AS totalPrev,
+           SUM(CASE WHEN ${pendingAtPrev} AND t.due_at >= ? AND t.due_at < ? THEN 1 ELSE 0 END) AS todayPrev,
+           SUM(CASE WHEN ${pendingAtPrev} AND t.due_at < ? THEN 1 ELSE 0 END) AS overduePrev
+         FROM task t WHERE t.archived_at IS NULL`,
+      )
+      .bind(
+        input.dayStartUtc,
+        input.dayEndUtc,
+        input.nowIso,
+        prevEnd,
+        prevEnd,
+        prevEnd,
+        prevEnd,
+        prevEnd,
+        prevEnd,
+        input.prevDayStartUtc,
+        prevEnd,
+        prevEnd,
+        prevEnd,
+        prevEnd,
+        prevEnd,
+      )
+      .first<{
+        totalNow: number | null;
+        todayNow: number | null;
+        overdueNow: number | null;
+        totalPrev: number | null;
+        todayPrev: number | null;
+        overduePrev: number | null;
+      }>();
+    return {
+      totalNow: row?.totalNow ?? 0,
+      todayNow: row?.todayNow ?? 0,
+      overdueNow: row?.overdueNow ?? 0,
+      totalPrev: row?.totalPrev ?? 0,
+      todayPrev: row?.todayPrev ?? 0,
+      overduePrev: row?.overduePrev ?? 0,
+    };
   }
 
   /** Max meaningful activity time for an opportunity (unarchived only). */

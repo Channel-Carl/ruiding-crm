@@ -56,6 +56,7 @@ const drizzleTables = {
   contract_item: schema.contractItem,
   payment_installment: schema.paymentInstallment,
   payment_receipt: schema.paymentReceipt,
+  contract_shipment: schema.contractShipment,
   job_run: schema.jobRun,
   asset: schema.asset,
   asset_history: schema.assetHistory,

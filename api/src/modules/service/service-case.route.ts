@@ -69,7 +69,7 @@ serviceCaseRoutes.post('/service-cases', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -88,7 +88,7 @@ serviceCaseRoutes.patch('/service-cases/:id', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -104,7 +104,7 @@ serviceCaseRoutes.post('/service-cases/:id/change-status', requireAuth, edit, as
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -118,7 +118,7 @@ serviceCaseRoutes.post('/service-cases/:id/resolve', requireAuth, edit, async (c
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -133,7 +133,7 @@ serviceCaseRoutes.post('/service-cases/:id/close', requireAuth, edit, async (c) 
     confirmedComplete: body.confirmedComplete,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -147,7 +147,7 @@ serviceCaseRoutes.post('/service-cases/:id/cancel', requireAuth, edit, async (c)
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -161,7 +161,7 @@ serviceCaseRoutes.post('/service-cases/:id/create-follow-up', requireAuth, edit,
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -175,7 +175,7 @@ serviceCaseRoutes.post('/service-cases/:id/archive', requireAuth, archivePerm, a
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -189,7 +189,7 @@ serviceCaseRoutes.post('/service-cases/:id/restore', requireAuth, archivePerm, a
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -208,7 +208,7 @@ serviceCaseRoutes.post('/service-cases/:id/actions', requireAuth, edit, async (c
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(data, c.get('requestId')), 201);
 });
@@ -222,7 +222,7 @@ serviceCaseRoutes.post('/service-actions/:id/void', requireAuth, edit, async (c)
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(data, c.get('requestId')));
 });
@@ -241,7 +241,7 @@ serviceCaseRoutes.post('/service-cases/:id/parts', requireAuth, edit, async (c) 
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(data, c.get('requestId')), 201);
 });
@@ -256,7 +256,7 @@ serviceCaseRoutes.patch('/service-cases/:id/parts/:partId', requireAuth, edit, a
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(data, c.get('requestId')));
 });
@@ -269,7 +269,7 @@ serviceCaseRoutes.delete('/service-cases/:id/parts/:partId', requireAuth, edit, 
     partId: Number(c.req.param('partId')),
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(data, c.get('requestId')));
 });

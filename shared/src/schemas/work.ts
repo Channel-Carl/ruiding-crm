@@ -127,8 +127,27 @@ export type TaskPublic = z.infer<typeof taskPublicSchema>;
 
 export const taskListItemSchema = taskPublicSchema.extend({
   subtasks: z.array(taskPublicSchema).optional(),
+  organizationName: z.string().optional(),
+  contactName: z.string().nullable().optional(),
+  opportunityTitle: z.string().nullable().optional(),
 });
 export type TaskListItem = z.infer<typeof taskListItemSchema>;
+
+export const taskStatCardSchema = z.object({
+  value: z.number().int().nonnegative(),
+  /** Value as of the end of yesterday (Shanghai). */
+  previousValue: z.number().int().nonnegative(),
+});
+
+export const taskStatsSchema = z.object({
+  asOf: z.string(),
+  total: taskStatCardSchema,
+  todayDue: taskStatCardSchema,
+  overdue: taskStatCardSchema,
+});
+
+export type TaskStatCard = z.infer<typeof taskStatCardSchema>;
+export type TaskStats = z.infer<typeof taskStatsSchema>;
 
 const createTaskBusinessLinks = {
   organizationUnitId: z.number().int().positive().nullable().optional(),
@@ -191,6 +210,7 @@ export const restoreTaskRequestSchema = z.object({
 export const taskListQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  q: z.string().max(100).optional(),
   assigneeAccountId: z.coerce.number().int().positive().optional(),
   mine: z
     .enum(['true', 'false'])

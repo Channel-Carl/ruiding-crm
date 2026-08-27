@@ -130,6 +130,7 @@ export const contractListQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
   q: z.string().max(100).optional(),
   organizationUnitId: z.coerce.number().int().positive().optional(),
+  opportunityId: z.coerce.number().int().positive().optional(),
   endUserOrganizationId: z.coerce.number().int().positive().optional(),
   ownerAccountId: z.coerce.number().int().positive().optional(),
   status: contractStatusSchema.optional(),
@@ -177,6 +178,37 @@ export const contractReceivablePublicSchema = contractPublicSchema.extend({
   outstandingCents: nonNegativeCentsSchema,
 });
 export type ContractReceivablePublic = z.infer<typeof contractReceivablePublicSchema>;
+
+/** List row enriched with display fields for the contracts list page. */
+export const contractListItemSchema = contractPublicSchema.extend({
+  buyerName: z.string().nullable(),
+  opportunityTitle: z.string().nullable(),
+  opportunityExtraCount: z.number().int().nonnegative(),
+  /** Latest computable warranty end across items (specified-start rule only). */
+  warrantyEnd: businessDateSchema.nullable(),
+  receivedCents: nonNegativeCentsSchema,
+  receivedPct: z.number().min(0).max(100),
+  ownerName: z.string(),
+});
+export type ContractListItem = z.infer<typeof contractListItemSchema>;
+
+export const contractStatsCardSchema = z.object({
+  value: nonNegativeCentsSchema,
+  previousValue: nonNegativeCentsSchema,
+  deltaPct: z.number().nullable(),
+});
+export type ContractStatsCard = z.infer<typeof contractStatsCardSchema>;
+
+export const contractStatsSchema = z.object({
+  asOf: businessDateSchema,
+  total: contractStatsCardSchema,
+  performing: contractStatsCardSchema,
+  /** Amount signed (signed/performing/completed) inside the Beijing month. */
+  monthSignedCents: contractStatsCardSchema,
+  /** Assets whose warranty ends within 30 days (same caliber as home dashboard). */
+  warrantyExpiringCount: z.number().int().nonnegative(),
+});
+export type ContractStats = z.infer<typeof contractStatsSchema>;
 
 export const contractReceivablesQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional(),

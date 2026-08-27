@@ -650,24 +650,27 @@ function generate(includeAccounts: boolean, seedKind: 'local' | 'preview'): stri
 
   statements.push(`INSERT INTO service_case (
        case_no, asset_id, reported_by_contact_id, type, priority, status, subject, problem_description,
-       owner_account_id, reported_at, scheduled_at, resolved_at, closed_at, charge_type,
+       owner_account_id, reported_at, scheduled_at, province, city, address, is_online, resolved_at, closed_at, charge_type,
        estimated_fee_cents, actual_fee_cents, resolution, row_version, created_at, updated_at
      ) VALUES
      ('SV260820001', ${ASSET_BY_SERIAL('DEMO-PS200-001')}, ${CONTACT('赵示例')},
        'repair', 'high', 'in_progress', '光合仪光源异常',
        '客户反馈测量光源间歇性熄灭，需现场排查。（虚构）',
-       ${ownerPrimary}, ${sqlString(isoAt(-3, 10))}, ${sqlString(isoAt(2, 14))}, NULL, NULL, 'warranty',
+       ${ownerPrimary}, ${sqlString(isoAt(-3, 10))}, ${sqlString(isoAt(2, 14))},
+       '北京', '海淀区', '中关村大街 1 号植物生理楼 302 室', 0, NULL, NULL, 'warranty',
        NULL, NULL, NULL, 1, ${now}, ${now}),
      ('SV260820002', ${ASSET_BY_SERIAL('DEMO-PS200-001')}, ${CONTACT('赵示例')},
        'maintenance', 'normal', 'closed', '年度保养',
        '例行保养与校准。（虚构）',
        ${ownerPrimary}, '2026-06-10T02:00:00.000Z', '2026-06-12T06:00:00.000Z',
+       NULL, NULL, NULL, NULL,
        '2026-06-12T10:00:00.000Z', '2026-06-13T02:00:00.000Z', 'free_service',
        0, 0, '完成清洁、校准与功能检查。（虚构）', 1, ${now}, ${now}),
      ('SV260815001', ${ASSET_BY_SERIAL('DEMO-EF100-001')}, ${CONTACT('张示例')},
        'installation', 'normal', 'diagnosing', '到货后安装预约',
        '设备到货后安排安装培训。（虚构）',
-       ${ownerPrimary}, ${sqlString(isoAt(-5, 9))}, ${sqlString(isoAt(5, 9))}, NULL, NULL, 'undecided',
+       ${ownerPrimary}, ${sqlString(isoAt(-5, 9))}, ${sqlString(isoAt(5, 9))},
+       NULL, NULL, NULL, 1, NULL, NULL, 'undecided',
        NULL, NULL, NULL, 1, ${now}, ${now});`);
 
   statements.push(`INSERT INTO service_action (

@@ -198,8 +198,29 @@ export class PaymentService {
     if (received > 0) {
       throw new AppError('INSTALLMENT_HAS_RECEIPTS', '已有有效回款的期次不能取消');
     }
+    await this.assertSignedPlanTotal(current.contract_id, -current.amount_cents);
     await this.applyCancel(current.id, input.actor.id, input.reason, input.now, input.rowVersion, input.requestId, input.ipHash);
     return this.getInstallment(current.id, input.now);
+  }
+
+  /** After sign, uncancelled installment totals must still equal the contract amount. */
+  private async assertSignedPlanTotal(contractId: number, deltaCents: number): Promise<void> {
+    const row = await this.db
+      .prepare(
+        `SELECT c.status, c.amount_cents AS amount,
+                (SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment
+                 WHERE contract_id = c.id AND cancelled_at IS NULL) AS planned
+         FROM contract c WHERE c.id = ?`,
+      )
+      .bind(contractId)
+      .first<{ status: string; amount: number; planned: number }>();
+    if (!row || row.status === 'draft' || row.status === 'cancelled') return;
+    if (row.planned + deltaCents !== row.amount) {
+      throw new AppError(
+        'INSTALLMENT_PLAN_TOTAL_MISMATCH',
+        '签署后取消或恢复期次后，未取消计划合计必须仍等于合同金额',
+      );
+    }
   }
 
   private async applyCancel(
@@ -247,6 +268,7 @@ export class PaymentService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
+    await this.assertSignedPlanTotal(current.contract_id, current.amount_cents);
     const result = await this.db
       .prepare(
         `UPDATE payment_installment SET cancelled_at = NULL, cancelled_by_account_id = NULL, cancel_reason = NULL,

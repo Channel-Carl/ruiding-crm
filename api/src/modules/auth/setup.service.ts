@@ -1,6 +1,6 @@
 import { PERMISSION_MODULES, normalizeUsername } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
-import { hashPassword } from '../../lib/crypto';
+import { hashPassword, sha256Hex, timingSafeEqual } from '../../lib/crypto';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
 import { auditStatement, DEFAULT_SYSTEM_SETTINGS } from '../../db/transaction/audit-and-settings';
 import { AccountRepository } from '../../db/repositories/account.repository';
@@ -23,7 +23,14 @@ export class SetupService {
     requestId: string;
     ipHash: string | null;
   }): Promise<{ id: number }> {
-    if (!input.expectedToken || input.bootstrapToken !== input.expectedToken) {
+    if (
+      !input.expectedToken ||
+      !input.bootstrapToken ||
+      !(await timingSafeEqual(
+        new TextEncoder().encode(await sha256Hex(input.bootstrapToken)),
+        new TextEncoder().encode(await sha256Hex(input.expectedToken)),
+      ))
+    ) {
       throw new AppError('FORBIDDEN', '开通口令不正确');
     }
 

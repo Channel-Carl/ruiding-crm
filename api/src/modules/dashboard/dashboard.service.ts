@@ -1,14 +1,22 @@
 import {
   weightedAmountCents,
   type DashboardSummary,
+  type DashboardFunnelStage,
+  type DashboardProvinceRow,
+  type DashboardOrgRankRow,
+  type DashboardWarrantyPreview,
+  type DashboardPaymentPreview,
   type OpportunityStage,
 } from '@ruiding/shared';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   DashboardRepository,
   forecastHorizonEnd,
+  previousMonthRange,
+  shanghaiMonthRange,
   type DashboardContext,
 } from '../../db/repositories/dashboard.repository';
+import { averageCents, computeDeltaPct } from '../../lib/dashboard-math';
 import { parseStaleDaysConfig } from '../../lib/opportunity-math';
 import { shanghaiToday } from '../../lib/payment-status';
 
@@ -29,6 +37,14 @@ export type DashboardWidgetValue = {
 
 type DashboardResponse = DashboardSummary & {
   items?: Array<{ id: number; title: string; dueAt: string; priority: string }>;
+};
+
+type HomeBoardSections = {
+  funnel?: DashboardFunnelStage[];
+  provinces?: DashboardProvinceRow[];
+  keyOrganizationRanking?: DashboardOrgRankRow[];
+  warrantyPreview?: DashboardWarrantyPreview[];
+  paymentPreview?: DashboardPaymentPreview[];
 };
 
 type WidgetLoader = () => Promise<Record<string, DashboardWidgetValue>>;
@@ -99,6 +115,7 @@ export class DashboardService {
     widgets: Record<string, DashboardWidgetValue>,
     partial = false,
     items?: DashboardResponse['items'],
+    sections?: HomeBoardSections,
   ): DashboardResponse {
     return {
       generatedAt: nowIso,
@@ -107,6 +124,13 @@ export class DashboardService {
       ...(partial ? { partial: true } : {}),
       widgets,
       ...(items ? { items } : {}),
+      ...(sections?.funnel ? { funnel: sections.funnel } : {}),
+      ...(sections?.provinces ? { provinces: sections.provinces } : {}),
+      ...(sections?.keyOrganizationRanking
+        ? { keyOrganizationRanking: sections.keyOrganizationRanking }
+        : {}),
+      ...(sections?.warrantyPreview ? { warrantyPreview: sections.warrantyPreview } : {}),
+      ...(sections?.paymentPreview ? { paymentPreview: sections.paymentPreview } : {}),
     };
   }
 
@@ -144,31 +168,41 @@ export class DashboardService {
     };
   }
 
-  private opportunityWidgets(ctx: DashboardContext): WidgetLoader {
+  private homeOpportunityWidgets(ctx: DashboardContext): WidgetLoader {
     return async () => {
       const repo = this.repo();
-      const [active, won, stale, missing, overdueNext] = await Promise.all([
+      const prevEnd = previousMonthRange(ctx.asOf).end;
+      const [active, prevActive, won, stale, missing, overdueNext] = await Promise.all([
         repo.activeOpportunities(),
+        repo.activeOpportunitiesAt(prevEnd),
         repo.wonThisMonth(ctx),
         repo.staleOpportunities(ctx),
         repo.missingNextActionCount(),
         repo.overdueNextActionCount(ctx.asOf),
       ]);
+      const month = shanghaiMonthRange(ctx.asOf).start.slice(0, 7);
       return {
         activeOpportunities: {
           value: active.amountCents,
           count: active.count,
           drillDown: { status: 'open' },
         },
+        homeActiveAmount: {
+          value: active.amountCents,
+          previousValue: prevActive.amountCents,
+          deltaPct: computeDeltaPct(active.amountCents, prevActive.amountCents),
+          drillDown: { status: 'open' },
+        },
+        homeActiveCount: {
+          value: active.count,
+          previousValue: prevActive.count,
+          deltaPct: computeDeltaPct(active.count, prevActive.count),
+          drillDown: { status: 'open' },
+        },
         activeOpportunitiesWeighted: {
           value: weightedAmountCents(active.amountTimesProbability),
           count: active.count,
           drillDown: { status: 'open' },
-        },
-        wonThisMonth: {
-          value: won.amountCents,
-          count: won.count,
-          drillDown: { status: 'won' },
         },
         staleOpportunities: {
           value: null,
@@ -185,8 +219,132 @@ export class DashboardService {
           count: overdueNext,
           drillDown: { status: 'open' },
         },
+        wonThisMonth: {
+          value: won.amountCents,
+          count: won.count,
+          drillDown: { status: 'won', wonMonth: month },
+        },
       };
     };
+  }
+
+  private homeContractWidgets(ctx: DashboardContext): WidgetLoader {
+    return async () => {
+      const repo = this.repo();
+      const currentRange = shanghaiMonthRange(ctx.asOf);
+      const prevRange = previousMonthRange(ctx.asOf);
+      const [signed, prevSigned] = await Promise.all([
+        repo.signedContractsInRange(currentRange),
+        repo.signedContractsInRange(prevRange),
+      ]);
+      const avg = averageCents(signed.amountCents, signed.count);
+      const prevAvg = averageCents(prevSigned.amountCents, prevSigned.count);
+      return {
+        homeSignedAmount: {
+          value: signed.amountCents,
+          count: signed.count,
+          previousValue: prevSigned.amountCents,
+          previousCount: prevSigned.count,
+          deltaPct: computeDeltaPct(signed.amountCents, prevSigned.amountCents),
+          drillDown: { signDateFrom: currentRange.start, signDateTo: currentRange.end },
+        },
+        homeAvgContractValue: {
+          value: avg,
+          previousValue: prevAvg,
+          deltaPct:
+            avg !== null && prevAvg !== null ? computeDeltaPct(avg, prevAvg) : null,
+          drillDown: { signDateFrom: currentRange.start, signDateTo: currentRange.end },
+        },
+      };
+    };
+  }
+
+  private funnelDrillDown(key: string): Record<string, string> {
+    if (key === 'won_month') {
+      return { status: 'won' };
+    }
+    if (key === 'lost_month') {
+      return { status: 'lost' };
+    }
+    if (key === 'tracking_active') {
+      return { status: 'open', trackingStatus: '跟进中' };
+    }
+    if (key === 'tracking_quoted') {
+      return { status: 'open', trackingStatus: '已报价' };
+    }
+    if (key === 'tracking_waiting') {
+      return { status: 'open', trackingStatus: '等结果' };
+    }
+    if (key === 'tracking_other') {
+      return { status: 'open', trackingStatus: '其他' };
+    }
+    return { status: 'open' };
+  }
+
+  private async loadHomeSections(
+    perms: Record<ModuleName, boolean>,
+    ctx: DashboardContext,
+    nowIso: string,
+  ): Promise<HomeBoardSections> {
+    const repo = this.repo();
+    const sections: HomeBoardSections = {};
+    if (perms.opportunity || perms.research) {
+      const funnelRows = await repo.trackingStatusFunnel(ctx);
+      sections.funnel = funnelRows.map((row) => ({
+        key: row.key,
+        label: row.label,
+        count: row.count,
+        amountCents: row.amountCents,
+        drillDown: this.funnelDrillDown(row.key),
+      }));
+      if (perms.customer_map) {
+        const [provinces, keyOrganizationRanking] = await Promise.all([
+          repo.activeOpportunitiesByProvince(),
+          repo.keyOrganizationRanking(5),
+        ]);
+        sections.provinces = provinces.map((row) => ({
+          province: row.province,
+          count: row.count,
+          amountCents: row.amountCents,
+          drillDown: { status: 'open', province: row.province },
+        }));
+        sections.keyOrganizationRanking = keyOrganizationRanking.map((row) => ({
+          organizationId: row.organizationId,
+          name: row.name,
+          province: row.province,
+          count: row.count,
+          amountCents: row.amountCents,
+          drillDown: { status: 'open', organizationUnitId: String(row.organizationId) },
+        }));
+      }
+    }
+    if (perms.asset) {
+      const warrantyRows = await repo.warrantyExpiringPreview(nowIso);
+      sections.warrantyPreview = warrantyRows.map((row) => ({
+        id: row.id,
+        brand: row.brand,
+        model: row.model,
+        organizationName: row.organizationName,
+        warrantyUntil: row.warrantyUntil,
+        drillDown: { warrantyExpiring: 'true' },
+      }));
+    }
+    if (perms.contract) {
+      const paymentRows = await repo.paymentDuePreview(shanghaiToday(nowIso));
+      sections.paymentPreview = paymentRows.map((row) => ({
+        contractId: row.contractId,
+        contractNo: row.contractNo,
+        organizationName: row.organizationName,
+        outstandingCents: row.outstandingCents,
+        dueDate: row.dueDate,
+        status: row.status,
+        drillDown: {
+          status: row.status === 'overdue' ? 'overdue' : 'due_soon',
+          contractId: String(row.contractId),
+        },
+      }));
+    }
+    return sections;
   }
 
   /** slice-06: research module merged into opportunity; only the open-opportunity count remains. */
@@ -276,13 +434,15 @@ export class DashboardService {
     const perms = await this.permissions(actor);
     const ctx = await this.context(asOf, nowIso);
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
-    if (perms.opportunity) loaders.push({ module: 'opportunity', run: this.opportunityWidgets(ctx) });
-    if (perms.opportunity || perms.research)
-      loaders.push({ module: 'research', run: this.salesWidgets() });
-    if (perms.customer_map) loaders.push({ module: 'customer_map', run: this.customerMapWidgets(asOf) });
-    if (perms.contract) loaders.push({ module: 'contract', run: this.contractWidgets(nowIso) });
-    if (perms.asset) loaders.push({ module: 'asset', run: this.assetWidgets(nowIso) });
-    if (perms.service) loaders.push({ module: 'service', run: this.serviceWidgets() });
+    const canSales = perms.opportunity || perms.research;
+    const salesModule: ModuleName = perms.opportunity ? 'opportunity' : 'research';
+    if (canSales) {
+      loaders.push({ module: salesModule, run: this.homeOpportunityWidgets(ctx) });
+      loaders.push({ module: salesModule, run: this.salesWidgets() });
+    }
+    if (perms.contract) {
+      loaders.push({ module: 'contract', run: this.homeContractWidgets(ctx) });
+    }
     if (perms.work) {
       loaders.push({
         module: 'work',
@@ -310,8 +470,11 @@ export class DashboardService {
         },
       });
     }
-    const { widgets, partial } = await this.loadWidgets(loaders, perms, requestId);
-    return this.envelope(asOf, nowIso, widgets, partial);
+    const [{ widgets, partial }, sections] = await Promise.all([
+      this.loadWidgets(loaders, perms, requestId),
+      this.loadHomeSections(perms, ctx, nowIso).catch(() => ({})),
+    ]);
+    return this.envelope(asOf, nowIso, widgets, partial, undefined, sections);
   }
 
   async pipeline(actor: AccountRow, asOf: string, nowIso: string, requestId: string): Promise<DashboardResponse> {

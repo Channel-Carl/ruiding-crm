@@ -49,7 +49,7 @@ catalogRoutes.post('/products', requireAuth, systemEdit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -63,7 +63,7 @@ catalogRoutes.patch('/products/:id', requireAuth, systemEdit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -78,7 +78,7 @@ catalogRoutes.post('/products/:id/activate', requireAuth, systemEdit, async (c) 
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -93,7 +93,7 @@ catalogRoutes.post('/products/:id/deactivate', requireAuth, systemEdit, async (c
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -113,7 +113,7 @@ catalogRoutes.post('/research-topics', requireAuth, systemEdit, async (c) => {
     sortOrder: body.sortOrder,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success({ id }, c.get('requestId')), 201);
 });
@@ -129,7 +129,7 @@ catalogRoutes.patch('/research-topics/:id', requireAuth, systemEdit, async (c) =
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success({ ok: true }, c.get('requestId')));
 });
@@ -144,7 +144,7 @@ catalogRoutes.post('/research-topics/:id/activate', requireAuth, systemEdit, asy
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success({ ok: true }, c.get('requestId')));
 });
@@ -159,7 +159,7 @@ catalogRoutes.post('/research-topics/:id/deactivate', requireAuth, systemEdit, a
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success({ ok: true }, c.get('requestId')));
 });
@@ -174,7 +174,7 @@ catalogRoutes.post('/research-topics/:id/move', requireAuth, systemEdit, async (
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success({ ok: true }, c.get('requestId')));
 });

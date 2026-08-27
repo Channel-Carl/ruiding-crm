@@ -1,3 +1,5 @@
+import { escapeLike } from '../../lib/query';
+
 export type ProductRow = {
   id: number;
   brand: string;
@@ -51,16 +53,16 @@ export class ProductRepository {
       where.push('is_active = 1');
     }
     if (input.brand) {
-      where.push('brand LIKE ?');
-      params.push(`%${input.brand}%`);
+      where.push(`brand LIKE ? ESCAPE '\\'`);
+      params.push(`%${escapeLike(input.brand)}%`);
     }
     if (input.category) {
       where.push('category = ?');
       params.push(input.category);
     }
     if (input.q) {
-      where.push('(brand LIKE ? OR model LIKE ? OR name LIKE ?)');
-      const like = `%${input.q}%`;
+      where.push(`(brand LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')`);
+      const like = `%${escapeLike(input.q)}%`;
       params.push(like, like, like);
     }
     const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';

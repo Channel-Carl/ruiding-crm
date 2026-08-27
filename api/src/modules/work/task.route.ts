@@ -36,6 +36,7 @@ function baseInput(c: { req: { query: (key: string) => string | undefined } }) {
   return {
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
+    q: c.req.query('q'),
     assigneeAccountId: c.req.query('assigneeAccountId'),
     mine: (c.req.query('mine') || undefined) as 'true' | 'false' | undefined,
     status: c.req.query('status') || undefined,
@@ -53,6 +54,11 @@ function baseInput(c: { req: { query: (key: string) => string | undefined } }) {
     archived: (c.req.query('archived') || undefined) as 'true' | 'false' | undefined,
   };
 }
+
+taskRoutes.get('/tasks/stats', requireAuth, view, async (c) => {
+  const data = await new TaskService(c.env.DB).stats(nowUtc());
+  return c.json(success(data, c.get('requestId')));
+});
 
 taskRoutes.get('/tasks', requireAuth, view, async (c) => {
   const query = taskListQuerySchema.parse(baseInput(c));
@@ -79,7 +85,7 @@ taskRoutes.post('/tasks', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -98,7 +104,7 @@ taskRoutes.patch('/tasks/:id', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -112,7 +118,7 @@ taskRoutes.post('/tasks/:id/complete', requireAuth, edit, async (c) => {
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -127,7 +133,7 @@ taskRoutes.post('/tasks/:id/cancel', requireAuth, edit, async (c) => {
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -142,7 +148,7 @@ taskRoutes.post('/tasks/:id/reopen', requireAuth, edit, async (c) => {
     dueAt: body.dueAt,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -158,7 +164,7 @@ taskRoutes.post('/tasks/:id/archive', requireAuth, archivePerm, async (c) => {
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -174,7 +180,7 @@ taskRoutes.post('/tasks/:id/restore', requireAuth, archivePerm, async (c) => {
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });

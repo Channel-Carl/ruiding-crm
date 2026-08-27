@@ -1,6 +1,8 @@
 import { PERMISSION_MODULES, normalizeUsername, type PermissionModule } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { defaultText } from '../../lib/form-defaults';
 import { hashPassword } from '../../lib/crypto';
+import { generateDefaultUsername, generateTemporaryPassword } from '../../lib/temporary-password';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
@@ -26,17 +28,22 @@ export class AccountService {
 
   async create(input: {
     actor: AccountRow;
-    username: string;
-    displayName: string;
-    temporaryPassword: string;
+    username?: string;
+    displayName?: string;
+    temporaryPassword?: string;
     isAdmin: boolean;
     now: string;
     requestId: string;
     ipHash: string | null;
   }) {
-    const usernameNormalized = normalizeUsername(input.username);
+    const username = defaultText(input.username, '') || generateDefaultUsername();
+    const displayName = defaultText(input.displayName, username);
+    const tempRaw = input.temporaryPassword?.trim() ?? '';
+    const generatedTemporaryPassword = !tempRaw;
+    const temporaryPassword = tempRaw || generateTemporaryPassword();
+    const usernameNormalized = normalizeUsername(username);
     if (!usernameNormalized) {
-      throw new AppError('VALIDATION_ERROR', '用户名规范化后为空', { username: '用户名无效' });
+      throw new AppError('VALIDATION_ERROR', '用户名无效', { username: '用户名无效' });
     }
     const existing = await new AccountRepository(this.db).findByNormalizedUsername(
       usernameNormalized,
@@ -44,7 +51,7 @@ export class AccountService {
     if (existing) {
       throw new AppError('DUPLICATE_USERNAME', '登录名已存在');
     }
-    const hashed = await hashPassword(input.temporaryPassword);
+    const hashed = await hashPassword(temporaryPassword);
     try {
       await this.db.batch([
         this.db
@@ -56,13 +63,13 @@ export class AccountService {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, NULL, 1, ?, ?)`,
           )
           .bind(
-            input.username.trim(),
+            username.trim(),
             usernameNormalized,
             PASSWORD_ALGORITHM,
             hashed.iterations,
             hashed.salt,
             hashed.hash,
-            input.displayName.trim(),
+            displayName.trim(),
             input.isAdmin ? 1 : 0,
             input.now,
             input.now,
@@ -76,8 +83,8 @@ export class AccountService {
               entityType: 'account',
               entityId: null,
               after: {
-                username: input.username.trim(),
-                displayName: input.displayName.trim(),
+                username: username.trim(),
+                displayName: displayName.trim(),
                 isAdmin: input.isAdmin,
               },
               requestId: input.requestId,
@@ -92,8 +99,8 @@ export class AccountService {
               entityType: 'account',
               entityId: null,
               after: {
-                username: input.username.trim(),
-                displayName: input.displayName.trim(),
+                username: username.trim(),
+                displayName: displayName.trim(),
                 isAdmin: input.isAdmin,
               },
               requestId: input.requestId,
@@ -121,7 +128,8 @@ export class AccountService {
       )
       .bind(created.id, input.requestId, 'account.create')
       .run();
-    return toPublicAccount(created, []);
+    const account = toPublicAccount(created, []);
+    return generatedTemporaryPassword ? { ...account, generatedTemporaryPassword: temporaryPassword } : account;
   }
 
   async patch(input: {

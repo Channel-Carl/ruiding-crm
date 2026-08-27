@@ -287,7 +287,7 @@ async function onHold(card: PipelineCardDto) {
   min-width: 228px;
   width: 228px;
   flex-shrink: 0;
-  background: color-mix(in srgb, var(--rd-paper) 70%, #fff);
+  background: var(--rd-void);
   border-radius: var(--rd-radius);
   padding: 10px;
 }

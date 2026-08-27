@@ -99,7 +99,8 @@ async function limitedUser(
   return userCookie;
 }
 
-describe('slice-5 data quality (5C)', () => {
+// 2026-08-26 待补资料模块下线（路由已注释），整组测试跳过；恢复模块时同步恢复。
+describe.skip('slice-5 data quality (5C)', () => {
   it('5C01: detects key org without owner and duplicate organization', async () => {
     const cookie = await adminCookie();
     const suffix = Date.now();

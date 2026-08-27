@@ -108,6 +108,7 @@ export class ContractRepository {
   async list(input: {
     q?: string;
     organizationUnitId?: number;
+    opportunityId?: number;
     endUserOrganizationId?: number;
     ownerAccountId?: number;
     status?: ContractStatus;
@@ -122,15 +123,27 @@ export class ContractRepository {
     const params: unknown[] = [];
     if (!input.archived) where.push('c.archived_at IS NULL');
     if (input.q) {
-      where.push(`(c.title LIKE ? ESCAPE '\\' OR c.contract_no LIKE ? ESCAPE '\\')`);
+      where.push(
+        `(c.title LIKE ? ESCAPE '\\' OR c.contract_no LIKE ? ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM contract_party qp
+            WHERE qp.contract_id = c.id AND qp.name_snapshot LIKE ? ESCAPE '\\'
+          ))`,
+      );
       const like = `%${input.q}%`;
-      params.push(like, like);
+      params.push(like, like, like);
     }
     if (input.organizationUnitId) {
       where.push(
         'EXISTS (SELECT 1 FROM contract_party p WHERE p.contract_id = c.id AND p.organization_unit_id = ?)',
       );
       params.push(input.organizationUnitId);
+    }
+    if (input.opportunityId) {
+      where.push(
+        'EXISTS (SELECT 1 FROM contract_opportunity co WHERE co.contract_id = c.id AND co.opportunity_id = ?)',
+      );
+      params.push(input.opportunityId);
     }
     if (input.endUserOrganizationId) {
       where.push(
@@ -339,5 +352,187 @@ export class ContractRepository {
       .bind(contractId)
       .all<{ id: number; status: string }>()
       .then((result) => result.results);
+  }
+
+  /** Header stat cards: current values vs end of previous Beijing month. */
+  async statsSummary(input: {
+    prevEnd: string;
+    monthStart: string;
+    monthEnd: string;
+    prevStart: string;
+  }): Promise<{
+    totalNow: number;
+    totalPrev: number;
+    performingNow: number;
+    performingPrev: number;
+    monthSignedCents: number;
+    monthSignedCentsPrev: number;
+  }> {
+    const [totalNow, totalPrev, performingNow, performingPrev, monthSigned, monthSignedPrev] =
+      await Promise.all([
+        this.db
+          .prepare('SELECT COUNT(*) AS count FROM contract WHERE archived_at IS NULL')
+          .first<{ count: number }>(),
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM contract
+             WHERE archived_at IS NULL AND substr(created_at, 1, 10) <= ?`,
+          )
+          .bind(input.prevEnd)
+          .first<{ count: number }>(),
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM contract
+             WHERE archived_at IS NULL AND status = 'performing'`,
+          )
+          .first<{ count: number }>(),
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM contract
+             WHERE archived_at IS NULL AND status = 'performing'
+               AND substr(created_at, 1, 10) <= ?`,
+          )
+          .bind(input.prevEnd)
+          .first<{ count: number }>(),
+        this.db
+          .prepare(
+            `SELECT COALESCE(SUM(amount_cents), 0) AS amount FROM contract
+             WHERE archived_at IS NULL AND status IN ('signed', 'performing', 'completed')
+               AND sign_date >= ? AND sign_date <= ?`,
+          )
+          .bind(input.monthStart, input.monthEnd)
+          .first<{ amount: number }>(),
+        this.db
+          .prepare(
+            `SELECT COALESCE(SUM(amount_cents), 0) AS amount FROM contract
+             WHERE archived_at IS NULL AND status IN ('signed', 'performing', 'completed')
+               AND sign_date >= ? AND sign_date <= ?`,
+          )
+          .bind(input.prevStart, input.prevEnd)
+          .first<{ amount: number }>(),
+      ]);
+    return {
+      totalNow: totalNow?.count ?? 0,
+      totalPrev: totalPrev?.count ?? 0,
+      performingNow: performingNow?.count ?? 0,
+      performingPrev: performingPrev?.count ?? 0,
+      monthSignedCents: monthSigned?.amount ?? 0,
+      monthSignedCentsPrev: monthSignedPrev?.amount ?? 0,
+    };
+  }
+
+  /** Assets whose warranty ends within the next 30 days (home-dashboard caliber). */
+  async warrantyExpiringCount(today: string): Promise<number> {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM asset
+         WHERE archived_at IS NULL AND lifecycle_status != 'retired'
+           AND warranty_until IS NOT NULL
+           AND warranty_until >= ? AND warranty_until <= date(?, '+30 days')`,
+      )
+      .bind(today, today)
+      .first<{ count: number }>();
+    return row?.count ?? 0;
+  }
+
+  /** Batched buyer name snapshots for a page of contracts. */
+  async buyerNames(contractIds: number[]): Promise<Map<number, string>> {
+    const map = new Map<number, string>();
+    if (contractIds.length === 0) return map;
+    const placeholders = contractIds.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(
+        `SELECT contract_id, name_snapshot FROM contract_party
+         WHERE role = 'buyer' AND contract_id IN (${placeholders}) ORDER BY id`,
+      )
+      .bind(...contractIds)
+      .all<{ contract_id: number; name_snapshot: string }>();
+    for (const row of result.results) {
+      if (!map.has(row.contract_id)) map.set(row.contract_id, row.name_snapshot);
+    }
+    return map;
+  }
+
+  /** Batched linked opportunity titles (first title + extra count) per contract. */
+  async opportunityTitles(contractIds: number[]): Promise<Map<number, { title: string; extra: number }>> {
+    const map = new Map<number, { title: string; extra: number }>();
+    if (contractIds.length === 0) return map;
+    const placeholders = contractIds.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(
+        `SELECT co.contract_id, o.title FROM contract_opportunity co
+         JOIN opportunity o ON o.id = co.opportunity_id
+         WHERE co.contract_id IN (${placeholders}) ORDER BY co.contract_id, co.opportunity_id`,
+      )
+      .bind(...contractIds)
+      .all<{ contract_id: number; title: string }>();
+    for (const row of result.results) {
+      const entry = map.get(row.contract_id);
+      if (!entry) map.set(row.contract_id, { title: row.title, extra: 0 });
+      else entry.extra += 1;
+    }
+    return map;
+  }
+
+  /** Batched effective received totals (same caliber as receivables list). */
+  async receivedTotals(contractIds: number[]): Promise<Map<number, number>> {
+    const map = new Map<number, number>();
+    if (contractIds.length === 0) return map;
+    const placeholders = contractIds.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(
+        `SELECT i.contract_id, COALESCE(SUM(r.amount_cents), 0) AS received
+         FROM payment_receipt r
+         JOIN payment_installment i ON i.id = r.payment_installment_id
+         WHERE i.contract_id IN (${placeholders})
+           AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM payment_receipt rev
+             WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+           )
+         GROUP BY i.contract_id`,
+      )
+      .bind(...contractIds)
+      .all<{ contract_id: number; received: number }>();
+    for (const row of result.results) {
+      map.set(row.contract_id, row.received);
+    }
+    return map;
+  }
+
+  /** Batched contract items for warranty-end derivation. */
+  async itemWarrantyRows(
+    contractIds: number[],
+  ): Promise<Array<{ contract_id: number; warranty_start_rule: string; specified_warranty_start_date: string | null; warranty_months: number }>> {
+    if (contractIds.length === 0) return [];
+    const placeholders = contractIds.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(
+        `SELECT contract_id, warranty_start_rule, specified_warranty_start_date, warranty_months
+         FROM contract_item WHERE contract_id IN (${placeholders}) ORDER BY contract_id, seq_no`,
+      )
+      .bind(...contractIds)
+      .all<{
+        contract_id: number;
+        warranty_start_rule: string;
+        specified_warranty_start_date: string | null;
+        warranty_months: number;
+      }>();
+    return result.results;
+  }
+
+  /** Batched owner display names for a page of contracts. */
+  async ownerNames(accountIds: number[]): Promise<Map<number, string>> {
+    const map = new Map<number, string>();
+    if (accountIds.length === 0) return map;
+    const placeholders = accountIds.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(`SELECT id, display_name FROM account WHERE id IN (${placeholders})`)
+      .bind(...accountIds)
+      .all<{ id: number; display_name: string }>();
+    for (const row of result.results) {
+      map.set(row.id, row.display_name);
+    }
+    return map;
   }
 }

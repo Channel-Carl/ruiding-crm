@@ -114,14 +114,11 @@ export class SessionRepository {
 export class LoginAttemptRepository {
   constructor(private readonly db: D1Database) {}
 
-  async recentFailures(usernameNormalized: string, ipHash: string, since: string): Promise<number> {
-    const byUser = await this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM login_attempt
-         WHERE username_normalized = ? AND succeeded = 0 AND attempted_at >= ?`,
-      )
-      .bind(usernameNormalized, since)
-      .first<{ count: number }>();
+  /**
+   * 仅按 IP 计数失败次数。按用户名全局锁号会让任何人用已知登录名把管理员锁死（审计 L-1）。
+   * IP 维度仍能挡住单源爆破；分布式喷洒交给平台层限速 / Turnstile。
+   */
+  async recentFailures(ipHash: string, since: string): Promise<number> {
     const byIp = await this.db
       .prepare(
         `SELECT COUNT(*) AS count FROM login_attempt
@@ -129,6 +126,6 @@ export class LoginAttemptRepository {
       )
       .bind(ipHash, since)
       .first<{ count: number }>();
-    return Math.max(byUser?.count ?? 0, byIp?.count ?? 0);
+    return byIp?.count ?? 0;
   }
 }

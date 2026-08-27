@@ -130,6 +130,10 @@ describe('slice-5 dashboard (5A)', () => {
     expect(body.data.timezone).toBe('Asia/Shanghai');
     expect(body.data.asOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(body.data.widgets.activeOpportunities?.count).toBeGreaterThanOrEqual(1);
+    expect(body.data.widgets.homeActiveAmount?.value).toBeGreaterThanOrEqual(0);
+    expect(body.data.widgets.homeActiveCount?.value).toBeGreaterThanOrEqual(1);
+    expect(body.data.funnel?.length).toBeGreaterThanOrEqual(1);
+    expect(body.data.funnel?.some((stage) => stage.key.startsWith('stage_'))).toBeFalsy();
 
     const limitedCookie = await limitedUser(cookie, `dash-limited-${Date.now()}`, [
       { module: 'dashboard', canView: true, canEdit: false, canArchive: false },
@@ -138,7 +142,39 @@ describe('slice-5 dashboard (5A)', () => {
     const limitedSummary = await call('/api/v1/dashboard/summary', { headers: { Cookie: limitedCookie } });
     const limitedBody = (await limitedSummary.json()) as { data: { widgets: Record<string, unknown> } };
     expect(limitedBody.data.widgets.activeOpportunities).toBeUndefined();
-    expect(limitedBody.data.widgets.pipeline).toBeUndefined();
+    expect(limitedBody.data.widgets.homeActiveAmount).toBeUndefined();
+    expect(limitedBody.data.funnel).toBeUndefined();
+  });
+
+  it('5A11: home avg contract value uses contract count denominator', async () => {
+    const cookie = await adminCookie();
+    const summary = await call('/api/v1/dashboard/summary', { headers: { Cookie: cookie } });
+    expect(summary.status).toBe(200);
+    const body = (await summary.json()) as {
+      data: {
+        widgets: {
+          homeSignedAmount?: { value: number | null; count?: number };
+          homeAvgContractValue?: { value: number | null; deltaPct: number | null };
+        };
+      };
+    };
+    const signed = body.data.widgets.homeSignedAmount;
+    const avg = body.data.widgets.homeAvgContractValue;
+    if (!signed?.count || signed.count === 0 || signed.value === null || avg?.value === null) {
+      expect(avg?.value ?? null).toBeNull();
+      return;
+    }
+    expect(avg?.value).toBe(Math.round(signed.value / signed.count));
+  });
+
+  it('5A12: funnel uses tracking status keys not pipeline stages', async () => {
+    const cookie = await adminCookie();
+    const summary = await call('/api/v1/dashboard/summary', { headers: { Cookie: cookie } });
+    const body = (await summary.json()) as { data: { funnel?: Array<{ key: string }> } };
+    const keys = body.data.funnel?.map((stage) => stage.key) ?? [];
+    expect(keys).toContain('tracking_active');
+    expect(keys).not.toContain('lead');
+    expect(keys).not.toContain('stage_lead');
   });
 
   it('5A05: pipeline drill-down count matches opportunity list filter', async () => {

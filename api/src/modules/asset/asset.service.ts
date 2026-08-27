@@ -7,6 +7,7 @@ import type {
 import { AppError } from '../../lib/errors';
 import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
 import { normalizeBrand, normalizeModel, normalizeSerial } from '../../lib/asset-normalize';
+import { escapeLike } from '../../lib/query';
 import {
   computeWarrantyUntil,
   deriveWarrantyViewStatus,
@@ -27,10 +28,6 @@ export interface ServiceBase {
   now: string;
   requestId: string;
   ipHash: string | null;
-}
-
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
 export function toPublicAsset(row: AssetRow, nowIso: string) {

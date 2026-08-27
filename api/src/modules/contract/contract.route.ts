@@ -32,6 +32,7 @@ function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q') || undefined,
     organizationUnitId: c.req.query('organizationUnitId'),
+    opportunityId: c.req.query('opportunityId'),
     endUserOrganizationId: c.req.query('endUserOrganizationId'),
     ownerAccountId: c.req.query('ownerAccountId'),
     status: c.req.query('status') || undefined,
@@ -50,6 +51,11 @@ contractRoutes.get('/contracts', requireAuth, view, async (c) => {
     pageSize: query.pageSize ?? 20,
     sort: c.req.query('sort') || undefined,
   });
+  return c.json(success(data, c.get('requestId')));
+});
+
+contractRoutes.get('/contracts/stats', requireAuth, view, async (c) => {
+  const data = await new ContractService(c.env.DB).stats(nowUtc());
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -76,7 +82,7 @@ contractRoutes.post('/contracts', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -95,7 +101,7 @@ contractRoutes.patch('/contracts/:id', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -110,7 +116,7 @@ contractRoutes.put('/contracts/:id/opportunities', requireAuth, edit, async (c) 
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -125,7 +131,7 @@ contractRoutes.put('/contracts/:id/parties', requireAuth, edit, async (c) => {
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -140,7 +146,7 @@ contractRoutes.put('/contracts/:id/items', requireAuth, edit, async (c) => {
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -155,7 +161,7 @@ contractRoutes.put('/contracts/:id/shipments', requireAuth, edit, async (c) => {
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -172,7 +178,7 @@ contractRoutes.post('/contracts/:id/sign', requireAuth, edit, async (c) => {
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -186,7 +192,7 @@ contractRoutes.post('/contracts/:id/start-performance', requireAuth, edit, async
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -202,7 +208,7 @@ contractRoutes.post('/contracts/:id/complete', requireAuth, edit, async (c) => {
     overrideUnmetConditions: body.overrideUnmetConditions,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -218,7 +224,7 @@ contractRoutes.post('/contracts/:id/cancel', requireAuth, edit, async (c) => {
     forceWithOutstandingFinancialRecords: body.forceWithOutstandingFinancialRecords,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -234,7 +240,7 @@ contractRoutes.post('/contracts/:id/archive', requireAuth, archive, async (c) =>
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -250,7 +256,7 @@ contractRoutes.post('/contracts/:id/restore', requireAuth, archive, async (c) =>
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });

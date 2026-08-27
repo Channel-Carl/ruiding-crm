@@ -12,6 +12,7 @@ import { hashIp } from '../../lib/crypto';
 import { nowUtc } from '../../lib/constants';
 import { AppError } from '../../lib/errors';
 import { requireAuth } from '../../middleware/session';
+import { requireIpPepper } from '../../lib/actor';
 import { SetupService } from './setup.service';
 import { AuthService, clearSessionCookie } from './auth.service';
 import { AccountRepository } from '../../db/repositories/account.repository';
@@ -35,7 +36,7 @@ authRoutes.post('/setup/admin', async (c) => {
     expectedToken: c.env.BOOTSTRAP_TOKEN,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
   return c.json(success({ id: created.id }, c.get('requestId')), 201);
 });
@@ -48,7 +49,7 @@ authRoutes.post('/auth/login', async (c) => {
     now: nowUtc(),
     requestId: c.get('requestId'),
     ip: clientIp(c.req.raw),
-    pepper: c.env.IP_HASH_PEPPER ?? 'local-ip-pepper',
+    pepper: requireIpPepper(c.env),
   });
   c.header('Set-Cookie', result.cookie);
   const permissions = await new AccountRepository(c.env.DB).permissions(result.account.id);
@@ -66,7 +67,7 @@ authRoutes.post('/auth/logout', requireAuth, async (c) => {
     accountId: account.id,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
   c.header('Set-Cookie', clearSessionCookie());
   return c.json(success({ ok: true }, c.get('requestId')));
@@ -99,7 +100,7 @@ authRoutes.post('/auth/change-password', requireAuth, async (c) => {
     sessionId,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
   return c.json(success({ ok: true }, c.get('requestId')));
 });

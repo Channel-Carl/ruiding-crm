@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { ElMessage } from 'element-plus';
 import {
   createAccount,
   listAccounts,
@@ -10,6 +11,12 @@ import {
 } from '../../api/auth';
 import { PERMISSION_MODULE_LABELS, labelOf } from '@ruiding/shared';
 import { ApiClientError } from '../../api/client';
+
+const FIELD_LABELS: Record<string, string> = {
+  username: '用户名',
+  displayName: '姓名',
+  temporaryPassword: '临时密码',
+};
 
 const accounts = ref<AccountPublic[]>([]);
 const loading = ref(false);
@@ -36,6 +43,24 @@ onMounted(() => {
   void load();
 });
 
+function formatApiError(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiClientError)) {
+    return fallback;
+  }
+  const { message, fields } = error.envelope.error;
+  if (!fields) {
+    return message;
+  }
+  const parts = Object.entries(fields).map(([key, detail]) => `${FIELD_LABELS[key] ?? key}：${detail}`);
+  return parts.length > 0 ? `${message}（${parts.join('；')}）` : message;
+}
+
+function openCreate() {
+  createForm.value = { username: '', displayName: '', temporaryPassword: '', isAdmin: false };
+  errorMessage.value = '';
+  createVisible.value = true;
+}
+
 async function load() {
   loading.value = true;
   errorMessage.value = '';
@@ -50,11 +75,25 @@ async function load() {
 
 async function onCreate() {
   try {
-    await createAccount(createForm.value);
+    const created = await createAccount({
+      username: createForm.value.username.trim() || undefined,
+      displayName: createForm.value.displayName.trim() || undefined,
+      temporaryPassword: createForm.value.temporaryPassword.trim() || undefined,
+      isAdmin: createForm.value.isAdmin,
+    });
     createVisible.value = false;
+    if (created.generatedTemporaryPassword) {
+      ElMessage.success({
+        message: `账号已创建。系统生成的临时密码：${created.generatedTemporaryPassword}（请转告对方并提醒首次登录后修改）`,
+        duration: 12000,
+        showClose: true,
+      });
+    } else {
+      ElMessage.success('账号已创建');
+    }
     await load();
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '创建失败';
+    errorMessage.value = formatApiError(error, '创建失败');
   }
 }
 
@@ -116,7 +155,7 @@ async function savePermissions() {
     <template #header>
       <div class="header-row">
         <span>账号管理</span>
-        <el-button type="primary" data-testid="account-create" @click="createVisible = true">新建账号</el-button>
+        <el-button type="primary" data-testid="account-create" @click="openCreate">新建账号</el-button>
       </div>
     </template>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
@@ -143,9 +182,21 @@ async function savePermissions() {
 
     <el-dialog v-model="createVisible" title="新建账号">
       <el-form label-position="top">
-        <el-form-item label="用户名"><el-input v-model="createForm.username" data-testid="account-username" /></el-form-item>
-        <el-form-item label="姓名"><el-input v-model="createForm.displayName" data-testid="account-display-name" /></el-form-item>
-        <el-form-item label="临时密码"><el-input v-model="createForm.temporaryPassword" type="password" show-password data-testid="account-temp-password" /></el-form-item>
+        <el-form-item label="用户名">
+          <el-input v-model="createForm.username" placeholder="留空则自动生成" data-testid="account-username" />
+        </el-form-item>
+        <el-form-item label="姓名">
+          <el-input v-model="createForm.displayName" placeholder="留空则使用用户名" data-testid="account-display-name" />
+        </el-form-item>
+        <el-form-item label="临时密码">
+          <el-input
+            v-model="createForm.temporaryPassword"
+            type="password"
+            show-password
+            placeholder="至少 12 位；留空则系统自动生成"
+            data-testid="account-temp-password"
+          />
+        </el-form-item>
         <el-form-item label="管理员"><el-switch v-model="createForm.isAdmin" /></el-form-item>
       </el-form>
       <template #footer>

@@ -21,7 +21,8 @@ import { assetRoutes } from './modules/asset/asset.route';
 import { serviceCaseRoutes } from './modules/service/service-case.route';
 import { dashboardRoutes } from './modules/dashboard/dashboard.route';
 import { notificationRoutes } from './modules/notification/notification.route';
-import { dataQualityRoutes } from './modules/data-quality/data-quality.route';
+// 2026-08-26 待补资料模块下线，相关路由注释保留备查（恢复时同步恢复 data-quality.route.ts 与测试）。
+// import { dataQualityRoutes } from './modules/data-quality/data-quality.route';
 import { searchRoutes } from './modules/search/search.route';
 
 export function createApp() {
@@ -51,7 +52,7 @@ export function createApp() {
   v1.route('/', serviceCaseRoutes);
   v1.route('/', dashboardRoutes);
   v1.route('/', notificationRoutes);
-  v1.route('/', dataQualityRoutes);
+  // v1.route('/', dataQualityRoutes);
   v1.route('/', searchRoutes);
   app.route('/api/v1', v1);
 

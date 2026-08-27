@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   COMPETITOR_STATUSES,
   INFLUENCE_LEVELS,
+  OPPORTUNITY_HEALTH_VALUES,
   OPPORTUNITY_LOST_REASONS,
   OPPORTUNITY_OUTCOMES,
   OPPORTUNITY_PARAMETER_INFLUENCE,
@@ -97,6 +98,41 @@ export const opportunityPublicSchema = z.object({
   archivedAt: z.string().nullable(),
 });
 export type OpportunityPublic = z.infer<typeof opportunityPublicSchema>;
+
+/** List row enriched with display names and derived health (slice-06 list page). */
+export const opportunityListItemSchema = opportunityPublicSchema.extend({
+  organizationName: z.string(),
+  primaryContactName: z.string().nullable(),
+  ownerName: z.string(),
+  health: z.enum(OPPORTUNITY_HEALTH_VALUES),
+  staleDays: z.number().int().nonnegative(),
+  missingNextAction: z.boolean(),
+});
+export type OpportunityListItem = z.infer<typeof opportunityListItemSchema>;
+
+export const opportunityTrackingBucketSchema = z.object({
+  label: z.string(),
+  count: z.number().int().nonnegative(),
+  amountCents: nonNegativeCentsSchema,
+  /** tracking = active preset/other; won/lost = current-month outcomes. */
+  kind: z.enum(['tracking', 'won', 'lost', 'other']),
+});
+export type OpportunityTrackingBucket = z.infer<typeof opportunityTrackingBucketSchema>;
+
+export const opportunityStatsSchema = z.object({
+  /** Active = open/on_hold and not archived. Prev snapshot = as of Beijing month start. */
+  activeCount: z.number().int().nonnegative(),
+  activeCountPrev: z.number().int().nonnegative(),
+  activeAmountCents: nonNegativeCentsSchema,
+  activeAmountCentsPrev: nonNegativeCentsSchema,
+  /** Open/on_hold deals with expected_close_date inside the Beijing month. */
+  monthExpectedCents: nonNegativeCentsSchema,
+  /** Prev month forecast: same filter but won deals kept (they materialized). */
+  monthExpectedCentsPrev: nonNegativeCentsSchema,
+  staleCount: z.number().int().nonnegative(),
+  tracking: z.array(opportunityTrackingBucketSchema),
+});
+export type OpportunityStats = z.infer<typeof opportunityStatsSchema>;
 
 const createFields = {
   previousOpportunityId: z.number().int().positive().nullable().optional(),
@@ -245,6 +281,7 @@ export const opportunityListQuerySchema = z.object({
   stage: opportunityStageSchema.optional(),
   status: opportunityOutcomeSchema.optional(),
   trackingStatus: z.string().max(200).optional(),
+  source: opportunitySourceSchema.optional(),
   parameterInfluence: parameterInfluenceSchema.optional(),
   productId: z.coerce.number().int().positive().optional(),
   expectedCloseFrom: businessDateSchema.optional(),

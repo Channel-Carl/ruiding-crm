@@ -81,8 +81,10 @@ describe('organization map', () => {
 
     const children = (await (
       await call(`/api/v1/organization-units/${university.id}/children`, { headers: { Cookie: cookie } })
-    ).json()) as { data: Array<{ id: number; name: string }> };
+    ).json()) as { data: Array<{ id: number; name: string; topicCount?: number; contactCount?: number }> };
     expect(children.data.map((item) => item.id)).toEqual([lab.id]);
+    expect(children.data[0]?.topicCount).toBeTypeOf('number');
+    expect(children.data[0]?.contactCount).toBeTypeOf('number');
 
     const warning = await call('/api/v1/organization-units', {
       method: 'POST',

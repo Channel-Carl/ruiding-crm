@@ -52,6 +52,58 @@ export function shanghaiMonthRange(asOf: string): { start: string; end: string }
   };
 }
 
+export function previousMonthRange(asOf: string): { start: string; end: string } {
+  const parts = asOf.split('-').map(Number);
+  let year = parts[0] ?? 0;
+  let month = (parts[1] ?? 1) - 1;
+  if (month <= 0) {
+    month = 12;
+    year -= 1;
+  }
+  return {
+    start: `${year}-${String(month).padStart(2, '0')}-01`,
+    end: monthEnd(year, month),
+  };
+}
+
+export type TrackingFunnelRow = {
+  key: string;
+  label: string;
+  count: number;
+  amountCents: number;
+};
+
+export type ProvinceMetricsRow = {
+  province: string;
+  count: number;
+  amountCents: number;
+};
+
+export type KeyOrgRankRow = {
+  organizationId: number;
+  name: string;
+  province: string | null;
+  count: number;
+  amountCents: number;
+};
+
+export type WarrantyPreviewRow = {
+  id: number;
+  brand: string;
+  model: string;
+  organizationName: string | null;
+  warrantyUntil: string;
+};
+
+export type PaymentPreviewRow = {
+  contractId: number;
+  contractNo: string;
+  organizationName: string | null;
+  outstandingCents: number;
+  dueDate: string;
+  status: 'overdue' | 'due_soon';
+};
+
 /** Last day of the month that is `months` natural months after `asOf`'s month. */
 export function forecastHorizonEnd(asOf: string, months: number): string {
   const parts = asOf.split('-').map(Number);
@@ -92,7 +144,7 @@ export class DashboardRepository {
                 COALESCE(SUM(amount_cents), 0) AS amount,
                 COALESCE(SUM(amount_cents * win_probability), 0) AS weighted
          FROM opportunity
-         WHERE archived_at IS NULL AND status = 'open'`,
+         WHERE archived_at IS NULL AND status IN ('open', 'on_hold')`,
       )
       .first<{ count: number; amount: number; weighted: number }>();
     return {
@@ -481,6 +533,254 @@ export class DashboardRepository {
       title: row.title,
       dueAt: row.due_at,
       priority: row.priority,
+    }));
+  }
+
+  /** Active pipeline at end of `asOfDate` (Shanghai calendar day). */
+  async activeOpportunitiesAt(asOfDate: string): Promise<{ count: number; amountCents: number }> {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount
+         FROM opportunity
+         WHERE substr(created_at, 1, 10) <= ?
+           AND (archived_at IS NULL OR substr(archived_at, 1, 10) > ?)
+           AND (won_date IS NULL OR won_date > ?)
+           AND (lost_date IS NULL OR lost_date > ?)`,
+      )
+      .bind(asOfDate, asOfDate, asOfDate, asOfDate)
+      .first<{ count: number; amount: number }>();
+    return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
+  }
+
+  async signedContractsInRange(range: { start: string; end: string }): Promise<{
+    count: number;
+    amountCents: number;
+  }> {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount
+         FROM contract
+         WHERE archived_at IS NULL
+           AND status IN ('signed', 'performing', 'completed')
+           AND sign_date IS NOT NULL
+           AND sign_date >= ? AND sign_date <= ?`,
+      )
+      .bind(range.start, range.end)
+      .first<{ count: number; amount: number }>();
+    return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
+  }
+
+  async lostThisMonth(ctx: DashboardContext): Promise<{ count: number; amountCents: number }> {
+    const { start, end } = shanghaiMonthRange(ctx.asOf);
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount
+         FROM opportunity
+         WHERE archived_at IS NULL AND status = 'lost'
+           AND lost_date IS NOT NULL AND lost_date >= ? AND lost_date <= ?`,
+      )
+      .bind(start, end)
+      .first<{ count: number; amount: number }>();
+    return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
+  }
+
+  async trackingStatusFunnel(ctx: DashboardContext): Promise<TrackingFunnelRow[]> {
+    const openRows = await this.db
+      .prepare(
+        `SELECT
+           CASE
+             WHEN current_blocker = '跟进中' OR current_blocker IS NULL OR TRIM(current_blocker) = '' THEN 'tracking_active'
+             WHEN current_blocker = '已报价' THEN 'tracking_quoted'
+             WHEN current_blocker = '等结果' THEN 'tracking_waiting'
+             ELSE 'tracking_other'
+           END AS bucket,
+           COUNT(*) AS count,
+           COALESCE(SUM(amount_cents), 0) AS amount
+         FROM opportunity
+         WHERE archived_at IS NULL AND status = 'open'
+         GROUP BY bucket`,
+      )
+      .all<{ bucket: string; count: number; amount: number }>();
+    const byBucket = new Map(openRows.results.map((row) => [row.bucket, row]));
+    const [won, lost] = await Promise.all([this.wonThisMonth(ctx), this.lostThisMonth(ctx)]);
+    const stages: TrackingFunnelRow[] = [
+      {
+        key: 'tracking_active',
+        label: '跟进中',
+        count: byBucket.get('tracking_active')?.count ?? 0,
+        amountCents: byBucket.get('tracking_active')?.amount ?? 0,
+      },
+      {
+        key: 'tracking_quoted',
+        label: '已报价',
+        count: byBucket.get('tracking_quoted')?.count ?? 0,
+        amountCents: byBucket.get('tracking_quoted')?.amount ?? 0,
+      },
+      {
+        key: 'tracking_waiting',
+        label: '等结果',
+        count: byBucket.get('tracking_waiting')?.count ?? 0,
+        amountCents: byBucket.get('tracking_waiting')?.amount ?? 0,
+      },
+      {
+        key: 'won_month',
+        label: '本月已成交',
+        count: won.count,
+        amountCents: won.amountCents,
+      },
+      {
+        key: 'lost_month',
+        label: '本月丢单',
+        count: lost.count,
+        amountCents: lost.amountCents,
+      },
+    ];
+    const other = byBucket.get('tracking_other');
+    if (other && other.count > 0) {
+      stages.splice(3, 0, {
+        key: 'tracking_other',
+        label: '其他',
+        count: other.count,
+        amountCents: other.amount,
+      });
+    }
+    return stages;
+  }
+
+  async activeOpportunitiesByProvince(): Promise<ProvinceMetricsRow[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT
+           CASE
+             WHEN ou.province IS NULL OR TRIM(ou.province) = '' THEN '未填写'
+             ELSE TRIM(ou.province)
+           END AS province,
+           COUNT(*) AS count,
+           COALESCE(SUM(o.amount_cents), 0) AS amount
+         FROM opportunity o
+         JOIN organization_unit ou ON ou.id = o.organization_unit_id
+         WHERE o.archived_at IS NULL AND o.status IN ('open', 'on_hold')
+         GROUP BY province
+         ORDER BY amount DESC, count DESC, province ASC`,
+      )
+      .all<{ province: string; count: number; amount: number }>();
+    return rows.results.map((row) => ({
+      province: row.province,
+      count: row.count,
+      amountCents: row.amount,
+    }));
+  }
+
+  async keyOrganizationRanking(limit = 5): Promise<KeyOrgRankRow[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT ou.id AS organization_id,
+                ou.name,
+                ou.province,
+                COUNT(*) AS count,
+                COALESCE(SUM(o.amount_cents), 0) AS amount
+         FROM opportunity o
+         JOIN organization_unit ou ON ou.id = o.organization_unit_id
+         WHERE o.archived_at IS NULL AND o.status IN ('open', 'on_hold')
+           AND ou.archived_at IS NULL AND ou.importance = 'key'
+         GROUP BY ou.id, ou.name, ou.province
+         ORDER BY amount DESC, count DESC, ou.name ASC
+         LIMIT ?`,
+      )
+      .bind(limit)
+      .all<{ organization_id: number; name: string; province: string | null; count: number; amount: number }>();
+    return rows.results.map((row) => ({
+      organizationId: row.organization_id,
+      name: row.name,
+      province: row.province,
+      count: row.count,
+      amountCents: row.amount,
+    }));
+  }
+
+  async warrantyExpiringPreview(nowIso: string, limit = 8): Promise<WarrantyPreviewRow[]> {
+    const today = shanghaiToday(nowIso);
+    const rows = await this.db
+      .prepare(
+        `SELECT a.id, a.brand, a.model, a.warranty_until,
+                ou.name AS organization_name
+         FROM asset a
+         LEFT JOIN organization_unit ou ON ou.id = a.installed_organization_unit_id
+         WHERE a.archived_at IS NULL AND a.lifecycle_status != 'retired'
+           AND a.warranty_until IS NOT NULL
+           AND a.warranty_until >= ? AND a.warranty_until <= date(?, '+30 days')
+         ORDER BY a.warranty_until ASC, a.id ASC
+         LIMIT ?`,
+      )
+      .bind(today, today, limit)
+      .all<{
+        id: number;
+        brand: string;
+        model: string;
+        warranty_until: string;
+        organization_name: string | null;
+      }>();
+    return rows.results.map((row) => ({
+      id: row.id,
+      brand: row.brand,
+      model: row.model,
+      organizationName: row.organization_name,
+      warrantyUntil: row.warranty_until,
+    }));
+  }
+
+  async paymentDuePreview(todayShanghai: string, limit = 8): Promise<PaymentPreviewRow[]> {
+    const dueSoonEnd = new Date(`${todayShanghai}T00:00:00+08:00`);
+    dueSoonEnd.setDate(dueSoonEnd.getDate() + 7);
+    const dueSoonEndStr = dueSoonEnd.toISOString().slice(0, 10);
+    const rows = await this.db
+      .prepare(
+        `SELECT c.id AS contract_id,
+                c.contract_no,
+                buyer.name_snapshot AS organization_name,
+                i.due_date,
+                MAX(0, i.amount_cents - COALESCE(eff.received, 0)) AS outstanding
+         FROM payment_installment i
+         JOIN contract c ON c.id = i.contract_id AND c.archived_at IS NULL
+         LEFT JOIN contract_party buyer
+           ON buyer.contract_id = c.id AND buyer.role = 'buyer'
+         LEFT JOIN (
+           SELECT r.payment_installment_id, SUM(r.amount_cents) AS received
+           FROM payment_receipt r
+           WHERE r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM payment_receipt rev
+               WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+             )
+           GROUP BY r.payment_installment_id
+         ) eff ON eff.payment_installment_id = i.id
+         WHERE i.cancelled_at IS NULL
+           AND COALESCE(eff.received, 0) < i.amount_cents
+           AND (
+             i.due_date < ?
+             OR (i.due_date >= ? AND i.due_date <= ?)
+           )
+         ORDER BY
+           CASE WHEN i.due_date < ? THEN 0 ELSE 1 END,
+           i.due_date ASC,
+           c.id ASC
+         LIMIT ?`,
+      )
+      .bind(todayShanghai, todayShanghai, dueSoonEndStr, todayShanghai, limit)
+      .all<{
+        contract_id: number;
+        contract_no: string;
+        organization_name: string | null;
+        due_date: string;
+        outstanding: number;
+      }>();
+    return rows.results.map((row) => ({
+      contractId: row.contract_id,
+      contractNo: row.contract_no,
+      organizationName: row.organization_name,
+      outstandingCents: row.outstanding,
+      dueDate: row.due_date,
+      status: row.due_date < todayShanghai ? 'overdue' : 'due_soon',
     }));
   }
 }

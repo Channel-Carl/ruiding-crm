@@ -2,7 +2,31 @@ import { z } from 'zod';
 
 export const usernameSchema = z.string().min(1).max(64);
 export const displayNameSchema = z.string().min(1).max(100);
-export const passwordSchema = z.string().min(12).max(128);
+
+const COMMON_PASSWORDS = new Set([
+  'password1234',
+  'password12345',
+  'password123456',
+  'qwertyuiopas',
+  '123456789012',
+  '1234567890123',
+  'admin1234567',
+  'changeme1234',
+  'letmein12345',
+]);
+
+function rejectWeakPassword(value: string, ctx: z.RefinementCtx) {
+  const normalized = value.trim().toLowerCase();
+  if (
+    COMMON_PASSWORDS.has(normalized) ||
+    /^[0-9]+$/.test(normalized) ||
+    /^(.)\1{11,}$/.test(normalized)
+  ) {
+    ctx.addIssue({ code: 'custom', message: '密码过于常见或过于简单，请换一个' });
+  }
+}
+
+export const passwordSchema = z.string().min(12).max(128).superRefine(rejectWeakPassword);
 
 export const setupAdminRequestSchema = z.object({
   username: usernameSchema,
@@ -60,10 +84,24 @@ export const accountPublicSchema = z.object({
 export const meResponseSchema = accountPublicSchema;
 export type AccountPublic = z.infer<typeof accountPublicSchema>;
 
+const optionalTemporaryPasswordSchema = z
+  .string()
+  .max(128)
+  .optional()
+  .superRefine((value, ctx) => {
+    const trimmed = value?.trim();
+    if (!trimmed) return;
+    if (trimmed.length < 12) {
+      ctx.addIssue({ code: 'custom', message: '临时密码至少 12 位' });
+      return;
+    }
+    rejectWeakPassword(trimmed, ctx);
+  });
+
 export const createAccountRequestSchema = z.object({
-  username: usernameSchema,
-  displayName: displayNameSchema,
-  temporaryPassword: passwordSchema,
+  username: z.string().max(64).optional(),
+  displayName: z.string().max(100).optional(),
+  temporaryPassword: optionalTemporaryPasswordSchema,
   isAdmin: z.boolean().default(false),
 });
 

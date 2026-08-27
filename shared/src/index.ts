@@ -24,5 +24,6 @@ export * from './schemas/dashboard';
 export * from './schemas/data-quality';
 export * from './schemas/search';
 export * from './lib/normalize';
+export * from './lib/service-case-region';
 export * from './permissions/modules';
 export * from './labels/zh';

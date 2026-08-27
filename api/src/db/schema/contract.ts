@@ -260,3 +260,29 @@ export const paymentReceipt = sqliteTable(
     ),
   ],
 );
+
+export const contractShipment = sqliteTable(
+  'contract_shipment',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    contractId: integer('contract_id')
+      .notNull()
+      .references(() => contract.id, { onDelete: 'restrict' }),
+    trackingNo: text('tracking_no'),
+    shippedAt: text('shipped_at'),
+    recipientAddress: text('recipient_address'),
+    recipientContact: text('recipient_contact'),
+    remark: text('remark'),
+    rowVersion: integer('row_version').notNull().default(1),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    archivedAt: text('archived_at'),
+    archivedByAccountId: integer('archived_by_account_id').references(() => account.id, {
+      onDelete: 'restrict',
+    }),
+  },
+  (table) => [
+    index('idx_contract_shipment_contract').on(table.contractId, desc(table.shippedAt), desc(table.id)),
+    check('contract_shipment_row_version', sql`${table.rowVersion} >= 1`),
+  ],
+);

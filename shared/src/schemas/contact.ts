@@ -95,3 +95,21 @@ export const mergeContactRequestSchema = z.object({
   previewHash: z.string().min(16).max(128),
   reason: z.string().min(1).max(500),
 });
+
+export const contactStatCardSchema = z.object({
+  value: z.number().int().nonnegative(),
+  /** Value at the end of the previous month. */
+  previousValue: z.number().int().nonnegative(),
+  /** Basis points (1/10000); null when previous is zero. */
+  deltaPct: z.number().int().nullable(),
+});
+
+export const contactStatsSchema = z.object({
+  asOf: z.string(),
+  total: contactStatCardSchema,
+  active: contactStatCardSchema,
+  archived: contactStatCardSchema,
+});
+
+export type ContactStatCard = z.infer<typeof contactStatCardSchema>;
+export type ContactStats = z.infer<typeof contactStatsSchema>;

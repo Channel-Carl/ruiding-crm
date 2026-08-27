@@ -1,9 +1,6 @@
 import type { SearchHit, SearchHitType } from '@ruiding/shared';
 import type { AccountRow } from '../../db/repositories/account.repository';
-
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
-}
+import { escapeLike } from '../../lib/query';
 
 const PER_TYPE_LIMIT = 5;
 const TOTAL_LIMIT = 20;

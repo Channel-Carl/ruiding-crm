@@ -2,13 +2,16 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import type { ContactPublic } from '@ruiding/shared';
+import { Box, DArrowRight, MoreFilled, Plus, Refresh, Search, User, UserFilled } from '@element-plus/icons-vue';
+import type { ContactPublic, ContactStats } from '@ruiding/shared';
 import {
   archiveContact,
   createContact,
   getContact,
+  getContactStats,
   listContacts,
   mergeContact,
+  patchContact,
   previewContactMerge,
   restoreContact,
   type ContactDetail,
@@ -27,10 +30,13 @@ const canArchive = computed(() =>
   Boolean(auth.account?.isAdmin || auth.account?.permissions.some((item) => item.module === 'customer_map' && item.canArchive)),
 );
 const items = ref<ContactPublic[]>([]);
-const nextCursor = ref<string | null>(null);
+const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
 const detail = ref<ContactDetail | null>(null);
+const detailDrawerOpen = ref(false);
+const detailLoading = ref(false);
+const stats = ref<ContactStats | null>(null);
 const createOpen = ref(false);
 const form = ref({
   name: '',
@@ -48,6 +54,8 @@ const q = computed(() => String(route.query.q ?? ''));
 const organizationUnitId = computed(() => String(route.query.organizationUnitId ?? ''));
 const includeDescendants = computed(() => route.query.includeDescendants === '1');
 const includeArchived = computed(() => route.query.includeArchived === '1');
+const page = computed(() => Math.max(1, Number(route.query.page) || 1));
+const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
 
 async function resolveOrgLabel(orgId: number): Promise<string> {
   if (!orgId) return '';
@@ -85,7 +93,7 @@ function setQuery(next: Record<string, string | undefined>) {
   void router.replace({ query });
 }
 
-async function load(cursor?: string) {
+async function load() {
   loading.value = true;
   errorMessage.value = '';
   try {
@@ -94,10 +102,14 @@ async function load(cursor?: string) {
       organizationUnitId: organizationUnitId.value || undefined,
       includeDescendants: includeDescendants.value ? 'true' : undefined,
       includeArchived: includeArchived.value ? 'true' : undefined,
-      cursor,
+      page: String(page.value),
+      pageSize: String(pageSize.value),
     });
-    items.value = cursor ? [...items.value, ...data.items] : data.items;
-    nextCursor.value = data.page.nextCursor;
+    items.value = data.items;
+    total.value = data.page.total ?? data.items.length;
+    if (data.items.length === 0 && page.value > 1 && total.value > 0) {
+      setQuery({ page: undefined });
+    }
   } catch (error) {
     errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载联系人';
   } finally {
@@ -105,30 +117,74 @@ async function load(cursor?: string) {
   }
 }
 
+async function loadStats() {
+  try {
+    stats.value = await getContactStats();
+  } catch {
+    stats.value = null;
+  }
+}
+
+function reload() {
+  void load();
+  void loadStats();
+}
+
 onMounted(async () => {
-  if (organizationUnitId.value) {
+  if (route.query.create === '1' && organizationUnitId.value) {
     form.value.organizationUnitId = Number(organizationUnitId.value);
     form.value.organizationLabel = await resolveOrgLabel(form.value.organizationUnitId);
     orgFilterLabel.value = form.value.organizationLabel;
     if (canEdit.value) {
       createOpen.value = true;
     }
+  } else if (organizationUnitId.value) {
+    orgFilterLabel.value = await resolveOrgLabel(Number(organizationUnitId.value));
   }
   await load();
+  void loadStats();
   if (openContactId.value) {
+    detailDrawerOpen.value = true;
     await openDetail(openContactId.value);
   }
 });
-watch([q, organizationUnitId, includeDescendants, includeArchived], () => {
+watch([q, organizationUnitId, includeDescendants, includeArchived, page, pageSize], () => {
   void load();
 });
 watch(openContactId, async (id) => {
-  if (id) await openDetail(id);
-  else detail.value = null;
+  if (id) {
+    detailDrawerOpen.value = true;
+    if (detail.value?.id !== id) {
+      await openDetail(id);
+    }
+    return;
+  }
+  detailDrawerOpen.value = false;
+  detail.value = null;
 });
 
 async function openDetail(id: number) {
-  detail.value = await getContact(id);
+  detailLoading.value = true;
+  try {
+    detail.value = await getContact(id);
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+async function selectContact(id: number) {
+  setQuery({ contactId: String(id) });
+}
+
+function closeDetail() {
+  detailDrawerOpen.value = false;
+}
+
+function onDetailDrawerClosed() {
+  if (openContactId.value) {
+    setQuery({ contactId: undefined });
+  }
+  detail.value = null;
 }
 
 async function createWithConfirm(confirmDuplicate = false) {
@@ -160,15 +216,72 @@ async function onCreate() {
       organizationLabel: form.value.organizationLabel,
     };
     await load();
-    await openDetail(created.id);
+    void loadStats();
+    await selectContact(created.id);
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmDuplicate) {
       await ElMessageBox.confirm(`可能重复：${error.envelope.error.fields.similarNames}。仍要创建？`, '重复预警');
       await createWithConfirm(true);
       createOpen.value = false;
       await load();
+      void loadStats();
     } else {
       errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '创建失败';
+    }
+  }
+}
+
+const editOpen = ref(false);
+const editForm = ref({ name: '', phone: '', email: '', remark: '' });
+
+function onOpenEdit() {
+  if (!detail.value) return;
+  editForm.value = {
+    name: detail.value.name ?? '',
+    phone: detail.value.phone ?? '',
+    email: detail.value.email ?? '',
+    remark: detail.value.remark ?? '',
+  };
+  editOpen.value = true;
+}
+
+async function onSaveEdit() {
+  if (!detail.value) return;
+  try {
+    const updated = await patchContact(detail.value.id, {
+      name: editForm.value.name || undefined,
+      phone: editForm.value.phone || null,
+      email: editForm.value.email || null,
+      remark: editForm.value.remark || null,
+      rowVersion: detail.value.rowVersion,
+    });
+    editOpen.value = false;
+    ElMessage.success('联系人已保存');
+    await load();
+    void loadStats();
+    detail.value = await getContact(updated.id);
+  } catch (error) {
+    if (error instanceof ApiClientError && error.envelope.error.fields?.confirmDuplicate) {
+      try {
+        await ElMessageBox.confirm(`可能重复：${error.envelope.error.fields.similarNames}。仍要保存？`, '重复预警');
+        await patchContact(detail.value.id, {
+          name: editForm.value.name || undefined,
+          phone: editForm.value.phone || null,
+          email: editForm.value.email || null,
+          remark: editForm.value.remark || null,
+          rowVersion: detail.value.rowVersion,
+          confirmDuplicate: true,
+        });
+        editOpen.value = false;
+        await load();
+        detail.value = await getContact(detail.value.id);
+      } catch (retryError) {
+        if (retryError instanceof ApiClientError) {
+          ElMessage.error(retryError.envelope.error.message);
+        }
+      }
+    } else {
+      ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '保存失败');
     }
   }
 }
@@ -182,6 +295,7 @@ async function onArchive() {
     await archiveContact(detail.value.id, detail.value.rowVersion);
   }
   await load();
+  void loadStats();
   detail.value = await getContact(detail.value.id);
 }
 
@@ -207,7 +321,19 @@ async function onMerge() {
     reason: '界面合并',
   });
   await load();
-  await openDetail(target.id);
+  void loadStats();
+  await selectContact(target.id);
+}
+
+function onDetailCommand(command: string) {
+  if (command === 'followup') void onOpenFollowUp();
+  else if (command === 'need') onCreateNeed();
+  else if (command === 'archive') void onArchive();
+  else if (command === 'merge') void onMerge();
+}
+
+function primaryOrgPath(contact: ContactPublic | ContactDetail): string {
+  return (contact.primaryOrganizationPath ?? []).join(' / ');
 }
 
 function primaryOrgId(contact: ContactDetail): number | null {
@@ -228,9 +354,66 @@ function onCreateNeed() {
   });
 }
 
-// ---------------------------------------------------------------------------
-// 6E: quick follow-up ("记跟进") — write a note, set next date, done.
-// ---------------------------------------------------------------------------
+const AVATAR_COLORS = ['#4080ff', '#00b42a', '#ff7d00', '#722ed1', '#14c9c9', '#f53f3f'];
+
+function avatarColor(name: string): string {
+  let hash = 0;
+  for (const ch of name) {
+    hash = (hash * 31 + (ch.codePointAt(0) ?? 0)) % 997;
+  }
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length] ?? '#4080ff';
+}
+
+type StatCardView = {
+  key: string;
+  label: string;
+  value: number;
+  delta: number;
+  pct: string;
+  arrow: string;
+  tone: 'up' | 'down' | 'flat';
+  icon: typeof User;
+  color: string;
+  bg: string;
+};
+
+const statCards = computed<StatCardView[]>(() => {
+  const s = stats.value;
+  const build = (
+    key: string,
+    label: string,
+    card: { value: number; previousValue: number; deltaPct: number | null } | undefined,
+    icon: typeof User,
+    color: string,
+    bg: string,
+  ): StatCardView => {
+    const value = card?.value ?? 0;
+    const previousValue = card?.previousValue ?? 0;
+    const delta = value - previousValue;
+    const pct =
+      card?.deltaPct === null || card?.deltaPct === undefined
+        ? ''
+        : `${Math.abs(card.deltaPct / 100).toFixed(1)}%`;
+    return {
+      key,
+      label,
+      value,
+      delta: Math.abs(delta),
+      pct,
+      arrow: delta > 0 ? '↑' : delta < 0 ? '↓' : '—',
+      tone: delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat',
+      icon,
+      color,
+      bg,
+    };
+  };
+  return [
+    build('total', '联系人总数', s?.total, User, '#165dff', '#e8f0ff'),
+    build('active', '活跃联系人', s?.active, UserFilled, '#00b42a', '#e8ffea'),
+    build('archived', '已归档联系人', s?.archived, Box, '#ff7d00', '#fff3e8'),
+  ];
+});
+
 const followUpOpen = ref(false);
 const followUpForm = ref({ content: '', nextFollowUpAt: '', opportunityId: 0, opportunityLabel: '' });
 const followUpOppHits = ref<Array<{ id: number; title: string; organizationUnitId: number }>>([]);
@@ -282,70 +465,231 @@ async function onSaveFollowUp() {
     ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '记录失败');
   }
 }
+
+function resetFilters() {
+  orgFilterLabel.value = '';
+  setQuery({
+    q: undefined,
+    organizationUnitId: undefined,
+    includeDescendants: undefined,
+    includeArchived: undefined,
+    page: undefined,
+  });
+}
 </script>
 
 <template>
-  <div class="page-split">
-    <aside class="page-split__aside page-split__aside--wide">
-      <div class="page-split__filters">
-        <el-input :model-value="q" placeholder="搜索姓名" @update:model-value="setQuery({ q: $event })" />
+  <div class="contacts-page">
+    <header class="contacts-page__head">
+      <div>
+        <h1>联系人</h1>
+        <p>统一查看与维护机构联系人信息</p>
+      </div>
+      <el-button v-if="canEdit" type="primary" data-testid="contact-create" @click="createOpen = true">
+        <el-icon class="btn-icon"><Plus /></el-icon>新建联系人
+      </el-button>
+    </header>
+
+    <section class="stat-cards" data-testid="contact-stats">
+      <div v-for="card in statCards" :key="card.key" class="stat-card">
+        <span class="stat-card__icon" :style="{ color: card.color, background: card.bg }">
+          <el-icon :size="22"><component :is="card.icon" /></el-icon>
+        </span>
+        <div class="stat-card__body">
+          <span class="stat-card__label">{{ card.label }}</span>
+          <strong class="stat-card__value">{{ card.value }}</strong>
+          <span class="stat-card__delta">
+            较上月
+            <em :class="card.tone">{{ card.arrow }} {{ card.delta }}</em>
+            <template v-if="card.pct">({{ card.pct }})</template>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="filter-bar">
+      <el-input
+        :model-value="q"
+        class="filter-bar__search"
+        placeholder="搜索姓名或所属机构"
+        clearable
+        :prefix-icon="Search"
+        @update:model-value="setQuery({ q: $event || undefined, page: undefined })"
+      />
+      <div class="filter-bar__org">
+        <span class="filter-bar__label">所属机构</span>
         <el-autocomplete
           v-model="orgFilterLabel"
+          class="filter-bar__org-select"
           :fetch-suggestions="searchOrganization"
-          placeholder="筛选所属机构"
+          placeholder="全部机构"
           clearable
-          @select="(item: { id: number; value: string }) => setQuery({ organizationUnitId: String(item.id) })"
-          @clear="setQuery({ organizationUnitId: undefined })"
+          @select="(item: { id: number; value: string }) => setQuery({ organizationUnitId: String(item.id), page: undefined })"
+          @clear="setQuery({ organizationUnitId: undefined, page: undefined })"
         />
-        <el-checkbox :model-value="includeDescendants" @update:model-value="setQuery({ includeDescendants: $event ? '1' : undefined })">含下级</el-checkbox>
-        <el-checkbox :model-value="includeArchived" @update:model-value="setQuery({ includeArchived: $event ? '1' : undefined })">含已归档</el-checkbox>
-        <el-button v-if="canEdit" type="primary" data-testid="contact-create" @click="createOpen = true">新建联系人</el-button>
       </div>
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-      <el-skeleton v-if="loading" :rows="6" animated />
-      <el-empty v-else-if="items.length === 0" description="暂无联系人" />
-      <el-table v-else :data="items" data-testid="contact-table" @row-click="(row: ContactPublic) => openDetail(row.id)">
-        <el-table-column prop="name" label="姓名" />
-        <el-table-column label="所属机构">
-          <template #default="{ row }">{{ (row.primaryOrganizationPath ?? []).join(' / ') || '—' }}</template>
-        </el-table-column>
-        <el-table-column prop="phone" label="电话" />
-        <el-table-column prop="email" label="邮箱" />
-      </el-table>
-      <el-button v-if="nextCursor" :loading="loading" @click="load(nextCursor)">加载更多</el-button>
-    </aside>
-    <main class="page-split__main">
-      <el-empty v-if="!detail" description="选择联系人查看详情" />
-      <el-card v-else data-testid="contact-detail">
-        <template #header>{{ detail.name }}</template>
-        <el-descriptions :column="1" border>
-          <el-descriptions-item label="电话">{{ detail.phone || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="邮箱">{{ detail.email || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="备注">{{ detail.remark || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="最近联系">{{ detail.lastContactAt || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="归档">{{ detail.archivedAt ? '已归档' : '有效' }}</el-descriptions-item>
-        </el-descriptions>
-        <h4>任职机构</h4>
-        <el-table :data="detail.affiliations">
-          <el-table-column label="单位">
-            <template #default="{ row }">{{ row.organizationPath.join(' / ') }}</template>
+      <el-checkbox
+        :model-value="includeDescendants"
+        @update:model-value="setQuery({ includeDescendants: $event ? '1' : undefined, page: undefined })"
+      >含下级</el-checkbox>
+      <el-checkbox
+        :model-value="includeArchived"
+        @update:model-value="setQuery({ includeArchived: $event ? '1' : undefined, page: undefined })"
+      >含已归档</el-checkbox>
+      <div class="filter-bar__spacer"></div>
+      <el-button circle :icon="Refresh" title="刷新" @click="reload" />
+      <el-button @click="resetFilters">重置筛选</el-button>
+    </section>
+
+    <div class="contacts-body">
+      <section class="table-card">
+        <div class="table-card__head">共 {{ total }} 条联系人</div>
+        <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+        <el-skeleton v-if="loading" :rows="6" animated />
+        <el-empty v-else-if="items.length === 0" description="暂无联系人" />
+        <el-table
+          v-else
+          :data="items"
+          data-testid="contact-table"
+          row-key="id"
+          :current-row-key="detail?.id"
+          highlight-current-row
+          class="table-card__table"
+          @row-click="(row: ContactPublic) => selectContact(row.id)"
+        >
+          <el-table-column label="姓名" min-width="140">
+            <template #default="{ row }">
+              <span class="cell-name">
+                <span class="avatar" :style="{ background: avatarColor(row.name) }">{{ row.name.charAt(0) }}</span>
+                <span class="cell-name__text">{{ row.name }}</span>
+                <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+              </span>
+            </template>
           </el-table-column>
-          <el-table-column label="主要">
-            <template #default="{ row }">{{ row.isPrimary ? '是' : '否' }}</template>
+          <el-table-column label="所属机构" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ primaryOrgPath(row) || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="phone" label="电话" min-width="120">
+            <template #default="{ row }">{{ row.phone || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="email" label="邮箱" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.email || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.remark || '—' }}</template>
           </el-table-column>
         </el-table>
-        <div class="actions">
-          <el-button v-if="canEdit" type="primary" data-testid="contact-log-followup" @click="onOpenFollowUp">
-            记跟进
-          </el-button>
-          <el-button v-if="canEdit && auth.canEdit('research')" data-testid="contact-create-need" @click="onCreateNeed">
-            新建销售机会
-          </el-button>
-          <el-button v-if="canArchive" @click="onArchive">{{ detail.archivedAt ? '恢复联系人' : '归档联系人' }}</el-button>
-          <el-button v-if="auth.isAdmin" type="danger" @click="onMerge">合并联系人</el-button>
+        <div class="table-card__foot">
+          <span class="table-card__total">共 {{ total }} 条</span>
+          <el-pagination
+            :current-page="page"
+            :page-size="pageSize"
+            :page-sizes="[10, 20, 50]"
+            :total="total"
+            background
+            layout="sizes, prev, pager, next, jumper"
+            @current-change="setQuery({ page: $event > 1 ? String($event) : undefined })"
+            @size-change="setQuery({ pageSize: String($event), page: undefined })"
+          />
         </div>
-      </el-card>
-    </main>
+      </section>
+    </div>
+
+    <el-drawer
+      v-model="detailDrawerOpen"
+      direction="rtl"
+      size="400px"
+      :show-close="false"
+      :with-header="false"
+      append-to-body
+      class="contact-detail-drawer"
+      data-testid="contact-detail"
+      @closed="onDetailDrawerClosed"
+    >
+      <el-skeleton v-if="detailLoading" :rows="8" animated />
+      <aside v-else-if="detail" class="detail-card">
+        <button
+          type="button"
+          class="detail-drawer-close"
+          data-testid="contact-detail-close"
+          aria-label="收起详情"
+          title="收起详情"
+          @click="closeDetail"
+        >
+          <el-icon :size="16"><DArrowRight /></el-icon>
+        </button>
+        <div class="detail-card__head">
+            <span class="avatar avatar--lg" :style="{ background: avatarColor(detail.name) }">{{ detail.name.charAt(0) }}</span>
+            <div class="detail-card__title">
+              <strong>
+                {{ detail.name }}
+                <el-tag v-if="detail.archivedAt" size="small" type="info">已归档</el-tag>
+              </strong>
+              <p>{{ primaryOrgPath(detail) || '未设置所属机构' }}</p>
+            </div>
+            <div class="detail-card__actions">
+              <el-button v-if="canEdit" type="primary" data-testid="contact-edit" @click="onOpenEdit">编辑联系人</el-button>
+              <el-dropdown trigger="click" @command="onDetailCommand">
+                <el-button :icon="MoreFilled" title="更多操作" />
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-if="canEdit" command="followup" data-testid="contact-log-followup">记跟进</el-dropdown-item>
+                    <el-dropdown-item v-if="canEdit && (auth.canEdit('opportunity') || auth.canEdit('research'))" command="need" data-testid="contact-create-need">新建销售机会</el-dropdown-item>
+                    <el-dropdown-item v-if="canArchive" command="archive" divided>
+                      {{ detail.archivedAt ? '恢复联系人' : '归档联系人' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="auth.isAdmin" command="merge">合并联系人</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
+          </div>
+
+          <div class="detail-card__quick">
+            <el-button tag="a" :href="detail.phone ? `tel:${detail.phone}` : undefined" :disabled="!detail.phone">
+              打电话
+            </el-button>
+            <el-button tag="a" :href="detail.email ? `mailto:${detail.email}` : undefined" :disabled="!detail.email">
+              发邮件
+            </el-button>
+          </div>
+
+          <dl class="detail-card__fields">
+            <div class="detail-card__field">
+              <dt>姓名</dt>
+              <dd>{{ detail.name }}</dd>
+            </div>
+            <div class="detail-card__field">
+              <dt>所属机构</dt>
+              <dd>{{ primaryOrgPath(detail) || '—' }}</dd>
+            </div>
+            <div class="detail-card__field">
+              <dt>电话</dt>
+              <dd>{{ detail.phone || '—' }}</dd>
+            </div>
+            <div class="detail-card__field">
+              <dt>邮箱</dt>
+              <dd>{{ detail.email || '—' }}</dd>
+            </div>
+          </dl>
+
+          <div class="detail-card__block">
+            <span class="detail-card__block-label">备注</span>
+            <p class="detail-card__remark">{{ detail.remark || '—' }}</p>
+          </div>
+
+          <div v-if="detail.affiliations.length" class="detail-card__block">
+            <span class="detail-card__block-label">任职机构</span>
+            <ul class="detail-card__affiliations">
+              <li v-for="item in detail.affiliations" :key="item.id">
+                <span>{{ item.organizationPath.join(' / ') }}</span>
+                <el-tag v-if="item.isPrimary && !item.endDate" size="small">主要</el-tag>
+              </li>
+            </ul>
+          </div>
+      </aside>
+    </el-drawer>
+
     <el-dialog v-model="followUpOpen" title="记跟进" width="420px">
       <el-form label-position="top">
         <el-form-item v-if="followUpOppHits.length" label="关联销售机会（可空）">
@@ -375,6 +719,18 @@ async function onSaveFollowUp() {
         <el-button type="primary" data-testid="contact-followup-save" @click="onSaveFollowUp">保存</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="editOpen" title="编辑联系人" width="480px">
+      <el-form label-position="top">
+        <el-form-item label="姓名"><el-input v-model="editForm.name" data-testid="contact-edit-name" /></el-form-item>
+        <el-form-item label="电话"><el-input v-model="editForm.phone" /></el-form-item>
+        <el-form-item label="邮箱"><el-input v-model="editForm.email" /></el-form-item>
+        <el-form-item label="备注"><el-input v-model="editForm.remark" type="textarea" :rows="3" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editOpen = false">取消</el-button>
+        <el-button type="primary" data-testid="contact-edit-save" @click="onSaveEdit">保存</el-button>
+      </template>
+    </el-dialog>
     <el-dialog v-model="createOpen" title="新建联系人" width="480px">
       <el-form label-position="top">
         <el-form-item label="姓名"><el-input v-model="form.name" data-testid="contact-name" /></el-form-item>
@@ -400,6 +756,401 @@ async function onSaveFollowUp() {
 </template>
 
 <style scoped>
-.actions { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
-h4 { margin: 16px 0 8px; font-size: 14px; font-weight: 600; }
+.contacts-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.contacts-page__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.contacts-page__head h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+.contacts-page__head p {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.btn-icon {
+  margin-right: 4px;
+}
+
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.stat-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.stat-card:last-child {
+  border-right: 0;
+}
+
+.stat-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--rd-accent-soft) !important;
+  color: var(--rd-accent) !important;
+}
+
+.stat-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stat-card__label {
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.stat-card__value {
+  font-size: 22px;
+  font-weight: 600;
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.stat-card__delta {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.stat-card__delta em {
+  font-style: normal;
+  font-family: var(--rd-mono);
+}
+
+.stat-card__delta em.up {
+  color: #00b42a;
+}
+
+.stat-card__delta em.down {
+  color: var(--rd-alert);
+}
+
+.stat-card__delta em.flat {
+  color: var(--rd-muted);
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.filter-bar__search {
+  width: 260px;
+}
+
+.filter-bar__org {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-bar__label {
+  color: var(--rd-ink-soft);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.filter-bar__org-select {
+  width: 220px;
+}
+
+.filter-bar__spacer {
+  flex: 1;
+}
+
+.contacts-body {
+  min-width: 0;
+}
+
+.table-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  min-width: 0;
+}
+
+.table-card__head {
+  color: var(--rd-ink-soft);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.table-card__table {
+  width: 100%;
+  cursor: pointer;
+}
+
+.table-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.table-card__total {
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.cell-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cell-name__text {
+  font-weight: 500;
+}
+
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.avatar--lg {
+  width: 52px;
+  height: 52px;
+  font-size: 22px;
+}
+
+.detail-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  height: 100%;
+}
+
+.detail-drawer-close {
+  position: absolute;
+  top: 0;
+  left: -14px;
+  z-index: 2;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--rd-line);
+  border-radius: 50%;
+  background: var(--rd-paper-raised);
+  color: var(--rd-muted);
+  cursor: pointer;
+  box-shadow: var(--rd-shadow-sm);
+}
+
+.detail-drawer-close:hover {
+  color: var(--rd-ink);
+  border-color: color-mix(in srgb, var(--rd-line) 70%, var(--rd-ink));
+}
+
+.detail-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.detail-card__title {
+  flex: 1;
+  min-width: 0;
+}
+
+.detail-card__title strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+.detail-card__title p {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.detail-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.detail-card__quick {
+  display: flex;
+  gap: 8px;
+}
+
+.detail-card__quick .el-button {
+  flex: 1;
+  margin-left: 0;
+}
+
+.detail-card__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+}
+
+.detail-card__field {
+  display: flex;
+  gap: 12px;
+}
+
+.detail-card__field dt {
+  flex: 0 0 64px;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.detail-card__field dd {
+  margin: 0;
+  color: var(--rd-ink);
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.detail-card__block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-card__block-label {
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.detail-card__remark {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--rd-radius);
+  background: var(--rd-paper);
+  color: var(--rd-ink-soft);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.detail-card__affiliations {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.detail-card__affiliations li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--rd-ink-soft);
+  font-size: 13px;
+}
+
+@media (max-width: 1100px) {
+  .stat-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .stat-card {
+    align-items: flex-start;
+    padding: 12px;
+  }
+
+  .stat-card__icon {
+    display: none;
+  }
+
+  .stat-card__label {
+    font-size: 11px;
+  }
+
+  .stat-card__value {
+    font-size: 20px;
+  }
+
+  .filter-bar__search,
+  .filter-bar__org-select {
+    width: 100%;
+  }
+
+  .filter-bar__org {
+    width: 100%;
+  }
+}
+</style>
+
+<style>
+.contact-detail-drawer.el-drawer {
+  overflow: visible;
+}
+
+.contact-detail-drawer .el-drawer__body {
+  padding: 16px 16px 24px;
+  overflow: auto;
+}
 </style>

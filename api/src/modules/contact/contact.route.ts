@@ -40,7 +40,14 @@ contactRoutes.get('/contacts/duplicate-candidates', requireAuth, view, async (c)
   return c.json(success(data, c.get('requestId')));
 });
 
+contactRoutes.get('/contacts/stats', requireAuth, view, async (c) => {
+  const data = await new ContactService(c.env.DB).stats(nowUtc());
+  return c.json(success(data, c.get('requestId')));
+});
+
 contactRoutes.get('/contacts', requireAuth, view, async (c) => {
+  const pageRaw = c.req.query('page');
+  const pageSizeRaw = c.req.query('pageSize');
   const data = await new ContactService(c.env.DB).list({
     q: c.req.query('q')?.trim() || undefined,
     organizationUnitId: c.req.query('organizationUnitId')
@@ -52,6 +59,8 @@ contactRoutes.get('/contacts', requireAuth, view, async (c) => {
     ownerAccountId: c.req.query('ownerAccountId') ? Number(c.req.query('ownerAccountId')) : undefined,
     includeArchived: queryFlag(c.req.query('includeArchived')),
     ...parseCursor(c.req.query('cursor')),
+    page: pageRaw ? Math.max(1, Number(pageRaw) || 1) : undefined,
+    pageSize: pageSizeRaw ? queryInt(pageSizeRaw, 20, 1, 100) : undefined,
     limit: queryInt(c.req.query('limit'), 20, 1, 100),
   });
   return c.json(success(data, c.get('requestId')));
@@ -70,7 +79,7 @@ contactRoutes.post('/contacts', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -84,7 +93,7 @@ contactRoutes.patch('/contacts/:id', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -99,7 +108,7 @@ contactRoutes.post('/contacts/:id/archive', requireAuth, archive, async (c) => {
     restore: false,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -114,7 +123,7 @@ contactRoutes.post('/contacts/:id/restore', requireAuth, archive, async (c) => {
     restore: true,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -128,7 +137,7 @@ contactRoutes.post('/contacts/:id/affiliations', requireAuth, edit, async (c) =>
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')), 201);
 });
@@ -143,7 +152,7 @@ contactRoutes.patch('/contacts/:id/affiliations/:affiliationId', requireAuth, ed
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -158,7 +167,7 @@ contactRoutes.post('/contacts/:id/affiliations/:affiliationId/end', requireAuth,
     endDate: body.endDate,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -173,7 +182,7 @@ contactRoutes.put('/contacts/:id/topics', requireAuth, edit, async (c) => {
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -195,7 +204,7 @@ contactRoutes.post('/contacts/:id/merge', requireAuth, requireAdmin, async (c) =
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });

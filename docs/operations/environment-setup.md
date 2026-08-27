@@ -56,7 +56,7 @@ pnpm dev:web      # 仅 Vite 前端热更新（需另开 API）
 | Secret 名称 | 用途 | 最小权限 |
 |---|---|---|
 | `BOOTSTRAP_TOKEN` | 首次 `/setup/admin` 一次性初始化 | 仅运维知晓；初始化成功后入口关闭 |
-| `IP_HASH_PEPPER` | 审计日志 IP 哈希 | 随机高熵字符串 |
+| `IP_HASH_PEPPER` | 审计日志 IP 哈希 | 随机高熵字符串；preview/production 缺失则 Worker 启动即失败，禁止静默回退 |
 
 Cloudflare 账户级凭据（`CLOUDFLARE_API_TOKEN` 等）仅保存在操作者本机或 CI 密钥库，**不得写入仓库**。
 
@@ -81,6 +81,7 @@ pnpm db:migrate:local
 pnpm db:migrate:preview    # 需 Cloudflare 授权
 pnpm deploy:preview        # 需 Cloudflare 授权
 pnpm deploy:prod           # 故意失败；生产须人工授权
+pnpm db:migrate:prod       # 故意失败；生产 migration 须人工授权后用 wrangler 执行
 pnpm deploy:dry-run
 ```
 

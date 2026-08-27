@@ -9,6 +9,7 @@ import {
   recordAssetDelivery,
   recordAssetInstallation,
 } from '../../api/asset';
+import { getOrg } from '../../api/organization';
 import {
   ASSET_HISTORY_EVENT_LABELS,
   ASSET_LIFECYCLE_LABELS,
@@ -45,13 +46,34 @@ const loading = ref(false);
 const errorMessage = ref('');
 const notFound = ref(false);
 const activeTab = ref('info');
+const ownerOrgLabel = ref('');
+const installedOrgLabel = ref('');
+
+async function loadOrgLabel(id: number): Promise<string> {
+  try {
+    const org = await getOrg(id);
+    return org.path.join(' / ') || org.name;
+  } catch {
+    return '';
+  }
+}
 
 async function load() {
   loading.value = true;
   notFound.value = false;
   errorMessage.value = '';
+  ownerOrgLabel.value = '';
+  installedOrgLabel.value = '';
   try {
     detail.value = await getAsset(Number(route.params.id));
+    const ownerId = detail.value.ownerOrganizationUnitId;
+    const installedId = detail.value.installedOrganizationUnitId;
+    const [owner, installed] = await Promise.all([
+      ownerId ? loadOrgLabel(ownerId) : Promise.resolve(''),
+      installedId && installedId !== ownerId ? loadOrgLabel(installedId) : Promise.resolve(''),
+    ]);
+    ownerOrgLabel.value = owner;
+    installedOrgLabel.value = installedId === ownerId ? owner : installed;
   } catch (error) {
     if (error instanceof ApiClientError && error.status === 404) notFound.value = true;
     else
@@ -190,11 +212,27 @@ function goCreateServiceCase() {
                 {{ STATUS_LABELS[detail.lifecycleStatus] ?? detail.lifecycleStatus }}
               </el-descriptions-item>
               <el-descriptions-item label="数量">{{ detail.quantity }}</el-descriptions-item>
-              <el-descriptions-item label="产权单位编号">
-                {{ detail.ownerOrganizationUnitId }}
+              <el-descriptions-item label="产权单位">
+                <el-button
+                  v-if="detail.ownerOrganizationUnitId"
+                  link
+                  type="primary"
+                  @click="router.push({ path: '/customer-map', query: { id: String(detail.ownerOrganizationUnitId) } })"
+                >
+                  {{ ownerOrgLabel || '查看机构' }}
+                </el-button>
+                <span v-else>—</span>
               </el-descriptions-item>
-              <el-descriptions-item label="安装单位编号">
-                {{ detail.installedOrganizationUnitId }}
+              <el-descriptions-item label="安装单位">
+                <el-button
+                  v-if="detail.installedOrganizationUnitId"
+                  link
+                  type="primary"
+                  @click="router.push({ path: '/customer-map', query: { id: String(detail.installedOrganizationUnitId) } })"
+                >
+                  {{ installedOrgLabel || '查看机构' }}
+                </el-button>
+                <span v-else>—</span>
               </el-descriptions-item>
               <el-descriptions-item label="交付日期">{{ detail.deliveryDate ?? '—' }}</el-descriptions-item>
               <el-descriptions-item label="安装日期">{{ detail.installDate ?? '—' }}</el-descriptions-item>

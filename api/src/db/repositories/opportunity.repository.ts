@@ -67,16 +67,18 @@ export type CompetitorRow = {
   remark: string | null;
 };
 
-const SORT_COLUMNS: Record<string, string> = {
-  updatedAt: 'o.updated_at',
-  createdAt: 'o.created_at',
-  expectedCloseDate: 'o.expected_close_date',
-  amountCents: 'o.amount_cents',
-  title: 'o.title',
+/** Whitelisted ORDER BY fragments keyed by sort param (identifiers cannot be bound). */
+const ORDER_FRAGMENTS: Record<string, string> = {
+  updatedAt: 'o.updated_at DESC',
+  createdAt: 'o.created_at DESC',
+  expectedCloseDate: 'o.expected_close_date DESC',
+  expectedCloseAsc: '(o.expected_close_date IS NULL) ASC, o.expected_close_date ASC',
+  amountCents: 'o.amount_cents DESC',
+  title: 'o.title ASC',
 };
 
-export function opportunitySortColumn(sortKey: string | undefined): string {
-  return SORT_COLUMNS[sortKey ?? ''] ?? 'o.updated_at';
+export function opportunityOrderBy(sortKey: string | undefined): string {
+  return ORDER_FRAGMENTS[sortKey ?? ''] ?? ORDER_FRAGMENTS.updatedAt ?? 'o.updated_at DESC';
 }
 
 export class OpportunityRepository {
@@ -96,6 +98,7 @@ export class OpportunityRepository {
     stage?: OpportunityStage;
     status?: OpportunityOutcome;
     trackingStatus?: string;
+    source?: string;
     parameterInfluence?: OpportunityParameterInfluence;
     productId?: number;
     expectedCloseFrom?: string;
@@ -103,7 +106,7 @@ export class OpportunityRepository {
     health?: OpportunityHealth;
     missingNextAction?: boolean;
     archived?: boolean;
-    sortColumn: string;
+    orderBy: string;
     page: number;
     pageSize: number;
     staleDaysByStageJson: Record<OpportunityStage, number>;
@@ -147,6 +150,10 @@ export class OpportunityRepository {
     if (input.trackingStatus) {
       where.push("IFNULL(TRIM(o.current_blocker), '') = ?");
       params.push(input.trackingStatus.trim());
+    }
+    if (input.source) {
+      where.push('o.source = ?');
+      params.push(input.source);
     }
     if (input.parameterInfluence) {
       where.push('o.parameter_influence = ?');
@@ -205,7 +212,7 @@ export class OpportunityRepository {
     const rows = await this.db
       .prepare(
         `SELECT o.* FROM opportunity o ${whereClause}${havingClause}
-         ORDER BY ${input.sortColumn} DESC, o.id DESC
+         ORDER BY ${input.orderBy}, o.id DESC
          LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
@@ -245,6 +252,94 @@ export class OpportunityRepository {
       amountCents: summary?.amount ?? 0,
       amountTimesProbability: summary?.weighted ?? 0,
     };
+  }
+
+  /** Active now = open/on_hold and not archived. */
+  async activeSummary(): Promise<{ count: number; amountCents: number }> {
+    const row = await this.db
+      .prepare(
+        "SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount FROM opportunity WHERE archived_at IS NULL AND status IN ('open','on_hold')",
+      )
+      .first<{ count: number; amount: number }>();
+    return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
+  }
+
+  /** Active as of the Beijing month start: created before it, not closed/archived before it. */
+  async activeSummaryAsOf(
+    monthStartUtcIso: string,
+    monthStartDate: string,
+  ): Promise<{ count: number; amountCents: number }> {
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount FROM opportunity
+         WHERE created_at < ?
+           AND (archived_at IS NULL OR archived_at >= ?)
+           AND (status IN ('open','on_hold')
+                OR (status = 'won' AND (won_date IS NULL OR won_date >= ?))
+                OR (status = 'lost' AND (lost_date IS NULL OR lost_date >= ?)))`,
+      )
+      .bind(monthStartUtcIso, monthStartUtcIso, monthStartDate, monthStartDate)
+      .first<{ count: number; amount: number }>();
+    return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
+  }
+
+  /** Sum of amounts with expected close date inside [from, to]. */
+  async expectedCloseSummary(from: string, to: string, includeWon: boolean): Promise<number> {
+    const statuses = includeWon ? "('open','on_hold','won')" : "('open','on_hold')";
+    const row = await this.db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS amount FROM opportunity
+         WHERE archived_at IS NULL AND expected_close_date >= ? AND expected_close_date <= ? AND status IN ${statuses}`,
+      )
+      .bind(from, to)
+      .first<{ amount: number }>();
+    return row?.amount ?? 0;
+  }
+
+  async staleCount(nowIso: string, staleDaysByStageJson: Record<OpportunityStage, number>): Promise<number> {
+    const anchor = 'IFNULL(o.last_meaningful_activity_at, o.created_at)';
+    const days = `(CAST((julianday(?) - julianday(${anchor})) AS INTEGER))`;
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM opportunity o
+         WHERE o.archived_at IS NULL AND o.status = 'open'
+           AND (o.current_blocker IS NULL OR o.current_blocker = '')
+           AND ${days} > ${staleCaseExpression(staleDaysByStageJson)}`,
+      )
+      .bind(nowIso)
+      .first<{ count: number }>();
+    return row?.count ?? 0;
+  }
+
+  /** Active deals grouped by trimmed current_blocker ('' for unset). */
+  async trackingDistribution(): Promise<Array<{ label: string; count: number; amountCents: number }>> {
+    const rows = await this.db
+      .prepare(
+        `SELECT IFNULL(NULLIF(TRIM(current_blocker), ''), '') AS label, COUNT(*) AS count,
+                COALESCE(SUM(amount_cents), 0) AS amount
+         FROM opportunity
+         WHERE archived_at IS NULL AND status IN ('open','on_hold')
+         GROUP BY label`,
+      )
+      .all<{ label: string; count: number; amount: number }>();
+    return rows.results.map((row) => ({ label: row.label, count: row.count, amountCents: row.amount }));
+  }
+
+  /** Current-month outcome totals for the tracking strip (won/lost buckets). */
+  async outcomeMonthSummary(
+    status: 'won' | 'lost',
+    from: string,
+    to: string,
+  ): Promise<{ count: number; amountCents: number }> {
+    const dateColumn = status === 'won' ? 'won_date' : 'lost_date';
+    const row = await this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount FROM opportunity
+         WHERE archived_at IS NULL AND status = ? AND ${dateColumn} >= ? AND ${dateColumn} <= ?`,
+      )
+      .bind(status, from, to)
+      .first<{ count: number; amount: number }>();
+    return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
   }
 
   products(opportunityId: number): Promise<OpportunityProductRow[]> {

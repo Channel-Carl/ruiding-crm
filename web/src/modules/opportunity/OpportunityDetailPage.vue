@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import type { ActivityPublic, OpportunityDetail } from '@ruiding/shared';
+import type { ActivityPublic, ContractListItem, OpportunityDetail } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
 import {
   archiveOpp,
@@ -10,6 +10,7 @@ import {
   patchOpp,
   reopenOpp,
 } from '../../api/opportunity';
+import { listContracts } from '../../api/contract';
 import { createActivity, listActivities } from '../../api/work';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
@@ -19,6 +20,8 @@ const router = useRouter();
 const auth = useAuthStore();
 // slice-06 §2.4: legacy `research` permission keeps working for sales opportunities.
 const canEdit = computed(() => auth.canEdit('opportunity') || auth.canEdit('research'));
+const canContract = computed(() => auth.canView('contract'));
+const canContractEdit = computed(() => auth.canEdit('contract'));
 
 const detail = ref<OpportunityDetail | null>(null);
 const loading = ref(false);
@@ -50,6 +53,7 @@ const LABEL_BY_SOURCE_ENUM: Record<string, string> = {
   website: '官网',
 };
 const activities = ref<ActivityPublic[]>([]);
+const contracts = ref<ContractListItem[]>([]);
 const trackForm = ref({ content: '', nextFollowUpAt: '' });
 
 function sourceLabelOf(row: OpportunityDetail): string {
@@ -66,6 +70,19 @@ async function loadActivities() {
   activities.value = feed.items;
 }
 
+async function loadContracts() {
+  if (!detail.value || !canContract.value) {
+    contracts.value = [];
+    return;
+  }
+  try {
+    const data = await listContracts({ opportunityId: detail.value.id, pageSize: 20 });
+    contracts.value = data.items;
+  } catch {
+    contracts.value = [];
+  }
+}
+
 async function load() {
   loading.value = true;
   notFound.value = false;
@@ -73,7 +90,7 @@ async function load() {
   try {
     detail.value = await getOpp(Number(route.params.id));
     hydrateForm(detail.value);
-    await loadActivities();
+    await Promise.all([loadActivities(), loadContracts()]);
   } catch (error) {
     if (error instanceof ApiClientError && error.status === 404) {
       notFound.value = true;
@@ -164,6 +181,18 @@ async function onSaveTrackingStatus() {
   }
 }
 
+function goCreateContract() {
+  if (!detail.value) return;
+  void router.push({
+    path: '/contracts',
+    query: {
+      create: '1',
+      opportunityId: String(detail.value.id),
+      organizationUnitId: String(detail.value.organizationUnitId),
+    },
+  });
+}
+
 async function onAddTracking() {
   if (!detail.value) return;
   try {
@@ -238,6 +267,13 @@ async function onReopenFollowUp() {
       <div class="header-row">
         <span>销售机会详情</span>
         <div class="header-actions">
+          <el-button
+            v-if="canContractEdit && detail && (detail.status === 'open' || detail.status === 'on_hold') && !detail.archivedAt"
+            type="primary"
+            @click="goCreateContract"
+          >
+            签合同
+          </el-button>
           <el-button
             v-if="canEdit && detail && (detail.status === 'won' || detail.status === 'lost')"
             @click="onReopenFollowUp"
@@ -335,6 +371,17 @@ async function onReopenFollowUp() {
             <el-button type="primary" @click="onAddTracking">添加跟踪记录</el-button>
           </div>
         </section>
+        <section v-if="canContract">
+          <h4>关联合同</h4>
+          <p v-if="contracts.length === 0" class="hint">尚未关联合同</p>
+          <ul v-else class="contract-list">
+            <li v-for="item in contracts" :key="item.id">
+              <el-button link type="primary" @click="router.push(`/contracts/${item.id}`)">
+                {{ item.contractNo }} {{ item.title }}
+              </el-button>
+            </li>
+          </ul>
+        </section>
       </div>
       <div v-if="canEdit && !detail.archivedAt" class="actions">
         <el-tag v-if="detail.status === 'won'" type="success">已成交</el-tag>
@@ -353,6 +400,8 @@ async function onReopenFollowUp() {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 0;
 }
 .header-actions {
@@ -382,14 +431,18 @@ async function onReopenFollowUp() {
   flex-direction: column;
   gap: 8px;
   margin-top: 12px;
-  max-width: 520px;
+  max-width: min(520px, 100%);
 }
 .feed {
   padding-left: 4px;
 }
 .hint {
-  color: var(--rd-muted);
-  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.contract-list {
+  margin: 0;
+  padding-left: 18px;
 }
 h4 {
   margin: 0 0 8px;

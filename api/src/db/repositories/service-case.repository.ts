@@ -14,6 +14,10 @@ export type ServiceCaseRow = {
   owner_account_id: number;
   reported_at: string;
   scheduled_at: string | null;
+  province: string | null;
+  city: string | null;
+  address: string | null;
+  is_online: number | null;
   resolved_at: string | null;
   closed_at: string | null;
   charge_type: string;

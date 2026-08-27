@@ -12,11 +12,12 @@ async function fetchWorker(path: string): Promise<Response> {
 }
 
 describe('GET /api/v1/health', () => {
-  it('returns version, environment and reachable database without sensitive fields', async () => {
+  it('returns reachable database without version or environment identifiers', async () => {
     const response = await fetchWorker('/api/v1/health');
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('strict-transport-security')).toContain('max-age=31536000');
     expect(response.headers.get('x-request-id')).toMatch(/^req_/);
 
     const body = (await response.json()) as {
@@ -25,10 +26,10 @@ describe('GET /api/v1/health', () => {
     };
     expect(body.data).toEqual({
       status: 'ok',
-      version: env.APP_VERSION,
-      environment: env.ENVIRONMENT,
       database: 'reachable',
     });
+    expect(body.data).not.toHaveProperty('version');
+    expect(body.data).not.toHaveProperty('environment');
     expect(JSON.stringify(body)).not.toContain('password');
     expect(JSON.stringify(body)).not.toContain('token');
     expect(JSON.stringify(body)).not.toContain('sqlite');

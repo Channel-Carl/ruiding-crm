@@ -1,7 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import type { AccountPublic } from '@ruiding/shared';
 import { useAuthStore } from '../stores/auth';
-import AppLayout from '../layouts/AppLayout.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -26,7 +25,7 @@ export const router = createRouter({
     },
     {
       path: '/',
-      component: AppLayout,
+      component: () => import('../layouts/AppLayout.vue'),
       meta: { auth: true },
       children: [
         { path: '', name: 'home', component: () => import('../modules/foundation/FoundationHomePage.vue') },
@@ -34,7 +33,7 @@ export const router = createRouter({
           path: 'system/accounts',
           name: 'accounts',
           component: () => import('../modules/system/AccountsPage.vue'),
-          meta: { module: 'system' },
+          meta: { admin: true },
         },
         { path: 'system/products', name: 'products', component: () => import('../modules/system/ProductsPage.vue') },
         { path: 'system/topics', name: 'topics', component: () => import('../modules/system/TopicsPage.vue') },
@@ -50,12 +49,13 @@ export const router = createRouter({
           component: () => import('../modules/contact/ContactsPage.vue'),
           meta: { module: 'customer_map' },
         },
-        {
-          path: 'data-quality',
-          name: 'data-quality',
-          component: () => import('../modules/foundation/DataQualityPage.vue'),
-          meta: { module: 'customer_map' },
-        },
+        // 2026-08-26 待补资料模块下线，路由停用（访问 /data-quality 会落入兜底重定向回首页）。
+        // {
+        //   path: 'data-quality',
+        //   name: 'data-quality',
+        //   component: () => import('../modules/foundation/DataQualityPage.vue'),
+        //   meta: { module: 'customer_map' },
+        // },
         {
           path: 'research/projects',
           redirect: '/opportunities',
@@ -144,7 +144,7 @@ export const router = createRouter({
           path: 'system/audit',
           name: 'audit',
           component: () => import('../modules/system/AuditLogsPage.vue'),
-          meta: { module: 'system' },
+          meta: { admin: true },
         },
       ],
     },
@@ -165,6 +165,9 @@ router.beforeEach(async (to) => {
   }
   if (auth.mustChangePassword && to.name !== 'change-password') {
     return { path: '/change-password' };
+  }
+  if (to.meta.admin && !auth.isAdmin) {
+    return { path: '/' };
   }
   if (Array.isArray(to.meta.module)) {
     const allowed = to.meta.module.some((moduleName) =>

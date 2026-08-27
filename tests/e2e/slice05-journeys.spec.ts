@@ -17,16 +17,17 @@ test('5F-10a: home dashboard widgets render and drill-down opens opportunities',
   await expect(page.getByRole('main').getByText('商机看板')).toBeVisible();
 });
 
-test('5F-10b: data quality page smoke test', async ({ page }) => {
-  await ensureBootstrap(page);
-  await login(page, ADMIN.username, ADMIN.password);
-
-  await page.goto('/data-quality');
-  await expect(page.getByRole('main').getByText('待补资料')).toBeVisible({ timeout: 15_000 });
-  await expect(
-    page.getByRole('main').getByText('共').or(page.getByRole('main').getByText('当前没有需要补充的资料')),
-  ).toBeVisible({ timeout: 15_000 });
-});
+// 2026-08-26 待补资料模块下线，页面冒烟测试一并停用。
+// test('5F-10b: data quality page smoke test', async ({ page }) => {
+//   await ensureBootstrap(page);
+//   await login(page, ADMIN.username, ADMIN.password);
+//
+//   await page.goto('/data-quality');
+//   await expect(page.getByRole('main').getByText('待补资料')).toBeVisible({ timeout: 15_000 });
+//   await expect(
+//     page.getByRole('main').getByText('共').or(page.getByRole('main').getByText('当前没有需要补充的资料')),
+//   ).toBeVisible({ timeout: 15_000 });
+// });
 
 test('5F-10c: system health card visible on home', async ({ page }) => {
   await ensureBootstrap(page);

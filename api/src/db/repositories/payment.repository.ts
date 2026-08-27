@@ -1,4 +1,5 @@
 import type { InstallmentViewStatus } from '@ruiding/shared';
+import { escapeLike } from '../../lib/query';
 
 export type InstallmentRow = {
   id: number;
@@ -115,8 +116,8 @@ export class PaymentRepository {
     const where: string[] = [];
     const params: unknown[] = [];
     if (input.contractNo) {
-      where.push('c.contract_no LIKE ? ESCAPE \'\\\'');
-      params.push(`%${input.contractNo}%`);
+      where.push(`c.contract_no LIKE ? ESCAPE '\\'`);
+      params.push(`%${escapeLike(input.contractNo)}%`);
     }
     if (input.organizationUnitId) {
       where.push(

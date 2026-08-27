@@ -18,6 +18,17 @@ import {
 } from '../../db/repositories/account.repository';
 import { toPublicAccount } from './account-public';
 
+/**
+ * 对不存在/已停用账号执行等价 PBKDF2 验证，抹平登录响应时序差，
+ * 防止通过延迟枚举有效用户名（2026-08-26 安全审计 M-2）。
+ * 缓存 dummy 哈希参数，每次仍跑一次 verify，避免第二次起短路。
+ */
+let dummyPasswordParams: Promise<{ iterations: number; salt: string; hash: string }> | null = null;
+function dummyVerifyPassword(password: string): Promise<boolean> {
+  dummyPasswordParams ??= hashPassword(randomToken());
+  return dummyPasswordParams.then((params) => verifyPassword(password, params));
+}
+
 export function sessionCookie(token: string, maxAgeSeconds: number): string {
   return `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
 }
@@ -41,23 +52,25 @@ export class AuthService {
     const ipHash = await hashIp(input.ip, input.pepper);
     const attempts = new LoginAttemptRepository(this.db);
     const since = new Date(new Date(input.now).getTime() - LOGIN_WINDOW_MS).toISOString();
-    const failures = await attempts.recentFailures(usernameNormalized, ipHash, since);
+    const failures = await attempts.recentFailures(ipHash, since);
     if (failures >= LOGIN_MAX_FAILURES) {
       throw new AppError('RATE_LIMITED', '登录尝试过多，请稍后再试');
     }
 
     const accounts = new AccountRepository(this.db);
     const account = await accounts.findByNormalizedUsername(usernameNormalized);
-    const passwordOk =
-      account !== null &&
-      account.is_active === 1 &&
-      (await verifyPassword(input.password, {
+    let passwordOk = false;
+    if (account !== null && account.is_active === 1) {
+      passwordOk = await verifyPassword(input.password, {
         iterations: account.password_iterations,
         salt: account.password_salt,
         hash: account.password_hash,
-      }));
+      });
+    } else {
+      await dummyVerifyPassword(input.password);
+    }
 
-    if (!passwordOk) {
+    if (!passwordOk || !account || account.is_active !== 1) {
       await this.db
         .prepare(
           `INSERT INTO login_attempt (username_normalized, ip_hash, succeeded, attempted_at)
@@ -90,7 +103,7 @@ export class AuthService {
         )
         .run();
       const cooldownSince = new Date(new Date(input.now).getTime() - LOGIN_COOLDOWN_MS).toISOString();
-      const again = await attempts.recentFailures(usernameNormalized, ipHash, cooldownSince);
+      const again = await attempts.recentFailures(ipHash, cooldownSince);
       if (again >= LOGIN_MAX_FAILURES) {
         throw new AppError('RATE_LIMITED', '登录尝试过多，请稍后再试');
       }

@@ -89,4 +89,30 @@ describe('security probes (5D02)', () => {
     expect((await call('/api/v1/contacts')).status).toBe(401);
     expect((await call('/api/v1/opportunities')).status).toBe(401);
   });
+
+  it('ignores a forged X-Request-Id and issues a server id', async () => {
+    const response = await call('/api/v1/health', { headers: { 'X-Request-Id': 'attacker-id-xxxxxxxx' } });
+    const id = response.headers.get('x-request-id') ?? '';
+    expect(id).toMatch(/^req_[0-9a-fA-F-]{8,64}$/);
+    expect(id).not.toBe('attacker-id-xxxxxxxx');
+  });
+
+  it('rejects oversized JSON bodies', async () => {
+    const cookie = await adminCookie();
+    const response = await call('/api/v1/contacts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ name: 'x'.repeat(300_000) }),
+    });
+    expect(response.status).toBe(422);
+  });
+
+  it('health payload omits version and environment', async () => {
+    const response = await call('/api/v1/health');
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: Record<string, unknown> };
+    expect(body.data).not.toHaveProperty('version');
+    expect(body.data).not.toHaveProperty('environment');
+    expect(body.data).toEqual({ status: 'ok', database: 'reachable' });
+  });
 });

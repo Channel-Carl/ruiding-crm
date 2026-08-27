@@ -12,7 +12,8 @@ import { clientIp } from '../../lib/origin';
 import { hashIp } from '../../lib/crypto';
 import { nowUtc } from '../../lib/constants';
 import { AppError } from '../../lib/errors';
-import { requireAdmin, requireAuth, requireModule } from '../../middleware/session';
+import { requireAdmin, requireAuth } from '../../middleware/session';
+import { requireIpPepper } from '../../lib/actor';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
 import { AccountService } from './account.service';
 import { AuditService } from './audit.service';
@@ -24,7 +25,7 @@ export const systemRoutes = new Hono<AppBindings>();
 
 systemRoutes.use('/system/*', requireAuth);
 
-systemRoutes.get('/system/accounts', requireModule('system', 'view'), async (c) => {
+systemRoutes.get('/system/accounts', requireAdmin, async (c) => {
   const data = await new AccountService(c.env.DB).list();
   return c.json(success(data, c.get('requestId')));
 });
@@ -40,7 +41,7 @@ systemRoutes.post('/system/accounts', requireAdmin, async (c) => {
     isAdmin: body.isAdmin,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -57,7 +58,7 @@ systemRoutes.patch('/system/accounts/:id', requireAdmin, async (c) => {
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -72,7 +73,7 @@ systemRoutes.post('/system/accounts/:id/reset-password', requireAdmin, async (c)
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -87,12 +88,12 @@ systemRoutes.put('/system/accounts/:id/permissions', requireAdmin, async (c) => 
     permissions: body.permissions,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await hashIp(clientIp(c.req.raw), c.env.IP_HASH_PEPPER ?? 'local-ip-pepper'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
   return c.json(success(updated, c.get('requestId')));
 });
 
-systemRoutes.get('/system/job-runs', requireModule('system', 'view'), async (c) => {
+systemRoutes.get('/system/job-runs', requireAdmin, async (c) => {
   const limit = queryInt(c.req.query('limit'), 20, 1, 100);
   const rows = await new JobRunRepository(c.env.DB).listRecent(limit);
   return c.json(success(rows.map(toPublicJobRun), c.get('requestId')));
@@ -107,7 +108,7 @@ systemRoutes.post('/system/trigger-cron', requireAdmin, async (c) => {
   return c.json(success({ triggered: true }, c.get('requestId')));
 });
 
-systemRoutes.get('/system/audit-logs', requireModule('system', 'view'), async (c) => {
+systemRoutes.get('/system/audit-logs', requireAdmin, async (c) => {
   const cursorRaw = c.req.query('cursor');
   let cursorCreatedAt: string | undefined;
   let cursorId: number | undefined;

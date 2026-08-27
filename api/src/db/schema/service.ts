@@ -33,6 +33,10 @@ export const serviceCase = sqliteTable(
       .references(() => account.id, { onDelete: 'restrict' }),
     reportedAt: text('reported_at').notNull(),
     scheduledAt: text('scheduled_at'),
+    province: text('province'),
+    city: text('city'),
+    address: text('address'),
+    isOnline: integer('is_online'),
     resolvedAt: text('resolved_at'),
     closedAt: text('closed_at'),
     chargeType: text('charge_type').notNull().default('undecided'),
@@ -74,6 +78,7 @@ export const serviceCase = sqliteTable(
     ),
     check('service_case_fees_nonneg', sql`(${table.estimatedFeeCents} IS NULL OR ${table.estimatedFeeCents} >= 0) AND (${table.actualFeeCents} IS NULL OR ${table.actualFeeCents} >= 0)`),
     check('service_case_row_version', sql`${table.rowVersion} >= 1`),
+    check('service_case_is_online', sql`${table.isOnline} IS NULL OR ${table.isOnline} IN (0, 1)`),
     check('service_case_related_not_self', sql`${table.relatedCaseId} IS NULL OR ${table.relatedCaseId} != ${table.id}`),
     check(
       'service_case_status_fields',

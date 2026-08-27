@@ -1,4 +1,4 @@
-﻿import {
+import {
   isBackwardStageMove,
   isLargeStageJump,
   OPPORTUNITY_STAGES,
@@ -11,10 +11,13 @@
   type OpportunityParameterInfluence,
   type OpportunitySource,
   type OpportunityStage,
+  type OpportunityTrackingBucket,
+  TRACKING_STATUS_PRESETS,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { escapeLike } from '../../lib/query';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   computeOpportunityHealth,
@@ -23,7 +26,7 @@ import {
   sumLineAmounts,
 } from '../../lib/opportunity-math';
 import {
-  opportunitySortColumn,
+  opportunityOrderBy,
   OpportunityRepository,
   type CompetitorRow,
   type OpportunityProductRow,
@@ -39,16 +42,34 @@ interface ServiceBase {
 }
 
 /** Daily tracking presets that drive status transitions (slice 06). */
-const TRACKING_WON = '已成交';
-const TRACKING_LOST = '丢单';
+const TRACKING_WON = TRACKING_STATUS_PRESETS[3];
+const TRACKING_LOST = TRACKING_STATUS_PRESETS[4];
+const TRACKING_STRIP_PRESETS = TRACKING_STATUS_PRESETS.slice(0, 3);
+const TRACKING_OTHER_LABEL = '其他';
 
 /** Beijing calendar date for a UTC ISO timestamp. */
 function beijingDate(nowIso: string): string {
   return new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** Beijing calendar-month window around a UTC instant (stats denominators). */
+function monthWindow(nowIso: string) {
+  const today = beijingDate(nowIso);
+  const parts = today.split('-').map(Number);
+  const year = parts[0] ?? 1970;
+  const month = parts[1] ?? 1;
+  const monthStart = `${year}-${pad2(month)}-01`;
+  const monthEnd = `${year}-${pad2(month)}-${pad2(new Date(Date.UTC(year, month, 0)).getUTCDate())}`;
+  const prevYear = month === 1 ? year - 1 : year;
+  const prevMonth = month === 1 ? 12 : month - 1;
+  const prevStart = `${prevYear}-${pad2(prevMonth)}-01`;
+  const prevEnd = `${prevYear}-${pad2(prevMonth)}-${pad2(new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate())}`;
+  const monthStartUtcIso = new Date(Date.parse(`${monthStart}T00:00:00Z`) - 8 * 60 * 60 * 1000).toISOString();
+  return { monthStart, monthEnd, prevStart, prevEnd, monthStartUtcIso };
 }
 
 function toPublic(row: OpportunityRow) {
@@ -208,6 +229,7 @@ export class OpportunityService {
     stage?: OpportunityStage;
     status?: OpportunityOutcome;
     trackingStatus?: string;
+    source?: OpportunitySource;
     parameterInfluence?: OpportunityParameterInfluence;
     productId?: number;
     expectedCloseFrom?: string;
@@ -228,6 +250,7 @@ export class OpportunityService {
       stage: input.stage,
       status: input.status,
       trackingStatus: input.trackingStatus,
+      source: input.source,
       parameterInfluence: input.parameterInfluence,
       productId: input.productId,
       expectedCloseFrom: input.expectedCloseFrom,
@@ -235,20 +258,111 @@ export class OpportunityService {
       health: input.health,
       missingNextAction: input.missingNextAction,
       archived: input.archived ?? false,
-      sortColumn: opportunitySortColumn(input.sort),
+      orderBy: opportunityOrderBy(input.sort),
       page: input.page,
       pageSize: input.pageSize,
       staleDaysByStageJson: staleDaysByStage,
       nowIso: input.nowIso,
     });
+    const items = await this.resolveListItems(rows, staleDaysByStage, input.nowIso);
     return {
-      items: rows.map((row) => ({
-        ...toPublic(row),
-        ...this.derive(row, staleDaysByStage, input.nowIso),
-      })),
+      items,
       page: input.page,
       pageSize: input.pageSize,
       total,
+    };
+  }
+
+  /** Enrich list rows with organization/contact/owner display names (batched, no N+1). */
+  private async resolveListItems(
+    rows: OpportunityRow[],
+    staleDaysByStage: Record<OpportunityStage, number>,
+    nowIso: string,
+  ) {
+    const orgIds = [...new Set(rows.map((row) => row.organization_unit_id))];
+    const contactIds = [
+      ...new Set(rows.map((row) => row.primary_contact_id).filter((id): id is number => typeof id === 'number')),
+    ];
+    const ownerIds = [...new Set(rows.map((row) => row.owner_account_id))];
+    const [orgNames, contactNames, ownerNames] = await Promise.all([
+      this.idNameMap('organization_unit', 'name', orgIds),
+      this.idNameMap('contact', 'name', contactIds),
+      this.idNameMap('account', 'display_name', ownerIds),
+    ]);
+    return rows.map((row) => ({
+      ...toPublic(row),
+      ...this.derive(row, staleDaysByStage, nowIso),
+      organizationName: orgNames.get(row.organization_unit_id) ?? '',
+      primaryContactName: row.primary_contact_id ? contactNames.get(row.primary_contact_id) ?? null : null,
+      ownerName: ownerNames.get(row.owner_account_id) ?? '',
+    }));
+  }
+
+  /** Table/column pairs are internal literals only ?? never user input. */
+  private async idNameMap(
+    table: 'organization_unit' | 'contact' | 'account',
+    column: 'name' | 'display_name',
+    ids: number[],
+  ): Promise<Map<number, string>> {
+    const map = new Map<number, string>();
+    if (ids.length === 0) {
+      return map;
+    }
+    const placeholders = ids.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(`SELECT id, ${column} AS name FROM ${table} WHERE id IN (${placeholders})`)
+      .bind(...ids)
+      .all<{ id: number; name: string }>();
+    for (const row of result.results) {
+      map.set(row.id, row.name);
+    }
+    return map;
+  }
+
+  /** Aggregated header metrics for the opportunities list page. */
+  async stats(nowIso: string) {
+    const repo = this.repo();
+    const staleDaysByStage = await this.staleConfig();
+    const window = monthWindow(nowIso);
+    const [active, activePrev, monthExpected, monthExpectedPrev, stale, distribution, wonMonth, lostMonth] =
+      await Promise.all([
+        repo.activeSummary(),
+        repo.activeSummaryAsOf(window.monthStartUtcIso, window.monthStart),
+        repo.expectedCloseSummary(window.monthStart, window.monthEnd, false),
+        repo.expectedCloseSummary(window.prevStart, window.prevEnd, true),
+        repo.staleCount(nowIso, staleDaysByStage),
+        repo.trackingDistribution(),
+        repo.outcomeMonthSummary('won', window.monthStart, window.monthEnd),
+        repo.outcomeMonthSummary('lost', window.monthStart, window.monthEnd),
+      ]);
+    const presets = [...TRACKING_STRIP_PRESETS];
+    const byLabel = new Map(distribution.map((row) => [row.label, row]));
+    const buckets: OpportunityTrackingBucket[] = presets.map((label) => ({
+      label,
+      count: byLabel.get(label)?.count ?? 0,
+      amountCents: byLabel.get(label)?.amountCents ?? 0,
+      kind: 'tracking',
+    }));
+    let otherCount = 0;
+    let otherAmountCents = 0;
+    for (const row of distribution) {
+      if (!(TRACKING_STRIP_PRESETS as readonly string[]).includes(row.label)) {
+        otherCount += row.count;
+        otherAmountCents += row.amountCents;
+      }
+    }
+    buckets.push({ label: TRACKING_OTHER_LABEL, count: otherCount, amountCents: otherAmountCents, kind: 'other' });
+    buckets.push({ label: TRACKING_WON, count: wonMonth.count, amountCents: wonMonth.amountCents, kind: 'won' });
+    buckets.push({ label: TRACKING_LOST, count: lostMonth.count, amountCents: lostMonth.amountCents, kind: 'lost' });
+    return {
+      activeCount: active.count,
+      activeCountPrev: activePrev.count,
+      activeAmountCents: active.amountCents,
+      activeAmountCentsPrev: activePrev.amountCents,
+      monthExpectedCents: monthExpected,
+      monthExpectedCentsPrev: monthExpectedPrev,
+      staleCount: stale,
+      tracking: buckets,
     };
   }
 
@@ -317,7 +431,7 @@ export class OpportunityService {
     if (winProbability !== STAGE_DEFAULT_PROBABILITY[stage] && !reason) {
       throw new AppError(
         'OPPORTUNITY_PROBABILITY_OVERRIDE_REASON_REQUIRED',
-        '手工概率与阶段默认不同时必须填写覆盖原因',
+        '手工调整与阶段默认不同时必须填写覆盖原因',
         { probabilityOverrideReason: '必填' },
       );
     }
@@ -372,7 +486,7 @@ export class OpportunityService {
         throw new AppError('NOT_FOUND', '主要联系人不存在');
       }
     }
-    // Tracking status drives the outcome fields (slice-06 §3.1).
+    // Tracking status drives the outcome fields (slice-06 ??3.1).
     let status: 'open' | 'won' | 'lost' = 'open';
     let wonDate: string | null = null;
     let lostDate: string | null = null;
@@ -514,7 +628,7 @@ export class OpportunityService {
       );
     }
 
-    // Tracking status ↔ outcome sync (slice-06 §3.1): saving a preset label must
+    // Tracking status ? outcome sync (slice-06 ??3.1): saving a preset label must
     // keep status/won/lost fields consistent without bypassing the DB CHECKs.
     const nextBlocker =
       input.currentBlocker === undefined ? current.current_blocker : input.currentBlocker?.trim() || null;
@@ -861,11 +975,12 @@ export class OpportunityService {
         lost_reason: null,
         hold_reason: null,
         resume_date: null,
+        current_blocker: TRACKING_WON,
         last_meaningful_activity_at: input.now,
       },
       fieldSql:
-        'status = ?, won_date = ?, lost_date = ?, lost_reason = ?, hold_reason = ?, resume_date = ?, last_meaningful_activity_at = ?',
-      auditAfter: { action: 'win', status: 'won', wonDate: input.wonDate },
+        'status = ?, won_date = ?, lost_date = ?, lost_reason = ?, hold_reason = ?, resume_date = ?, current_blocker = ?, last_meaningful_activity_at = ?',
+      auditAfter: { action: 'win', status: 'won', wonDate: input.wonDate, currentBlocker: TRACKING_WON },
     });
   }
 
@@ -881,10 +996,17 @@ export class OpportunityService {
         won_date: null,
         hold_reason: null,
         resume_date: null,
+        current_blocker: TRACKING_LOST,
       },
       fieldSql:
-        'status = ?, lost_date = ?, lost_reason = ?, won_date = ?, hold_reason = ?, resume_date = ?',
-      auditAfter: { action: 'lose', status: 'lost', lostReason: input.lostReason, lostDate: input.lostDate },
+        'status = ?, lost_date = ?, lost_reason = ?, won_date = ?, hold_reason = ?, resume_date = ?, current_blocker = ?',
+      auditAfter: {
+        action: 'lose',
+        status: 'lost',
+        lostReason: input.lostReason,
+        lostDate: input.lostDate,
+        currentBlocker: TRACKING_LOST,
+      },
     });
   }
 
@@ -922,6 +1044,9 @@ export class OpportunityService {
       this.db
         .prepare(
           `UPDATE opportunity SET status = 'open', hold_reason = NULL, resume_date = NULL,
+             current_blocker = CASE
+               WHEN current_blocker IN ('已成交', '丢单') OR current_blocker IS NULL OR current_blocker = ''
+               THEN '跟进中' ELSE current_blocker END,
              updated_at = ?, row_version = row_version + 1
            WHERE id = ? AND row_version = ? AND status = 'on_hold' AND archived_at IS NULL`,
         )

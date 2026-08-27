@@ -35,6 +35,8 @@ export function toPublicOrganization(
     archivedAt: row.archived_at,
     path,
     hasChildren: row.has_children === 1,
+    topicCount: row.topic_count ?? 0,
+    contactCount: row.contact_count ?? 0,
     ...extras,
   };
 }

@@ -67,7 +67,7 @@ notificationRoutes.post('/notifications/:id/unread', async (c) => {
 
 notificationRoutes.post(
   '/notifications/:id/resolve',
-  requireModule('system', 'view'),
+  requireModule('system', 'edit'),
   async (c) => {
     const body = await parseJson(c.req.raw, resolveNotificationRequestSchema);
     const data = await new NotificationService(c.env.DB).resolve({

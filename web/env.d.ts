@@ -5,3 +5,23 @@ declare module '*.vue' {
   const component: DefineComponent<object, object, unknown>;
   export default component;
 }
+
+export {};
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    public?: boolean;
+    auth?: boolean;
+    admin?: boolean;
+    module?: string | string[];
+  }
+}
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    public?: boolean;
+    auth?: boolean;
+    admin?: boolean;
+    module?: string | string[];
+  }
+}

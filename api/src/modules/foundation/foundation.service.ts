@@ -81,11 +81,12 @@ export class FoundationService {
     };
   }
 
-  async quality() {
-    const issues = await this.allIssues();
-    return {
-      issues,
-      page: { nextCursor: null, limit: issues.length },
-    };
-  }
+  // 2026-08-26 待补资料模块下线，quality() 随 /data-quality/foundation 端点一并停用。
+  // async quality() {
+  //   const issues = await this.allIssues();
+  //   return {
+  //     issues,
+  //     page: { nextCursor: null, limit: issues.length },
+  //   };
+  // }
 }

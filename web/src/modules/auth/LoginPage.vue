@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { getSetupStatus } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
+import { canIdlePrefetch, prefetchChinaMap, prefetchRoute, prefetchWhenIdle } from '../../lib/prefetch';
 import { useAuthStore } from '../../stores/auth';
 
 const router = useRouter();
@@ -17,7 +18,15 @@ onMounted(async () => {
   const status = await getSetupStatus();
   if (status.needsSetup) {
     await router.replace('/setup');
+    return;
   }
+  prefetchWhenIdle(() => {
+    if (!canIdlePrefetch()) {
+      return;
+    }
+    prefetchRoute(router, '/');
+    prefetchChinaMap();
+  });
 });
 
 async function onSubmit() {

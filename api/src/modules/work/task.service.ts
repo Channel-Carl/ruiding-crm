@@ -160,6 +160,7 @@ export class TaskService {
   }
 
   async listTasks(input: {
+    q?: string;
     assigneeAccountId?: number;
     mineAccountId?: number;
     status?: TaskStatus;
@@ -186,13 +187,16 @@ export class TaskService {
     const effectiveAssignee = input.mineAccountId ?? input.assigneeAccountId;
     const { rows, total } = await this.repo().listTasks({
       ...input,
+      q: input.q?.trim() || undefined,
       assigneeAccountId: effectiveAssignee,
       sortColumn: taskSortColumn(input.sort),
       sortDirection: input.sortDirection ?? 'DESC',
     });
 
     if (!input.rootsOnly) {
-      return { items: rows.map(toPublicTask), page: input.page, pageSize: input.pageSize, total };
+      const items = rows.map(toPublicTask);
+      await this.attachRelatedNames(items);
+      return { items, page: input.page, pageSize: input.pageSize, total };
     }
 
     const subtaskRows = await this.repo().listSubtasksByParentIds(rows.map((row) => row.id));
@@ -204,14 +208,96 @@ export class TaskService {
       subtasksByParent.set(row.parent_task_id, bucket);
     }
 
+    const items = rows.map((row) => ({
+      ...toPublicTask(row),
+      subtasks: (subtasksByParent.get(row.id) ?? []).map(toPublicTask),
+    }));
+    await this.attachRelatedNames(items);
+    for (const item of items) {
+      await this.attachRelatedNames(item.subtasks ?? []);
+    }
+
     return {
-      items: rows.map((row) => ({
-        ...toPublicTask(row),
-        subtasks: (subtasksByParent.get(row.id) ?? []).map(toPublicTask),
-      })),
+      items,
       page: input.page,
       pageSize: input.pageSize,
       total,
+    };
+  }
+
+  /** Enrich tasks with organization/contact/opportunity display names (batched, no N+1). */
+  private async attachRelatedNames<
+    T extends {
+      organizationUnitId: number | null;
+      contactId: number | null;
+      opportunityId: number | null;
+      organizationName?: string;
+      contactName?: string | null;
+      opportunityTitle?: string | null;
+    },
+  >(items: T[]): Promise<void> {
+    const orgIds = [
+      ...new Set(items.map((item) => item.organizationUnitId).filter((id): id is number => typeof id === 'number')),
+    ];
+    const contactIds = [
+      ...new Set(items.map((item) => item.contactId).filter((id): id is number => typeof id === 'number')),
+    ];
+    const oppIds = [
+      ...new Set(items.map((item) => item.opportunityId).filter((id): id is number => typeof id === 'number')),
+    ];
+    const [orgNames, contactNames, oppTitles] = await Promise.all([
+      this.idNameMap('organization_unit', 'name', orgIds),
+      this.idNameMap('contact', 'name', contactIds),
+      this.idNameMap('opportunity', 'title', oppIds),
+    ]);
+    for (const item of items) {
+      item.organizationName = item.organizationUnitId ? orgNames.get(item.organizationUnitId) ?? '' : '';
+      item.contactName = item.contactId ? contactNames.get(item.contactId) ?? null : null;
+      item.opportunityTitle = item.opportunityId ? oppTitles.get(item.opportunityId) ?? null : null;
+    }
+  }
+
+  /** Table/column pairs are internal literals only — never user input. */
+  private async idNameMap(
+    table: 'organization_unit' | 'contact' | 'opportunity',
+    column: 'name' | 'title',
+    ids: number[],
+  ): Promise<Map<number, string>> {
+    const map = new Map<number, string>();
+    if (ids.length === 0) {
+      return map;
+    }
+    const placeholders = ids.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(`SELECT id, ${column} AS name FROM ${table} WHERE id IN (${placeholders})`)
+      .bind(...ids)
+      .all<{ id: number; name: string }>();
+    for (const row of result.results) {
+      map.set(row.id, row.name);
+    }
+    return map;
+  }
+
+  /** Todo stat cards: current pending stock vs the same stock as of end of yesterday. */
+  async stats(nowIso: string) {
+    const OFFSET = 8 * 60 * 60 * 1000;
+    const localDay = Math.floor((Date.parse(nowIso) + OFFSET) / 86_400_000);
+    const dayStartUtc = new Date(localDay * 86_400_000 - OFFSET).toISOString();
+    const dayEndUtc = new Date((localDay + 1) * 86_400_000 - OFFSET).toISOString();
+    const prevDayStartUtc = new Date((localDay - 1) * 86_400_000 - OFFSET).toISOString();
+    const counts = await this.repo().taskStats({
+      nowIso,
+      dayStartUtc,
+      dayEndUtc,
+      prevDayStartUtc,
+      prevDayEndUtc: dayStartUtc,
+    });
+    const card = (value: number, previousValue: number) => ({ value, previousValue });
+    return {
+      asOf: nowIso.slice(0, 10),
+      total: card(counts.totalNow, counts.totalPrev),
+      todayDue: card(counts.todayNow, counts.todayPrev),
+      overdue: card(counts.overdueNow, counts.overduePrev),
     };
   }
 

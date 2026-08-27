@@ -24,6 +24,8 @@ export const organizationUnitPublicSchema = z.object({
   archivedAt: z.string().nullable(),
   path: z.array(z.string()),
   hasChildren: z.boolean().optional(),
+  topicCount: z.number().int().nonnegative().optional(),
+  contactCount: z.number().int().nonnegative().optional(),
   currentAffiliationCount: z.number().int().nonnegative().optional(),
 });
 
@@ -97,6 +99,7 @@ export const overviewOpportunitySchema = z.object({
   id: z.number().int().positive(),
   title: z.string(),
   trackingStatus: z.string().nullable(),
+  amountCents: z.number().int().nonnegative(),
 });
 
 export const overviewContractSchema = z.object({

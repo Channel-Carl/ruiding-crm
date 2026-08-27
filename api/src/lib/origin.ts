@@ -1,6 +1,6 @@
 import { AppError } from './errors';
 
-const SAFE_MUTATING = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+export const SAFE_MUTATING = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
 export function assertOrigin(request: Request, allowedOrigin: string): void {
   if (!SAFE_MUTATING.has(request.method.toUpperCase())) {

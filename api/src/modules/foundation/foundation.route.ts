@@ -20,12 +20,13 @@ foundationRoutes.get('/dashboard/foundation', requireAuth, requireModule('dashbo
   return c.json(success(data, c.get('requestId')));
 });
 
-foundationRoutes.get(
-  '/data-quality/foundation',
-  requireAuth,
-  requireModule('customer_map', 'view'),
-  async (c) => {
-    const data = await new FoundationService(c.env.DB).quality();
-    return c.json(success(data, c.get('requestId')));
-  },
-);
+// 2026-08-26 待补资料模块下线，首页待补入口已移除，该端点一并停用。
+// foundationRoutes.get(
+//   '/data-quality/foundation',
+//   requireAuth,
+//   requireModule('customer_map', 'view'),
+//   async (c) => {
+//     const data = await new FoundationService(c.env.DB).quality();
+//     return c.json(success(data, c.get('requestId')));
+//   },
+// );

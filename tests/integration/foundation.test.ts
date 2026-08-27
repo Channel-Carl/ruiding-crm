@@ -122,14 +122,15 @@ describe('foundation dashboard and data quality', () => {
     expect(dash.contactCount).toBeGreaterThanOrEqual(3);
     expect(JSON.stringify(dash)).not.toContain('已建立关系');
 
-    const quality = await call('/api/v1/data-quality/foundation', { headers: { Cookie: cookie } });
-    expect(quality.status).toBe(200);
-    const issues = (await json<{ data: { issues: Array<{ code: string; name: string }> } }>(quality)).data.issues;
-    expect(issues.some((item) => item.code === 'key_org_without_owner')).toBe(true);
-    expect(issues.some((item) => item.code === 'contact_without_channel' && item.name === '无联系方式老师')).toBe(true);
-    expect(issues.some((item) => item.code === 'contact_without_primary')).toBe(true);
-    expect(issues.some((item) => item.code === 'duplicate_organization')).toBe(true);
-    expect(issues.some((item) => item.code === 'duplicate_contact')).toBe(true);
+    // 2026-08-26 待补资料模块下线，/data-quality/foundation 端点已停用。
+    // const quality = await call('/api/v1/data-quality/foundation', { headers: { Cookie: cookie } });
+    // expect(quality.status).toBe(200);
+    // const issues = (await json<{ data: { issues: Array<{ code: string; name: string }> } }>(quality)).data.issues;
+    // expect(issues.some((item) => item.code === 'key_org_without_owner')).toBe(true);
+    // expect(issues.some((item) => item.code === 'contact_without_channel' && item.name === '无联系方式老师')).toBe(true);
+    // expect(issues.some((item) => item.code === 'contact_without_primary')).toBe(true);
+    // expect(issues.some((item) => item.code === 'duplicate_organization')).toBe(true);
+    // expect(issues.some((item) => item.code === 'duplicate_contact')).toBe(true);
   });
 
   it('F audit: filters by action and returns field-level diffs', async () => {

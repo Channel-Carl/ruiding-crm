@@ -447,4 +447,73 @@ describe('contacts and affiliations', () => {
     expect(audits.results.length).toBeGreaterThan(0);
     expect(JSON.stringify(audits.results)).not.toMatch(/1380000|example\.test|wechat/i);
   });
+
+  it('contacts stats, paged list with total, and org-name search', async () => {
+    const cookie = await adminCookie();
+    const org = await createOrg(cookie, { type: 'university', name: '统计搜索大学生态学院' });
+
+    const first = await createContact(cookie, {
+      name: '统计甲',
+      affiliation: { organizationUnitId: org.id, isPrimary: true },
+    });
+    const second = await createContact(cookie, {
+      name: '统计乙',
+      phone: '13700009999',
+    });
+    await createContact(cookie, {
+      name: '统计丙',
+      email: 'stat-bing@example.test',
+    });
+
+    const archived = await call(`/api/v1/contacts/${second.id}/archive`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: second.rowVersion }),
+    });
+    expect(archived.status).toBe(200);
+
+    const stats = await call('/api/v1/contacts/stats', { headers: { Cookie: cookie } });
+    expect(stats.status).toBe(200);
+    const statsBody = (await json<{
+      data: {
+        asOf: string;
+        total: { value: number; previousValue: number; deltaPct: number | null };
+        active: { value: number; previousValue: number; deltaPct: number | null };
+        archived: { value: number; previousValue: number; deltaPct: number | null };
+      };
+    }>(stats)).data;
+    expect(statsBody.total.value).toBeGreaterThanOrEqual(3);
+    expect(statsBody.active.value).toBeGreaterThanOrEqual(2);
+    expect(statsBody.archived.value).toBeGreaterThanOrEqual(1);
+    expect(statsBody.total.previousValue).toBeLessThanOrEqual(statsBody.total.value);
+    expect(statsBody.archived.previousValue).toBeLessThan(statsBody.archived.value);
+
+    const paged = await call('/api/v1/contacts?page=2&pageSize=2&q=统计&includeArchived=true', {
+      headers: { Cookie: cookie },
+    });
+    expect(paged.status).toBe(200);
+    const pagedBody = (await json<{
+      data: {
+        items: Array<{ id: number }>;
+        page: { mode: string; page: number; pageSize: number; total: number };
+      };
+    }>(paged)).data;
+    expect(pagedBody.page.mode).toBe('paged');
+    expect(pagedBody.page.page).toBe(2);
+    expect(pagedBody.page.pageSize).toBe(2);
+    expect(pagedBody.page.total).toBe(3);
+    expect(pagedBody.items).toHaveLength(1);
+
+    const byOrgName = await call('/api/v1/contacts?q=生态学院&includeArchived=true', {
+      headers: { Cookie: cookie },
+    });
+    expect(byOrgName.status).toBe(200);
+    const byOrgNameBody = (await json<{ data: { items: Array<{ id: number; name: string }> } }>(byOrgName)).data;
+    expect(byOrgNameBody.items.some((item) => item.id === first.id)).toBe(true);
+
+    const cursorCompat = await call('/api/v1/contacts?limit=2', { headers: { Cookie: cookie } });
+    expect(cursorCompat.status).toBe(200);
+    const cursorBody = (await json<{ data: { page: { nextCursor: string | null; mode?: string } } }>(cursorCompat)).data;
+    expect(cursorBody.page.mode).toBeUndefined();
+  });
 });

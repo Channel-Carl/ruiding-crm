@@ -23,9 +23,10 @@ export {
   contractItem,
   contractOpportunity,
   contractParty,
-  paymentInstallment,
-  paymentReceipt,
-} from './contract';
+    paymentInstallment,
+    paymentReceipt,
+    contractShipment,
+  } from './contract';
 export { asset, assetHistory, jobRun } from './asset';
 export { serviceAction, serviceCase, servicePart } from './service';
 export { notification } from './service';

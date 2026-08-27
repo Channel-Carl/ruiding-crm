@@ -38,14 +38,12 @@ pnpm deploy:preview
 
 ## 3. Production 部署
 
-须运维授权后：
+须运维授权后手动执行（`pnpm db:migrate:prod` / `pnpm deploy:prod` 故意失败以防误触）：
 
 ```bash
-pnpm db:migrate:prod
+wrangler d1 migrations apply ruiding-crm-prod --env production --remote
 pnpm build && wrangler deploy --env production
 ```
-
-`pnpm deploy:prod` 故意退出以防误部署。
 
 ## 4. 部署后冒烟
 

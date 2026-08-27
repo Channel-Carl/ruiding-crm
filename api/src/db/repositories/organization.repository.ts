@@ -1,3 +1,5 @@
+import { escapeLike } from '../../lib/query';
+
 export type OrganizationUnitRow = {
   id: number;
   parent_id: number | null;
@@ -19,6 +21,8 @@ export type OrganizationUnitRow = {
   archived_at: string | null;
   archived_by_account_id: number | null;
   has_children?: number;
+  topic_count?: number;
+  contact_count?: number;
 };
 
 export type OrganizationAliasRow = {
@@ -54,7 +58,11 @@ export class OrganizationRepository {
                 EXISTS(
                   SELECT 1 FROM organization_unit c
                   WHERE c.parent_id = u.id AND c.archived_at IS NULL
-                ) AS has_children
+                ) AS has_children,
+                (SELECT COUNT(*) FROM organization_topic t WHERE t.organization_unit_id = u.id) AS topic_count,
+                (SELECT COUNT(*) FROM contact_affiliation a
+                 JOIN contact c ON c.id = a.contact_id
+                 WHERE a.organization_unit_id = u.id AND a.end_date IS NULL AND c.archived_at IS NULL) AS contact_count
          FROM organization_unit u
          WHERE u.parent_id IS NULL ${archived}
          ORDER BY u.name ASC, u.id ASC`,
@@ -71,7 +79,11 @@ export class OrganizationRepository {
                 EXISTS(
                   SELECT 1 FROM organization_unit c
                   WHERE c.parent_id = u.id AND c.archived_at IS NULL
-                ) AS has_children
+                ) AS has_children,
+                (SELECT COUNT(*) FROM organization_topic t WHERE t.organization_unit_id = u.id) AS topic_count,
+                (SELECT COUNT(*) FROM contact_affiliation a
+                 JOIN contact c ON c.id = a.contact_id
+                 WHERE a.organization_unit_id = u.id AND a.end_date IS NULL AND c.archived_at IS NULL) AS contact_count
          FROM organization_unit u
          WHERE u.parent_id = ? ${archived}
          ORDER BY u.name ASC, u.id ASC`,
@@ -186,12 +198,12 @@ export class OrganizationRepository {
     }
     if (input.q) {
       where.push(
-        `(u.name LIKE ? OR IFNULL(u.short_name, '') LIKE ? OR EXISTS (
+        `(u.name LIKE ? ESCAPE '\\' OR IFNULL(u.short_name, '') LIKE ? ESCAPE '\\' OR EXISTS (
            SELECT 1 FROM organization_alias a
-           WHERE a.organization_unit_id = u.id AND a.alias LIKE ?
+           WHERE a.organization_unit_id = u.id AND a.alias LIKE ? ESCAPE '\\'
          ))`,
       );
-      const like = `%${input.q}%`;
+      const like = `%${escapeLike(input.q)}%`;
       params.push(like, like, like);
     }
     if (input.cursorName !== undefined && input.cursorId !== undefined) {

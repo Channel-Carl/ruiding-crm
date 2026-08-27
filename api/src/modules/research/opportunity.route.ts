@@ -40,6 +40,7 @@ opportunityRoutes.get('/opportunities', requireAuth, view, async (c) => {
     stage: c.req.query('stage') || undefined,
     status: c.req.query('status') || undefined,
     trackingStatus: c.req.query('trackingStatus') || undefined,
+    source: c.req.query('source') || undefined,
     parameterInfluence: c.req.query('parameterInfluence') || undefined,
     productId: c.req.query('productId'),
     expectedCloseFrom: c.req.query('expectedCloseFrom') || undefined,
@@ -55,6 +56,11 @@ opportunityRoutes.get('/opportunities', requireAuth, view, async (c) => {
     sort: c.req.query('sort') || undefined,
     nowIso: nowUtc(),
   });
+  return c.json(success(data, c.get('requestId')));
+});
+
+opportunityRoutes.get('/opportunities/stats', requireAuth, view, async (c) => {
+  const data = await new OpportunityService(c.env.DB).stats(nowUtc());
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -91,7 +97,7 @@ opportunityRoutes.post('/opportunities', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -110,7 +116,7 @@ opportunityRoutes.patch('/opportunities/:id', requireAuth, edit, async (c) => {
     ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -128,7 +134,7 @@ opportunityRoutes.post('/opportunities/:id/change-stage', requireAuth, edit, asy
     probabilityOverrideReason: body.probabilityOverrideReason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -144,7 +150,7 @@ opportunityRoutes.post('/opportunities/:id/hold', requireAuth, edit, async (c) =
     resumeDate: body.resumeDate ?? null,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -158,7 +164,7 @@ opportunityRoutes.post('/opportunities/:id/resume', requireAuth, edit, async (c)
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -173,7 +179,7 @@ opportunityRoutes.post('/opportunities/:id/win', requireAuth, edit, async (c) =>
     wonDate: body.wonDate,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -189,7 +195,7 @@ opportunityRoutes.post('/opportunities/:id/lose', requireAuth, edit, async (c) =
     lostReason: body.lostReason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -205,7 +211,7 @@ opportunityRoutes.post('/opportunities/:id/reopen', requireAuth, edit, async (c)
     title: body.title,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(created, c.get('requestId')), 201);
 });
@@ -221,7 +227,7 @@ opportunityRoutes.post('/opportunities/:id/archive', requireAuth, archive, async
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -237,7 +243,7 @@ opportunityRoutes.post('/opportunities/:id/restore', requireAuth, archive, async
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -252,7 +258,7 @@ opportunityRoutes.put('/opportunities/:id/products', requireAuth, edit, async (c
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -267,7 +273,7 @@ opportunityRoutes.put('/opportunities/:id/stakeholders', requireAuth, edit, asyn
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -286,7 +292,7 @@ opportunityRoutes.post('/opportunities/:id/competitors', requireAuth, edit, asyn
     remark: body.remark ?? null,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')), 201);
 });
@@ -306,7 +312,7 @@ opportunityRoutes.patch('/opportunities/:id/competitors/:competitorId', requireA
     remark: body.remark,
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });
@@ -319,7 +325,7 @@ opportunityRoutes.delete('/opportunities/:id/competitors/:competitorId', require
     competitorId: Number(c.req.param('competitorId')),
     now: nowUtc(),
     requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env.IP_HASH_PEPPER),
+    ipHash: await requestIpHash(c.req.raw, c.env),
   });
   return c.json(success(updated, c.get('requestId')));
 });

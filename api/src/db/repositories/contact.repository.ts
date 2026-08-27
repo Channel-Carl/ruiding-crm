@@ -1,3 +1,5 @@
+import { escapeLike } from '../../lib/query';
+
 export type ContactRow = {
   id: number;
   name: string;
@@ -121,53 +123,132 @@ export class ContactRepository {
     includeArchived: boolean;
     cursorName?: string;
     cursorId?: number;
+    offset?: number;
     limit: number;
   }): Promise<ContactRow[]> {
-    const where: string[] = [];
-    const params: unknown[] = [];
-    if (!input.includeArchived) {
-      where.push('c.archived_at IS NULL');
-    }
-    if (input.q) {
-      where.push('(c.name LIKE ? OR IFNULL(c.title, \'\') LIKE ?)');
-      const like = `%${input.q}%`;
-      params.push(like, like);
-    }
-    if (input.title) {
-      where.push('c.title = ?');
-      params.push(input.title);
-    }
-    if (input.ownerAccountId) {
-      where.push('c.owner_account_id = ?');
-      params.push(input.ownerAccountId);
-    }
-    if (input.topicId) {
-      where.push(
-        'EXISTS (SELECT 1 FROM contact_topic t WHERE t.contact_id = c.id AND t.research_topic_id = ?)',
-      );
-      params.push(input.topicId);
-    }
-    if (input.organizationIds && input.organizationIds.length > 0) {
-      const placeholders = input.organizationIds.map(() => '?').join(',');
-      where.push(
-        `EXISTS (
-           SELECT 1 FROM contact_affiliation a
-           WHERE a.contact_id = c.id AND a.organization_unit_id IN (${placeholders})
-         )`,
-      );
-      params.push(...input.organizationIds);
-    }
-    if (input.cursorName !== undefined && input.cursorId !== undefined) {
-      where.push('(c.name > ? OR (c.name = ? AND c.id > ?))');
-      params.push(input.cursorName, input.cursorName, input.cursorId);
-    }
-    const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const result = await this.db
-      .prepare(
-        `SELECT c.* FROM contact c ${clause} ORDER BY c.name ASC, c.id ASC LIMIT ?`,
-      )
-      .bind(...params, input.limit + 1)
-      .all<ContactRow>();
+    const { clause, params } = buildListWhere(input);
+    const statement =
+      input.offset !== undefined && input.offset > 0
+        ? `SELECT c.* FROM contact c ${clause} ORDER BY c.name ASC, c.id ASC LIMIT ? OFFSET ?`
+        : `SELECT c.* FROM contact c ${clause} ORDER BY c.name ASC, c.id ASC LIMIT ?`;
+    const bind = input.offset !== undefined && input.offset > 0
+      ? [...params, input.limit + 1, input.offset]
+      : [...params, input.limit + 1];
+    const result = await this.db.prepare(statement).bind(...bind).all<ContactRow>();
     return result.results;
   }
+
+  async count(input: {
+    q?: string;
+    organizationIds?: number[];
+    title?: string;
+    topicId?: number;
+    ownerAccountId?: number;
+    includeArchived: boolean;
+  }): Promise<number> {
+    const { clause, params } = buildListWhere(input);
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS total FROM contact c ${clause}`)
+      .bind(...params)
+      .first<{ total: number }>();
+    return row?.total ?? 0;
+  }
+
+  /** Stat-card counts: value now vs value at the end of the previous month. */
+  async usageCounts(prevMonthEnd: string): Promise<{
+    totalNow: number;
+    activeNow: number;
+    archivedNow: number;
+    totalPrev: number;
+    activePrev: number;
+    archivedPrev: number;
+  }> {
+    const row = await this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS totalNow,
+           IFNULL(SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END), 0) AS activeNow,
+           IFNULL(SUM(CASE WHEN archived_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS archivedNow,
+           IFNULL(SUM(CASE WHEN substr(created_at, 1, 10) <= ? THEN 1 ELSE 0 END), 0) AS totalPrev,
+           IFNULL(SUM(CASE WHEN substr(created_at, 1, 10) <= ?
+             AND (archived_at IS NULL OR substr(archived_at, 1, 10) > ?) THEN 1 ELSE 0 END), 0) AS activePrev,
+           IFNULL(SUM(CASE WHEN archived_at IS NOT NULL AND substr(archived_at, 1, 10) <= ? THEN 1 ELSE 0 END), 0) AS archivedPrev
+         FROM contact`,
+      )
+      .bind(prevMonthEnd, prevMonthEnd, prevMonthEnd, prevMonthEnd)
+      .first<{
+        totalNow: number;
+        activeNow: number;
+        archivedNow: number;
+        totalPrev: number;
+        activePrev: number;
+        archivedPrev: number;
+      }>();
+    return {
+      totalNow: row?.totalNow ?? 0,
+      activeNow: row?.activeNow ?? 0,
+      archivedNow: row?.archivedNow ?? 0,
+      totalPrev: row?.totalPrev ?? 0,
+      activePrev: row?.activePrev ?? 0,
+      archivedPrev: row?.archivedPrev ?? 0,
+    };
+  }
+}
+
+function buildListWhere(input: {
+  q?: string;
+  organizationIds?: number[];
+  title?: string;
+  topicId?: number;
+  ownerAccountId?: number;
+  includeArchived: boolean;
+  cursorName?: string;
+  cursorId?: number;
+}): { clause: string; params: unknown[] } {
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (!input.includeArchived) {
+    where.push('c.archived_at IS NULL');
+  }
+  if (input.q) {
+    where.push(
+      `(c.name LIKE ? ESCAPE '\\' OR IFNULL(c.title, '') LIKE ? ESCAPE '\\' OR EXISTS (
+         SELECT 1 FROM contact_affiliation q_a
+         JOIN organization_unit q_o ON q_o.id = q_a.organization_unit_id
+         WHERE q_a.contact_id = c.id AND q_o.name LIKE ? ESCAPE '\\'
+       ))`,
+    );
+    const like = `%${escapeLike(input.q)}%`;
+    params.push(like, like, like);
+  }
+  if (input.title) {
+    where.push('c.title = ?');
+    params.push(input.title);
+  }
+  if (input.ownerAccountId) {
+    where.push('c.owner_account_id = ?');
+    params.push(input.ownerAccountId);
+  }
+  if (input.topicId) {
+    where.push(
+      'EXISTS (SELECT 1 FROM contact_topic t WHERE t.contact_id = c.id AND t.research_topic_id = ?)',
+    );
+    params.push(input.topicId);
+  }
+  if (input.organizationIds && input.organizationIds.length > 0) {
+    const placeholders = input.organizationIds.map(() => '?').join(',');
+    where.push(
+      `EXISTS (
+         SELECT 1 FROM contact_affiliation a
+         WHERE a.contact_id = c.id AND a.organization_unit_id IN (${placeholders})
+       )`,
+    );
+    params.push(...input.organizationIds);
+  }
+  if (input.cursorName !== undefined && input.cursorId !== undefined) {
+    where.push('(c.name > ? OR (c.name = ? AND c.id > ?))');
+    params.push(input.cursorName, input.cursorName, input.cursorId);
+  }
+  const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  return { clause, params };
 }

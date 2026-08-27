@@ -1,37 +1,5 @@
-import { Hono } from 'hono';
-import { dataQualityIssuesQuerySchema } from '@ruiding/shared';
-import type { AppBindings } from '../../env';
-import { success } from '../../lib/envelope';
-import { nowUtc } from '../../lib/constants';
-import { loadActor } from '../../lib/actor';
-import { requireAuth } from '../../middleware/session';
-import { DataQualityService } from './data-quality.service';
+// 2026-08-26 待补资料模块下线：本文件路由整体停用（原 3 个 GET 端点：summary、issues 列表、issue context）。
+// 恢复时同步：api/src/app.ts 挂载、foundation.route.ts 的 quality 端点、
+// web 路由 data-quality、tests/integration/slice05-data-quality.test.ts、api-route-matrix 无需改动。
 
-export const dataQualityRoutes = new Hono<AppBindings>();
-
-dataQualityRoutes.get('/data-quality/summary', requireAuth, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const nowIso = nowUtc();
-  const data = await new DataQualityService(c.env.DB).summary(actor, nowIso);
-  return c.json(success(data, c.get('requestId')));
-});
-
-dataQualityRoutes.get('/data-quality/issues', requireAuth, async (c) => {
-  const query = dataQualityIssuesQuerySchema.parse({
-    category: c.req.query('category') || undefined,
-    severity: c.req.query('severity') || undefined,
-    page: c.req.query('page'),
-    pageSize: c.req.query('pageSize'),
-  });
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const nowIso = nowUtc();
-  const data = await new DataQualityService(c.env.DB).issues(actor, query, nowIso);
-  return c.json(success(data, c.get('requestId')));
-});
-
-dataQualityRoutes.get('/data-quality/issues/:issueKey/context', requireAuth, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const nowIso = nowUtc();
-  const data = await new DataQualityService(c.env.DB).context(actor, c.req.param('issueKey'), nowIso);
-  return c.json(success(data, c.get('requestId')));
-});
+export {};

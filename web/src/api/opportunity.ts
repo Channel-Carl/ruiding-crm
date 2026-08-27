@@ -1,8 +1,8 @@
-import type { OpportunityDetail, OpportunityPublic } from '@ruiding/shared';
+import type { OpportunityDetail, OpportunityListItem, OpportunityStats } from '@ruiding/shared';
 import { apiRequest } from './client';
 
 export interface OppListResult {
-  items: Array<OpportunityPublic & { health: string; staleDays: number; missingNextAction: boolean }>;
+  items: OpportunityListItem[];
   page: number;
   pageSize: number;
   total: number;
@@ -45,6 +45,10 @@ function query(params: Record<string, unknown>): string {
 
 export async function listOpps(params: Record<string, unknown>) {
   return apiRequest<OppListResult>(`/api/v1/opportunities${query(params)}`);
+}
+
+export async function oppStats() {
+  return apiRequest<OpportunityStats>('/api/v1/opportunities/stats');
 }
 
 export async function pipeline(perStageLimit = 10) {

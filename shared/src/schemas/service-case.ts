@@ -40,6 +40,10 @@ export const serviceCasePublicSchema = z.object({
   archivedAt: z.string().nullable(),
   assetName: z.string().nullable().optional(),
   serialNo: z.string().nullable().optional(),
+  province: z.string().nullable().optional(),
+  city: z.string().nullable().optional(),
+  address: z.string().nullable().optional(),
+  isOnline: z.boolean().nullable().optional(),
 });
 export type ServiceCasePublic = z.infer<typeof serviceCasePublicSchema>;
 
@@ -53,6 +57,10 @@ const createFields = {
   problemDescription: z.string().max(10000).optional(),
   ownerAccountId: z.number().int().positive().optional(),
   scheduledAt: utcDateTimeSchema.nullable().optional(),
+  province: z.string().max(100).nullable().optional(),
+  city: z.string().max(100).nullable().optional(),
+  address: z.string().max(500).nullable().optional(),
+  isOnline: z.boolean().nullable().optional(),
 };
 
 export const createServiceCaseRequestSchema = z.object(createFields);
@@ -65,6 +73,10 @@ const patchFields = {
   problemDescription: z.string().min(1).max(10000),
   ownerAccountId: z.number().int().positive(),
   scheduledAt: utcDateTimeSchema.nullable(),
+  province: z.string().max(100).nullable(),
+  city: z.string().max(100).nullable(),
+  address: z.string().max(500).nullable(),
+  isOnline: z.boolean().nullable(),
   chargeType: chargeTypeSchema,
   estimatedFeeCents: nonNegativeCentsSchema.nullable(),
   actualFeeCents: nonNegativeCentsSchema.nullable(),

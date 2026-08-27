@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import type { OpportunityPublic } from '@ruiding/shared';
+import type { OpportunityListItem, OpportunityStats } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
-import { createOpp, listOpps } from '../../api/opportunity';
+import { createOpp, listOpps, oppStats } from '../../api/opportunity';
+import { listAccountOptions, type AccountOption } from '../../api/auth';
 import { getContact } from '../../api/contact';
 import { getOrg, searchOrgs } from '../../api/organization';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
+import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
 
 const route = useRoute();
 const router = useRouter();
@@ -15,10 +17,14 @@ const auth = useAuthStore();
 // slice-06 §2.4: legacy `research` permission keeps working for sales opportunities.
 const canEdit = computed(() => auth.canEdit('opportunity') || auth.canEdit('research'));
 
-const items = ref<OpportunityPublic[]>([]);
+const items = ref<OpportunityListItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const stats = ref<OpportunityStats | null>(null);
+const statsError = ref(false);
+const owners = ref<AccountOption[]>([]);
+
 const editorOpen = ref(false);
 const prefillOrgLabel = ref('');
 const prefillContactLabel = ref('');
@@ -42,6 +48,32 @@ const SOURCE_ENUM_BY_LABEL: Record<string, string> = {
   官网: 'website',
 };
 
+const SOURCE_FILTER_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '展会', value: 'exhibition' },
+  { label: '转介绍', value: 'referral' },
+  { label: '主动开发', value: 'outbound' },
+  { label: '老客户', value: 'existing_customer' },
+  { label: '官网', value: 'website' },
+  { label: '其他', value: 'other' },
+];
+
+const SOURCE_LABELS: Record<string, string> = {
+  exhibition: '展会',
+  referral: '转介绍',
+  outbound: '主动开发',
+  existing_customer: '老客户',
+  website: '官网',
+  other: '其他',
+};
+
+const SORT_OPTIONS = [
+  { label: '预计成交（近→远）', value: 'expectedCloseAsc' },
+  { label: '预计成交（远→近）', value: 'expectedCloseDate' },
+  { label: '最近更新', value: 'updatedAt' },
+  { label: '金额（大→小）', value: 'amountCents' },
+  { label: '创建时间（新→旧）', value: 'createdAt' },
+];
+
 function sourcePayload(label: string): { source?: string; sourceLabel?: string | null } {
   const trimmed = label.trim();
   if (!trimmed) return {};
@@ -51,22 +83,24 @@ function sourcePayload(label: string): { source?: string; sourceLabel?: string |
   return { source: 'other', sourceLabel: trimmed };
 }
 
-function sourceText(row: OpportunityPublic): string {
-  const labelByEnum: Record<string, string> = {
-    exhibition: '展会',
-    referral: '转介绍',
-    outbound: '主动开发',
-    existing_customer: '老客户',
-    website: '官网',
-  };
+function sourceText(row: OpportunityListItem): string {
   if (row.sourceLabel) return row.sourceLabel;
-  return labelByEnum[row.source] ?? '—';
+  return SOURCE_LABELS[row.source] ?? '—';
 }
 
 const q = computed(() => String(route.query.q ?? ''));
 const trackingFilter = computed(() => String(route.query.tracking ?? ''));
 const statusFilter = computed(() => String(route.query.status ?? ''));
+const sourceFilter = computed(() => String(route.query.source ?? ''));
+const ownerFilter = computed(() => String(route.query.owner ?? ''));
+const fromFilter = computed(() => String(route.query.from ?? ''));
+const toFilter = computed(() => String(route.query.to ?? ''));
+const sort = computed(() => String(route.query.sort ?? 'expectedCloseAsc'));
+const healthFilter = computed(() => String(route.query.health ?? ''));
+const missingNextFilter = computed(() => String(route.query.missingNextAction ?? ''));
+const organizationUnitId = computed(() => String(route.query.organizationUnitId ?? ''));
 const page = computed(() => Number(route.query.page ?? '1') || 1);
+const pageSize = computed(() => Number(route.query.pageSize ?? '20') || 20);
 
 function setQuery(next: Record<string, string | number | undefined>) {
   const query = { ...route.query, ...next };
@@ -84,8 +118,16 @@ async function load() {
       q: q.value || undefined,
       trackingStatus: trackingFilter.value || undefined,
       status: statusFilter.value || undefined,
+      source: sourceFilter.value || undefined,
+      ownerAccountId: ownerFilter.value || undefined,
+      expectedCloseFrom: fromFilter.value || undefined,
+      expectedCloseTo: toFilter.value || undefined,
+      sort: sort.value || undefined,
+      health: healthFilter.value || undefined,
+      missingNextAction: missingNextFilter.value || undefined,
+      organizationUnitId: organizationUnitId.value || undefined,
       page: page.value,
-      pageSize: 20,
+      pageSize: pageSize.value,
     });
     items.value = data.items;
     total.value = data.total;
@@ -97,7 +139,24 @@ async function load() {
   }
 }
 
+async function loadStats() {
+  statsError.value = false;
+  try {
+    stats.value = await oppStats();
+  } catch {
+    statsError.value = true;
+  }
+}
+
 onMounted(async () => {
+  void listAccountOptions()
+    .then((data) => {
+      owners.value = data;
+    })
+    .catch(() => {
+      owners.value = [];
+    });
+  void loadStats();
   if (route.query.create === '1') {
     form.value.organizationUnitId = Number(route.query.organizationUnitId ?? 0) || 0;
     form.value.primaryContactId = String(route.query.primaryContactId ?? '');
@@ -122,7 +181,141 @@ onMounted(async () => {
   }
   await load();
 });
-watch([q, trackingFilter, statusFilter, page], load);
+watch(
+  [q, trackingFilter, statusFilter, sourceFilter, ownerFilter, fromFilter, toFilter, sort, healthFilter, organizationUnitId, page, pageSize],
+  load,
+);
+
+function deltaBps(current: number, previous: number): number | null {
+  if (previous <= 0) return null;
+  return Math.round(((current - previous) / previous) * 10000);
+}
+
+const kpiCards = computed(() => {
+  const data = stats.value;
+  if (!data) return [];
+  return [
+    {
+      key: 'active',
+      label: '活跃商机',
+      value: data.activeCount.toLocaleString('zh-CN'),
+      sub: `上月末 ${data.activeCountPrev.toLocaleString('zh-CN')}`,
+      delta: deltaBps(data.activeCount, data.activeCountPrev),
+      clickable: false,
+      active: false,
+    },
+    {
+      key: 'amount',
+      label: '商机总金额',
+      value: formatMoney(data.activeAmountCents),
+      sub: `上月末 ${formatMoney(data.activeAmountCentsPrev)}`,
+      delta: deltaBps(data.activeAmountCents, data.activeAmountCentsPrev),
+      clickable: false,
+      active: false,
+    },
+    {
+      key: 'expected',
+      label: '本月预计成交',
+      value: formatMoney(data.monthExpectedCents),
+      sub: `上月 ${formatMoney(data.monthExpectedCentsPrev)}`,
+      delta: deltaBps(data.monthExpectedCents, data.monthExpectedCentsPrev),
+      clickable: false,
+      active: false,
+    },
+    {
+      key: 'stale',
+      label: '停滞商机',
+      value: data.staleCount.toLocaleString('zh-CN'),
+      sub: '超过跟进阈值，点击筛选',
+      delta: null,
+      clickable: true,
+      active: healthFilter.value === 'stale',
+    },
+  ];
+});
+
+function toggleStale() {
+  setQuery({ health: healthFilter.value === 'stale' ? '' : 'stale', page: 1 });
+}
+
+const BUCKET_DOT: Record<string, string> = {
+  tracking: 'dot-tracking',
+  other: 'dot-other',
+  won: 'dot-won',
+  lost: 'dot-lost',
+};
+
+function bucketActive(label: string, kind: string): boolean {
+  if (kind === 'won') return statusFilter.value === 'won';
+  if (kind === 'lost') return statusFilter.value === 'lost';
+  if (kind === 'tracking') return trackingFilter.value === label;
+  return false;
+}
+
+function onBucketClick(label: string, kind: string) {
+  if (kind === 'won') {
+    setQuery({ status: statusFilter.value === 'won' ? '' : 'won', tracking: '', page: 1 });
+    return;
+  }
+  if (kind === 'lost') {
+    setQuery({ status: statusFilter.value === 'lost' ? '' : 'lost', tracking: '', page: 1 });
+    return;
+  }
+  if (kind === 'tracking') {
+    setQuery({ tracking: trackingFilter.value === label ? '' : label, status: '', page: 1 });
+  }
+}
+
+function yuan(cents: number): string {
+  return (cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+}
+
+function money(cents: number): string {
+  return cents === 0 ? '—' : yuan(cents);
+}
+
+function businessDay(value: string | null): string {
+  return value ?? '—';
+}
+
+function activityDay(value: string | null): string {
+  if (!value) return '—';
+  return new Date(value).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
+}
+
+const todayBeijing = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+function isOverdue(row: OpportunityListItem): boolean {
+  return row.status === 'open' && !!row.expectedCloseDate && row.expectedCloseDate < todayBeijing;
+}
+
+type TagTone = 'primary' | 'success' | 'warning' | 'info' | 'danger';
+
+function trackingTag(row: OpportunityListItem): { label: string; tone: TagTone; plain: boolean } {
+  if (row.status === 'won') return { label: '已成交', tone: 'success', plain: false };
+  if (row.status === 'lost') return { label: '丢单', tone: 'danger', plain: false };
+  if (row.status === 'on_hold') return { label: '已暂停', tone: 'warning', plain: true };
+  const blocker = row.currentBlocker?.trim();
+  if (!blocker) return { label: '—', tone: 'info', plain: true };
+  if (blocker === '跟进中') return { label: blocker, tone: 'primary', plain: false };
+  if (blocker === '已报价') return { label: blocker, tone: 'warning', plain: false };
+  if (blocker === '等结果') return { label: blocker, tone: 'info', plain: false };
+  if (blocker === '已成交') return { label: blocker, tone: 'success', plain: false };
+  if (blocker === '丢单') return { label: blocker, tone: 'danger', plain: false };
+  return { label: blocker, tone: 'info', plain: true };
+}
+
+const dateRange = computed(() =>
+  fromFilter.value || toFilter.value ? [fromFilter.value, toFilter.value] : null,
+);
+
+function onRangeChange(value: [string, string] | null) {
+  setQuery({ from: value?.[0] ?? '', to: value?.[1] ?? '', page: 1 });
+}
+
+function onSizeChange(size: number) {
+  setQuery({ pageSize: size, page: 1 });
+}
 
 async function searchOrganization(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
   if (!query.trim()) {
@@ -166,6 +359,7 @@ async function onCreate() {
       expectedCloseDate: form.value.expectedCloseDate || null,
     });
     editorOpen.value = false;
+    void loadStats();
     void router.push(`/opportunities/${created.id}`);
   } catch (error) {
     errorMessage.value =
@@ -175,66 +369,234 @@ async function onCreate() {
 </script>
 
 <template>
-  <el-card>
-    <template #header>
-      <div class="header-row">
-        <span>销售机会</span>
-        <el-button v-if="canEdit" type="primary" @click="editorOpen = true">新建机会</el-button>
+  <div class="opp-page">
+    <header class="page-head">
+      <div>
+        <h1>销售机会</h1>
+        <p class="hint">集中管理科研商机、跟进节奏与成交预测</p>
       </div>
-    </template>
-    <div class="filters">
-      <el-input
-        :model-value="q"
-        placeholder="搜索机会、课题、机构或老师"
-        @update:model-value="setQuery({ q: $event, page: 1 })"
-      />
-      <el-select
-        :model-value="trackingFilter"
-        placeholder="跟进状态"
-        clearable
-        @update:model-value="setQuery({ tracking: $event ?? '', page: 1 })"
-      >
-        <el-option v-for="item in TRACKING_STATUS_PRESETS" :key="item" :label="item" :value="item" />
-      </el-select>
-      <el-select
-        :model-value="statusFilter"
-        placeholder="阶段"
-        clearable
-        @update:model-value="setQuery({ status: $event ?? '', page: 1 })"
-      >
-        <el-option label="进行中" value="open" />
-        <el-option label="已成交" value="won" />
-        <el-option label="已丢单" value="lost" />
-      </el-select>
-    </div>
+      <el-button v-if="canEdit" type="primary" @click="editorOpen = true">新建机会</el-button>
+    </header>
+
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <el-skeleton v-if="loading" :rows="5" animated />
-    <el-empty v-else-if="items.length === 0" description="没有匹配的销售机会" />
-    <el-table v-else :data="items" @row-click="(row: OpportunityPublic) => router.push(`/opportunities/${row.id}`)">
-      <el-table-column prop="title" label="主题" min-width="200" />
-      <el-table-column label="跟进状态" width="100">
-        <template #default="{ row }">{{ row.currentBlocker || '—' }}</template>
-      </el-table-column>
-      <el-table-column label="来源" width="90">
-        <template #default="{ row }">{{ sourceText(row) }}</template>
-      </el-table-column>
-      <el-table-column label="预计金额（元）" width="130">
-        <template #default="{ row }">
-          {{ row.amountCents === null || row.amountCents === 0 ? '—' : (row.amountCents / 100).toLocaleString() }}
-        </template>
-      </el-table-column>
-      <el-table-column label="预计成交" width="120">
-        <template #default="{ row }">{{ row.expectedCloseDate ?? '—' }}</template>
-      </el-table-column>
-    </el-table>
-    <el-pagination
-      v-if="total > 20"
-      layout="prev, pager, next"
-      :total="total"
-      :page-size="20"
-      :current-page="page"
-      @current-change="setQuery({ page: $event })"
+    <el-alert
+      v-if="statsError"
+      title="商机指标加载失败，列表不受影响"
+      type="warning"
+      :closable="false"
+      show-icon
     />
+
+    <el-skeleton v-if="!stats && !statsError" :rows="3" animated />
+
+    <section v-if="stats" class="kpi-strip" aria-label="商机概览">
+      <div
+        v-for="card in kpiCards"
+        :key="card.key"
+        class="kpi-card"
+        :class="{ 'has-toggle': card.clickable }"
+      >
+        <span class="kpi-label">{{ card.label }}</span>
+        <strong class="kpi-value">{{ card.value }}</strong>
+        <div class="kpi-foot">
+          <span class="kpi-sub">{{ card.sub }}</span>
+          <span
+            v-if="card.key !== 'stale' && card.delta !== null"
+            class="kpi-delta"
+            :class="deltaTone(card.delta)"
+          >
+            环比 {{ formatDelta(card.delta) }}
+          </span>
+        </div>
+        <button
+          v-if="card.clickable"
+          type="button"
+          class="kpi-toggle"
+          :class="{ active: card.active }"
+          @click="toggleStale"
+        >
+          {{ card.active ? '取消筛选' : '查看名单' }}
+        </button>
+      </div>
+    </section>
+
+    <section v-if="stats" class="tracking-strip" aria-label="跟进状态分布">
+      <span class="strip-title">跟进分布（金额：元）</span>
+      <div class="strip-buckets">
+        <button
+          v-for="bucket in stats.tracking"
+          :key="bucket.label"
+          type="button"
+          class="bucket"
+          :class="{ active: bucketActive(bucket.label, bucket.kind), muted: bucket.kind === 'other' }"
+          :disabled="bucket.kind === 'other'"
+          @click="onBucketClick(bucket.label, bucket.kind)"
+        >
+          <span class="dot" :class="BUCKET_DOT[bucket.kind]" aria-hidden="true"></span>
+          <span class="bucket-label">{{ bucket.label }}</span>
+          <strong class="bucket-count">{{ bucket.count }}</strong>
+          <span class="bucket-amount">¥{{ yuan(bucket.amountCents) }}</span>
+        </button>
+      </div>
+    </section>
+
+    <el-card class="list-card">
+      <div class="filters">
+        <el-input
+          class="filter-search"
+          :model-value="q"
+          placeholder="搜索机会、课题、机构或老师"
+          clearable
+          @update:model-value="setQuery({ q: $event, page: 1 })"
+        />
+        <el-select
+          class="filter-sm"
+          :model-value="trackingFilter"
+          placeholder="跟进状态"
+          clearable
+          @update:model-value="setQuery({ tracking: $event ?? '', page: 1 })"
+        >
+          <el-option v-for="item in TRACKING_STATUS_PRESETS" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select
+          class="filter-sm"
+          :model-value="statusFilter"
+          placeholder="结果"
+          clearable
+          @update:model-value="setQuery({ status: $event ?? '', page: 1 })"
+        >
+          <el-option label="进行中" value="open" />
+          <el-option label="已暂停" value="on_hold" />
+          <el-option label="已成交" value="won" />
+          <el-option label="已丢单" value="lost" />
+        </el-select>
+        <el-select
+          class="filter-sm"
+          :model-value="sourceFilter"
+          placeholder="来源"
+          clearable
+          @update:model-value="setQuery({ source: $event ?? '', page: 1 })"
+        >
+          <el-option
+            v-for="item in SOURCE_FILTER_OPTIONS"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <el-select
+          class="filter-sm"
+          :model-value="ownerFilter"
+          placeholder="负责人"
+          clearable filterable
+          @update:model-value="setQuery({ owner: $event ?? '', page: 1 })"
+        >
+          <el-option
+            v-for="item in owners"
+            :key="item.id"
+            :label="item.displayName"
+            :value="String(item.id)"
+          />
+        </el-select>
+        <el-date-picker
+          class="filter-range"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          range-separator="~"
+          start-placeholder="预计成交起"
+          end-placeholder="预计成交止"
+          :model-value="dateRange"
+          @update:model-value="onRangeChange($event as [string, string] | null)"
+        />
+        <el-select
+          class="filter-sort"
+          :model-value="sort"
+          @update:model-value="setQuery({ sort: $event ?? '', page: 1 })"
+        >
+          <el-option v-for="item in SORT_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+      </div>
+
+      <el-skeleton v-if="loading" :rows="6" animated />
+      <el-empty v-else-if="items.length === 0" description="没有匹配的销售机会" />
+      <template v-else>
+        <el-table
+          :data="items"
+          @row-click="(row: OpportunityListItem) => router.push(`/opportunities/${row.id}`)"
+        >
+          <el-table-column prop="title" label="主题" min-width="180" show-overflow-tooltip />
+          <el-table-column label="客户机构 / 老师" min-width="170">
+            <template #default="{ row }">
+              <div class="cell-org">
+                <span class="org-name">{{ row.organizationName || '—' }}</span>
+                <span v-if="row.primaryContactName" class="org-contact">{{ row.primaryContactName }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="跟进状态" width="100">
+            <template #default="{ row }">
+              <el-tag :type="trackingTag(row).tone" :effect="trackingTag(row).plain ? 'plain' : 'light'" size="small">
+                {{ trackingTag(row).label }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="来源" width="90">
+            <template #default="{ row }">{{ sourceText(row) }}</template>
+          </el-table-column>
+          <el-table-column label="预计金额（元）" width="120" align="right">
+            <template #default="{ row }">{{ money(row.amountCents) }}</template>
+          </el-table-column>
+          <el-table-column label="概率" width="110">
+            <template #default="{ row }">
+              <div class="prob">
+                <el-progress
+                  class="prob-bar"
+                  :percentage="row.winProbability"
+                  :stroke-width="6"
+                  :show-text="false"
+                />
+                <span class="prob-num">{{ row.winProbability }}%</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="预计成交" width="110">
+            <template #default="{ row }">
+              <span :class="{ overdue: isOverdue(row) }">{{ businessDay(row.expectedCloseDate) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="负责人" width="90">
+            <template #default="{ row }">{{ row.ownerName || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="最后跟进" width="100">
+            <template #default="{ row }">{{ activityDay(row.lastMeaningfulActivityAt) }}</template>
+          </el-table-column>
+          <el-table-column label="下一步" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span v-if="row.nextActionSummary">{{ row.nextActionSummary }}</span>
+              <span v-else class="cell-muted">未设置</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="70" fixed="right">
+            <template #default="{ row }">
+              <el-link type="primary" :underline="false" @click.stop="router.push(`/opportunities/${row.id}`)">
+                查看
+              </el-link>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="pager">
+          <el-pagination
+            layout="total, sizes, prev, pager, next"
+            :total="total"
+            :page-sizes="[20, 50, 100]"
+            :page-size="pageSize"
+            :current-page="page"
+            @current-change="setQuery({ page: $event })"
+            @size-change="onSizeChange"
+          />
+        </div>
+      </template>
+    </el-card>
 
     <el-dialog v-model="editorOpen" title="新建销售机会" width="480px">
       <el-form label-position="top">
@@ -266,22 +628,350 @@ async function onCreate() {
         <el-button type="primary" @click="onCreate">保存</el-button>
       </template>
     </el-dialog>
-  </el-card>
+  </div>
 </template>
 
 <style scoped>
-.header-row,
+.opp-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+.hint {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.kpi-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-height: 92px;
+  padding: 14px 18px 12px;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.kpi-card:last-child {
+  border-right: 0;
+}
+
+.kpi-card.has-toggle {
+  padding-right: 88px;
+}
+
+.kpi-label {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.kpi-value {
+  margin-top: 8px;
+  font-size: 22px;
+  font-weight: 600;
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.kpi-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  font-size: 12px;
+}
+
+.kpi-sub {
+  color: var(--rd-muted);
+}
+
+.kpi-delta.up {
+  color: var(--rd-alert);
+}
+
+.kpi-delta.down {
+  color: #00b42a;
+}
+
+.kpi-delta.flat {
+  color: var(--rd-muted);
+}
+
+.kpi-toggle {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 3px 10px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  background: var(--rd-paper-raised);
+  color: var(--rd-ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.kpi-toggle:hover {
+  border-color: color-mix(in srgb, var(--rd-accent) 40%, var(--rd-line));
+  color: var(--rd-accent);
+}
+
+.kpi-toggle.active {
+  border-color: var(--rd-accent);
+  color: var(--rd-accent);
+  background: color-mix(in srgb, var(--rd-accent) 8%, var(--rd-paper-raised));
+}
+
+.tracking-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.strip-title {
+  color: var(--rd-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.strip-buckets {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bucket {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--rd-line);
+  border-radius: 999px;
+  background: var(--rd-paper-raised);
+  font-size: 12px;
+  color: var(--rd-ink-soft);
+  cursor: pointer;
+}
+
+.bucket:disabled {
+  cursor: default;
+  color: var(--rd-muted);
+}
+
+.bucket:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--rd-accent) 40%, var(--rd-line));
+}
+
+.bucket.active {
+  border-color: var(--rd-accent);
+  background: color-mix(in srgb, var(--rd-accent) 8%, var(--rd-paper-raised));
+  color: var(--rd-accent);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dot-tracking {
+  background: var(--rd-accent);
+}
+
+.dot-other {
+  background: var(--rd-muted);
+}
+
+.dot-won {
+  background: #00b42a;
+}
+
+.dot-lost {
+  background: var(--rd-alert);
+}
+
+.bucket-count {
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--rd-ink);
+}
+
+.bucket-amount {
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--rd-muted);
+}
+
+.list-card {
+  --el-card-border-color: var(--rd-line);
+  --el-card-border-radius: var(--rd-radius-lg);
+  --el-card-padding: 16px 20px;
+}
+
 .filters {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
-}
-.header-row {
-  justify-content: space-between;
-  margin-bottom: 0;
-}
-.filters {
-  margin-bottom: 12px;
   flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.filter-search {
+  width: 240px;
+}
+
+.filter-sm {
+  width: 128px;
+}
+
+.filter-range {
+  width: 260px;
+}
+
+.filter-sort {
+  width: 170px;
+  margin-left: auto;
+}
+
+.cell-org {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.4;
+}
+
+.org-name {
+  color: var(--rd-ink);
+}
+
+.org-contact {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.cell-muted {
+  color: var(--rd-muted);
+}
+
+.prob {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.prob-bar {
+  flex: 1;
+  width: auto;
+}
+
+.prob-num {
+  min-width: 36px;
+  color: var(--rd-ink-soft);
+  font-size: 12px;
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.overdue {
+  color: var(--rd-alert);
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+@media (max-width: 1100px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-card:nth-child(2) {
+    border-right: 0;
+  }
+
+  .kpi-card:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--rd-line);
+  }
+
+  .filter-sort {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-card:nth-child(odd) {
+    border-right: 1px solid var(--rd-line);
+  }
+
+  .kpi-card:nth-child(even) {
+    border-right: 0;
+  }
+
+  .kpi-card:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--rd-line);
+  }
+
+  .kpi-card:nth-child(n + 3) {
+    border-bottom: 0;
+  }
+
+  .kpi-card.has-toggle {
+    padding-right: 16px;
+  }
+
+  .kpi-toggle {
+    position: static;
+    margin-top: 8px;
+  }
+
+  .filter-search,
+  .filter-sm,
+  .filter-range,
+  .filter-sort {
+    width: 100%;
+  }
 }
 </style>

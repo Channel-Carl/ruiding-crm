@@ -35,9 +35,9 @@ export class OrganizationOverviewService {
   async overview(actor: AccountRow, organizationUnitId: number): Promise<OrganizationOverview> {
     const [contacts, opportunities, contracts, assets, serviceCases] = await Promise.all([
       this.contactsBlock(organizationUnitId),
-      this.opportunitiesBlock(organizationUnitId),
+      this.opportunitiesBlock(actor, organizationUnitId),
       this.contractsBlock(actor, organizationUnitId),
-      this.assetsBlock(organizationUnitId),
+      this.assetsBlock(actor, organizationUnitId),
       this.serviceCasesBlock(actor, organizationUnitId),
     ]);
     return { contacts, opportunities, contracts, assets, serviceCases };
@@ -88,10 +88,17 @@ export class OrganizationOverviewService {
     return rows.results.map((row) => row.id);
   }
 
-  private async opportunitiesBlock(orgId: number) {
+  private async opportunitiesBlock(actor: AccountRow, orgId: number) {
+    // 2026-08-26 安全审计 M-1：商机区块与其他区块一致按模块权限过滤。
+    if (!(await this.canView(actor, 'opportunity')) && !(await this.canView(actor, 'research'))) {
+      return { items: [], total: 0, forbidden: true as const };
+    }
     const ids = await this.orgScopeIds(orgId);
     if (ids.length === 0) {
-      return { items: [] as Array<{ id: number; title: string; trackingStatus: string | null }>, total: 0 };
+      return {
+        items: [] as Array<{ id: number; title: string; trackingStatus: string | null; amountCents: number }>,
+        total: 0,
+      };
     }
     const placeholders = ids.map(() => '?').join(',');
     const countRow = await this.db
@@ -103,17 +110,18 @@ export class OrganizationOverviewService {
       .first<{ total: number }>();
     const rows = await this.db
       .prepare(
-        `SELECT o.id, o.title, o.current_blocker FROM opportunity o
+        `SELECT o.id, o.title, o.current_blocker, o.amount_cents FROM opportunity o
          WHERE o.archived_at IS NULL AND o.status = 'open' AND o.organization_unit_id IN (${placeholders})
          ORDER BY o.updated_at DESC LIMIT ?`,
       )
       .bind(...ids, PER_BLOCK_LIMIT)
-      .all<{ id: number; title: string; current_blocker: string | null }>();
+      .all<{ id: number; title: string; current_blocker: string | null; amount_cents: number }>();
     return {
       items: rows.results.map((row) => ({
         id: row.id,
         title: row.title,
         trackingStatus: row.current_blocker,
+        amountCents: row.amount_cents ?? 0,
       })),
       total: countRow?.total ?? 0,
     };
@@ -161,7 +169,11 @@ export class OrganizationOverviewService {
     };
   }
 
-  private async assetsBlock(orgId: number) {
+  private async assetsBlock(actor: AccountRow, orgId: number) {
+    // 2026-08-26 安全审计 M-1：设备序列号/保修属资产模块数据，需 asset 权限。
+    if (!(await this.canView(actor, 'asset'))) {
+      return { items: [], total: 0, forbidden: true as const };
+    }
     const ids = await this.orgScopeIds(orgId);
     if (ids.length === 0) {
       return {

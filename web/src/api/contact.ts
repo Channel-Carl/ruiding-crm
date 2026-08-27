@@ -1,4 +1,4 @@
-import type { ContactPublic } from '@ruiding/shared';
+import type { ContactPublic, ContactStats } from '@ruiding/shared';
 import { apiRequest } from './client';
 
 export type AffiliationPublic = {
@@ -25,15 +25,29 @@ export type ContactMergePreview = {
   targetName: string;
 };
 
+export type ContactListPage = {
+  cursor: string | null;
+  nextCursor: string | null;
+  limit: number;
+  mode?: 'paged';
+  page?: number;
+  pageSize?: number;
+  total?: number;
+};
+
 export async function listContacts(params: Record<string, string | undefined>) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value) search.set(key, value);
   }
   const query = search.toString();
-  return apiRequest<{ items: ContactPublic[]; page: { nextCursor: string | null } }>(
+  return apiRequest<{ items: ContactPublic[]; page: ContactListPage }>(
     `/api/v1/contacts${query ? `?${query}` : ''}`,
   );
+}
+
+export async function getContactStats() {
+  return apiRequest<ContactStats>('/api/v1/contacts/stats');
 }
 
 export async function getContact(id: number) {

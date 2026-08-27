@@ -48,12 +48,22 @@ export async function listAccounts(): Promise<AccountPublic[]> {
   return apiRequest('/api/v1/system/accounts');
 }
 
-export async function createAccount(input: {
-  username: string;
+export interface AccountOption {
+  id: number;
   displayName: string;
-  temporaryPassword: string;
-  isAdmin: boolean;
-}): Promise<AccountPublic> {
+}
+
+/** Active accounts for owner pickers; only requires a session. */
+export async function listAccountOptions(): Promise<AccountOption[]> {
+  return apiRequest('/api/v1/account-options');
+}
+
+export async function createAccount(input: {
+  username?: string;
+  displayName?: string;
+  temporaryPassword?: string;
+  isAdmin?: boolean;
+}): Promise<AccountPublic & { generatedTemporaryPassword?: string }> {
   return apiRequest('/api/v1/system/accounts', {
     method: 'POST',
     body: JSON.stringify(input),

@@ -88,7 +88,9 @@ test('F01-3: create university, college, group and a research topic', async ({ p
   await createOrg(page, 'E2E环境学院', 'college');
   await page.getByText('E2E环境学院').first().click();
   await createOrg(page, 'E2E课题组', 'research_group');
+  await page.getByTestId('org-open-360').click();
   await expect(page.getByTestId('org-detail-type')).toHaveText('课题组');
+  await page.getByTestId('org-topics-manage').click();
   await page.getByTestId('org-topics').click();
   await page.getByRole('option', { name: /E2E通量观测/ }).click();
   await page.keyboard.press('Escape');
@@ -99,6 +101,7 @@ test('F01-4: create contact from organization, add affiliation and switch primar
   await login(page, ADMIN.username, ADMIN.password);
   await page.getByRole('menuitem', { name: '客户地图' }).click();
   await openOrgBySearch(page, 'E2E课题组');
+  await page.getByTestId('org-open-360').click();
   await page.getByTestId('org-create-contact').click();
   const dialog = page.getByRole('dialog', { name: '新建联系人' });
   await dialog.getByTestId('contact-name').fill('E2E老师');

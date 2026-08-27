@@ -1,4 +1,11 @@
-import type { DashboardSummary } from '@ruiding/shared';
+import type {
+  DashboardSummary,
+  DashboardFunnelStage,
+  DashboardProvinceRow,
+  DashboardOrgRankRow,
+  DashboardWarrantyPreview,
+  DashboardPaymentPreview,
+} from '@ruiding/shared';
 import { apiRequest } from './client';
 
 function query(params: Record<string, unknown>): string {
@@ -12,6 +19,11 @@ function query(params: Record<string, unknown>): string {
 
 export type DashboardResponse = DashboardSummary & {
   items?: Array<{ id: number; title: string; dueAt: string; priority: string }>;
+  funnel?: DashboardFunnelStage[];
+  provinces?: DashboardProvinceRow[];
+  keyOrganizationRanking?: DashboardOrgRankRow[];
+  warrantyPreview?: DashboardWarrantyPreview[];
+  paymentPreview?: DashboardPaymentPreview[];
 };
 
 export async function getDashboardSummary(params?: { asOf?: string }) {

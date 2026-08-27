@@ -2,7 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import type { TaskListItem, TaskPublic } from '@ruiding/shared';
+import { AlarmClock, Calendar, Close, InfoFilled, Refresh, Search, Timer } from '@element-plus/icons-vue';
+import type { TaskListItem, TaskPublic, TaskStats } from '@ruiding/shared';
 import { ACTIVITY_TYPE_LABELS, TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, labelOf } from '@ruiding/shared';
 import { listOpps } from '../../api/opportunity';
 import {
@@ -10,6 +11,7 @@ import {
   completeTask,
   createActivity,
   createTask,
+  getTaskStats,
   listActivities,
   listTasks,
   reopenTask,
@@ -17,7 +19,19 @@ import {
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
-type TaskTreeRow = TaskPublic & { children?: TaskTreeRow[] };
+type TaskTreeRow = TaskListItem & { children?: TaskListItem[] };
+
+const PRIORITY_TAG_TYPES: Record<string, string> = {
+  low: 'info',
+  normal: 'primary',
+  high: 'warning',
+  urgent: 'danger',
+};
+const STATUS_TAG_TYPES: Record<string, string> = {
+  pending: 'primary',
+  completed: 'success',
+  cancelled: 'info',
+};
 
 const route = useRoute();
 const router = useRouter();
@@ -27,12 +41,18 @@ const canEdit = computed(() => auth.canEdit('work'));
 const tab = computed(() => String(route.query.tab ?? 'tasks'));
 const overdueFilter = computed(() => route.query.overdue === 'true');
 const mineFilter = computed(() => route.query.mine === 'true');
-const page = computed(() => Number(route.query.page ?? '1') || 1);
+const qFilter = computed(() => String(route.query.q ?? ''));
+const priorityFilter = computed(() => String(route.query.priority ?? ''));
+const statusFilter = computed(() => String(route.query.status ?? ''));
+const sortDir = computed(() => (route.query.sortDir === 'ASC' ? 'ASC' : 'DESC'));
+const page = computed(() => Math.max(1, Number(route.query.page) || 1));
+const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
 
 const tasks = ref<TaskListItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const stats = ref<TaskStats | null>(null);
 const activities = ref<Awaited<ReturnType<typeof listActivities>>['items']>([]);
 const activityTotal = ref(0);
 
@@ -66,7 +86,7 @@ function setQuery(next: Record<string, string | number | undefined>) {
 function defaultDueInput(days = 7): string {
   const date = new Date(Date.now() + days * 86_400_000);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00`;
 }
 
 function parseDueInput(value: string): string {
@@ -75,6 +95,43 @@ function parseDueInput(value: string): string {
 
 function formatDue(value: string): string {
   return value.replace('T', ' ').slice(0, 16);
+}
+
+function isOverdue(task: TaskPublic): boolean {
+  return task.status === 'pending' && new Date(task.dueAt).getTime() < Date.now();
+}
+
+function isDueToday(task: TaskPublic): boolean {
+  if (task.status !== 'pending') return false;
+  const due = new Date(task.dueAt);
+  const now = new Date();
+  return (
+    due.getFullYear() === now.getFullYear() &&
+    due.getMonth() === now.getMonth() &&
+    due.getDate() === now.getDate()
+  );
+}
+
+function dotTone(task: TaskPublic): string {
+  if (task.status !== 'pending') return 'done';
+  if (isOverdue(task)) return 'overdue';
+  if (isDueToday(task)) return 'today';
+  return 'future';
+}
+
+function relatedPrimary(row: TaskListItem): string {
+  if (row.organizationName) return row.organizationName;
+  if (row.opportunityTitle) return row.opportunityTitle;
+  if (row.contactName) return row.contactName;
+  return '—';
+}
+
+function relatedSecondary(row: TaskListItem): string {
+  const primary = relatedPrimary(row);
+  const parts = [row.contactName, row.opportunityTitle].filter(
+    (value): value is string => Boolean(value) && value !== primary,
+  );
+  return [...new Set(parts)].join(' · ');
 }
 
 /** 6E: search opportunities by title/organization instead of typing raw ids. */
@@ -102,16 +159,20 @@ async function load() {
   try {
     if (tab.value === 'tasks') {
       const data = await listTasks({
+        q: qFilter.value || undefined,
         mine: mineFilter.value ? true : undefined,
         overdue: overdueFilter.value || undefined,
+        priority: priorityFilter.value || undefined,
+        status: statusFilter.value || undefined,
+        sortDir: sortDir.value,
         rootsOnly: true,
         page: page.value,
-        pageSize: 20,
+        pageSize: pageSize.value,
       });
       tasks.value = data.items as TaskListItem[];
       total.value = data.total;
     } else {
-      const data = await listActivities({ page: page.value, pageSize: 20 });
+      const data = await listActivities({ page: page.value, pageSize: pageSize.value });
       activities.value = data.items;
       activityTotal.value = data.total;
     }
@@ -123,8 +184,26 @@ async function load() {
   }
 }
 
-onMounted(load);
-watch([tab, overdueFilter, mineFilter, page], load);
+async function loadStats() {
+  try {
+    stats.value = await getTaskStats();
+  } catch {
+    stats.value = null;
+  }
+}
+
+function reload() {
+  void load();
+  void loadStats();
+}
+
+onMounted(() => {
+  void load();
+  void loadStats();
+});
+watch([tab, overdueFilter, mineFilter, qFilter, priorityFilter, statusFilter, sortDir, page, pageSize], () => {
+  void load();
+});
 
 function openCreate() {
   createForm.value = {
@@ -162,7 +241,7 @@ async function onCreateTask() {
     });
     createOpen.value = false;
     ElMessage.success('待办已创建');
-    await load();
+    reload();
   } catch (error) {
     ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '创建失败');
   }
@@ -180,7 +259,7 @@ async function onCreateSubtask() {
     });
     subtaskOpen.value = false;
     ElMessage.success('子待办已创建');
-    await load();
+    reload();
   } catch (error) {
     ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '创建失败');
   }
@@ -190,7 +269,7 @@ async function onComplete(task: TaskPublic) {
   try {
     await completeTask(task.id, task.rowVersion);
     ElMessage.success('已完成');
-    await load();
+    reload();
   } catch (error) {
     ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '操作失败');
   }
@@ -205,7 +284,7 @@ async function onCancel(task: TaskPublic) {
       inputErrorMessage: '必须填写原因',
     });
     await cancelTask(task.id, task.rowVersion, value);
-    await load();
+    reload();
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
       ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '操作失败');
@@ -217,7 +296,7 @@ async function onReopen(task: TaskPublic) {
   try {
     await reopenTask(task.id, task.rowVersion);
     ElMessage.success('已重新打开');
-    await load();
+    reload();
   } catch (error) {
     ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '操作失败');
   }
@@ -250,7 +329,7 @@ async function onQuickFeed() {
     });
     quickFeed.value = { opportunityId: 0, opportunityLabel: '', subject: '', content: '', meaningful: false, taskTitle: '', taskDueAt: '' };
     ElMessage.success('跟进已记录');
-    await load();
+    reload();
   } catch (error) {
     ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '记录失败');
   }
@@ -272,145 +351,334 @@ function openTask(task: TaskPublic) {
 function isRootTask(row: TaskPublic): boolean {
   return !row.parentTaskId;
 }
+
+function onSortChange({ order }: { order: 'ascending' | 'descending' | null }) {
+  if (!order) {
+    setQuery({ sortDir: undefined, page: undefined });
+  } else {
+    setQuery({ sortDir: order === 'ascending' ? 'ASC' : 'DESC', page: undefined });
+  }
+}
+
+type StatCardView = {
+  key: string;
+  label: string;
+  value: number;
+  delta: number;
+  arrow: string;
+  tone: 'up' | 'down' | 'flat';
+  icon: typeof Calendar;
+  color: string;
+  bg: string;
+};
+
+const statCards = computed<StatCardView[]>(() => {
+  const s = stats.value;
+  const build = (
+    key: string,
+    label: string,
+    card: { value: number; previousValue: number } | undefined,
+    icon: typeof Calendar,
+    color: string,
+    bg: string,
+  ): StatCardView => {
+    const value = card?.value ?? 0;
+    const delta = value - (card?.previousValue ?? 0);
+    return {
+      key,
+      label,
+      value,
+      delta: Math.abs(delta),
+      arrow: delta > 0 ? '↑' : delta < 0 ? '↓' : '—',
+      tone: delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat',
+      icon,
+      color,
+      bg,
+    };
+  };
+  return [
+    build('total', '待办总数', s?.total, Calendar, '#165dff', '#e8f0ff'),
+    build('today', '今日到期', s?.todayDue, AlarmClock, '#ff7d00', '#fff3e8'),
+    build('overdue', '逾期待办', s?.overdue, Timer, '#f53f3f', '#ffece8'),
+  ];
+});
 </script>
 
 <template>
-  <el-card>
-    <template #header>
-      <div class="header-row">
-        <span>跟进与待办</span>
-        <el-button v-if="canEdit && tab === 'tasks'" type="primary" @click="openCreate">新建待办</el-button>
+  <div class="workbench-page">
+    <header class="page-head">
+      <div>
+        <h1>跟进与待办</h1>
+        <p>统一管理个人待办、商机跟进与公司跟进记录</p>
       </div>
-    </template>
-    <el-tabs :model-value="tab" @tab-change="setQuery({ tab: $event, page: 1 })">
-      <el-tab-pane label="待办" name="tasks">
-        <div class="filters">
-          <el-checkbox :model-value="mineFilter" @update:model-value="setQuery({ mine: $event ? 'true' : undefined, page: 1 })">只看我的</el-checkbox>
-          <el-checkbox :model-value="overdueFilter" @update:model-value="setQuery({ overdue: $event ? 'true' : undefined, page: 1 })">只看逾期</el-checkbox>
-        </div>
-        <p class="hint">可手动新建待办，或在销售机会详情写跟踪记录时自动生成。顶级待办下可添加子待办。</p>
-        <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-        <el-skeleton v-if="loading" :rows="4" animated />
-        <el-empty v-else-if="tasks.length === 0" description="没有待办" />
-        <el-table
-          v-else
-          :data="taskTree"
-          row-key="id"
-          default-expand-all
-          size="small"
-          :tree-props="{ children: 'children' }"
-          @row-click="(row: TaskTreeRow) => openTask(row)"
-        >
-          <el-table-column prop="title" label="标题" min-width="220">
-            <template #default="{ row }">
-              <el-button v-if="taskTarget(row)" link type="primary" @click.stop="openTask(row)">{{ row.title }}</el-button>
-              <span v-else>{{ row.title }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="截止" width="150">
-            <template #default="{ row }">{{ formatDue(row.dueAt) }}</template>
-          </el-table-column>
-          <el-table-column label="优先级" width="90">
-            <template #default="{ row }">{{ labelOf(TASK_PRIORITY_LABELS, row.priority) }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="100">
-            <template #default="{ row }">{{ labelOf(TASK_STATUS_LABELS, row.status) }}</template>
-          </el-table-column>
-          <el-table-column v-if="canEdit" label="操作" width="260" @click.stop>
-            <template #default="{ row }">
-              <el-button v-if="taskTarget(row)" size="small" link type="primary" @click.stop="openTask(row)">打开</el-button>
-              <el-button
-                v-if="isRootTask(row) && row.status === 'pending'"
-                size="small"
-                link
-                type="primary"
-                @click.stop="openSubtask(row)"
-              >
-                子待办
-              </el-button>
-              <el-button v-if="row.status === 'pending'" size="small" type="success" link @click.stop="onComplete(row)">完成</el-button>
-              <el-button v-if="row.status === 'pending'" size="small" type="warning" link @click.stop="onCancel(row)">取消</el-button>
-              <el-button v-if="row.status !== 'pending'" size="small" link @click.stop="onReopen(row)">重新打开</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <el-pagination
-          v-if="total > 20"
-          layout="prev, pager, next"
-          :total="total"
-          :page-size="20"
-          :current-page="page"
-          @current-change="setQuery({ page: $event })"
-        />
-      </el-tab-pane>
-      <el-tab-pane label="公司跟进记录" name="activities">
-        <div v-if="canEdit" class="filters quick-feed">
-          <el-autocomplete
-            v-model="quickFeed.opportunityLabel"
-            :fetch-suggestions="searchOpportunity"
-            placeholder="搜索销售机会（可空）"
-            style="width: 220px"
-            @select="onPickQuickOpportunity"
-          />
-          <el-input v-model="quickFeed.subject" placeholder="主题" style="width:160px" data-testid="feed-subject" />
-          <el-input v-model="quickFeed.content" placeholder="原始记录" style="width:200px" data-testid="feed-content" />
-          <el-checkbox v-model="quickFeed.meaningful">有效推进</el-checkbox>
-          <el-input v-model="quickFeed.taskTitle" placeholder="下一步待办（可空）" style="width:170px" data-testid="feed-task" />
-          <el-button type="primary" data-testid="feed-save" @click="onQuickFeed">记录</el-button>
-        </div>
-        <el-skeleton v-if="loading" :rows="4" animated />
-        <el-empty v-else-if="activities.length === 0" description="没有跟进记录" />
-        <el-timeline v-else class="feed">
-          <el-timeline-item
-            v-for="item in activities"
-            :key="item.id"
-            :timestamp="item.occurredAt"
-            :type="item.isMeaningfulProgress ? 'primary' : undefined"
-          >
-            <strong>{{ item.subject }}</strong>
-            <span class="muted">（{{ labelOf(ACTIVITY_TYPE_LABELS, item.type) }}{{ item.isMeaningfulProgress ? '·有效推进' : '' }}）</span>
-            <p class="muted">{{ item.content }}</p>
-          </el-timeline-item>
-        </el-timeline>
-        <el-pagination
-          v-if="activityTotal > 20"
-          layout="prev, pager, next"
-          :total="activityTotal"
-          :page-size="20"
-          :current-page="page"
-          @current-change="setQuery({ page: $event })"
-        />
-      </el-tab-pane>
-    </el-tabs>
+      <el-button v-if="canEdit && tab === 'tasks'" type="primary" data-testid="task-create" @click="openCreate">
+        新建待办
+      </el-button>
+    </header>
 
-    <el-dialog v-model="createOpen" title="新建待办" width="520px">
-      <el-form label-position="top">
-        <el-form-item label="标题">
-          <el-input v-model="createForm.title" placeholder="可空，默认「未命名待办」" />
-        </el-form-item>
-        <el-form-item label="关联销售机会">
+    <section class="stat-cards" data-testid="task-stats">
+      <div v-for="card in statCards" :key="card.key" class="stat-card">
+        <span class="stat-card__icon" :style="{ color: card.color, background: card.bg }">
+          <el-icon :size="22"><component :is="card.icon" /></el-icon>
+        </span>
+        <div class="stat-card__body">
+          <span class="stat-card__label">{{ card.label }}</span>
+          <strong class="stat-card__value">{{ card.value }}</strong>
+          <span class="stat-card__delta">
+            较昨日
+            <em :class="card.tone">{{ card.arrow }} {{ card.delta }}</em>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <div class="work-body" :class="{ 'work-body--panel': createOpen }">
+      <section class="table-card">
+        <el-tabs :model-value="tab" class="table-card__tabs" @tab-change="setQuery({ tab: $event, page: 1 })">
+          <el-tab-pane label="待办" name="tasks">
+            <div class="toolbar">
+              <el-input
+                :model-value="qFilter"
+                class="toolbar__search"
+                placeholder="搜索标题 / 商机 / 机构 / 联系人"
+                clearable
+                :prefix-icon="Search"
+                @update:model-value="setQuery({ q: $event || undefined, page: undefined })"
+              />
+              <el-checkbox
+                :model-value="mineFilter"
+                @update:model-value="setQuery({ mine: $event ? 'true' : undefined, page: undefined })"
+              >只看我的</el-checkbox>
+              <el-checkbox
+                :model-value="overdueFilter"
+                @update:model-value="setQuery({ overdue: $event ? 'true' : undefined, page: undefined })"
+              >只看逾期</el-checkbox>
+              <el-select
+                :model-value="priorityFilter"
+                class="toolbar__select"
+                @update:model-value="setQuery({ priority: $event || undefined, page: undefined })"
+              >
+                <el-option label="优先级：全部" value="" />
+                <el-option v-for="(label, key) in TASK_PRIORITY_LABELS" :key="key" :label="label" :value="key" />
+              </el-select>
+              <el-select
+                :model-value="statusFilter"
+                class="toolbar__select"
+                @update:model-value="setQuery({ status: $event || undefined, page: undefined })"
+              >
+                <el-option label="状态：全部" value="" />
+                <el-option v-for="(label, key) in TASK_STATUS_LABELS" :key="key" :label="label" :value="key" />
+              </el-select>
+              <div class="toolbar__spacer"></div>
+              <el-button circle :icon="Refresh" title="刷新" @click="reload" />
+            </div>
+
+            <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+            <el-skeleton v-if="loading" :rows="6" animated />
+            <el-empty v-else-if="tasks.length === 0" description="没有待办" />
+            <el-table
+              v-else
+              :data="taskTree"
+              row-key="id"
+              default-expand-all
+              size="small"
+              class="table-card__table"
+              :default-sort="{ prop: 'dueAt', order: 'descending' }"
+              :tree-props="{ children: 'children' }"
+              @sort-change="onSortChange"
+              @row-click="(row: TaskTreeRow) => openTask(row)"
+            >
+              <el-table-column label="标题" min-width="240">
+                <template #default="{ row }">
+                  <span class="cell-title">
+                    <span class="dot" :class="`dot--${dotTone(row)}`"></span>
+                    <el-button v-if="taskTarget(row)" link type="primary" @click.stop="openTask(row)">
+                      <template v-if="!isRootTask(row)">子待办：</template>{{ row.title }}
+                    </el-button>
+                    <span v-else>
+                      <template v-if="!isRootTask(row)">子待办：</template>{{ row.title }}
+                    </span>
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column label="关联对象" min-width="170">
+                <template #default="{ row }">
+                  <span class="cell-related">
+                    <span class="cell-related__main">{{ relatedPrimary(row) }}</span>
+                    <span v-if="relatedSecondary(row)" class="cell-related__sub">{{ relatedSecondary(row) }}</span>
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column prop="dueAt" label="截止时间" width="150" sortable="custom">
+                <template #default="{ row }">
+                  <span :class="{ 'cell-due--overdue': isOverdue(row) }">{{ formatDue(row.dueAt) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="优先级" width="90">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="PRIORITY_TAG_TYPES[row.priority] ?? 'info'">
+                    {{ labelOf(TASK_PRIORITY_LABELS, row.priority) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="STATUS_TAG_TYPES[row.status] ?? 'info'">
+                    {{ labelOf(TASK_STATUS_LABELS, row.status) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column v-if="canEdit" label="操作" width="250">
+                <template #default="{ row }">
+                  <el-button v-if="taskTarget(row)" size="small" link type="primary" @click.stop="openTask(row)">打开</el-button>
+                  <el-button
+                    v-if="isRootTask(row) && row.status === 'pending'"
+                    size="small"
+                    link
+                    type="primary"
+                    @click.stop="openSubtask(row)"
+                  >
+                    子待办
+                  </el-button>
+                  <el-button v-if="row.status === 'pending'" size="small" type="success" link @click.stop="onComplete(row)">完成</el-button>
+                  <el-button v-if="row.status === 'pending'" size="small" type="warning" link @click.stop="onCancel(row)">取消</el-button>
+                  <el-button v-if="row.status !== 'pending'" size="small" link @click.stop="onReopen(row)">重新打开</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <div class="table-card__foot">
+              <span class="table-card__total">共 {{ total }} 条记录</span>
+              <el-pagination
+                :current-page="page"
+                :page-size="pageSize"
+                :page-sizes="[10, 20, 50]"
+                :total="total"
+                background
+                layout="prev, pager, next, sizes"
+                @current-change="setQuery({ page: $event > 1 ? $event : undefined })"
+                @size-change="setQuery({ pageSize: $event, page: undefined })"
+              />
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane label="公司跟进记录" name="activities">
+            <div v-if="canEdit" class="filters quick-feed">
+              <el-autocomplete
+                v-model="quickFeed.opportunityLabel"
+                :fetch-suggestions="searchOpportunity"
+                placeholder="搜索销售机会（可空）"
+                style="width: 220px"
+                @select="onPickQuickOpportunity"
+              />
+              <el-input v-model="quickFeed.subject" placeholder="主题" style="width:160px" data-testid="feed-subject" />
+              <el-input v-model="quickFeed.content" placeholder="原始记录" style="width:200px" data-testid="feed-content" />
+              <el-checkbox v-model="quickFeed.meaningful">有效推进</el-checkbox>
+              <el-input v-model="quickFeed.taskTitle" placeholder="下一步待办（可空）" style="width:170px" data-testid="feed-task" />
+              <el-button type="primary" data-testid="feed-save" @click="onQuickFeed">记录</el-button>
+            </div>
+            <el-skeleton v-if="loading" :rows="4" animated />
+            <el-empty v-else-if="activities.length === 0" description="没有跟进记录" />
+            <el-timeline v-else class="feed">
+              <el-timeline-item
+                v-for="item in activities"
+                :key="item.id"
+                :timestamp="item.occurredAt"
+                :type="item.isMeaningfulProgress ? 'primary' : undefined"
+              >
+                <strong>{{ item.subject }}</strong>
+                <span class="muted">（{{ labelOf(ACTIVITY_TYPE_LABELS, item.type) }}{{ item.isMeaningfulProgress ? '·有效推进' : '' }}）</span>
+                <p class="muted">{{ item.content }}</p>
+              </el-timeline-item>
+            </el-timeline>
+            <div class="table-card__foot">
+              <span class="table-card__total">共 {{ activityTotal }} 条记录</span>
+              <el-pagination
+                :current-page="page"
+                :page-size="pageSize"
+                :page-sizes="[10, 20, 50]"
+                :total="activityTotal"
+                background
+                layout="prev, pager, next, sizes"
+                @current-change="setQuery({ page: $event > 1 ? $event : undefined })"
+                @size-change="setQuery({ pageSize: $event, page: undefined })"
+              />
+            </div>
+          </el-tab-pane>
+        </el-tabs>
+      </section>
+
+      <aside v-if="createOpen" class="create-panel" data-testid="task-create-panel">
+        <div class="create-panel__head">
+          <strong>新建待办</strong>
+          <button class="create-panel__close" type="button" aria-label="关闭" @click="createOpen = false">
+            <el-icon :size="16"><Close /></el-icon>
+          </button>
+        </div>
+
+        <div class="create-panel__section">
+          <span class="create-panel__section-label">基础信息</span>
+        </div>
+
+        <div class="create-panel__field">
+          <label>标题 <em>*</em></label>
+          <el-input
+            v-model="createForm.title"
+            placeholder="如：确认投标资质材料"
+            maxlength="100"
+            show-word-count
+          />
+        </div>
+
+        <div class="create-panel__field">
+          <label>关联销售机会</label>
           <el-autocomplete
             v-model="createForm.opportunityLabel"
             :fetch-suggestions="searchOpportunity"
-            placeholder="可空，搜索销售机会或机构"
+            placeholder="搜索销售机会或机构"
             style="width: 100%"
             @select="onPickOpportunity"
           />
-        </el-form-item>
-        <el-form-item label="截止时间">
-          <el-input v-model="createForm.dueAt" placeholder="可空，默认 7 天后" />
-        </el-form-item>
-        <el-form-item label="优先级">
-          <el-select v-model="createForm.priority" style="width: 100%">
-            <el-option v-for="(label, key) in TASK_PRIORITY_LABELS" :key="key" :label="label" :value="key" />
-          </el-select>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="createOpen = false">取消</el-button>
-        <el-button type="primary" @click="onCreateTask">创建</el-button>
-      </template>
-    </el-dialog>
+        </div>
+
+        <div class="create-panel__field">
+          <label>截止时间 <em>*</em></label>
+          <el-date-picker
+            v-model="createForm.dueAt"
+            type="datetime"
+            placeholder="选择日期时间"
+            format="YYYY-MM-DD HH:mm"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            style="width: 100%"
+          />
+        </div>
+
+        <div class="create-panel__field">
+          <label>优先级 <em>*</em></label>
+          <div class="seg">
+            <button
+              v-for="(label, key) in TASK_PRIORITY_LABELS"
+              :key="key"
+              type="button"
+              class="seg__item"
+              :class="{ 'seg__item--active': createForm.priority === key }"
+              @click="createForm.priority = String(key)"
+            >
+              {{ label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="panel-note">
+          <p class="panel-note__title"><el-icon><InfoFilled /></el-icon> 子待办说明</p>
+          <p class="panel-note__body">可在创建后继续添加多个子待办。子待办将自动显示在父待办下方，便于跟踪执行进度。</p>
+        </div>
+
+        <div class="create-panel__foot">
+          <el-button @click="createOpen = false">取消</el-button>
+          <el-button type="primary" data-testid="task-create-save" @click="onCreateTask">创建</el-button>
+        </div>
+      </aside>
+    </div>
 
     <el-dialog v-model="subtaskOpen" title="添加子待办" width="480px">
       <p v-if="subtaskParent" class="hint">上级：{{ subtaskParent.title }}</p>
@@ -419,7 +687,14 @@ function isRootTask(row: TaskPublic): boolean {
           <el-input v-model="subtaskForm.title" placeholder="可空" />
         </el-form-item>
         <el-form-item label="截止时间">
-          <el-input v-model="subtaskForm.dueAt" placeholder="可空，默认 7 天后" />
+          <el-date-picker
+            v-model="subtaskForm.dueAt"
+            type="datetime"
+            placeholder="可空，默认 7 天后"
+            format="YYYY-MM-DD HH:mm"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            style="width: 100%"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -427,17 +702,229 @@ function isRootTask(row: TaskPublic): boolean {
         <el-button type="primary" @click="onCreateSubtask">创建</el-button>
       </template>
     </el-dialog>
-  </el-card>
+  </div>
 </template>
 
 <style scoped>
-.header-row {
+.workbench-page {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 0;
+  flex-direction: column;
+  gap: 14px;
 }
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+.page-head p {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.stat-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.stat-card:last-child {
+  border-right: 0;
+}
+
+.stat-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--rd-accent-soft) !important;
+  color: var(--rd-accent) !important;
+}
+
+.stat-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stat-card__label {
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.stat-card__value {
+  font-size: 22px;
+  font-weight: 600;
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.stat-card__delta {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.stat-card__delta em {
+  font-style: normal;
+  font-family: var(--rd-mono);
+}
+
+.stat-card__delta em.up {
+  color: var(--rd-alert, #f53f3f);
+}
+
+.stat-card__delta em.down {
+  color: #00b42a;
+}
+
+.stat-card__delta em.flat {
+  color: var(--rd-muted);
+}
+
+.work-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.work-body--panel {
+  grid-template-columns: minmax(0, 1fr) 380px;
+}
+
+.table-card {
+  min-width: 0;
+  padding: 6px 16px 14px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.table-card__table {
+  width: 100%;
+  cursor: pointer;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.toolbar__search {
+  width: 240px;
+}
+
+.toolbar__select {
+  width: 140px;
+}
+
+.toolbar__spacer {
+  flex: 1;
+}
+
+.cell-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dot--future {
+  background: #165dff;
+}
+
+.dot--today {
+  background: #ff7d00;
+}
+
+.dot--overdue {
+  background: #f53f3f;
+}
+
+.dot--done {
+  background: #c9cdd4;
+}
+
+.cell-related {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.cell-related__main {
+  overflow: hidden;
+  color: var(--rd-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cell-related__sub {
+  overflow: hidden;
+  color: var(--rd-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cell-due--overdue {
+  color: #f53f3f;
+  font-weight: 500;
+}
+
+.table-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.table-card__total {
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
 .filters {
   display: flex;
   gap: 8px;
@@ -445,16 +932,205 @@ function isRootTask(row: TaskPublic): boolean {
   margin-bottom: 10px;
   flex-wrap: wrap;
 }
+
 .muted {
-  color: #909399;
+  color: var(--rd-muted);
   font-size: 12px;
 }
+
 .hint {
-  color: #606266;
+  color: var(--rd-muted);
   font-size: 13px;
   margin: 0 0 10px;
 }
+
 .feed {
   padding-left: 4px;
+}
+
+.create-panel {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.create-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.create-panel__head strong {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+
+.create-panel__close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rd-muted);
+  cursor: pointer;
+}
+
+.create-panel__close:hover {
+  background: var(--rd-void);
+  color: var(--rd-ink);
+}
+
+.create-panel__section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--rd-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.create-panel__section-label::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--rd-accent);
+}
+
+.create-panel__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.create-panel__field label {
+  color: var(--rd-ink-soft);
+  font-size: 13px;
+}
+
+.create-panel__field label em {
+  color: #f53f3f;
+  font-style: normal;
+}
+
+.create-panel__field :deep(.el-input__word-count) {
+  margin-left: 4px;
+}
+
+.seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+}
+
+.seg__item {
+  padding: 8px 0;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  background: var(--rd-paper-raised);
+  color: var(--rd-ink-soft);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.seg__item:last-child {
+  border-right: 0;
+}
+
+.seg__item:hover {
+  color: var(--rd-ink);
+  background: var(--rd-void);
+}
+
+.seg__item--active,
+.seg__item--active:hover {
+  background: var(--rd-accent);
+  color: #fff;
+}
+
+.panel-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid #c6d9ff;
+  border-radius: var(--rd-radius);
+  background: #f0f5ff;
+}
+
+.panel-note__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: #165dff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.panel-note__body {
+  margin: 0;
+  color: var(--rd-ink-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.create-panel__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--rd-line);
+}
+
+@media (max-width: 1100px) {
+  .work-body--panel {
+    grid-template-columns: 1fr;
+  }
+
+  .create-panel {
+    position: static;
+  }
+
+  .stat-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .stat-card {
+    align-items: flex-start;
+    padding: 12px;
+  }
+
+  .stat-card__icon {
+    display: none;
+  }
+
+  .stat-card__label {
+    font-size: 11px;
+  }
+
+  .stat-card__value {
+    font-size: 20px;
+  }
+
+  .toolbar__search,
+  .toolbar__select {
+    width: 100%;
+  }
 }
 </style>

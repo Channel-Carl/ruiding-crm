@@ -1,4 +1,11 @@
-import type { ContractPublic, InstallmentPublic, InstallmentWithDerived, ReceiptPublic } from '@ruiding/shared';
+import type {
+  ContractListItem,
+  ContractPublic,
+  ContractStats,
+  InstallmentPublic,
+  InstallmentWithDerived,
+  ReceiptPublic,
+} from '@ruiding/shared';
 import { apiRequest } from './client';
 
 export interface ContractDetail extends ContractPublic {
@@ -51,7 +58,7 @@ export interface ContractDetail extends ContractPublic {
 }
 
 export interface ContractListResult {
-  items: ContractPublic[];
+  items: ContractListItem[];
   page: number;
   pageSize: number;
   total: number;
@@ -68,6 +75,10 @@ function query(params: Record<string, unknown>): string {
 
 export async function listContracts(params: Record<string, unknown>) {
   return apiRequest<ContractListResult>(`/api/v1/contracts${query(params)}`);
+}
+
+export async function getContractStats() {
+  return apiRequest<ContractStats>('/api/v1/contracts/stats');
 }
 
 export async function listContractReceivables(params: Record<string, unknown>) {

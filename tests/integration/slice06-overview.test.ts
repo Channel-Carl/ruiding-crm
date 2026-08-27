@@ -45,7 +45,7 @@ async function adminCookie(): Promise<string> {
 
 interface OverviewBody {
   contacts: { items: Array<{ id: number }>; total: number };
-  opportunities: { items: Array<{ id: number; title: string; trackingStatus: string | null }>; total: number };
+  opportunities: { items: Array<{ id: number; title: string; trackingStatus: string | null; amountCents: number }>; total: number };
   contracts: { items: Array<{ id: number; contractNo: string; outstandingCents: number }>; total: number };
   assets: { items: Array<{ id: number; serialNo: string | null }>; total: number };
   serviceCases: { items: Array<{ id: number }>; total: number };
@@ -210,6 +210,7 @@ describe('slice-06 organization overview (customer map 360)', () => {
     expect(overview.contacts.total).toBeGreaterThanOrEqual(1);
     expect(overview.opportunities.items.some((item) => item.title.includes('总览机会'))).toBe(true);
     expect(overview.opportunities.items.find((item) => item.title.includes('总览机会'))?.trackingStatus).toBe('已报价');
+    expect(overview.opportunities.items.find((item) => item.title.includes('总览机会'))?.amountCents).toBeTypeOf('number');
     const contractHit = overview.contracts.items.find((item) => item.contractNo.startsWith('RD'));
     expect(contractHit).toBeDefined();
     // 应收口径：合同额 − 已到款 = 300000 − 100000（整数分）。
@@ -272,8 +273,14 @@ describe('slice-06 organization overview (customer map 360)', () => {
       headers: { Cookie: limitedCookie },
     });
     expect(overviewResponse.status).toBe(200);
-    const overview = ((await overviewResponse.json()) as { data: OverviewBody & { contracts: { forbidden?: boolean } } }).data;
+    const overview = ((await overviewResponse.json()) as { data: OverviewBody & { contracts: { forbidden?: boolean }; opportunities: { forbidden?: boolean }; assets: { forbidden?: boolean }; serviceCases: { forbidden?: boolean } } }).data;
     expect(overview.contracts.forbidden).toBe(true);
     expect(overview.contracts.items).toEqual([]);
+    expect(overview.opportunities.forbidden).toBe(true);
+    expect(overview.opportunities.items).toEqual([]);
+    expect(overview.assets.forbidden).toBe(true);
+    expect(overview.assets.items).toEqual([]);
+    expect(overview.serviceCases.forbidden).toBe(true);
+    expect(overview.serviceCases.items).toEqual([]);
   });
 });

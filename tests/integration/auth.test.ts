@@ -133,6 +133,30 @@ describe('setup and auth', () => {
     expect(body.error.code).toBe('RATE_LIMITED');
   });
 
+  it('L-1: username lockout is per IP so the real user can still log in from another IP', async () => {
+    const attacker = { 'CF-Connecting-IP': '198.51.100.20' };
+    for (let i = 0; i < 5; i += 1) {
+      await call('/api/v1/auth/login', {
+        method: 'POST',
+        headers: attacker,
+        body: JSON.stringify({ username: 'root', password: 'wrong-password-12' }),
+      });
+    }
+    const locked = await call('/api/v1/auth/login', {
+      method: 'POST',
+      headers: attacker,
+      body: JSON.stringify({ username: 'root', password: 'LocalDevPassw0rd!' }),
+    });
+    expect(locked.status).toBe(429);
+
+    const legit = await call('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '198.51.100.80' },
+      body: JSON.stringify({ username: 'root', password: 'LocalDevPassw0rd!' }),
+    });
+    expect(legit.status).toBe(200);
+  });
+
   it('B05-B09: deactivate, reset, last admin, 403 and invalid permissions', async () => {
     const adminLogin = await call('/api/v1/auth/login', {
       method: 'POST',

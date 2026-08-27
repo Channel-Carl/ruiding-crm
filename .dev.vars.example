@@ -4,5 +4,6 @@
 # One-time admin bootstrap token used by POST /api/v1/setup/admin.
 # BOOTSTRAP_TOKEN=
 
-# Optional pepper mixed into login IP hashes. Local tests provide their own value.
+# Pepper mixed into login/audit IP hashes. Required for preview/production;
+# local may omit it (falls back to a local-only constant).
 # IP_HASH_PEPPER=

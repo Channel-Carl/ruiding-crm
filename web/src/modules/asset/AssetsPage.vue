@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { AssetPublic } from '@ruiding/shared';
 import { createAsset, listAssets } from '../../api/asset';
+import { searchOrgs } from '../../api/organization';
 import { ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth';
 
@@ -21,8 +22,10 @@ const form = ref({
   brand: '',
   model: '',
   serialNo: '',
-  ownerOrganizationUnitId: '',
-  installedOrganizationUnitId: '',
+  ownerOrganizationUnitId: 0,
+  ownerOrganizationLabel: '',
+  installedOrganizationUnitId: 0,
+  installedOrganizationLabel: '',
 });
 
 const q = computed(() => String(route.query.q ?? ''));
@@ -31,6 +34,7 @@ const sourceFilter = computed(() => String(route.query.sourceType ?? ''));
 const warrantyExpiring = computed(() => route.query.warrantyExpiring === 'true');
 const sortKey = computed(() => String(route.query.sort ?? 'warrantyUntil'));
 const competitor = computed(() => route.query.competitor === 'true');
+const organizationUnitId = computed(() => String(route.query.organizationUnitId ?? ''));
 const page = computed(() => Number(route.query.page ?? '1') || 1);
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -69,6 +73,7 @@ async function load() {
       sourceType: sourceFilter.value || undefined,
       warrantyExpiring: warrantyExpiring.value || undefined,
       competitor: competitor.value || undefined,
+      ownerOrganizationUnitId: organizationUnitId.value || undefined,
       sort: sortKey.value || undefined,
       page: page.value,
       pageSize: 20,
@@ -84,7 +89,7 @@ async function load() {
 }
 
 onMounted(load);
-watch([q, statusFilter, sourceFilter, warrantyExpiring, competitor, sortKey, page], load);
+watch([q, statusFilter, sourceFilter, warrantyExpiring, competitor, organizationUnitId, sortKey, page], load);
 
 async function onCreate() {
   try {
@@ -93,14 +98,27 @@ async function onCreate() {
       brand: form.value.brand,
       model: form.value.model,
       serialNo: form.value.serialNo || null,
-      ownerOrganizationUnitId: Number(form.value.ownerOrganizationUnitId),
-      installedOrganizationUnitId: Number(form.value.installedOrganizationUnitId),
+      ownerOrganizationUnitId: form.value.ownerOrganizationUnitId || undefined,
+      installedOrganizationUnitId: form.value.installedOrganizationUnitId || form.value.ownerOrganizationUnitId || undefined,
     });
     editorOpen.value = false;
     void router.push(`/assets/${created.id}`);
   } catch (error) {
     errorMessage.value =
       error instanceof ApiClientError ? error.envelope.error.message : '创建失败';
+  }
+}
+
+async function searchOrganization(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+  if (!query.trim()) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await searchOrgs({ q: query, limit: '10' });
+    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
+  } catch {
+    cb([]);
   }
 }
 </script>
@@ -195,11 +213,23 @@ async function onCreate() {
         <el-form-item label="品牌"><el-input v-model="form.brand" /></el-form-item>
         <el-form-item label="型号"><el-input v-model="form.model" /></el-form-item>
         <el-form-item label="序列号（可空）"><el-input v-model="form.serialNo" /></el-form-item>
-        <el-form-item label="产权单位编号">
-          <el-input v-model="form.ownerOrganizationUnitId" />
+        <el-form-item label="产权单位">
+          <el-autocomplete
+            v-model="form.ownerOrganizationLabel"
+            :fetch-suggestions="searchOrganization"
+            placeholder="搜索机构"
+            style="width: 100%"
+            @select="(item: { id: number; value: string }) => { form.ownerOrganizationUnitId = item.id; form.ownerOrganizationLabel = item.value; }"
+          />
         </el-form-item>
-        <el-form-item label="安装单位编号">
-          <el-input v-model="form.installedOrganizationUnitId" />
+        <el-form-item label="安装单位">
+          <el-autocomplete
+            v-model="form.installedOrganizationLabel"
+            :fetch-suggestions="searchOrganization"
+            placeholder="可空，默认与产权单位相同"
+            style="width: 100%"
+            @select="(item: { id: number; value: string }) => { form.installedOrganizationUnitId = item.id; form.installedOrganizationLabel = item.value; }"
+          />
         </el-form-item>
       </el-form>
       <template #footer>

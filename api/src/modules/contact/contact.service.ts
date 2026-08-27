@@ -1,6 +1,7 @@
 import { normalizeEmail, normalizePhone } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
+import { computeDeltaPct } from '../../lib/dashboard-math';
 import { ancestorPath } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
@@ -75,6 +76,8 @@ export class ContactService {
     includeArchived: boolean;
     cursorName?: string;
     cursorId?: number;
+    page?: number;
+    pageSize?: number;
     limit: number;
   }) {
     const repo = new ContactRepository(this.db);
@@ -84,9 +87,17 @@ export class ContactService {
         ? await repo.descendantIds(input.organizationUnitId)
         : [input.organizationUnitId];
     }
-    const rows = await repo.list({ ...input, organizationIds });
-    const hasMore = rows.length > input.limit;
-    const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
+    const pageMode = input.page !== undefined;
+    const pageSize = pageMode ? (input.pageSize ?? 20) : input.limit;
+    const offset = pageMode ? ((input.page ?? 1) - 1) * pageSize : undefined;
+    const rows = await repo.list({
+      ...input,
+      organizationIds,
+      limit: pageSize,
+      offset,
+    });
+    const hasMore = rows.length > pageSize;
+    const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
     const { parentOf, nameOf } = await this.orgMaps();
     const items = [];
     for (const row of pageRows) {
@@ -102,14 +113,54 @@ export class ContactService {
       );
     }
     const last = pageRows.at(-1);
+    const total = pageMode
+      ? await repo.count({
+          q: input.q,
+          organizationIds,
+          title: input.title,
+          topicId: input.topicId,
+          ownerAccountId: input.ownerAccountId,
+          includeArchived: input.includeArchived,
+        })
+      : undefined;
     return {
       items,
       page: {
         cursor:
           input.cursorId && input.cursorName ? `${input.cursorName}\t${input.cursorId}` : null,
         nextCursor: hasMore && last ? `${last.name}\t${last.id}` : null,
-        limit: input.limit,
+        limit: pageSize,
+        ...(pageMode
+          ? { mode: 'paged' as const, page: input.page ?? 1, pageSize, total: total ?? 0 }
+          : {}),
       },
+    };
+  }
+
+  /** Contact stat cards: current value vs value at the end of the previous month. */
+  async stats(nowIso: string) {
+    const asOf = nowIso.slice(0, 10);
+    const parts = asOf.split('-').map(Number);
+    let prevYear = parts[0] ?? 0;
+    let prevMonth = (parts[1] ?? 1) - 1;
+    if (prevMonth <= 0) {
+      prevMonth = 12;
+      prevYear -= 1;
+    }
+    const prevEnd = `${prevYear}-${String(prevMonth).padStart(2, '0')}-${new Date(
+      Date.UTC(prevYear, prevMonth, 0),
+    ).getUTCDate()}`;
+    const counts = await new ContactRepository(this.db).usageCounts(prevEnd);
+    const card = (value: number, previousValue: number) => ({
+      value,
+      previousValue,
+      deltaPct: computeDeltaPct(value, previousValue),
+    });
+    return {
+      asOf,
+      total: card(counts.totalNow, counts.totalPrev),
+      active: card(counts.activeNow, counts.activePrev),
+      archived: card(counts.archivedNow, counts.archivedPrev),
     };
   }
 

@@ -2,6 +2,7 @@ import { SERVICE_STATUS_LABELS, labelOf, type ChargeType, type ServiceCaseStatus
 import { AppError } from '../../lib/errors';
 import { defaultText, firstAssetId } from '../../lib/form-defaults';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { escapeLike } from '../../lib/query';
 import { allocateServiceCaseNo } from '../../db/transaction/business-number';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
@@ -29,10 +30,6 @@ const ALLOWED: Record<string, ServiceCaseStatus[]> = {
   cancelled: [],
 };
 
-function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
-}
-
 export function toPublicServiceCase(row: ServiceCaseRow) {
   return {
     id: row.id,
@@ -48,6 +45,10 @@ export function toPublicServiceCase(row: ServiceCaseRow) {
     ownerAccountId: row.owner_account_id,
     reportedAt: row.reported_at,
     scheduledAt: row.scheduled_at,
+    province: row.province ?? null,
+    city: row.city ?? null,
+    address: row.address ?? null,
+    isOnline: row.is_online === null ? null : row.is_online === 1,
     resolvedAt: row.resolved_at,
     closedAt: row.closed_at,
     chargeType: row.charge_type as ChargeType,
@@ -176,6 +177,10 @@ export class ServiceCaseService {
       problemDescription?: string;
       ownerAccountId?: number;
       scheduledAt?: string | null;
+      province?: string | null;
+      city?: string | null;
+      address?: string | null;
+      isOnline?: boolean | null;
     },
   ) {
     const assetId = input.assetId ?? (await firstAssetId(this.db));
@@ -186,12 +191,15 @@ export class ServiceCaseService {
     if (!asset) throw new AppError('NOT_FOUND', '设备不存在');
     const caseNo = await allocateServiceCaseNo(this.db, input.now);
     const owner = input.ownerAccountId ?? input.actor.id;
+    const isOnline =
+      input.isOnline === undefined || input.isOnline === null ? null : input.isOnline ? 1 : 0;
     const insert = await this.db
       .prepare(
         `INSERT INTO service_case (
            case_no, asset_id, related_case_id, reported_by_contact_id, type, priority, status,
-           subject, problem_description, owner_account_id, reported_at, scheduled_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?)`,
+           subject, problem_description, owner_account_id, reported_at, scheduled_at,
+           province, city, address, is_online, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         caseNo,
@@ -205,6 +213,10 @@ export class ServiceCaseService {
         owner,
         input.now,
         input.scheduledAt ?? null,
+        input.province?.trim() || null,
+        input.city?.trim() || null,
+        input.address?.trim() || null,
+        isOnline,
         input.now,
         input.now,
       )
@@ -247,6 +259,10 @@ export class ServiceCaseService {
       problemDescription?: string;
       ownerAccountId?: number;
       scheduledAt?: string | null;
+      province?: string | null;
+      city?: string | null;
+      address?: string | null;
+      isOnline?: boolean | null;
       chargeType?: ChargeType;
       estimatedFeeCents?: number | null;
       actualFeeCents?: number | null;
@@ -254,12 +270,23 @@ export class ServiceCaseService {
   ) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     this.assertEditable(current);
+    const isOnline =
+      input.isOnline === undefined
+        ? null
+        : input.isOnline === null
+          ? null
+          : input.isOnline
+            ? 1
+            : 0;
     const result = await this.db
       .prepare(
         `UPDATE service_case SET
            type = COALESCE(?, type), priority = COALESCE(?, priority),
            subject = COALESCE(?, subject), problem_description = COALESCE(?, problem_description),
-           owner_account_id = COALESCE(?, owner_account_id), scheduled_at = COALESCE(?, scheduled_at),
+           owner_account_id = COALESCE(?, owner_account_id),
+           scheduled_at = CASE WHEN ? = 1 THEN ? ELSE scheduled_at END,
+           province = COALESCE(?, province), city = COALESCE(?, city), address = COALESCE(?, address),
+           is_online = COALESCE(?, is_online),
            charge_type = COALESCE(?, charge_type), estimated_fee_cents = COALESCE(?, estimated_fee_cents),
            actual_fee_cents = COALESCE(?, actual_fee_cents), updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
@@ -270,7 +297,12 @@ export class ServiceCaseService {
         input.subject?.trim() ?? null,
         input.problemDescription?.trim() ?? null,
         input.ownerAccountId ?? null,
+        input.scheduledAt === undefined ? 0 : 1,
         input.scheduledAt === undefined ? null : input.scheduledAt,
+        input.province === undefined ? null : input.province?.trim() || null,
+        input.city === undefined ? null : input.city?.trim() || null,
+        input.address === undefined ? null : input.address?.trim() || null,
+        isOnline,
         input.chargeType ?? null,
         input.estimatedFeeCents === undefined ? null : input.estimatedFeeCents,
         input.actualFeeCents === undefined ? null : input.actualFeeCents,
@@ -324,6 +356,13 @@ export class ServiceCaseService {
     const current = await this.loadMutable(input.id, input.rowVersion);
     if (current.status === 'closed' || current.status === 'cancelled') {
       throw new AppError('SERVICE_CLOSED_IMMUTABLE', '已结案事件不可再解决');
+    }
+    const allowed = ALLOWED[current.status] ?? [];
+    if (!allowed.includes('resolved')) {
+      throw new AppError(
+        'SERVICE_STATUS_TRANSITION_INVALID',
+        `不能从「${labelOf(SERVICE_STATUS_LABELS, current.status)}」直接标记为已解决`,
+      );
     }
     const chargeType = current.charge_type === 'undecided' ? 'free_service' : current.charge_type;
     const resolvedAt = input.resolvedAt ?? input.now;
