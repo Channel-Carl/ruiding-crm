@@ -1,0 +1,78 @@
+{
+  "title": "换一手：再选视觉世界",
+  "question": "上一手已全部作废。首页这轮先不动，后期单独设计。本轮世界落在壳层、客户地图、销售机会、跟进、合同等作战页。抽到的是「检定证书台」。",
+  "options": [
+    {
+      "id": "assigned",
+      "label": "检定证书台",
+      "kicker": "本次方向",
+      "lineage": "计量检定证书 / 院所红章台账",
+      "thesis": "每条记录是一张证书：左联是章节号，主联是字段格，状态是一枚红章。拒绝侧栏卡片仪表盘。",
+      "palette": ["#E7F0EA", "#1C1C1C", "#C8161D", "#8AA396", "#F7FBF8"],
+      "materials": ["防伪浅绿纸", "发丝格线", "红章", "证书编号", "左联撕线"],
+      "viewport": "登录后进客户地图或销售机会：顶上证书书眉与编号；左侧窄联是 01–09 章节导航；主联是当前机构/机会的字段格和红章状态。",
+      "risk": "容易做成公文系统；表格和弹窗仍须是 Element Plus，红章只能表示状态，不能变成新交互。",
+      "sketch": ".impeccable/sketches/certificate.png"
+    },
+    {
+      "id": "boarding",
+      "label": "出访登机牌",
+      "kicker": "挑战",
+      "lineage": "登机牌 + 登机口信息牌 × 今日出访",
+      "thesis": "今天要联系的人是一列航班牌：时间排序，变了的格子保持点亮；点开是分段登机牌。",
+      "palette": ["#F4F1EA", "#111318", "#E23B2F", "#111318", "#D8D3C8"],
+      "materials": ["分段票根", "等宽编号", "变更告警色", "在位重排"],
+      "viewport": "主区是一块出访信息牌，行按时间排；点开一行展开为分段登机牌（机构 / 下一步 / 时间）。",
+      "case": "把「今天该去谁那儿」做成航班牌，任务最清楚；机场文具不是院所身份。",
+      "risk": "出差隐喻压过实验室客户；信息牌动效不能妨碍扫读。",
+      "sketch": ".impeccable/sketches/boarding.png",
+      "hero": "https://impeccable.style/worlds/cards/vernacular-ephemera-boarding-pass-and-gate-board-hero.webp",
+      "board": "https://impeccable.style/worlds/cards/vernacular-ephemera-boarding-pass-and-gate-board.webp"
+    },
+    {
+      "id": "steps",
+      "label": "十六步进台",
+      "kicker": "挑战",
+      "lineage": "鼓机步进键 × 跟进节奏",
+      "thesis": "跟进是一条十六键时间轴：按下即记下要做的拍，追光告诉你现在走到哪。",
+      "palette": ["#2A2C2E", "#E24B3A", "#F0A030", "#F2E6A0", "#F4F4F0"],
+      "materials": ["炭黑面板", "四分糖色键", "走灯", "丝印标签", "分段数码"],
+      "viewport": "工作台主区是一条不换行的十六键；上面是节奏/人，下面是当前步的跟进正文。",
+      "case": "跟进节奏能写成十六步进，呈现很硬；销售不是循环打拍，容易把任务做成玩具。",
+      "risk": "乐器面板不像院所办公；Element Plus 表单很难塞进键帽。",
+      "sketch": ".impeccable/sketches/steps.png",
+      "hero": "https://impeccable.style/worlds/cards/signals-instruments-drum-machine-step-row-hero.webp",
+      "board": "https://impeccable.style/worlds/cards/signals-instruments-drum-machine-step-row.webp"
+    },
+    {
+      "id": "hypercard",
+      "label": "卡片鞋盒",
+      "kicker": "挑战",
+      "lineage": "HyperCard 卡片堆 × 一对象一卡",
+      "thesis": "机构、机会、合同都是黑白卡片，按钮画在卡上，后退按原路翻回。",
+      "palette": ["#FFFFFF", "#111111", "#D0D0D0"],
+      "materials": ["一比特黑白", "网点灰", "手绘卡框", "反相按下"],
+      "viewport": "一屏一张卡：上菜单、中字段、下是画出来的跳转钮；没有侧栏。",
+      "case": "一张卡一个对象很清楚；一比特复古对不上 Element Plus，也不是仪器代理的文化。",
+      "risk": "像博物馆复刻，不像每天要用的作战台。",
+      "sketch": ".impeccable/sketches/hypercard.png",
+      "hero": "https://impeccable.style/worlds/cards/medium-native-hypercard-stack-shoebox-hero.webp",
+      "board": "https://impeccable.style/worlds/cards/medium-native-hypercard-stack-shoebox.webp"
+    }
+  ],
+  "reroll": true,
+  "canon": true,
+  "steer": true,
+  "canonCard": {
+    "id": "canon",
+    "label": "标准工作台",
+    "kicker": "常规路径",
+    "lineage": "通用 SaaS 后台：侧栏 + 顶栏 + 表格",
+    "thesis": "熟悉的后台结构，只把现有功能放得更清楚。不发明新的页面语法。",
+    "palette": ["#F4F5F7", "#1B2430", "#2F6FED", "#FFFFFF", "#D9DEE6"],
+    "materials": ["浅色侧栏", "白卡片", "实心主按钮", "表格"],
+    "viewport": "左导航、顶搜索、主区表格。首页先不动。",
+    "risk": "和市面上每一个 CRM 长一样；呈现上没有创新。",
+    "sketch": ".impeccable/sketches/canon.png"
+  }
+}

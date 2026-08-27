@@ -1,0 +1,78 @@
+{
+  "title": "选择视觉世界",
+  "question": "呈现形式也可以换：首页不再默认是侧栏+卡片仪表盘。抽到的是「技术手册台」。功能、Element Plus、手机抽屉保持不变。",
+  "options": [
+    {
+      "id": "assigned",
+      "label": "技术手册台",
+      "kicker": "本次方向",
+      "lineage": "进口仪器操作规程 / Zeiss·Thermo 技术手册",
+      "thesis": "把「今天该联系谁」写成一页操作规程：左栏编号步骤，右栏图注引出客户上下文，拒绝侧栏仪表盘。",
+      "palette": ["#F2F4F6", "#12141A", "#6B7078", "#C8CDD3", "#D61F26"],
+      "materials": ["铜版纸", "发丝线", "图注引出线", "章节页码", "警示红条"],
+      "viewport": "顶栏是手册书眉「瑞顶 · 规程 01 · 今日」；左 58% 编号步骤列表；右 42% 是当前人选的图注剖面；导航是章节号而非图标侧栏。",
+      "risk": "容易做成文档站而不是作战台；表格和弹窗必须仍是 Element Plus，不能改成假手册控件。",
+      "sketch": ".impeccable/sketches/assigned.png"
+    },
+    {
+      "id": "cutaway",
+      "label": "剖面客户城",
+      "kicker": "挑战",
+      "lineage": "剖面城市插页 × 客户 360",
+      "thesis": "一所高校被掀开墙：联系人、机会、合同、设备都停在原位并挂小标签，走进机构等于切开一层。",
+      "palette": ["#F7F4EC", "#C44B3A", "#E0B33A", "#4F7A4A", "#3A2E27"],
+      "materials": ["水粉平涂", "细棕描边", "小标签指针", "掀墙剖面"],
+      "viewport": "整屏一张连续剖面：左是今日要找的人，中是实验室楼层，右是合同与设备；没有卡片栅格。",
+      "case": "空间呈现最强，能让客户地图真正像地图；儿童插页气质会削弱仪器代理的身份。",
+      "risk": "可爱压过可信；Element Plus 表单很难长在剖面里。",
+      "sketch": ".impeccable/sketches/cutaway.png",
+      "hero": "https://impeccable.style/worlds/cards/graphic-worlds-publishing-busytown-cross-section-hero.webp",
+      "board": "https://impeccable.style/worlds/cards/graphic-worlds-publishing-busytown-cross-section.webp"
+    },
+    {
+      "id": "teletext",
+      "label": "三位数页码台",
+      "kicker": "挑战",
+      "lineage": "图文电视杂志 × 编号跳页",
+      "thesis": "整个 CRM 是编号页：101 今日、201 客户、301 机会；键入页码即达，数字是导航。",
+      "palette": ["#000000", "#FFFFFF", "#F0D000", "#00C8D6", "#E02020"],
+      "materials": ["40×24 字符格", "双倍行标题", "块状马赛克", "页码抬头"],
+      "viewport": "黑底一屏：抬头页码与时钟，黄字章节名，青字金额与日期，正文是今日联系队列。",
+      "case": "呈现最大胆、键盘跳页最像作战；图文电视不是院所文化，网格也会压扁 Element Plus。",
+      "risk": "怀旧终端压过销售任务，白天办公室对比过强。",
+      "sketch": ".impeccable/sketches/teletext.png",
+      "hero": "https://impeccable.style/worlds/cards/broadcast-programming-teletext-service-hero.webp",
+      "board": "https://impeccable.style/worlds/cards/broadcast-programming-teletext-service.webp"
+    },
+    {
+      "id": "cathode",
+      "label": "辉光选档",
+      "kicker": "挑战",
+      "lineage": "辉光数码管 × 仪器前面板",
+      "thesis": "所有状态同时在场、发暗；当前项被点亮击出。没有卡片框，分组靠网纱疏密。",
+      "palette": ["#070B12", "#E35A12", "#8A6A3A", "#D8D2C4"],
+      "materials": ["青铜阳极网", "阴极橙辉光", "幽灵数字", "无框平面"],
+      "viewport": "整屏网纱铺满；今日联系人是一排幽灵字，当前人选橙光击出，右侧上下文无边框叠在网后。",
+      "case": "仪器辉光贴近他们卖的物件；无框语法会和必须保留的表格、对话框打架。",
+      "risk": "夜视仪感，白天刺眼；Element Plus 自带框线。",
+      "sketch": ".impeccable/sketches/cathode.png",
+      "hero": "https://impeccable.style/worlds/cards/operate-b-struck-cathode-gauze-hero.webp",
+      "board": "https://impeccable.style/worlds/cards/operate-b-struck-cathode-gauze.webp"
+    }
+  ],
+  "reroll": true,
+  "canon": true,
+  "steer": true,
+  "canonCard": {
+    "id": "canon",
+    "label": "标准工作台",
+    "kicker": "常规路径",
+    "lineage": "通用 SaaS 后台：侧栏 + 顶栏 + 卡片",
+    "thesis": "熟悉的后台结构，只把现有功能放得更清楚。不发明新的页面语法。",
+    "palette": ["#F4F5F7", "#1B2430", "#2F6FED", "#FFFFFF", "#D9DEE6"],
+    "materials": ["浅色侧栏", "白卡片", "实心主按钮", "表格"],
+    "viewport": "左导航、顶搜索、主区卡片与表格。首页是今日任务列表。",
+    "risk": "和市面上每一个 CRM 长一样；呈现上没有创新。",
+    "sketch": ".impeccable/sketches/canon.png"
+  }
+}

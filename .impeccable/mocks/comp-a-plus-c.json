@@ -1,0 +1,9 @@
+{
+  "approved": true,
+  "composition": "a_plus_c",
+  "label": "Feishu split + Cloudflare density",
+  "primaryComp": ".impeccable/mocks/comp-a-feishu-split.png",
+  "densityComp": ".impeccable/mocks/comp-c-cloudflare-inspector.png",
+  "rejected": [".impeccable/mocks/comp-b-attio-directory.png"],
+  "notes": "Keep existing tree|detail routes and actions. Do not mix contacts into the org tree. Homepage out of scope."
+}
