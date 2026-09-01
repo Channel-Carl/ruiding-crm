@@ -1,27 +1,31 @@
 :root {
   color-scheme: light;
 
-  --rd-void: #f1f4f8;
-  --rd-ink: #172033;
-  --rd-ink-soft: #4c5870;
-  --rd-muted: #667085;
-  --rd-paper: #f4f6f9;
+  --rd-void: #edf2f7;
+  --rd-ink: #132035;
+  --rd-ink-soft: #46556d;
+  --rd-muted: #637087;
+  --rd-paper: #f3f6fa;
   --rd-paper-raised: #ffffff;
-  --rd-line: #dde3ec;
-  --rd-line-strong: #cfd7e4;
+  --rd-surface-subtle: #f7f9fc;
+  --rd-line: #d8e0eb;
+  --rd-line-strong: #c5d0df;
   --rd-rail: #f8fafc;
   --rd-rail-ink: #263248;
   --rd-rail-muted: #7c879a;
   --rd-rail-line: #e2e7ef;
-  --rd-accent: #1769e0;
-  --rd-accent-strong: #0d54bf;
+  --rd-accent: #1468dc;
+  --rd-accent-strong: #0d55bd;
   --rd-accent-soft: #eaf2ff;
   --rd-alert: #f53f3f;
   --rd-watch: #ff7d00;
+  --rd-success-ink: #0f7a2d;
+  --rd-warning-ink: #a34d00;
+  --rd-danger-ink: #c01b1b;
   --rd-radius: 6px;
   --rd-radius-lg: 8px;
-  --rd-shadow-sm: 0 1px 2px rgb(23 32 51 / 0.05);
-  --rd-shadow-lg: 0 12px 30px rgb(23 32 51 / 0.12);
+  --rd-shadow-sm: 0 1px 2px rgb(19 32 53 / 0.05), 0 8px 24px rgb(19 32 53 / 0.025);
+  --rd-shadow-lg: 0 16px 40px rgb(19 32 53 / 0.13);
   --rd-mono: 'Cascadia Mono', 'SFMono-Regular', ui-monospace, monospace;
 
   --el-color-primary: var(--rd-accent);
@@ -32,8 +36,26 @@
   --el-color-primary-light-8: color-mix(in srgb, var(--rd-accent) 16%, #fff);
   --el-color-primary-light-9: color-mix(in srgb, var(--rd-accent) 8%, #fff);
   --el-color-success: #00b42a;
+  --el-color-success-dark-2: var(--rd-success-ink);
+  --el-color-success-light-3: color-mix(in srgb, var(--el-color-success) 72%, #fff);
+  --el-color-success-light-5: color-mix(in srgb, var(--el-color-success) 52%, #fff);
+  --el-color-success-light-7: color-mix(in srgb, var(--el-color-success) 28%, #fff);
+  --el-color-success-light-8: color-mix(in srgb, var(--el-color-success) 16%, #fff);
+  --el-color-success-light-9: color-mix(in srgb, var(--el-color-success) 8%, #fff);
   --el-color-warning: var(--rd-watch);
+  --el-color-warning-dark-2: var(--rd-warning-ink);
+  --el-color-warning-light-3: color-mix(in srgb, var(--el-color-warning) 72%, #fff);
+  --el-color-warning-light-5: color-mix(in srgb, var(--el-color-warning) 52%, #fff);
+  --el-color-warning-light-7: color-mix(in srgb, var(--el-color-warning) 28%, #fff);
+  --el-color-warning-light-8: color-mix(in srgb, var(--el-color-warning) 16%, #fff);
+  --el-color-warning-light-9: color-mix(in srgb, var(--el-color-warning) 8%, #fff);
   --el-color-danger: var(--rd-alert);
+  --el-color-danger-dark-2: var(--rd-danger-ink);
+  --el-color-danger-light-3: color-mix(in srgb, var(--el-color-danger) 72%, #fff);
+  --el-color-danger-light-5: color-mix(in srgb, var(--el-color-danger) 52%, #fff);
+  --el-color-danger-light-7: color-mix(in srgb, var(--el-color-danger) 28%, #fff);
+  --el-color-danger-light-8: color-mix(in srgb, var(--el-color-danger) 16%, #fff);
+  --el-color-danger-light-9: color-mix(in srgb, var(--el-color-danger) 8%, #fff);
   --el-border-radius-base: var(--rd-radius);
   --el-border-radius-small: 4px;
   --el-font-family: 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui, sans-serif;
@@ -78,6 +100,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+:focus-visible {
+  outline: 2px solid var(--rd-accent);
+  outline-offset: 2px;
+}
+
 ::selection {
   background: color-mix(in srgb, var(--rd-accent) 22%, #fff);
   color: var(--rd-ink);
@@ -100,7 +127,7 @@ a:hover {
 }
 
 .el-main {
-  --el-main-padding: 20px 24px 32px;
+  --el-main-padding: 24px 26px 44px;
   background: var(--rd-paper);
 }
 
@@ -133,14 +160,14 @@ a:hover {
   --el-card-border-radius: var(--rd-radius-lg);
   --el-card-padding: 20px;
   background: var(--rd-paper-raised);
-  box-shadow: none;
+  box-shadow: var(--rd-shadow-sm);
 }
 
 .el-table {
   --el-table-bg-color: var(--rd-paper-raised);
   --el-table-tr-bg-color: var(--rd-paper-raised);
-  --el-table-header-bg-color: #f7f8fa;
-  --el-table-row-hover-bg-color: #f4f8ff;
+  --el-table-header-bg-color: var(--rd-surface-subtle);
+  --el-table-row-hover-bg-color: #f3f7fd;
   --el-table-border-color: var(--rd-line);
   --el-table-text-color: var(--rd-ink);
   --el-table-header-text-color: var(--rd-ink-soft);
@@ -160,6 +187,10 @@ a:hover {
   padding: 8px 0;
 }
 
+.el-table .el-table__row {
+  transition: background-color 140ms ease;
+}
+
 .el-button {
   --el-button-border-radius: var(--rd-radius);
   font-weight: 500;
@@ -174,11 +205,106 @@ a:hover {
   min-height: 36px;
 }
 
-.el-button--primary:not(.is-link):not(.is-text) {
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain) {
   --el-button-text-color: #fff;
   --el-button-hover-text-color: #fff;
   --el-button-active-text-color: #fff;
   box-shadow: none;
+}
+
+.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):hover {
+  background: var(--rd-accent-strong);
+  border-color: var(--rd-accent-strong);
+}
+
+.el-button--success:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-text-color: #fff;
+  --el-button-hover-text-color: #fff;
+  --el-button-active-text-color: #fff;
+  --el-button-bg-color: var(--rd-success-ink);
+  --el-button-border-color: var(--rd-success-ink);
+  --el-button-hover-bg-color: #0c6625;
+  --el-button-hover-border-color: #0c6625;
+  --el-button-active-bg-color: #0a5520;
+  --el-button-active-border-color: #0a5520;
+}
+
+.el-button--warning:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-text-color: #fff;
+  --el-button-hover-text-color: #fff;
+  --el-button-active-text-color: #fff;
+  --el-button-bg-color: var(--rd-warning-ink);
+  --el-button-border-color: var(--rd-warning-ink);
+  --el-button-hover-bg-color: #8a4000;
+  --el-button-hover-border-color: #8a4000;
+}
+
+.el-button--danger:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-text-color: #fff;
+  --el-button-hover-text-color: #fff;
+  --el-button-active-text-color: #fff;
+  --el-button-bg-color: var(--rd-danger-ink);
+  --el-button-border-color: var(--rd-danger-ink);
+  --el-button-hover-bg-color: #a61616;
+  --el-button-hover-border-color: #a61616;
+}
+
+.el-button.is-plain:not(.is-link):not(.is-text) {
+  font-weight: 600;
+}
+
+.el-button--primary.is-plain:not(.is-link):not(.is-text) {
+  --el-button-text-color: var(--rd-accent-strong);
+  --el-button-bg-color: var(--rd-accent-soft);
+  --el-button-border-color: var(--el-color-primary-light-5);
+  --el-button-hover-text-color: #fff;
+  --el-button-hover-bg-color: var(--rd-accent);
+  --el-button-hover-border-color: var(--rd-accent);
+  --el-button-active-text-color: #fff;
+  --el-button-active-bg-color: var(--rd-accent-strong);
+  --el-button-active-border-color: var(--rd-accent-strong);
+}
+
+.el-button--success.is-plain:not(.is-link):not(.is-text) {
+  --el-button-text-color: var(--rd-success-ink);
+  --el-button-hover-text-color: #fff;
+  --el-button-active-text-color: #fff;
+}
+
+.el-button--warning.is-plain:not(.is-link):not(.is-text) {
+  --el-button-text-color: var(--rd-warning-ink);
+  --el-button-hover-text-color: #fff;
+  --el-button-active-text-color: #fff;
+}
+
+.el-button--danger.is-plain:not(.is-link):not(.is-text) {
+  --el-button-text-color: var(--rd-danger-ink);
+  --el-button-hover-text-color: #fff;
+  --el-button-active-text-color: #fff;
+}
+
+.el-button.is-link.el-button--primary,
+.el-button.is-text.el-button--primary {
+  --el-button-text-color: var(--rd-accent-strong);
+  --el-button-hover-text-color: var(--rd-accent);
+}
+
+.el-button.is-link.el-button--success,
+.el-button.is-text.el-button--success {
+  --el-button-text-color: var(--rd-success-ink);
+  --el-button-hover-text-color: #0c6625;
+}
+
+.el-button.is-link.el-button--warning,
+.el-button.is-text.el-button--warning {
+  --el-button-text-color: var(--rd-warning-ink);
+  --el-button-hover-text-color: #8a4000;
+}
+
+.el-button.is-link.el-button--danger,
+.el-button.is-text.el-button--danger {
+  --el-button-text-color: var(--rd-danger-ink);
+  --el-button-hover-text-color: #a61616;
 }
 
 .el-button:active {
@@ -218,7 +344,45 @@ a:hover {
 }
 
 .el-overlay-dialog .el-dialog {
+  display: flex;
+  max-height: calc(100dvh - 32px);
+  margin: 16px auto;
+  flex-direction: column;
   background: var(--rd-paper-raised);
+}
+
+.el-overlay-dialog {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.el-overlay-dialog .el-dialog__header,
+.el-overlay-dialog .el-dialog__footer {
+  flex: none;
+}
+
+.el-overlay-dialog .el-dialog__body {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.rd-date-popper.el-picker__popper {
+  border: 1px solid var(--rd-line-strong);
+  border-radius: 10px;
+  box-shadow: 0 16px 36px rgb(16 37 66 / 14%);
+}
+
+.rd-date-popper .el-date-picker__header-label {
+  color: var(--rd-ink);
+  font-weight: 650;
+}
+
+.rd-date-popper .el-date-table td.current:not(.disabled) .el-date-table-cell__text {
+  background: var(--rd-accent);
+  box-shadow:
+    0 0 0 2px rgb(255 255 255 / 90%),
+    0 0 0 3px var(--rd-accent);
 }
 
 .el-menu--horizontal {
@@ -285,6 +449,18 @@ a:hover {
   border-radius: 5px;
 }
 
+.el-tag--success:not(.el-tag--dark) {
+  --el-tag-text-color: var(--rd-success-ink);
+}
+
+.el-tag--warning:not(.el-tag--dark) {
+  --el-tag-text-color: var(--rd-warning-ink);
+}
+
+.el-tag--danger:not(.el-tag--dark) {
+  --el-tag-text-color: var(--rd-danger-ink);
+}
+
 .el-empty {
   padding: 8px 0;
 }
@@ -309,8 +485,8 @@ a:hover {
 }
 
 .header-row > span:first-child {
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 21px;
+  font-weight: 650;
   letter-spacing: -0.02em;
 }
 
@@ -322,7 +498,7 @@ a:hover {
   padding: 8px;
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius);
-  background: var(--rd-paper-raised);
+  background: var(--rd-surface-subtle);
 }
 
 .filters > .el-input,
@@ -341,7 +517,7 @@ a:hover {
   box-sizing: border-box;
   border: 1px dashed color-mix(in srgb, var(--rd-line) 82%, var(--rd-muted));
   border-radius: var(--rd-radius-lg);
-  background: color-mix(in srgb, var(--rd-paper-raised) 72%, transparent);
+  background: var(--rd-surface-subtle);
 }
 
 .el-main > .el-card .el-empty__image,
@@ -388,6 +564,18 @@ a:hover {
   border: 1px solid var(--rd-line);
   background: var(--rd-paper-raised);
   box-shadow: var(--rd-shadow-sm);
+  animation: rd-auth-rise 420ms ease;
+}
+
+@keyframes rd-auth-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .auth-card .brand {
@@ -491,25 +679,51 @@ a:hover {
 
 .side-menu .el-menu-item-group__title {
   padding: 13px 18px 5px;
-  color: var(--rd-rail-muted);
+  overflow: hidden;
+  color: #5e6c82;
   font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
 }
 
 .side-menu .el-menu-item {
+  position: relative;
   height: 36px;
   margin: 2px 9px;
   padding: 0 10px !important;
+  overflow: hidden;
   border-radius: var(--rd-radius);
   line-height: 36px;
+  white-space: nowrap;
+  transition:
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.side-menu .el-menu-item > span {
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .side-menu .el-menu-item .el-icon {
+  flex: none;
   width: 16px;
   margin-right: 8px;
   color: #738096;
   font-size: 16px;
+}
+
+.aside-label {
+  display: inline-block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.aside--collapsed .aside-label,
+.aside--collapsed .aside-collapse-label {
+  pointer-events: none;
 }
 
 .side-menu .el-menu-item:hover .el-icon,
@@ -521,7 +735,7 @@ a:hover {
   background: var(--rd-accent-soft);
   color: var(--rd-accent-strong);
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px rgb(23 105 224 / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(20 104 220 / 0.1);
 }
 
 .side-menu.el-menu--collapse {
@@ -573,11 +787,11 @@ a:hover {
   line-height: 1;
 }
 
-.side-menu.el-menu--collapse .menu-notify-item .el-icon {
+.aside--collapsed .menu-notify-item .el-icon {
   position: relative;
 }
 
-.side-menu.el-menu--collapse .menu-notify-item .el-icon::after {
+.aside--collapsed .menu-notify-item .el-icon::after {
   content: '';
   position: absolute;
   top: -1px;
@@ -632,6 +846,10 @@ a:hover {
 }
 
 @media (max-width: 768px) {
+  .header-row > span:first-child {
+    font-size: 20px;
+  }
+
   .el-main {
     --el-main-padding: 16px 14px 28px;
     padding-bottom: max(28px, env(safe-area-inset-bottom));
@@ -732,5 +950,9 @@ a:hover {
 @media (prefers-reduced-motion: reduce) {
   .el-button:active {
     transform: none;
+  }
+
+  .auth-card {
+    animation: none;
   }
 }

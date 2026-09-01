@@ -10,27 +10,40 @@ const props = defineProps<{
 
 const router = useRouter();
 
-const PALETTE = ['#3b82f6', '#60a5fa', '#2dd4bf', '#22c55e', '#f59e0b', '#ef4444'];
+const PALETTE = [
+  { bg: '#0d54bf', fg: '#fff' },
+  { bg: '#155fc9', fg: '#fff' },
+  { bg: '#1d6bd4', fg: '#fff' },
+  { bg: '#d7e8ff', fg: '#0d55bd' },
+  { bg: '#e4f0ff', fg: '#0d55bd' },
+  { bg: '#eef5ff', fg: '#0d55bd' },
+];
+
+const hasData = computed(() =>
+  props.stages.some((stage) => stage.count > 0 || stage.amountCents > 0),
+);
 
 const widths = computed(() => {
   const max = Math.max(1, ...props.stages.map((stage) => stage.count));
-  const ratio = props.stages.map((stage) => Math.max(0.46, stage.count / max));
+  const ratio = props.stages.map((stage) => Math.max(46, (stage.count / max) * 100));
   // Enforce a monotonically non-increasing funnel silhouette.
   for (let index = ratio.length - 2; index >= 0; index -= 1) {
-    ratio[index] = Math.max(ratio[index] ?? 0.46, ratio[index + 1] ?? 0);
+    ratio[index] = Math.max(ratio[index] ?? 46, ratio[index + 1] ?? 0);
   }
   return ratio;
 });
 
 function segmentStyle(index: number): Record<string, string> {
-  const top = widths.value[index] ?? 0.46;
+  const top = widths.value[index] ?? 46;
   const bottom = widths.value[index + 1] ?? top * 0.84;
   const left = 50 - top / 2;
   const right = 50 + top / 2;
   const nextLeft = 50 - bottom / 2;
   const nextRight = 50 + bottom / 2;
+  const tone = PALETTE[index % PALETTE.length] ?? { bg: '#1d6bd4', fg: '#fff' };
   return {
-    background: PALETTE[index % PALETTE.length] ?? '#3b82f6',
+    background: tone.bg,
+    color: tone.fg,
     clipPath: `polygon(${left}% 0, ${right}% 0, ${nextRight}% 100%, ${nextLeft}% 100%)`,
   };
 }
@@ -48,7 +61,7 @@ function openStage(stage: DashboardFunnelStage) {
     <header class="panel-head">
       <h2>商机转化</h2>
     </header>
-    <el-empty v-if="!stages.length" description="暂无商机数据" />
+    <el-empty v-if="!stages.length || !hasData" description="暂无商机数据" />
     <div v-else class="funnel-layout">
       <div class="funnel-chart" role="img" aria-label="商机转化漏斗">
         <button
