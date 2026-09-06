@@ -2,7 +2,16 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Box, DArrowRight, MoreFilled, Plus, Refresh, Search, User, UserFilled } from '@element-plus/icons-vue';
+import {
+  Box,
+  DArrowRight,
+  MoreFilled,
+  Plus,
+  Refresh,
+  Search,
+  User,
+  UserFilled,
+} from '@element-plus/icons-vue';
 import type { ContactPublic, ContactStats } from '@ruiding/shared';
 import {
   archiveContact,
@@ -20,19 +29,25 @@ import { getOrg, searchOrgs } from '../../api/organization';
 import { listOpps } from '../../api/opportunity';
 import { createActivity } from '../../api/work';
 import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
+import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('customer_map'));
 const canArchive = computed(() =>
-  Boolean(auth.account?.isAdmin || auth.account?.permissions.some((item) => item.module === 'customer_map' && item.canArchive)),
+  Boolean(
+    auth.account?.isAdmin ||
+    auth.account?.permissions.some((item) => item.module === 'customer_map' && item.canArchive),
+  ),
 );
 const items = ref<ContactPublic[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const detail = ref<ContactDetail | null>(null);
 const detailDrawerOpen = ref(false);
 const detailLoading = ref(false);
@@ -67,7 +82,10 @@ async function resolveOrgLabel(orgId: number): Promise<string> {
   }
 }
 
-async function searchOrganization(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+async function searchOrganization(
+  query: string,
+  cb: (items: Array<{ value: string; id: number }>) => void,
+) {
   if (!query.trim()) {
     cb([]);
     return;
@@ -96,6 +114,7 @@ function setQuery(next: Record<string, string | undefined>) {
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     const data = await listContacts({
       q: q.value || undefined,
@@ -111,7 +130,9 @@ async function load() {
       setQuery({ page: undefined });
     }
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载联系人';
+    const failure = parseContentLoadFailure(error, '无法加载联系人');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -141,8 +162,7 @@ onMounted(async () => {
   } else if (organizationUnitId.value) {
     orgFilterLabel.value = await resolveOrgLabel(Number(organizationUnitId.value));
   }
-  await load();
-  void loadStats();
+  await Promise.all([load(), loadStats()]);
   if (openContactId.value) {
     detailDrawerOpen.value = true;
     await openDetail(openContactId.value);
@@ -178,6 +198,15 @@ async function selectContact(id: number) {
 
 function closeDetail() {
   detailDrawerOpen.value = false;
+}
+
+function goToOrganization(orgId: number) {
+  if (!orgId) return;
+  closeDetail();
+  void router.push({
+    path: '/customer-map',
+    query: { id: String(orgId) },
+  });
 }
 
 function onDetailDrawerClosed() {
@@ -220,13 +249,17 @@ async function onCreate() {
     await selectContact(created.id);
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmDuplicate) {
-      await ElMessageBox.confirm(`可能重复：${error.envelope.error.fields.similarNames}。仍要创建？`, '重复预警');
+      await ElMessageBox.confirm(
+        `可能重复：${error.envelope.error.fields.similarNames}。仍要创建？`,
+        '重复预警',
+      );
       await createWithConfirm(true);
       createOpen.value = false;
       await load();
       void loadStats();
     } else {
-      errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '创建失败';
+      errorMessage.value =
+        formatApiError(error, '创建失败');
     }
   }
 }
@@ -263,7 +296,10 @@ async function onSaveEdit() {
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmDuplicate) {
       try {
-        await ElMessageBox.confirm(`可能重复：${error.envelope.error.fields.similarNames}。仍要保存？`, '重复预警');
+        await ElMessageBox.confirm(
+          `可能重复：${error.envelope.error.fields.similarNames}。仍要保存？`,
+          '重复预警',
+        );
         await patchContact(detail.value.id, {
           name: editForm.value.name || undefined,
           phone: editForm.value.phone || null,
@@ -277,11 +313,11 @@ async function onSaveEdit() {
         detail.value = await getContact(detail.value.id);
       } catch (retryError) {
         if (retryError instanceof ApiClientError) {
-          ElMessage.error(retryError.envelope.error.message);
+          ElMessage.error(formatApiError(retryError, '保存失败'));
         }
       }
     } else {
-      ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '保存失败');
+      ElMessage.error(formatApiError(error, '保存失败'));
     }
   }
 }
@@ -301,7 +337,10 @@ async function onArchive() {
 
 async function onMerge() {
   if (!detail.value || !auth.isAdmin) return;
-  const { value } = await ElMessageBox.prompt('搜索并输入要并入的联系人姓名后，请改用列表选择。先输入目标联系人姓名：', '合并联系人');
+  const { value } = await ElMessageBox.prompt(
+    '搜索并输入要并入的联系人姓名后，请改用列表选择。先输入目标联系人姓名：',
+    '合并联系人',
+  );
   const hits = await listContacts({ q: value.trim() });
   const target = hits.items.find((item) => item.id !== detail.value!.id);
   if (!target) {
@@ -400,7 +439,7 @@ const statCards = computed<StatCardView[]>(() => {
       value,
       delta: Math.abs(delta),
       pct,
-      arrow: delta > 0 ? '↑' : delta < 0 ? '↓' : '—',
+      arrow: delta > 0 ? '↑' : delta < 0 ? '↓' : '持平',
       tone: delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat',
       icon,
       color,
@@ -415,7 +454,12 @@ const statCards = computed<StatCardView[]>(() => {
 });
 
 const followUpOpen = ref(false);
-const followUpForm = ref({ content: '', nextFollowUpAt: '', opportunityId: 0, opportunityLabel: '' });
+const followUpForm = ref({
+  content: '',
+  nextFollowUpAt: '',
+  opportunityId: 0,
+  opportunityLabel: '',
+});
 const followUpOppHits = ref<Array<{ id: number; title: string; organizationUnitId: number }>>([]);
 
 async function onOpenFollowUp() {
@@ -450,7 +494,7 @@ async function onSaveFollowUp() {
       organizationUnitId: primaryOrgId(detail.value) ?? undefined,
       opportunityId: followUpForm.value.opportunityId || undefined,
       subject: '跟踪记录',
-      content: followUpForm.value.content.trim() || '—',
+      content: followUpForm.value.content.trim() || '未填写',
       createTask: followUpForm.value.nextFollowUpAt
         ? {
             title: `回访：${followUpForm.value.opportunityLabel || detail.value.name}`,
@@ -462,7 +506,7 @@ async function onSaveFollowUp() {
     ElMessage.success('跟进已记录');
     await openDetail(detail.value.id);
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '记录失败');
+    ElMessage.error(formatApiError(error, '记录失败'));
   }
 }
 
@@ -485,7 +529,12 @@ function resetFilters() {
         <h1>联系人</h1>
         <p>统一查看与维护机构联系人信息</p>
       </div>
-      <el-button v-if="canEdit" type="primary" data-testid="contact-create" @click="createOpen = true">
+      <el-button
+        v-if="canEdit"
+        type="primary"
+        data-testid="contact-create"
+        @click="createOpen = true"
+      >
         <el-icon class="btn-icon"><Plus /></el-icon>新建联系人
       </el-button>
     </header>
@@ -524,18 +573,27 @@ function resetFilters() {
           :fetch-suggestions="searchOrganization"
           placeholder="全部机构"
           clearable
-          @select="(item: { id: number; value: string }) => setQuery({ organizationUnitId: String(item.id), page: undefined })"
+          @select="
+            (item: { id: number; value: string }) =>
+              setQuery({ organizationUnitId: String(item.id), page: undefined })
+          "
           @clear="setQuery({ organizationUnitId: undefined, page: undefined })"
         />
       </div>
       <el-checkbox
         :model-value="includeDescendants"
-        @update:model-value="setQuery({ includeDescendants: $event ? '1' : undefined, page: undefined })"
-      >含下级</el-checkbox>
+        @update:model-value="
+          setQuery({ includeDescendants: $event ? '1' : undefined, page: undefined })
+        "
+        >含下级</el-checkbox
+      >
       <el-checkbox
         :model-value="includeArchived"
-        @update:model-value="setQuery({ includeArchived: $event ? '1' : undefined, page: undefined })"
-      >含已归档</el-checkbox>
+        @update:model-value="
+          setQuery({ includeArchived: $event ? '1' : undefined, page: undefined })
+        "
+        >含已归档</el-checkbox
+      >
       <div class="filter-bar__spacer"></div>
       <el-button circle :icon="Refresh" title="刷新" @click="reload" />
       <el-button @click="resetFilters">重置筛选</el-button>
@@ -544,54 +602,67 @@ function resetFilters() {
     <div class="contacts-body">
       <section class="table-card">
         <div class="table-card__head">共 {{ total }} 条联系人</div>
-        <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-        <el-skeleton v-if="loading" :rows="6" animated />
-        <el-empty v-else-if="items.length === 0" description="暂无联系人" />
-        <el-table
-          v-else
-          :data="items"
-          data-testid="contact-table"
-          row-key="id"
-          :current-row-key="detail?.id"
-          highlight-current-row
-          class="table-card__table"
-          @row-click="(row: ContactPublic) => selectContact(row.id)"
-        >
-          <el-table-column label="姓名" min-width="140">
-            <template #default="{ row }">
-              <span class="cell-name">
-                <span class="avatar" :style="{ background: avatarColor(row.name) }">{{ row.name.charAt(0) }}</span>
-                <span class="cell-name__text">{{ row.name }}</span>
-                <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column label="所属机构" min-width="180" show-overflow-tooltip>
-            <template #default="{ row }">{{ primaryOrgPath(row) || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="phone" label="电话" min-width="120">
-            <template #default="{ row }">{{ row.phone || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="email" label="邮箱" min-width="180" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.email || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.remark || '—' }}</template>
-          </el-table-column>
-        </el-table>
-        <div class="table-card__foot">
-          <span class="table-card__total">共 {{ total }} 条</span>
-          <el-pagination
-            :current-page="page"
-            :page-size="pageSize"
-            :page-sizes="[10, 20, 50]"
-            :total="total"
-            background
-            layout="sizes, prev, pager, next, jumper"
-            @current-change="setQuery({ page: $event > 1 ? String($event) : undefined })"
-            @size-change="setQuery({ pageSize: String($event), page: undefined })"
+        <el-alert
+          v-if="errorMessage"
+          :title="errorMessage"
+          type="error"
+          :closable="false"
+          show-icon
+        />
+        <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}`">
+          <el-skeleton v-if="loading" :rows="6" animated />
+          <el-empty
+            v-else-if="items.length === 0"
+            :description="contentEmptyDescription(forbiddenEmpty, '暂无联系人')"
           />
-        </div>
+          <el-table
+            v-else
+            :data="items"
+            data-testid="contact-table"
+            row-key="id"
+            :current-row-key="detail?.id"
+            highlight-current-row
+            class="table-card__table"
+            @row-click="(row: ContactPublic) => selectContact(row.id)"
+          >
+            <el-table-column label="姓名" min-width="140">
+              <template #default="{ row }">
+                <span class="cell-name">
+                  <span class="avatar" :style="{ background: avatarColor(row.name) }">{{
+                    row.name.charAt(0)
+                  }}</span>
+                  <span class="cell-name__text">{{ row.name }}</span>
+                  <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="所属机构" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ primaryOrgPath(row) || '未填写' }}</template>
+            </el-table-column>
+            <el-table-column prop="phone" label="电话" min-width="120">
+              <template #default="{ row }">{{ row.phone || '未填写' }}</template>
+            </el-table-column>
+            <el-table-column prop="email" label="邮箱" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.email || '未填写' }}</template>
+            </el-table-column>
+            <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.remark || '未填写' }}</template>
+            </el-table-column>
+          </el-table>
+          <div class="table-card__foot">
+            <span class="table-card__total">共 {{ total }} 条</span>
+            <el-pagination
+              :current-page="page"
+              :page-size="pageSize"
+              :page-sizes="[10, 20, 50]"
+              :total="total"
+              background
+              layout="sizes, prev, pager, next, jumper"
+              @current-change="setQuery({ page: $event > 1 ? String($event) : undefined })"
+              @size-change="setQuery({ pageSize: String($event), page: undefined })"
+            />
+          </div>
+        </MotionReveal>
       </section>
     </div>
 
@@ -619,81 +690,119 @@ function resetFilters() {
           <el-icon :size="16"><DArrowRight /></el-icon>
         </button>
         <div class="detail-card__head">
-            <span class="avatar avatar--lg" :style="{ background: avatarColor(detail.name) }">{{ detail.name.charAt(0) }}</span>
-            <div class="detail-card__title">
-              <strong>
-                {{ detail.name }}
-                <el-tag v-if="detail.archivedAt" size="small" type="info">已归档</el-tag>
-              </strong>
-              <p>{{ primaryOrgPath(detail) || '未设置所属机构' }}</p>
-            </div>
-            <div class="detail-card__actions">
-              <el-button v-if="canEdit" type="primary" data-testid="contact-edit" @click="onOpenEdit">编辑联系人</el-button>
-              <el-dropdown trigger="click" @command="onDetailCommand">
-                <el-button :icon="MoreFilled" title="更多操作" />
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item v-if="canEdit" command="followup" data-testid="contact-log-followup">记跟进</el-dropdown-item>
-                    <el-dropdown-item v-if="canEdit && (auth.canEdit('opportunity') || auth.canEdit('research'))" command="need" data-testid="contact-create-need">新建销售机会</el-dropdown-item>
-                    <el-dropdown-item v-if="canArchive" command="archive" divided>
-                      {{ detail.archivedAt ? '恢复联系人' : '归档联系人' }}
-                    </el-dropdown-item>
-                    <el-dropdown-item v-if="auth.isAdmin" command="merge">合并联系人</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
+          <span class="avatar avatar--lg" :style="{ background: avatarColor(detail.name) }">{{
+            detail.name.charAt(0)
+          }}</span>
+          <div class="detail-card__title">
+            <strong>
+              {{ detail.name }}
+              <el-tag v-if="detail.archivedAt" size="small" type="info">已归档</el-tag>
+            </strong>
+            <p>{{ primaryOrgPath(detail) || '未设置所属机构' }}</p>
           </div>
-
-          <div class="detail-card__quick">
-            <el-button tag="a" :href="detail.phone ? `tel:${detail.phone}` : undefined" :disabled="!detail.phone">
-              打电话
-            </el-button>
-            <el-button tag="a" :href="detail.email ? `mailto:${detail.email}` : undefined" :disabled="!detail.email">
-              发邮件
-            </el-button>
+          <div class="detail-card__actions">
+            <el-button v-if="canEdit" type="primary" data-testid="contact-edit" @click="onOpenEdit"
+              >编辑联系人</el-button
+            >
+            <el-dropdown trigger="click" @command="onDetailCommand">
+              <el-button :icon="MoreFilled" title="更多操作" />
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="canArchive" command="archive">
+                    {{ detail.archivedAt ? '恢复联系人' : '归档联系人' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="auth.isAdmin" command="merge"
+                    >合并联系人</el-dropdown-item
+                  >
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
+        </div>
 
-          <dl class="detail-card__fields">
-            <div class="detail-card__field">
-              <dt>姓名</dt>
-              <dd>{{ detail.name }}</dd>
-            </div>
-            <div class="detail-card__field">
-              <dt>所属机构</dt>
-              <dd>{{ primaryOrgPath(detail) || '—' }}</dd>
-            </div>
-            <div class="detail-card__field">
-              <dt>电话</dt>
-              <dd>{{ detail.phone || '—' }}</dd>
-            </div>
-            <div class="detail-card__field">
-              <dt>邮箱</dt>
-              <dd>{{ detail.email || '—' }}</dd>
-            </div>
-          </dl>
+        <div class="detail-card__quick">
+          <el-button
+            tag="a"
+            :href="detail.phone ? `tel:${detail.phone}` : undefined"
+            :disabled="!detail.phone"
+          >
+            打电话
+          </el-button>
+          <el-button
+            tag="a"
+            :href="detail.email ? `mailto:${detail.email}` : undefined"
+            :disabled="!detail.email"
+          >
+            发邮件
+          </el-button>
+        </div>
 
-          <div class="detail-card__block">
-            <span class="detail-card__block-label">备注</span>
-            <p class="detail-card__remark">{{ detail.remark || '—' }}</p>
+        <dl class="detail-card__fields">
+          <div class="detail-card__field">
+            <dt>姓名</dt>
+            <dd>{{ detail.name }}</dd>
           </div>
-
-          <div v-if="detail.affiliations.length" class="detail-card__block">
-            <span class="detail-card__block-label">任职机构</span>
-            <ul class="detail-card__affiliations">
-              <li v-for="item in detail.affiliations" :key="item.id">
-                <span>{{ item.organizationPath.join(' / ') }}</span>
-                <el-tag v-if="item.isPrimary && !item.endDate" size="small">主要</el-tag>
-              </li>
-            </ul>
+          <div class="detail-card__field">
+            <dt>所属机构</dt>
+            <dd>{{ primaryOrgPath(detail) || '未填写' }}</dd>
           </div>
+          <div class="detail-card__field">
+            <dt>电话</dt>
+            <dd>{{ detail.phone || '未填写' }}</dd>
+          </div>
+          <div class="detail-card__field">
+            <dt>邮箱</dt>
+            <dd>{{ detail.email || '未填写' }}</dd>
+          </div>
+        </dl>
+
+        <div class="detail-card__block">
+          <span class="detail-card__block-label">备注</span>
+          <p class="detail-card__remark">{{ detail.remark || '未填写' }}</p>
+        </div>
+
+        <div v-if="detail.affiliations.length" class="detail-card__block">
+          <span class="detail-card__block-label">任职机构</span>
+          <ul class="detail-card__affiliations">
+            <li v-for="item in detail.affiliations" :key="item.id">
+              <el-button
+                link
+                type="primary"
+                class="detail-card__affiliation-link"
+                @click="goToOrganization(item.organizationUnitId)"
+              >
+                {{ item.organizationPath.join(' / ') }}
+              </el-button>
+              <el-tag v-if="item.isPrimary && !item.endDate" size="small">主要</el-tag>
+            </li>
+          </ul>
+        </div>
+
+        <div
+          v-if="canEdit"
+          class="detail-card__follow-actions"
+        >
+          <el-button data-testid="contact-log-followup" @click="onOpenFollowUp()">记跟进</el-button>
+          <el-button
+            v-if="auth.canEdit('opportunity') || auth.canEdit('research')"
+            data-testid="contact-create-need"
+            @click="onCreateNeed()"
+          >
+            新建销售机会
+          </el-button>
+        </div>
       </aside>
     </el-drawer>
 
-    <el-dialog v-model="followUpOpen" title="记跟进" width="420px">
+    <el-dialog v-model="followUpOpen" title="记跟进" width="420px" append-to-body>
       <el-form label-position="top">
         <el-form-item v-if="followUpOppHits.length" label="关联销售机会（可空）">
-          <el-select v-model="followUpForm.opportunityId" placeholder="仅本机构在跟机会" clearable style="width: 100%">
+          <el-select
+            v-model="followUpForm.opportunityId"
+            placeholder="仅本机构在跟机会"
+            clearable
+            style="width: 100%"
+          >
             <el-option
               v-for="item in followUpOppHits"
               :key="item.id"
@@ -702,7 +811,13 @@ function resetFilters() {
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="跟进内容"><el-input v-model="followUpForm.content" type="textarea" :rows="3" placeholder="写几句话即可" /></el-form-item>
+        <el-form-item label="跟进内容"
+          ><el-input
+            v-model="followUpForm.content"
+            type="textarea"
+            :rows="3"
+            placeholder="写几句话即可"
+        /></el-form-item>
         <el-form-item label="下次跟踪日期（可空）">
           <el-date-picker
             v-model="followUpForm.nextFollowUpAt"
@@ -716,24 +831,34 @@ function resetFilters() {
       </el-form>
       <template #footer>
         <el-button @click="followUpOpen = false">取消</el-button>
-        <el-button type="primary" data-testid="contact-followup-save" @click="onSaveFollowUp">保存</el-button>
+        <el-button type="primary" data-testid="contact-followup-save" @click="onSaveFollowUp"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
-    <el-dialog v-model="editOpen" title="编辑联系人" width="480px">
+    <el-dialog v-model="editOpen" title="编辑联系人" width="480px" append-to-body>
       <el-form label-position="top">
-        <el-form-item label="姓名"><el-input v-model="editForm.name" data-testid="contact-edit-name" /></el-form-item>
+        <el-form-item label="姓名"
+          ><el-input v-model="editForm.name" data-testid="contact-edit-name"
+        /></el-form-item>
         <el-form-item label="电话"><el-input v-model="editForm.phone" /></el-form-item>
         <el-form-item label="邮箱"><el-input v-model="editForm.email" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="editForm.remark" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item label="备注"
+          ><el-input v-model="editForm.remark" type="textarea" :rows="3"
+        /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editOpen = false">取消</el-button>
-        <el-button type="primary" data-testid="contact-edit-save" @click="onSaveEdit">保存</el-button>
+        <el-button type="primary" data-testid="contact-edit-save" @click="onSaveEdit"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
-    <el-dialog v-model="createOpen" title="新建联系人" width="480px">
+    <el-dialog v-model="createOpen" title="新建联系人" width="480px" append-to-body>
       <el-form label-position="top">
-        <el-form-item label="姓名"><el-input v-model="form.name" data-testid="contact-name" /></el-form-item>
+        <el-form-item label="姓名"
+          ><el-input v-model="form.name" data-testid="contact-name"
+        /></el-form-item>
         <el-form-item label="所属机构">
           <el-autocomplete
             v-model="form.organizationLabel"
@@ -745,7 +870,9 @@ function resetFilters() {
         </el-form-item>
         <el-form-item label="电话"><el-input v-model="form.phone" /></el-form-item>
         <el-form-item label="邮箱"><el-input v-model="form.email" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="备注"
+          ><el-input v-model="form.remark" type="textarea" :rows="2"
+        /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createOpen = false">取消</el-button>
@@ -759,7 +886,7 @@ function resetFilters() {
 .contacts-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .contacts-page__head {
@@ -771,8 +898,8 @@ function resetFilters() {
 
 .contacts-page__head h1 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 24px;
+  font-weight: 650;
   letter-spacing: -0.03em;
 }
 
@@ -794,6 +921,7 @@ function resetFilters() {
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
   background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
 }
 
 .stat-card {
@@ -805,10 +933,19 @@ function resetFilters() {
   border-right: 1px solid var(--rd-line);
   border-radius: 0;
   background: transparent;
+  min-height: 62px;
 }
 
 .stat-card:last-child {
   border-right: 0;
+}
+
+.stat-card:first-child {
+  box-shadow: inset 3px 0 0 var(--rd-accent);
+}
+
+.stat-card:first-child .stat-card__value {
+  color: var(--rd-accent-strong);
 }
 
 .stat-card__icon {
@@ -836,8 +973,8 @@ function resetFilters() {
 }
 
 .stat-card__value {
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 24px;
+  font-weight: 700;
   font-family: var(--rd-mono);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
@@ -873,7 +1010,8 @@ function resetFilters() {
   padding: 12px 14px;
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
-  background: var(--rd-paper-raised);
+  background: var(--rd-surface-subtle);
+  box-shadow: var(--rd-shadow-sm);
 }
 
 .filter-bar__search {
@@ -912,6 +1050,7 @@ function resetFilters() {
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
   background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
   min-width: 0;
 }
 
@@ -1109,6 +1248,29 @@ function resetFilters() {
   font-size: 13px;
 }
 
+.detail-card__affiliation-link {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  height: auto;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+}
+
+.detail-card__follow-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.detail-card__follow-actions .el-button {
+  flex: 1;
+  margin-left: 0;
+}
+
 @media (max-width: 1100px) {
   .stat-cards {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1116,6 +1278,10 @@ function resetFilters() {
 }
 
 @media (max-width: 640px) {
+  .contacts-page__head h1 {
+    font-size: 24px;
+  }
+
   .stat-card {
     align-items: flex-start;
     padding: 12px;

@@ -10,14 +10,16 @@ import {
   moveTopic,
   patchTopic,
 } from '../../api/catalog';
-import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
+import MotionReveal from '../../components/MotionReveal.vue';
 
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('system'));
 const tree = ref<ResearchTopicPublic[]>([]);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const keyword = ref('');
 const createOpen = ref(false);
 const moveOpen = ref(false);
@@ -36,7 +38,9 @@ const filteredTree = computed(() => {
     return tree.value;
   }
   const match = (node: ResearchTopicPublic): ResearchTopicPublic | null => {
-    const children = node.children.map(match).filter((item): item is ResearchTopicPublic => item !== null);
+    const children = node.children
+      .map(match)
+      .filter((item): item is ResearchTopicPublic => item !== null);
     if (node.name.includes(q) || children.length > 0) {
       return { ...node, children };
     }
@@ -56,10 +60,13 @@ const moveTargetPath = computed(() => {
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     tree.value = await getTopicTree(true);
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载研究方向';
+    const failure = parseContentLoadFailure(error, '无法加载研究方向');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -70,14 +77,7 @@ onMounted(() => {
 });
 
 function conflictText(error: unknown): string {
-  if (!(error instanceof ApiClientError)) {
-    return '保存失败';
-  }
-  const fields = error.envelope.error.fields;
-  if (fields?.existingName) {
-    return `${error.envelope.error.message}（已有：${fields.existingName}）`;
-  }
-  return error.envelope.error.message;
+  return formatApiError(error, '保存失败');
 }
 
 async function onCreate() {
@@ -113,7 +113,8 @@ async function onToggle(node: ResearchTopicPublic) {
     await load();
   } catch (error) {
     if (error !== 'cancel') {
-      errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '更新失败';
+      errorMessage.value =
+        formatApiError(error, '更新失败');
     }
   }
 }
@@ -144,38 +145,58 @@ async function onMove() {
     <template #header>
       <div class="header-row">
         <span>研究方向</span>
-        <el-button v-if="canEdit" type="primary" data-testid="topic-create" @click="createOpen = true">新建</el-button>
+        <el-button
+          v-if="canEdit"
+          type="primary"
+          data-testid="topic-create"
+          @click="createOpen = true"
+          >新建</el-button
+        >
       </div>
     </template>
     <el-input v-model="keyword" placeholder="搜索研究方向" class="search" />
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <el-skeleton v-if="loading" :rows="6" animated />
-    <el-empty v-else-if="filteredTree.length === 0" description="没有匹配的研究方向" />
-    <el-tree
-      v-else
-      :data="filteredTree"
-      node-key="id"
-      default-expand-all
-      :props="{ label: 'name', children: 'children' }"
-    >
-      <template #default="{ data }">
-        <span class="tree-row">
-          <span>{{ data.name }}</span>
-          <el-tag v-if="!data.isActive" size="small" type="info">停用</el-tag>
-          <span v-if="canEdit" class="actions">
-            <el-button link type="primary" @click="onRename(data)">重命名</el-button>
-            <el-button link type="primary" @click="openMove(data)">移动</el-button>
-            <el-button link type="primary" @click="onToggle(data)">{{ data.isActive ? '停用' : '启用' }}</el-button>
+    <MotionReveal :content-key="loading ? 'loading' : String(filteredTree.length)">
+      <el-skeleton v-if="loading" :rows="6" animated />
+      <el-empty
+        v-else-if="filteredTree.length === 0"
+        :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的研究方向')"
+      />
+      <el-tree
+        v-else
+        :data="filteredTree"
+        node-key="id"
+        default-expand-all
+        :props="{ label: 'name', children: 'children' }"
+      >
+        <template #default="{ data }">
+          <span class="tree-row">
+            <span>{{ data.name }}</span>
+            <el-tag v-if="!data.isActive" size="small" type="info">停用</el-tag>
+            <span v-if="canEdit" class="actions">
+              <el-button link type="primary" @click="onRename(data)">重命名</el-button>
+              <el-button link type="primary" @click="openMove(data)">移动</el-button>
+              <el-button link type="primary" @click="onToggle(data)">{{
+                data.isActive ? '停用' : '启用'
+              }}</el-button>
+            </span>
           </span>
-        </span>
-      </template>
-    </el-tree>
+        </template>
+      </el-tree>
+    </MotionReveal>
 
-    <el-dialog v-model="createOpen" title="新建研究方向">
+    <el-dialog v-model="createOpen" title="新建研究方向" append-to-body>
       <el-form label-position="top">
-        <el-form-item label="名称"><el-input v-model="createForm.name" data-testid="topic-name" /></el-form-item>
+        <el-form-item label="名称"
+          ><el-input v-model="createForm.name" data-testid="topic-name"
+        /></el-form-item>
         <el-form-item label="上级分类">
-          <el-select v-model="createForm.parentId" clearable filterable placeholder="无上级（作为顶级，仅显示启用项）">
+          <el-select
+            v-model="createForm.parentId"
+            clearable
+            filterable
+            placeholder="无上级（作为顶级，仅显示启用项）"
+          >
             <el-option
               v-for="node in selectableParents"
               :key="node.id"
@@ -191,7 +212,7 @@ async function onMove() {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="moveOpen" title="移动研究方向">
+    <el-dialog v-model="moveOpen" title="移动研究方向" append-to-body>
       <p v-if="moving">当前路径：{{ moving.path.join(' / ') }}</p>
       <el-form-item label="新的上级分类">
         <el-select v-model="moveParentId" clearable filterable placeholder="无上级（作为顶级）">

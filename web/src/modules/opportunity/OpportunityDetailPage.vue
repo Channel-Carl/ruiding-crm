@@ -4,16 +4,13 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { ActivityPublic, ContractListItem, OpportunityDetail } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
-import {
-  archiveOpp,
-  getOpp,
-  patchOpp,
-  reopenOpp,
-} from '../../api/opportunity';
+import { archiveOpp, getOpp, patchOpp, reopenOpp } from '../../api/opportunity';
 import { listContracts } from '../../api/contract';
 import { createActivity, listActivities } from '../../api/work';
 import { ApiClientError } from '../../api/client';
+import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
+import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -26,6 +23,7 @@ const canContractEdit = computed(() => auth.canEdit('contract'));
 const detail = ref<OpportunityDetail | null>(null);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const notFound = ref(false);
 
 const trackingStatus = ref('');
@@ -58,7 +56,7 @@ const trackForm = ref({ content: '', nextFollowUpAt: '' });
 
 function sourceLabelOf(row: OpportunityDetail): string {
   if (row.sourceLabel) return row.sourceLabel;
-  return LABEL_BY_SOURCE_ENUM[row.source] ?? '—';
+  return LABEL_BY_SOURCE_ENUM[row.source] ?? '未填写';
 }
 
 async function loadActivities() {
@@ -87,6 +85,7 @@ async function load() {
   loading.value = true;
   notFound.value = false;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     detail.value = await getOpp(Number(route.params.id));
     hydrateForm(detail.value);
@@ -95,8 +94,9 @@ async function load() {
     if (error instanceof ApiClientError && error.status === 404) {
       notFound.value = true;
     } else {
-      errorMessage.value =
-        error instanceof ApiClientError ? error.envelope.error.message : '无法加载销售机会详情';
+      const failure = parseContentLoadFailure(error, '无法加载销售机会详情');
+      errorMessage.value = failure.errorMessage;
+      forbiddenEmpty.value = failure.forbiddenEmpty;
     }
   } finally {
     loading.value = false;
@@ -112,7 +112,7 @@ function hydrateForm(row: OpportunityDetail) {
     trackingStatus.value = blocker ? 'custom' : '';
     customStatus.value = blocker;
   }
-  sourceChannel.value = sourceLabelOf(row) === '—' ? '' : sourceLabelOf(row);
+  sourceChannel.value = sourceLabelOf(row) === '未填写' ? '' : sourceLabelOf(row);
   editAmountYuan.value = row.amountCents === null ? '' : String(row.amountCents / 100);
   editExpectedDate.value = row.expectedCloseDate ?? '';
   editProjectName.value = row.projectName ?? '';
@@ -159,7 +159,7 @@ async function onSaveSourceAndMoney() {
     hydrateForm(detail.value);
     ElMessage.success('已保存');
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '保存失败');
+    ElMessage.error(formatApiError(error, '保存失败'));
   }
 }
 
@@ -177,7 +177,7 @@ async function onSaveTrackingStatus() {
     hydrateForm(detail.value);
     ElMessage.success('状态已保存');
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '保存失败');
+    ElMessage.error(formatApiError(error, '保存失败'));
   }
 }
 
@@ -203,7 +203,7 @@ async function onAddTracking() {
       organizationUnitId: detail.value.organizationUnitId,
       contactId: detail.value.primaryContactId ?? undefined,
       subject: '跟踪记录',
-      content: trackForm.value.content.trim() || '—',
+      content: trackForm.value.content.trim() || '未填写',
       createTask: trackForm.value.nextFollowUpAt
         ? {
             title: `回访：${detail.value.title}`,
@@ -216,7 +216,7 @@ async function onAddTracking() {
     await loadActivities();
     detail.value = await getOpp(detail.value.id);
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '记录失败');
+    ElMessage.error(formatApiError(error, '记录失败'));
   }
 }
 
@@ -228,7 +228,7 @@ async function onArchive() {
     detail.value = await archiveOpp(detail.value.id, detail.value.rowVersion, reason, false);
     ElMessage.success('已归档');
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '归档失败');
+    ElMessage.error(formatApiError(error, '归档失败'));
   }
 }
 
@@ -240,7 +240,7 @@ async function onRestore() {
     detail.value = await archiveOpp(detail.value.id, detail.value.rowVersion, reason, true);
     ElMessage.success('已恢复');
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '恢复失败');
+    ElMessage.error(formatApiError(error, '恢复失败'));
   }
 }
 
@@ -256,7 +256,7 @@ async function onReopenFollowUp() {
     ElMessage.success('已创建后续机会');
     void router.push(`/opportunities/${created.id}`);
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '操作失败');
+    ElMessage.error(formatApiError(error, '操作失败'));
   }
 }
 </script>
@@ -268,7 +268,12 @@ async function onReopenFollowUp() {
         <span>销售机会详情</span>
         <div class="header-actions">
           <el-button
-            v-if="canContractEdit && detail && (detail.status === 'open' || detail.status === 'on_hold') && !detail.archivedAt"
+            v-if="
+              canContractEdit &&
+              detail &&
+              (detail.status === 'open' || detail.status === 'on_hold') &&
+              !detail.archivedAt
+            "
             type="primary"
             @click="goCreateContract"
           >
@@ -284,114 +289,192 @@ async function onReopenFollowUp() {
         </div>
       </div>
     </template>
-    <el-empty v-if="notFound" description="销售机会不存在或已归档" />
-    <el-alert v-else-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <template v-else-if="detail">
+    <MotionReveal :content-key="detail?.id ?? (notFound ? 'missing' : 'idle')">
+      <el-empty v-if="notFound" description="找不到这个销售机会，可能已归档或链接失效。请返回列表。" />
+      <el-empty v-else-if="forbiddenEmpty" description="暂无" />
       <el-alert
-        v-for="(warning, index) in detail.warnings"
-        :key="index"
-        :title="warning"
-        type="warning"
+        v-else-if="errorMessage"
+        :title="errorMessage"
+        type="error"
         :closable="false"
         show-icon
       />
-      <el-descriptions :column="2" border>
-        <el-descriptions-item label="主题">{{ detail.title }}</el-descriptions-item>
-        <el-descriptions-item label="所属机构">{{ detail.organizationName }}</el-descriptions-item>
-        <el-descriptions-item label="联系人">{{ detail.primaryContactName ?? '—' }}</el-descriptions-item>
-        <el-descriptions-item label="来源渠道">
-          <template v-if="canEdit">
-            <el-select v-model="sourceChannel" placeholder="可空" clearable allow-create filterable style="width: 160px">
-              <el-option v-for="item in SOURCE_PRESETS" :key="item" :label="item" :value="item" />
-            </el-select>
-          </template>
-          <template v-else>{{ sourceLabelOf(detail) }}</template>
-        </el-descriptions-item>
-        <el-descriptions-item label="预计金额（元）">
-          <el-input v-if="canEdit" v-model="editAmountYuan" placeholder="可空" style="width: 140px" />
-          <template v-else>{{ detail.amountCents ? (detail.amountCents / 100).toLocaleString() : '—' }}</template>
-        </el-descriptions-item>
-        <el-descriptions-item label="预计成交">
-          <el-input v-if="canEdit" v-model="editExpectedDate" placeholder="YYYY-MM-DD" style="width: 140px" />
-          <template v-else>{{ detail.expectedCloseDate ?? '—' }}</template>
-        </el-descriptions-item>
-        <el-descriptions-item label="课题名称">
-          <el-input v-if="canEdit" v-model="editProjectName" placeholder="可空" style="width: 180px" />
-          <template v-else>{{ detail.projectName ?? '—' }}</template>
-        </el-descriptions-item>
-        <el-descriptions-item label="基金号/编号">
-          <el-input v-if="canEdit" v-model="editProjectCode" placeholder="可空" style="width: 160px" />
-          <template v-else>{{ detail.projectCode ?? '—' }}</template>
-        </el-descriptions-item>
-        <el-descriptions-item label="经费来源">
-          <el-input v-if="canEdit" v-model="editFundingSource" placeholder="可空" style="width: 180px" />
-          <template v-else>{{ detail.fundingSource ?? '—' }}</template>
-        </el-descriptions-item>
-        <el-descriptions-item label="跟进状态">
-          <template v-if="canEdit">
-            <div class="status-row">
-              <el-select v-model="trackingStatus" placeholder="选择或自定义" clearable style="width: 150px">
-                <el-option v-for="item in TRACKING_STATUS_PRESETS" :key="item" :label="item" :value="item" />
-                <el-option label="自定义…" value="custom" />
-              </el-select>
-              <el-input
-                v-if="trackingStatus === 'custom'"
-                v-model="customStatus"
-                placeholder="自定义状态"
+      <template v-else-if="detail">
+        <el-alert
+          v-for="(warning, index) in detail.warnings"
+          :key="index"
+          :title="warning"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
+        <el-descriptions :column="2" border>
+          <el-descriptions-item label="主题">{{ detail.title }}</el-descriptions-item>
+          <el-descriptions-item label="所属机构">{{
+            detail.organizationName
+          }}</el-descriptions-item>
+          <el-descriptions-item label="联系人">{{
+            detail.primaryContactName ?? '未关联'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="来源渠道">
+            <template v-if="canEdit">
+              <el-select
+                v-model="sourceChannel"
+                placeholder="可空"
+                clearable
+                allow-create
+                filterable
                 style="width: 160px"
-              />
-              <el-button size="small" type="primary" @click="onSaveTrackingStatus">保存</el-button>
-            </div>
-          </template>
-          <template v-else>{{ detail.currentBlocker || '—' }}</template>
-        </el-descriptions-item>
-      </el-descriptions>
-      <el-button v-if="canEdit" class="save-basics" size="small" type="primary" @click="onSaveSourceAndMoney">
-        保存资料
-      </el-button>
-      <div class="sections">
-        <section>
-          <h4>跟踪记录</h4>
-          <el-timeline v-if="activities.length" class="feed">
-            <el-timeline-item v-for="item in activities" :key="item.id" :timestamp="item.occurredAt">
-              {{ item.content }}
-            </el-timeline-item>
-          </el-timeline>
-          <p v-else class="hint">暂无跟踪记录</p>
-          <div v-if="canEdit" class="track-form">
-            <el-input v-model="trackForm.content" type="textarea" :rows="2" placeholder="例如：9月8日电话报价" />
-            <el-date-picker
-              v-model="trackForm.nextFollowUpAt"
-              type="datetime"
-              placeholder="下次跟踪时间（可空）"
-              format="YYYY-MM-DD HH:mm"
-              value-format="YYYY-MM-DDTHH:mm:ss"
-              style="width: 100%"
+              >
+                <el-option v-for="item in SOURCE_PRESETS" :key="item" :label="item" :value="item" />
+              </el-select>
+            </template>
+            <template v-else>{{ sourceLabelOf(detail) }}</template>
+          </el-descriptions-item>
+          <el-descriptions-item label="预计金额（元）">
+            <el-input
+              v-if="canEdit"
+              v-model="editAmountYuan"
+              placeholder="可空"
+              style="width: 140px"
             />
-            <el-button type="primary" @click="onAddTracking">添加跟踪记录</el-button>
-          </div>
-        </section>
-        <section v-if="canContract">
-          <h4>关联合同</h4>
-          <p v-if="contracts.length === 0" class="hint">尚未关联合同</p>
-          <ul v-else class="contract-list">
-            <li v-for="item in contracts" :key="item.id">
-              <el-button link type="primary" @click="router.push(`/contracts/${item.id}`)">
-                {{ item.contractNo }} {{ item.title }}
-              </el-button>
-            </li>
-          </ul>
-        </section>
-      </div>
-      <div v-if="canEdit && !detail.archivedAt" class="actions">
-        <el-tag v-if="detail.status === 'won'" type="success">已成交</el-tag>
-        <el-tag v-else-if="detail.status === 'lost'" type="danger">已丢单</el-tag>
-        <el-button type="danger" plain @click="onArchive">归档</el-button>
-      </div>
-      <div v-else-if="canEdit && detail.archivedAt" class="actions">
-        <el-button @click="onRestore">恢复</el-button>
-      </div>
-    </template>
+            <template v-else>{{
+              detail.amountCents ? (detail.amountCents / 100).toLocaleString() : '未填写'
+            }}</template>
+          </el-descriptions-item>
+          <el-descriptions-item label="预计成交">
+            <el-date-picker
+              v-if="canEdit"
+              v-model="editExpectedDate"
+              type="date"
+              format="YYYY/MM/DD"
+              value-format="YYYY-MM-DD"
+              placeholder="选择日期（可空）"
+              popper-class="rd-date-popper"
+              style="width: 170px"
+            />
+            <template v-else>{{ detail.expectedCloseDate ?? '未填写' }}</template>
+          </el-descriptions-item>
+          <el-descriptions-item label="课题名称">
+            <el-input
+              v-if="canEdit"
+              v-model="editProjectName"
+              placeholder="可空"
+              style="width: 180px"
+            />
+            <template v-else>{{ detail.projectName ?? '未填写' }}</template>
+          </el-descriptions-item>
+          <el-descriptions-item label="基金号/编号">
+            <el-input
+              v-if="canEdit"
+              v-model="editProjectCode"
+              placeholder="可空"
+              style="width: 160px"
+            />
+            <template v-else>{{ detail.projectCode ?? '未填写' }}</template>
+          </el-descriptions-item>
+          <el-descriptions-item label="经费来源">
+            <el-input
+              v-if="canEdit"
+              v-model="editFundingSource"
+              placeholder="可空"
+              style="width: 180px"
+            />
+            <template v-else>{{ detail.fundingSource ?? '未填写' }}</template>
+          </el-descriptions-item>
+          <el-descriptions-item label="跟进状态">
+            <template v-if="canEdit">
+              <div class="status-row">
+                <el-select
+                  v-model="trackingStatus"
+                  placeholder="选择或自定义"
+                  clearable
+                  style="width: 150px"
+                >
+                  <el-option
+                    v-for="item in TRACKING_STATUS_PRESETS"
+                    :key="item"
+                    :label="item"
+                    :value="item"
+                  />
+                  <el-option label="自定义…" value="custom" />
+                </el-select>
+                <el-input
+                  v-if="trackingStatus === 'custom'"
+                  v-model="customStatus"
+                  placeholder="自定义状态"
+                  style="width: 160px"
+                />
+                <el-button size="small" type="primary" @click="onSaveTrackingStatus"
+                  >保存</el-button
+                >
+              </div>
+            </template>
+            <template v-else>{{ detail.currentBlocker || '暂无' }}</template>
+          </el-descriptions-item>
+        </el-descriptions>
+        <el-button
+          v-if="canEdit"
+          class="save-basics"
+          size="small"
+          type="primary"
+          @click="onSaveSourceAndMoney"
+        >
+          保存资料
+        </el-button>
+        <div class="sections">
+          <section>
+            <h4>跟踪记录</h4>
+            <el-timeline v-if="activities.length" class="feed">
+              <el-timeline-item
+                v-for="item in activities"
+                :key="item.id"
+                :timestamp="item.occurredAt"
+              >
+                {{ item.content }}
+              </el-timeline-item>
+            </el-timeline>
+            <p v-else class="hint">暂无跟踪记录</p>
+            <div v-if="canEdit" class="track-form">
+              <el-input
+                v-model="trackForm.content"
+                type="textarea"
+                :rows="2"
+                placeholder="例如：9月8日电话报价"
+              />
+              <el-date-picker
+                v-model="trackForm.nextFollowUpAt"
+                type="datetime"
+                placeholder="下次跟踪时间（可空）"
+                format="YYYY-MM-DD HH:mm"
+                value-format="YYYY-MM-DDTHH:mm:ss"
+                style="width: 100%"
+              />
+              <el-button type="primary" @click="onAddTracking">添加跟踪记录</el-button>
+            </div>
+          </section>
+          <section v-if="canContract">
+            <h4>关联合同</h4>
+            <p v-if="contracts.length === 0" class="hint">尚未关联合同</p>
+            <ul v-else class="contract-list">
+              <li v-for="item in contracts" :key="item.id">
+                <el-button link type="primary" @click="router.push(`/contracts/${item.id}`)">
+                  {{ item.contractNo }} {{ item.title }}
+                </el-button>
+              </li>
+            </ul>
+          </section>
+        </div>
+        <div v-if="canEdit && !detail.archivedAt" class="actions">
+          <el-tag v-if="detail.status === 'won'" type="success">已成交</el-tag>
+          <el-tag v-else-if="detail.status === 'lost'" type="danger">已丢单</el-tag>
+          <el-button type="danger" plain @click="onArchive">归档</el-button>
+        </div>
+        <div v-else-if="canEdit && detail.archivedAt" class="actions">
+          <el-button @click="onRestore">恢复</el-button>
+        </div>
+      </template>
+    </MotionReveal>
   </el-card>
 </template>
 

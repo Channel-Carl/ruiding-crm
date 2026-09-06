@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import type { DataQualityIssue, DataQualitySummary } from '@ruiding/shared';
 import { getDataQualitySummary, listDataQualityIssues } from '../../api/data-quality';
-import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 
 const route = useRoute();
 const router = useRouter();
@@ -13,6 +13,7 @@ const items = ref<DataQualityIssue[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 
 const categoryFilter = computed(() => String(route.query.category ?? ''));
 const severityFilter = computed(() => String(route.query.severity ?? ''));
@@ -54,6 +55,7 @@ function setQuery(next: Record<string, string | number | undefined>) {
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     const [summaryData, listData] = await Promise.all([
       getDataQualitySummary(),
@@ -68,8 +70,9 @@ async function load() {
     items.value = listData.items;
     total.value = listData.total;
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载待补资料';
+    const failure = parseContentLoadFailure(error, '无法加载待补资料');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -123,7 +126,10 @@ watch([categoryFilter, severityFilter, page], load);
     </div>
 
     <el-skeleton v-if="loading" :rows="8" animated />
-    <el-empty v-else-if="items.length === 0" description="当前没有需要补充的资料" />
+    <el-empty
+      v-else-if="items.length === 0"
+      :description="contentEmptyDescription(forbiddenEmpty, '当前没有需要补充的资料')"
+    />
     <template v-else>
       <el-table :data="items">
         <el-table-column label="级别" width="90">

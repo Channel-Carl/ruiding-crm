@@ -7,9 +7,10 @@ import { createOpp, listOpps, oppStats } from '../../api/opportunity';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
 import { getContact } from '../../api/contact';
 import { getOrg, searchOrgs } from '../../api/organization';
-import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
+import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -21,6 +22,7 @@ const items = ref<OpportunityListItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const stats = ref<OpportunityStats | null>(null);
 const statsError = ref(false);
 const owners = ref<AccountOption[]>([]);
@@ -85,7 +87,7 @@ function sourcePayload(label: string): { source?: string; sourceLabel?: string |
 
 function sourceText(row: OpportunityListItem): string {
   if (row.sourceLabel) return row.sourceLabel;
-  return SOURCE_LABELS[row.source] ?? '—';
+  return SOURCE_LABELS[row.source] ?? '未填写';
 }
 
 const q = computed(() => String(route.query.q ?? ''));
@@ -113,6 +115,7 @@ function setQuery(next: Record<string, string | number | undefined>) {
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     const data = await listOpps({
       q: q.value || undefined,
@@ -132,8 +135,9 @@ async function load() {
     items.value = data.items;
     total.value = data.total;
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载销售机会';
+    const failure = parseContentLoadFailure(error, '无法加载销售机会');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -182,7 +186,20 @@ onMounted(async () => {
   await load();
 });
 watch(
-  [q, trackingFilter, statusFilter, sourceFilter, ownerFilter, fromFilter, toFilter, sort, healthFilter, organizationUnitId, page, pageSize],
+  [
+    q,
+    trackingFilter,
+    statusFilter,
+    sourceFilter,
+    ownerFilter,
+    fromFilter,
+    toFilter,
+    sort,
+    healthFilter,
+    organizationUnitId,
+    page,
+    pageSize,
+  ],
   load,
 );
 
@@ -271,15 +288,15 @@ function yuan(cents: number): string {
 }
 
 function money(cents: number): string {
-  return cents === 0 ? '—' : yuan(cents);
+  return cents === 0 ? '暂无' : yuan(cents);
 }
 
 function businessDay(value: string | null): string {
-  return value ?? '—';
+  return value ?? '暂无';
 }
 
 function activityDay(value: string | null): string {
-  if (!value) return '—';
+  if (!value) return '暂无';
   return new Date(value).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
 }
 
@@ -296,7 +313,7 @@ function trackingTag(row: OpportunityListItem): { label: string; tone: TagTone; 
   if (row.status === 'lost') return { label: '丢单', tone: 'danger', plain: false };
   if (row.status === 'on_hold') return { label: '已暂停', tone: 'warning', plain: true };
   const blocker = row.currentBlocker?.trim();
-  if (!blocker) return { label: '—', tone: 'info', plain: true };
+  if (!blocker) return { label: '暂无', tone: 'info', plain: true };
   if (blocker === '跟进中') return { label: blocker, tone: 'primary', plain: false };
   if (blocker === '已报价') return { label: blocker, tone: 'warning', plain: false };
   if (blocker === '等结果') return { label: blocker, tone: 'info', plain: false };
@@ -317,7 +334,10 @@ function onSizeChange(size: number) {
   setQuery({ pageSize: size, page: 1 });
 }
 
-async function searchOrganization(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+async function searchOrganization(
+  query: string,
+  cb: (items: Array<{ value: string; id: number }>) => void,
+) {
   if (!query.trim()) {
     cb([]);
     return;
@@ -363,7 +383,7 @@ async function onCreate() {
     void router.push(`/opportunities/${created.id}`);
   } catch (error) {
     errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '创建失败，请重试';
+      formatApiError(error, '创建失败，请重试');
   }
 }
 </script>
@@ -428,7 +448,10 @@ async function onCreate() {
           :key="bucket.label"
           type="button"
           class="bucket"
-          :class="{ active: bucketActive(bucket.label, bucket.kind), muted: bucket.kind === 'other' }"
+          :class="{
+            active: bucketActive(bucket.label, bucket.kind),
+            muted: bucket.kind === 'other',
+          }"
           :disabled="bucket.kind === 'other'"
           @click="onBucketClick(bucket.label, bucket.kind)"
         >
@@ -456,7 +479,12 @@ async function onCreate() {
           clearable
           @update:model-value="setQuery({ tracking: $event ?? '', page: 1 })"
         >
-          <el-option v-for="item in TRACKING_STATUS_PRESETS" :key="item" :label="item" :value="item" />
+          <el-option
+            v-for="item in TRACKING_STATUS_PRESETS"
+            :key="item"
+            :label="item"
+            :value="item"
+          />
         </el-select>
         <el-select
           class="filter-sm"
@@ -488,7 +516,8 @@ async function onCreate() {
           class="filter-sm"
           :model-value="ownerFilter"
           placeholder="负责人"
-          clearable filterable
+          clearable
+          filterable
           @update:model-value="setQuery({ owner: $event ?? '', page: 1 })"
         >
           <el-option
@@ -513,94 +542,107 @@ async function onCreate() {
           :model-value="sort"
           @update:model-value="setQuery({ sort: $event ?? '', page: 1 })"
         >
-          <el-option v-for="item in SORT_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+          <el-option
+            v-for="item in SORT_OPTIONS"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
         </el-select>
       </div>
 
-      <el-skeleton v-if="loading" :rows="6" animated />
-      <el-empty v-else-if="items.length === 0" description="没有匹配的销售机会" />
-      <template v-else>
-        <el-table
-          :data="items"
-          @row-click="(row: OpportunityListItem) => router.push(`/opportunities/${row.id}`)"
-        >
-          <el-table-column prop="title" label="主题" min-width="180" show-overflow-tooltip />
-          <el-table-column label="客户机构 / 老师" min-width="170">
-            <template #default="{ row }">
-              <div class="cell-org">
-                <span class="org-name">{{ row.organizationName || '—' }}</span>
-                <span v-if="row.primaryContactName" class="org-contact">{{ row.primaryContactName }}</span>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="跟进状态" width="100">
-            <template #default="{ row }">
-              <el-tag :type="trackingTag(row).tone" :effect="trackingTag(row).plain ? 'plain' : 'light'" size="small">
-                {{ trackingTag(row).label }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="来源" width="90">
-            <template #default="{ row }">{{ sourceText(row) }}</template>
-          </el-table-column>
-          <el-table-column label="预计金额（元）" width="120" align="right">
-            <template #default="{ row }">{{ money(row.amountCents) }}</template>
-          </el-table-column>
-          <el-table-column label="概率" width="110">
-            <template #default="{ row }">
-              <div class="prob">
-                <el-progress
-                  class="prob-bar"
-                  :percentage="row.winProbability"
-                  :stroke-width="6"
-                  :show-text="false"
-                />
-                <span class="prob-num">{{ row.winProbability }}%</span>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="预计成交" width="110">
-            <template #default="{ row }">
-              <span :class="{ overdue: isOverdue(row) }">{{ businessDay(row.expectedCloseDate) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="负责人" width="90">
-            <template #default="{ row }">{{ row.ownerName || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="最后跟进" width="100">
-            <template #default="{ row }">{{ activityDay(row.lastMeaningfulActivityAt) }}</template>
-          </el-table-column>
-          <el-table-column label="下一步" min-width="150" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span v-if="row.nextActionSummary">{{ row.nextActionSummary }}</span>
-              <span v-else class="cell-muted">未设置</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="70" fixed="right">
-            <template #default="{ row }">
-              <el-link type="primary" :underline="false" @click.stop="router.push(`/opportunities/${row.id}`)">
-                查看
-              </el-link>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="pager">
-          <el-pagination
-            layout="total, sizes, prev, pager, next"
-            :total="total"
-            :page-sizes="[20, 50, 100]"
-            :page-size="pageSize"
-            :current-page="page"
-            @current-change="setQuery({ page: $event })"
-            @size-change="onSizeChange"
-          />
-        </div>
-      </template>
+      <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}`">
+        <el-skeleton v-if="loading" :rows="6" animated />
+        <el-empty
+          v-else-if="items.length === 0"
+          :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的销售机会')"
+        />
+        <template v-else>
+          <el-table
+            :data="items"
+            @row-click="(row: OpportunityListItem) => router.push(`/opportunities/${row.id}`)"
+          >
+            <el-table-column prop="title" label="主题" min-width="180" show-overflow-tooltip />
+            <el-table-column label="客户机构 / 老师" min-width="170">
+              <template #default="{ row }">
+                <div class="cell-org">
+                  <span class="org-name">{{ row.organizationName || '未填写' }}</span>
+                  <span v-if="row.primaryContactName" class="org-contact">{{
+                    row.primaryContactName
+                  }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="跟进状态" width="100">
+              <template #default="{ row }">
+                <el-tag
+                  :type="trackingTag(row).tone"
+                  :effect="trackingTag(row).plain ? 'plain' : 'light'"
+                  size="small"
+                >
+                  {{ trackingTag(row).label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="来源" width="90">
+              <template #default="{ row }">{{ sourceText(row) }}</template>
+            </el-table-column>
+            <el-table-column label="预计金额（元）" width="120" align="right">
+              <template #default="{ row }">{{ money(row.amountCents) }}</template>
+            </el-table-column>
+            <el-table-column label="预计成交" width="110">
+              <template #default="{ row }">
+                <span :class="{ overdue: isOverdue(row) }">{{
+                  businessDay(row.expectedCloseDate)
+                }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="负责人" width="90">
+              <template #default="{ row }">{{ row.ownerName || '未分配' }}</template>
+            </el-table-column>
+            <el-table-column label="最后跟进" width="100">
+              <template #default="{ row }">{{
+                activityDay(row.lastMeaningfulActivityAt)
+              }}</template>
+            </el-table-column>
+            <el-table-column label="下一步" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span v-if="row.nextActionSummary">{{ row.nextActionSummary }}</span>
+                <span v-else class="cell-muted">未设置</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="70" fixed="right">
+              <template #default="{ row }">
+                <el-link
+                  type="primary"
+                  :underline="false"
+                  @click.stop="router.push(`/opportunities/${row.id}`)"
+                >
+                  查看
+                </el-link>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="pager">
+            <el-pagination
+              layout="total, sizes, prev, pager, next"
+              :total="total"
+              :page-sizes="[20, 50, 100]"
+              :page-size="pageSize"
+              :current-page="page"
+              @current-change="setQuery({ page: $event })"
+              @size-change="onSizeChange"
+            />
+          </div>
+        </template>
+      </MotionReveal>
     </el-card>
 
-    <el-dialog v-model="editorOpen" title="新建销售机会" width="480px">
+    <el-dialog v-model="editorOpen" title="新建销售机会" width="480px" append-to-body>
       <el-form label-position="top">
-        <el-form-item label="主题"><el-input v-model="form.title" placeholder="例如：中国林科院 · 三四干" /></el-form-item>
+        <el-form-item label="主题"
+          ><el-input v-model="form.title" placeholder="例如：中国林科院 · 三四干"
+        /></el-form-item>
         <el-form-item v-if="prefillOrgLabel" label="所属机构">
           <el-input :model-value="prefillOrgLabel" disabled />
         </el-form-item>
@@ -616,12 +658,30 @@ async function onCreate() {
           <el-input :model-value="prefillContactLabel" disabled />
         </el-form-item>
         <el-form-item label="来源渠道">
-          <el-select v-model="form.sourceChannel" placeholder="可空" clearable allow-create filterable>
+          <el-select
+            v-model="form.sourceChannel"
+            placeholder="可空"
+            clearable
+            allow-create
+            filterable
+          >
             <el-option v-for="item in SOURCE_PRESETS" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="预计金额（元）"><el-input v-model="form.amountYuan" placeholder="可空" /></el-form-item>
-        <el-form-item label="预计成交时间"><el-input v-model="form.expectedCloseDate" placeholder="YYYY-MM-DD，可空" /></el-form-item>
+        <el-form-item label="预计金额（元）"
+          ><el-input v-model="form.amountYuan" placeholder="可空"
+        /></el-form-item>
+        <el-form-item label="预计成交日期">
+          <el-date-picker
+            v-model="form.expectedCloseDate"
+            type="date"
+            format="YYYY/MM/DD"
+            value-format="YYYY-MM-DD"
+            placeholder="选择日期（可空）"
+            popper-class="rd-date-popper"
+            style="width: 100%"
+          />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editorOpen = false">取消</el-button>
@@ -635,7 +695,7 @@ async function onCreate() {
 .opp-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .page-head {
@@ -647,8 +707,8 @@ async function onCreate() {
 
 .page-head h1 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 24px;
+  font-weight: 650;
   letter-spacing: -0.03em;
 }
 
@@ -666,6 +726,7 @@ async function onCreate() {
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
   background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
 }
 
 .kpi-card {
@@ -685,6 +746,14 @@ async function onCreate() {
   border-right: 0;
 }
 
+.kpi-card:first-child {
+  box-shadow: inset 3px 0 0 var(--rd-accent);
+}
+
+.kpi-card:first-child .kpi-value {
+  color: var(--rd-accent-strong);
+}
+
 .kpi-card.has-toggle {
   padding-right: 88px;
 }
@@ -696,8 +765,8 @@ async function onCreate() {
 
 .kpi-value {
   margin-top: 8px;
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 24px;
+  font-weight: 700;
   font-family: var(--rd-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
@@ -761,7 +830,8 @@ async function onCreate() {
   padding: 10px 16px;
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
-  background: var(--rd-paper-raised);
+  background: var(--rd-surface-subtle);
+  box-shadow: var(--rd-shadow-sm);
 }
 
 .strip-title {
@@ -889,26 +959,6 @@ async function onCreate() {
   color: var(--rd-muted);
 }
 
-.prob {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.prob-bar {
-  flex: 1;
-  width: auto;
-}
-
-.prob-num {
-  min-width: 36px;
-  color: var(--rd-ink-soft);
-  font-size: 12px;
-  font-family: var(--rd-mono);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
 .overdue {
   color: var(--rd-alert);
 }
@@ -938,6 +988,10 @@ async function onCreate() {
 }
 
 @media (max-width: 640px) {
+  .page-head h1 {
+    font-size: 24px;
+  }
+
   .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

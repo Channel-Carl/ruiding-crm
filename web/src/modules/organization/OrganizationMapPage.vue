@@ -1,20 +1,29 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ElMessage, ElMessageBox, type TreeInstance } from 'element-plus';
 import { OfficeBuilding, Plus, Search } from '@element-plus/icons-vue';
 import type { OrganizationUnitPublic, ResearchTopicPublic } from '@ruiding/shared';
-import { ORGANIZATION_TYPES, ORGANIZATION_TYPE_LABELS, labelOf } from '@ruiding/shared';
+import {
+  ORGANIZATION_IMPORTANCE,
+  ORGANIZATION_IMPORTANCE_LABELS,
+  ORGANIZATION_TYPES,
+  ORGANIZATION_TYPE_LABELS,
+  labelOf,
+} from '@ruiding/shared';
 import {
   archiveOrg,
   createOrg,
   getOrg,
+  invalidateOrgChildren,
   listOrgChildren,
   listOrgRoots,
   mergeOrg,
   moveOrg,
+  prefetchOrgChildren,
   previewOrgMerge,
   putOrgTopics,
+  rememberOrgChildren,
   restoreOrg,
   searchOrgs,
 } from '../../api/organization';
@@ -23,55 +32,56 @@ import { getOrgOverview } from '../../api/organization';
 import type { OrganizationOverview } from '@ruiding/shared';
 import { listContacts, getContact } from '../../api/contact';
 import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, isForbiddenApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import OrgEditDialog from './OrgEditDialog.vue';
 import Org360Panel from './Org360Panel.vue';
 import OrgMapInspector from './OrgMapInspector.vue';
 import OrgMindMap, { type MapOrgNode } from './OrgMindMap.vue';
-
-type TreeNode = OrganizationUnitPublic & { children?: TreeNode[] };
-
-function placeholderChild(id: number, type: OrganizationUnitPublic['type'], importance: OrganizationUnitPublic['importance']): TreeNode {
-  return {
-    id: -id,
-    parentId: id,
-    type,
-    name: '…',
-    shortName: null,
-    province: null,
-    city: null,
-    address: null,
-    website: null,
-    importance,
-    isInternal: false,
-    ownerAccountId: null,
-    remark: null,
-    rowVersion: 1,
-    createdAt: '',
-    updatedAt: '',
-    archivedAt: null,
-    path: [],
-    hasChildren: false,
-  };
-}
+import MotionReveal from '../../components/MotionReveal.vue';
+import {
+  findUnlinkedMapPathParents,
+  mergeOrganizationChildren,
+  placeholderChild,
+  type TreeNode,
+} from './organization-tree';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('customer_map'));
+// 联系人归属维护属于客户地图权限范围，和联系人入口保持同一权限口径。
+const canContactEdit = canEdit;
 const canOpportunityEdit = computed(() => auth.canEdit('opportunity') || auth.canEdit('research'));
+const canContractEdit = computed(() => auth.canEdit('contract'));
+const canAssetEdit = computed(() => auth.canEdit('asset'));
+const canServiceEdit = computed(() => auth.canEdit('service'));
 const canArchive = computed(() =>
-  Boolean(auth.account?.isAdmin || auth.account?.permissions.some((item) => item.module === 'customer_map' && item.canArchive)),
+  Boolean(
+    auth.account?.isAdmin ||
+    auth.account?.permissions.some((item) => item.module === 'customer_map' && item.canArchive),
+  ),
 );
 
 const tree = ref<TreeNode[]>([]);
+const treeRef = ref<TreeInstance>();
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const detail = ref<Awaited<ReturnType<typeof getOrg>> | null>(null);
 const createOpen = ref(false);
+const createSaving = ref(false);
 const form = ref({
   name: '',
+  shortName: '',
   type: 'university' as OrganizationUnitPublic['type'],
+  province: '',
+  city: '',
+  address: '',
+  website: '',
+  importance: 'normal' as OrganizationUnitPublic['importance'],
+  isInternal: false,
+  remark: '',
   parentId: null as number | null,
   parentLabel: '',
 });
@@ -104,12 +114,16 @@ const contactInspector = ref<{
   organizationPath: string[];
   position: string | null;
 } | null>(null);
+let detailRequestEpoch = 0;
 
 const view360 = computed(() => route.query.view === '360');
 
 function countLoadedNodes(nodes: TreeNode[]): number {
   return nodes.reduce(
-    (total, node) => total + (node.id > 0 ? 1 : 0) + countLoadedNodes((node.children ?? []).filter((item) => item.id > 0)),
+    (total, node) =>
+      total +
+      (node.id > 0 ? 1 : 0) +
+      countLoadedNodes((node.children ?? []).filter((item) => item.id > 0)),
     0,
   );
 }
@@ -158,17 +172,37 @@ function buildMapTree(orgId: number): MapOrgNode | null {
 }
 
 async function refreshChildren(parentId: number) {
+  invalidateOrgChildren(parentId);
   const parent = findNode(tree.value, parentId);
   if (!parent) return;
   const children = await listOrgChildren(parentId);
-  parent.hasChildren = children.length > 0;
-  parent.children = children.map((item) => ({
-    ...item,
-    children: item.hasChildren ? [placeholderChild(item.id, item.type, item.importance)] : [],
-  }));
+  applyChildrenToTree(parentId, children);
 }
 
-function upsertMapOrg(org: OrganizationUnitPublic & { topicIds?: number[]; currentAffiliationCount?: number; children?: OrganizationUnitPublic[] }) {
+function applyChildrenToTree(parentId: number, children: OrganizationUnitPublic[]) {
+  const parent = findNode(tree.value, parentId);
+  if (!parent) return;
+  parent.hasChildren = children.length > 0;
+  parent.children = mergeOrganizationChildren(parent.children, children);
+}
+
+function prefetchGrandchildren(children: OrganizationUnitPublic[]) {
+  prefetchOrgChildren(children.filter((item) => item.hasChildren).map((item) => item.id));
+}
+
+function onTreeHover(data: TreeNode) {
+  if (data.id > 0 && data.hasChildren) {
+    void listOrgChildren(data.id);
+  }
+}
+
+function upsertMapOrg(
+  org: OrganizationUnitPublic & {
+    topicIds?: number[];
+    currentAffiliationCount?: number;
+    children?: OrganizationUnitPublic[];
+  },
+) {
   const existing = mapData.value[org.id];
   mapData.value[org.id] = {
     ...existing,
@@ -189,6 +223,7 @@ async function loadMapChildren(orgId: number) {
   for (const child of children) {
     upsertMapOrg(child);
   }
+  prefetchGrandchildren(children);
   bumpMap();
 }
 
@@ -213,27 +248,20 @@ async function ensureMapPath(seed: Awaited<ReturnType<typeof getOrg>>) {
     for (const child of seed.children) {
       upsertMapOrg(child);
     }
+    rememberOrgChildren(seed.id, seed.children);
   }
 
-  const chain: number[] = [];
-  let current = seed;
-  while (current.parentId) {
-    const parent = await getOrg(current.parentId);
-    upsertMapOrg(parent);
-    if (parent.children?.length) {
-      const parentNode = mapData.value[parent.id];
-      if (parentNode) parentNode.childOrgs = parent.children;
-      for (const child of parent.children) {
-        upsertMapOrg(child);
-      }
-    }
-    chain.unshift(parent.id);
-    current = parent;
+  const ancestors = seed.ancestors ?? [];
+  for (const ancestor of ancestors) {
+    upsertMapOrg(ancestor);
   }
 
-  mapRootId.value = current.id;
-  collapsedOrgs.value = collapsedOrgs.value.filter((id) => id !== seed.id && !chain.includes(id));
-  const needChildren = chain.filter((id) => !mapData.value[id]?.childOrgs?.length);
+  mapRootId.value = ancestors[0]?.id ?? seed.id;
+  const chainIds = ancestors.map((item) => item.id);
+  collapsedOrgs.value = collapsedOrgs.value.filter(
+    (id) => id !== seed.id && !chainIds.includes(id),
+  );
+  const needChildren = findUnlinkedMapPathParents([...ancestors, seed], mapData.value);
   if (needChildren.length) {
     await Promise.all(needChildren.map((id) => loadMapChildren(id)));
   } else {
@@ -241,11 +269,24 @@ async function ensureMapPath(seed: Awaited<ReturnType<typeof getOrg>>) {
   }
 }
 
+async function ensureTreePath(seed: Awaited<ReturnType<typeof getOrg>>) {
+  for (const ancestor of seed.ancestors ?? []) {
+    const children = await listOrgChildren(ancestor.id);
+    applyChildrenToTree(ancestor.id, children);
+    await nextTick();
+    treeRef.value?.getNode(ancestor.id)?.expand();
+  }
+  await nextTick();
+  treeRef.value?.setCurrentKey(seed.id, true);
+}
+
 async function openContactInspector(contactId: number, orgId: number) {
   selectedContactId.value = contactId;
   try {
     const data = await getContact(contactId);
-    const aff = data.affiliations.find((item) => item.organizationUnitId === orgId && !item.endDate);
+    const aff = data.affiliations.find(
+      (item) => item.organizationUnitId === orgId && !item.endDate,
+    );
     contactInspector.value = {
       id: data.id,
       name: data.name,
@@ -268,14 +309,25 @@ async function openContactInspector(contactId: number, orgId: number) {
 function openCreate() {
   form.value = {
     name: '',
+    shortName: '',
     type: selectedId.value ? 'college' : 'university',
+    province: '',
+    city: '',
+    address: '',
+    website: '',
+    importance: 'normal',
+    isInternal: false,
+    remark: '',
     parentId: selectedId.value,
     parentLabel: detail.value?.path.join(' / ') ?? '',
   };
   createOpen.value = true;
 }
 
-async function searchParentOrg(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+async function searchParentOrg(
+  query: string,
+  cb: (items: Array<{ value: string; id: number }>) => void,
+) {
   if (!query.trim()) {
     cb([]);
     return;
@@ -307,7 +359,8 @@ async function ensureNodeInTree(orgId: number): Promise<void> {
     await ensureNodeInTree(org.parentId);
     const parentNode = findNode(tree.value, org.parentId);
     if (parentNode?.hasChildren) {
-      const onlyPlaceholder = !parentNode.children || parentNode.children.every((item) => item.id < 0);
+      const onlyPlaceholder =
+        !parentNode.children || parentNode.children.every((item) => item.id < 0);
       if (onlyPlaceholder) {
         await onExpand(parentNode);
       }
@@ -318,7 +371,15 @@ async function ensureNodeInTree(orgId: number): Promise<void> {
 function buildCreatePayload(parentId: number | null, confirmSimilar = false) {
   return {
     name: form.value.name.trim(),
+    shortName: form.value.shortName.trim() || null,
     type: form.value.type,
+    province: form.value.province.trim() || null,
+    city: form.value.city.trim() || null,
+    address: form.value.address.trim() || null,
+    website: form.value.website.trim() || null,
+    importance: form.value.importance,
+    isInternal: form.value.isInternal,
+    remark: form.value.remark.trim() || null,
     parentId,
     confirmSimilar,
   };
@@ -327,13 +388,17 @@ function buildCreatePayload(parentId: number | null, confirmSimilar = false) {
 async function loadRoots() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     tree.value = (await listOrgRoots()).map((item) => ({
       ...item,
       children: item.hasChildren ? [placeholderChild(item.id, item.type, item.importance)] : [],
     }));
+    prefetchGrandchildren(tree.value);
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载机构树';
+    const failure = parseContentLoadFailure(error, '无法加载机构树');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -347,29 +412,46 @@ function openDetailFromTree(data: TreeNode) {
 
 async function onExpand(node: TreeNode) {
   if (!node.hasChildren) return;
-  if (node.children && node.children.some((item) => item.id > 0)) return;
+  if (node.children && node.children.some((item) => item.id > 0)) {
+    prefetchGrandchildren(node.children);
+    return;
+  }
   const children = await listOrgChildren(node.id);
-  node.children = children.map((item) => ({
-    ...item,
-    children: item.hasChildren ? [placeholderChild(item.id, item.type, item.importance)] : [],
-  }));
+  applyChildrenToTree(node.id, children);
+  prefetchGrandchildren(children);
 }
 
 async function openDetail(id: number, options?: { keepMap?: boolean }) {
+  const requestEpoch = ++detailRequestEpoch;
+  const isLatestRequest = () => requestEpoch === detailRequestEpoch;
   selectedContactId.value = null;
   contactInspector.value = null;
-  const query: Record<string, string> = { ...route.query, id: String(id) } as Record<string, string>;
+  const query: Record<string, string> = { ...route.query, id: String(id) } as Record<
+    string,
+    string
+  >;
   if (!view360.value) {
     delete query.view;
   }
   void router.replace({ query });
   try {
-    const [org, data, contactsResult] = await Promise.all([
-      getOrg(id),
+    const org = await getOrg(id);
+    if (!isLatestRequest()) return;
+    detail.value = org;
+    rememberOrgChildren(id, org.children);
+    applyChildrenToTree(id, org.children);
+    if (options?.keepMap) {
+      upsertMapOrg(org);
+      bumpMap();
+    } else {
+      await Promise.all([ensureMapPath(org), ensureTreePath(org)]);
+    }
+    if (!isLatestRequest()) return;
+    const [data, contactsResult] = await Promise.all([
       getOrgOverview(id),
       listContacts({ organizationUnitId: String(id), includeDescendants: 'true', pageSize: '20' }),
     ]);
-    detail.value = org;
+    if (!isLatestRequest()) return;
     overview.value = data;
     const titleById = new Map(contactsResult.items.map((contact) => [contact.id, contact.title]));
     orgContacts.value = data.contacts.items.map((contact) => ({
@@ -377,21 +459,23 @@ async function openDetail(id: number, options?: { keepMap?: boolean }) {
       name: contact.name,
       title: titleById.get(contact.id) ?? null,
     }));
-    if (options?.keepMap) {
-      upsertMapOrg(org);
-      bumpMap();
-    } else {
-      await ensureMapPath(org);
-    }
     const selectedMapNode = mapData.value[id];
     if ((selectedMapNode?.contactCount ?? 0) > 0) {
       if (!selectedMapNode?.contactsLoaded) await loadMapContacts(id);
+      if (!isLatestRequest()) return;
       if (!expandedContacts.value.includes(id)) {
         expandedContacts.value = [...expandedContacts.value, id];
       }
     }
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法读取详情';
+    if (!isLatestRequest()) return;
+    if (isForbiddenApiError(error)) {
+      detail.value = null;
+      overview.value = null;
+      errorMessage.value = '';
+      return;
+    }
+    errorMessage.value = formatApiError(error, '无法读取详情');
   }
 }
 
@@ -449,16 +533,18 @@ async function expandAllOrganizations() {
     while (queue.length) {
       const batch = queue.splice(0, 6).filter((id) => !visited.has(id));
       batch.forEach((id) => visited.add(id));
-      await Promise.all(batch.map(async (id) => {
-        const node = mapData.value[id];
-        if (node?.hasChildren && !node.childOrgs?.length) {
-          await loadMapChildren(id);
-        }
-        const refreshedNode = mapData.value[id];
-        if ((refreshedNode?.contactCount ?? 0) > 0 && !refreshedNode?.contactsLoaded) {
-          await loadMapContacts(id);
-        }
-      }));
+      await Promise.all(
+        batch.map(async (id) => {
+          const node = mapData.value[id];
+          if (node?.hasChildren && !node.childOrgs?.length) {
+            await loadMapChildren(id);
+          }
+          const refreshedNode = mapData.value[id];
+          if ((refreshedNode?.contactCount ?? 0) > 0 && !refreshedNode?.contactsLoaded) {
+            await loadMapContacts(id);
+          }
+        }),
+      );
       for (const id of batch) {
         for (const child of mapData.value[id]?.childOrgs ?? []) {
           if (!visited.has(child.id)) queue.push(child.id);
@@ -466,10 +552,12 @@ async function expandAllOrganizations() {
       }
     }
     collapsedOrgs.value = [];
-    expandedContacts.value = [...visited].filter((id) => (mapData.value[id]?.contacts?.length ?? 0) > 0);
+    expandedContacts.value = [...visited].filter(
+      (id) => (mapData.value[id]?.contacts?.length ?? 0) > 0,
+    );
     bumpMap();
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '无法展开全部机构');
+    ElMessage.error(formatApiError(error, '无法展开全部机构'));
   } finally {
     expandingAll.value = false;
   }
@@ -501,6 +589,7 @@ watch(q, async (value) => {
 });
 
 async function refreshTreeAfterChange(parentId: number | null) {
+  invalidateOrgChildren();
   await loadRoots();
   if (parentId) {
     await ensureNodeInTree(parentId);
@@ -509,12 +598,14 @@ async function refreshTreeAfterChange(parentId: number | null) {
 }
 
 async function onCreate() {
-  const parentLabel = form.value.parentLabel.trim();
+  if (createSaving.value) return;
+  createSaving.value = true;
   let parentId = form.value.parentId;
-  if (parentLabel) {
-    parentId = (await resolveParentId(parentLabel)) ?? parentId;
-  }
   try {
+    const parentLabel = form.value.parentLabel.trim();
+    if (parentLabel) {
+      parentId = (await resolveParentId(parentLabel)) ?? parentId;
+    }
     const created = await createOrg(buildCreatePayload(parentId, false));
     createOpen.value = false;
     await refreshTreeAfterChange(created.parentId);
@@ -534,8 +625,10 @@ async function onCreate() {
         /* cancelled */
       }
     } else {
-      errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '创建失败';
+      errorMessage.value = formatApiError(error, '创建失败');
     }
+  } finally {
+    createSaving.value = false;
   }
 }
 
@@ -551,11 +644,14 @@ async function onArchive() {
     await loadRoots();
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmAffiliations) {
-      await ElMessageBox.confirm(`仍有 ${error.envelope.error.fields.affiliationCount} 条未结束任职，确认归档？`, '归档确认');
+      await ElMessageBox.confirm(
+        `仍有 ${error.envelope.error.fields.affiliationCount} 条未结束任职，确认归档？`,
+        '归档确认',
+      );
       await archiveOrg(detail.value.id, detail.value.rowVersion, true);
       await openDetail(detail.value.id);
     } else {
-      ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '归档失败');
+      ElMessage.error(formatApiError(error, '归档失败'));
     }
   }
 }
@@ -584,7 +680,7 @@ async function confirmMove() {
     }
     await openDetail(detail.value.id);
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '移动失败');
+    ElMessage.error(formatApiError(error, '移动失败'));
   }
 }
 
@@ -596,15 +692,21 @@ async function onMerge() {
 }
 
 async function confirmMerge() {
-  if (!detail.value || !mergeTargetId.value) return;
+  if (!detail.value) return;
+  const targetId = mergeTargetId.value || (await resolveParentId(mergeTargetLabel.value));
+  if (!targetId) {
+    ElMessage.warning('请选择要并入的目标机构');
+    return;
+  }
+  mergeTargetId.value = targetId;
   try {
-    const preview = await previewOrgMerge(detail.value.id, mergeTargetId.value);
+    const preview = await previewOrgMerge(detail.value.id, targetId);
     await ElMessageBox.confirm(
       `将 ${preview.sourceName} 合并入 ${preview.targetName}。别名 ${preview.aliasCount}，任职 ${preview.affiliationCount}，研究方向 ${preview.topicCount}，下级机构 ${preview.childCount}。`,
       '确认合并',
     );
     await mergeOrg(detail.value.id, {
-      targetId: mergeTargetId.value,
+      targetId,
       rowVersion: preview.sourceRowVersion,
       targetRowVersion: preview.targetRowVersion,
       previewHash: preview.previewHash,
@@ -612,10 +714,10 @@ async function confirmMerge() {
     });
     mergeOpen.value = false;
     await loadRoots();
-    await openDetail(mergeTargetId.value);
+    await openDetail(targetId);
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
-      ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '合并失败');
+      ElMessage.error(formatApiError(error, '合并失败'));
     }
   }
 }
@@ -645,18 +747,24 @@ function onMore(command: string | number | object) {
 
 function onCreateContact() {
   if (!detail.value) return;
-  void router.push({ path: '/contacts', query: { create: '1', organizationUnitId: String(detail.value.id) } });
+  void router.push({
+    path: '/contacts',
+    query: { create: '1', organizationUnitId: String(detail.value.id) },
+  });
 }
 
 function onCreateOpportunity() {
   if (!detail.value) return;
-  void router.push({ path: '/opportunities', query: { create: '1', organizationUnitId: String(detail.value.id) } });
+  void router.push({
+    path: '/opportunities',
+    query: { create: '1', organizationUnitId: String(detail.value.id) },
+  });
 }
 </script>
 
 <template>
-  <div class="customer-map-page">
-    <div class="map-command-bar">
+  <div class="customer-map-page" :class="{ 'customer-map-page--360': view360 }">
+    <div v-if="!view360" class="map-command-bar">
       <el-button v-if="canEdit" type="primary" data-testid="org-create" @click="openCreate">
         <el-icon><Plus /></el-icon>
         新建机构
@@ -668,7 +776,9 @@ function onCreateOpportunity() {
           clearable
           @update:model-value="router.replace({ query: { ...route.query, q: $event } })"
         >
-          <template #prefix><el-icon><Search /></el-icon></template>
+          <template #prefix
+            ><el-icon><Search /></el-icon
+          ></template>
         </el-input>
       </div>
       <span v-if="detail" class="current-path">{{ detail.path.join(' / ') }}</span>
@@ -676,7 +786,7 @@ function onCreateOpportunity() {
       <el-button v-if="detail" plain @click="open360">查看客户 360</el-button>
     </div>
 
-    <aside class="page-split__aside customer-tree-panel">
+    <aside v-if="!view360" class="page-split__aside customer-tree-panel">
       <div class="aside-heading">
         <div>
           <strong>组织架构树</strong>
@@ -684,12 +794,29 @@ function onCreateOpportunity() {
         </div>
         <span class="loaded-count">已载 {{ loadedNodeCount }}</span>
       </div>
-      <el-input class="tree-search" :model-value="q" placeholder="搜索组织名称" clearable @update:model-value="router.replace({ query: { ...route.query, q: $event } })">
-        <template #prefix><el-icon><Search /></el-icon></template>
+      <el-input
+        class="tree-search"
+        :model-value="q"
+        placeholder="搜索组织名称"
+        clearable
+        @update:model-value="router.replace({ query: { ...route.query, q: $event } })"
+      >
+        <template #prefix
+          ><el-icon><Search /></el-icon
+        ></template>
       </el-input>
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+      <el-alert
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
+      />
       <el-skeleton v-if="loading" :rows="8" animated />
-      <el-empty v-else-if="tree.length === 0 && !q" description="暂无机构" />
+      <el-empty
+        v-else-if="tree.length === 0 && !q"
+        :description="contentEmptyDescription(forbiddenEmpty, '暂无机构')"
+      />
       <ul v-if="searchHits.length" class="hits">
         <li v-for="hit in searchHits" :key="hit.id">
           <el-button link @click="openDetail(hit.id)">{{ hit.path.join(' / ') }}</el-button>
@@ -697,21 +824,25 @@ function onCreateOpportunity() {
       </ul>
       <el-tree
         v-else
+        ref="treeRef"
         :data="tree"
         node-key="id"
         :current-node-key="selectedId"
+        :expand-on-click-node="false"
         highlight-current
         :props="{ label: 'name', children: 'children' }"
         @node-click="openDetailFromTree"
         @node-expand="onExpand"
       >
         <template #default="{ data }">
-          <span class="tree-node-row">
+          <span class="tree-node-row" @mouseenter="onTreeHover(data)">
             <span class="tree-type-mark" :class="`tree-type-mark--${data.type}`">
               <el-icon><OfficeBuilding /></el-icon>
             </span>
             <span class="tree-node-label">{{ data.name }}</span>
-            <span v-if="treeNodeCount(data)" class="tree-node-count">{{ treeNodeCount(data) }}</span>
+            <span v-if="treeNodeCount(data)" class="tree-node-count">{{
+              treeNodeCount(data)
+            }}</span>
           </span>
         </template>
       </el-tree>
@@ -727,24 +858,30 @@ function onCreateOpportunity() {
           <div class="workspace-360-bar">
             <el-button link type="primary" @click="backToMap">返回关系图谱</el-button>
           </div>
-          <Org360Panel
-            :detail="detail"
-            :overview="overview"
-            :org-contacts="orgContacts"
-            :topics-editing="topicsEditing"
-            :topic-options="topicOptions"
-            :can-edit="canEdit"
-            :can-opportunity-edit="canOpportunityEdit"
-            :can-archive="canArchive"
-            :is-admin="auth.isAdmin"
-            @edit="onEdit"
-            @create-contact="onCreateContact"
-            @create-opportunity="onCreateOpportunity"
-            @more="onMore"
-            @topics="onTopics"
-            @open-detail="openDetail"
-            @toggle-topics-editing="topicsEditing = !topicsEditing"
-          />
+          <MotionReveal :content-key="detail.id">
+            <Org360Panel
+              :detail="detail"
+              :overview="overview"
+              :org-contacts="orgContacts"
+              :topics-editing="topicsEditing"
+              :topic-options="topicOptions"
+              :can-edit="canEdit"
+              :can-contact-edit="canContactEdit"
+              :can-opportunity-edit="canOpportunityEdit"
+              :can-contract-edit="canContractEdit"
+              :can-asset-edit="canAssetEdit"
+              :can-service-edit="canServiceEdit"
+              :can-archive="canArchive"
+              :is-admin="auth.isAdmin"
+              @edit="onEdit"
+              @create-contact="onCreateContact"
+              @create-opportunity="onCreateOpportunity"
+              @more="onMore"
+              @topics="onTopics"
+              @open-detail="openDetail"
+              @toggle-topics-editing="topicsEditing = !topicsEditing"
+            />
+          </MotionReveal>
         </div>
       </template>
 
@@ -763,25 +900,58 @@ function onCreateOpportunity() {
           @expand-all-loaded="expandAllLoaded"
           @more-contacts="moreContacts"
         />
-        <OrgMapInspector
-          :mode="selectedContactId ? 'contact' : 'org'"
-          :org-detail="detail"
-          :contact-detail="contactInspector"
-          :overview="overview"
-          @open360="open360"
-        />
+        <MotionReveal :content-key="selectedContactId ?? detail?.id ?? 'empty'">
+          <OrgMapInspector
+            :mode="selectedContactId ? 'contact' : 'org'"
+            :org-detail="detail"
+            :contact-detail="contactInspector"
+            :overview="overview"
+            @open360="open360"
+          />
+        </MotionReveal>
       </template>
     </div>
 
     <OrgEditDialog v-model:open="editOpen" :org="detail" @saved="onEditSaved" />
-    <el-dialog v-model="createOpen" title="新建机构">
+    <el-dialog v-model="createOpen" title="新建机构" width="520px" append-to-body>
       <el-form label-position="top">
-        <el-form-item label="名称"><el-input v-model="form.name" data-testid="org-name" /></el-form-item>
-        <el-form-item label="类型">
-          <el-select v-model="form.type" data-testid="org-type">
-            <el-option v-for="item in ORGANIZATION_TYPES" :key="item" :label="labelOf(ORGANIZATION_TYPE_LABELS, item)" :value="item" />
-          </el-select>
-        </el-form-item>
+        <el-form-item label="名称"
+          ><el-input v-model="form.name" data-testid="org-name"
+        /></el-form-item>
+        <div class="form-grid">
+          <el-form-item label="简称"
+            ><el-input v-model="form.shortName" placeholder="可空"
+          /></el-form-item>
+          <el-form-item label="类型">
+            <el-select v-model="form.type" data-testid="org-type">
+              <el-option
+                v-for="item in ORGANIZATION_TYPES"
+                :key="item"
+                :label="labelOf(ORGANIZATION_TYPE_LABELS, item)"
+                :value="item"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="省份"
+            ><el-input v-model="form.province" placeholder="可空"
+          /></el-form-item>
+          <el-form-item label="城市"
+            ><el-input v-model="form.city" placeholder="可空"
+          /></el-form-item>
+          <el-form-item label="客户级别">
+            <el-select v-model="form.importance">
+              <el-option
+                v-for="item in ORGANIZATION_IMPORTANCE"
+                :key="item"
+                :label="labelOf(ORGANIZATION_IMPORTANCE_LABELS, item)"
+                :value="item"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="网站"
+            ><el-input v-model="form.website" placeholder="可空"
+          /></el-form-item>
+        </div>
         <el-form-item label="上级机构">
           <el-autocomplete
             v-model="form.parentLabel"
@@ -790,17 +960,35 @@ function onCreateOpportunity() {
             clearable
             style="width: 100%"
             @select="onPickParent"
-            @clear="() => { form.parentId = null; form.parentLabel = '' }"
-            @input="() => { form.parentId = null }"
+            @clear="
+              () => {
+                form.parentId = null;
+                form.parentLabel = '';
+              }
+            "
+            @input="
+              () => {
+                form.parentId = null;
+              }
+            "
           />
         </el-form-item>
+        <el-form-item label="地址"
+          ><el-input v-model="form.address" placeholder="可空"
+        /></el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="可空" />
+        </el-form-item>
+        <el-checkbox v-model="form.isInternal">内部机构（自己公司，不算客户）</el-checkbox>
       </el-form>
       <template #footer>
-        <el-button @click="createOpen = false">取消</el-button>
-        <el-button type="primary" data-testid="org-save" @click="onCreate">保存</el-button>
+        <el-button :disabled="createSaving" @click="createOpen = false">取消</el-button>
+        <el-button type="primary" :loading="createSaving" data-testid="org-save" @click="onCreate"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
-    <el-dialog v-model="moveOpen" title="移动机构" width="420px">
+    <el-dialog v-model="moveOpen" title="移动机构" width="420px" append-to-body>
       <el-form label-position="top">
         <el-form-item label="新的上级机构">
           <el-autocomplete
@@ -809,9 +997,23 @@ function onCreateOpportunity() {
             placeholder="搜索并点选，留空放到最上级"
             clearable
             style="width: 100%"
-            @select="(item: { id: number; value: string }) => { moveParentId = item.id; moveParentLabel = item.value }"
-            @clear="() => { moveParentId = null; moveParentLabel = '' }"
-            @input="() => { moveParentId = null }"
+            @select="
+              (item: { id: number; value: string }) => {
+                moveParentId = item.id;
+                moveParentLabel = item.value;
+              }
+            "
+            @clear="
+              () => {
+                moveParentId = null;
+                moveParentLabel = '';
+              }
+            "
+            @input="
+              () => {
+                moveParentId = null;
+              }
+            "
           />
         </el-form-item>
       </el-form>
@@ -820,7 +1022,7 @@ function onCreateOpportunity() {
         <el-button type="primary" @click="confirmMove">确定</el-button>
       </template>
     </el-dialog>
-    <el-dialog v-model="mergeOpen" title="合并机构" width="420px">
+    <el-dialog v-model="mergeOpen" title="合并机构" width="420px" append-to-body>
       <el-form label-position="top">
         <el-form-item label="并入目标机构">
           <el-autocomplete
@@ -828,13 +1030,20 @@ function onCreateOpportunity() {
             :fetch-suggestions="searchParentOrg"
             placeholder="搜索要并入的机构"
             style="width: 100%"
-            @select="(item: { id: number; value: string }) => { mergeTargetId = item.id; mergeTargetLabel = item.value }"
+            @select="
+              (item: { id: number; value: string }) => {
+                mergeTargetId = item.id;
+                mergeTargetLabel = item.value;
+              }
+            "
           />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="mergeOpen = false">取消</el-button>
-        <el-button type="primary" :disabled="!mergeTargetId" @click="confirmMerge">确定</el-button>
+        <el-button type="primary" :disabled="!mergeTargetLabel.trim()" @click="confirmMerge"
+          >确定</el-button
+        >
       </template>
     </el-dialog>
   </div>
@@ -848,6 +1057,17 @@ function onCreateOpportunity() {
   gap: 10px;
   height: calc(100dvh - 100px);
   min-height: 620px;
+}
+
+.customer-map-page--360 {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+}
+
+.customer-map-page--360 .customer-map-workspace {
+  grid-column: 1;
+  grid-row: 1;
 }
 
 .customer-tree-panel {
@@ -1014,9 +1234,18 @@ function onCreateOpportunity() {
 }
 
 .tree-type-mark--college,
-.tree-type-mark--department { background: #f1ebff; color: #6f42c1; }
-.tree-type-mark--laboratory { background: #e8f7ed; color: #23924a; }
-.tree-type-mark--research_group { background: #fff2e2; color: #d97706; }
+.tree-type-mark--department {
+  background: #f1ebff;
+  color: #6f42c1;
+}
+.tree-type-mark--laboratory {
+  background: #e8f7ed;
+  color: #23924a;
+}
+.tree-type-mark--research_group {
+  background: #fff2e2;
+  color: #d97706;
+}
 
 .tree-node-label {
   min-width: 0;
@@ -1069,6 +1298,12 @@ function onCreateOpportunity() {
   color: var(--rd-accent-strong);
 }
 
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+
 @media (max-width: 1100px) {
   .customer-map-page {
     display: flex;
@@ -1077,9 +1312,16 @@ function onCreateOpportunity() {
     flex-direction: column;
   }
 
-  .map-command-bar { order: 0; flex-wrap: wrap; }
-  .customer-tree-panel { order: 1; }
-  .customer-map-workspace { order: 2; }
+  .map-command-bar {
+    order: 0;
+    flex-wrap: wrap;
+  }
+  .customer-tree-panel {
+    order: 1;
+  }
+  .customer-map-workspace {
+    order: 2;
+  }
 
   .customer-tree-panel {
     flex: none;

@@ -70,7 +70,7 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
         </div>
         <div class="inspector-meta">
           <span v-if="mode === 'org' && overview" class="inspector-facts">
-            <b>{{ overview.contacts.forbidden ? '—' : overview.contacts.total }}</b> 联系人
+            <b>{{ overview.contacts.forbidden ? '暂无' : overview.contacts.total }}</b> 联系人
             <i aria-hidden="true"></i>
             <b>{{ orgDetail?.topicCount ?? orgDetail?.topicIds?.length ?? 0 }}</b> 研究方向
           </span>
@@ -100,7 +100,7 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
         <section class="inspector-section">
           <div class="section-head">
             <h3>销售机会</h3>
-            <span>{{ overview.opportunities.forbidden ? '无权限' : overview.opportunities.total }}</span>
+            <span>{{ overview.opportunities.forbidden ? '暂无' : overview.opportunities.total }}</span>
           </div>
           <ul v-if="overview.opportunities.items.length" class="inspector-list">
             <li v-for="item in overview.opportunities.items" :key="item.id">
@@ -111,13 +111,13 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
               <small v-if="item.trackingStatus"><span class="status-pill status-pill--blue">{{ item.trackingStatus }}</span></small>
             </li>
           </ul>
-          <p v-else class="inspector-empty">{{ overview.opportunities.forbidden ? '无商机查看权限' : '暂无销售机会' }}</p>
+          <p v-else class="inspector-empty">{{ overview.opportunities.forbidden ? '暂无' : '暂无销售机会' }}</p>
         </section>
 
         <section class="inspector-section">
           <div class="section-head">
             <h3>合同</h3>
-            <span>{{ overview.contracts.forbidden ? '无权限' : overview.contracts.total }}</span>
+            <span>{{ overview.contracts.forbidden ? '暂无' : overview.contracts.total }}</span>
           </div>
           <ul v-if="overview.contracts.items.length" class="inspector-list">
             <li v-for="item in overview.contracts.items" :key="item.id">
@@ -128,7 +128,7 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
               <small v-if="item.outstandingCents > 0"><span class="status-pill status-pill--green">执行中</span> 未收款</small>
             </li>
           </ul>
-          <p v-else class="inspector-empty">{{ overview.contracts.forbidden ? '无合同查看权限' : '暂无合同' }}</p>
+          <p v-else class="inspector-empty">{{ overview.contracts.forbidden ? '暂无' : '暂无合同' }}</p>
         </section>
 
         <div class="inspector-feed">

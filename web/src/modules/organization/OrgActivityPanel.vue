@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { TimelineResult } from '../../api/work';
 import { getTimeline } from '../../api/work';
-import { ApiClientError } from '../../api/client';
+import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { timelineEventTitleLabel } from '@ruiding/shared';
+import { useAuthStore } from '../../stores/auth';
 
 const props = defineProps<{ orgId: number }>();
 const router = useRouter();
+const auth = useAuthStore();
+const canCreate = computed(() => auth.canEdit('work'));
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const items = ref<TimelineResult['items']>([]);
 
 const CATEGORY_TAGS: Record<string, { label: string; className: string }> = {
@@ -19,29 +24,21 @@ const CATEGORY_TAGS: Record<string, { label: string; className: string }> = {
   service: { label: '售后', className: 'tag-service' },
 };
 
-const EVENT_TITLE_LABELS: Array<readonly [string, string]> = [
-  ['asset.delivery', '设备发货'],
-  ['asset.created', '新增设备'],
-  ['asset.accepted', '设备验收'],
-  ['contract.receipt', '登记回款'],
-  ['contract.created', '新建合同'],
-  ['contract.signed', '合同签署'],
-  ['opportunity.created', '新建销售机会'],
-  ['opp.created', '新建销售机会'],
-  ['stage.solution_proposed', '推进技术方案'],
-  ['task.created', '新建待办'],
-  ['task.cancelled', '取消待办'],
-  ['task.completed', '完成待办'],
-];
-
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
-    const data = await getTimeline({ entityType: 'organization_unit', entityId: props.orgId, limit: 8 });
+    const data = await getTimeline({
+      entityType: 'organization_unit',
+      entityId: props.orgId,
+      limit: 8,
+    });
     items.value = data.items;
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载近期动态';
+    const failure = parseContentLoadFailure(error, '无法加载近期动态');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -54,11 +51,7 @@ function categoryTag(category: string) {
 }
 
 function displayTitle(value: string): string {
-  const normalized = value.trim().toLowerCase();
-  const matched = EVENT_TITLE_LABELS.find(([prefix]) => normalized.startsWith(prefix));
-  if (!matched) return value;
-  const identifier = value.match(/(?:#\d+|RD\d+)/i)?.[0];
-  return identifier ? `${matched[1]} · ${identifier}` : matched[1];
+  return timelineEventTitleLabel(value);
 }
 
 function formatWhen(value: string): string {
@@ -67,7 +60,9 @@ function formatWhen(value: string): string {
   const now = new Date();
   const hm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
   const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (sameDay(date, now)) return `今天 ${hm}`;
@@ -82,22 +77,49 @@ function formatWhen(value: string): string {
       <h3>近期动态</h3>
     </div>
     <el-skeleton v-if="loading" :rows="4" animated />
-    <el-alert v-else-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+    <el-alert
+      v-else-if="errorMessage"
+      :title="errorMessage"
+      type="error"
+      :closable="false"
+      show-icon
+    />
+    <p v-else-if="forbiddenEmpty" class="panel-empty">暂无</p>
     <p v-else-if="items.length === 0" class="panel-empty">暂无动态，写一条跟进就会出现在这里</p>
     <ul v-else class="feed-list">
       <li v-for="item in items" :key="item.eventId">
         <span class="feed-dot" :class="categoryTag(item.category).className"></span>
         <div class="feed-main">
           <div class="feed-row">
-            <el-button link class="feed-title" @click="router.push(item.link)">{{ displayTitle(item.title) }}</el-button>
-            <span class="feed-tag" :class="categoryTag(item.category).className">{{ categoryTag(item.category).label }}</span>
+            <el-button link class="feed-title" @click="router.push(item.link)">{{
+              displayTitle(item.title)
+            }}</el-button>
+            <span class="feed-tag" :class="categoryTag(item.category).className">{{
+              categoryTag(item.category).label
+            }}</span>
             <small>{{ formatWhen(item.occurredAt) }}</small>
           </div>
           <p v-if="item.summary" class="feed-summary">{{ item.summary }}</p>
         </div>
       </li>
     </ul>
-    <el-button class="panel-action" size="small" plain @click="router.push('/workbench')">查看全部</el-button>
+    <div class="panel-actions">
+      <el-button
+        class="panel-action"
+        size="small"
+        plain
+        @click="router.push('/workbench?tab=activities')"
+        >查看全部</el-button
+      >
+      <el-button
+        v-if="canCreate"
+        class="panel-action"
+        size="small"
+        type="primary"
+        @click="router.push('/workbench?tab=activities')"
+        >新建跟进</el-button
+      >
+    </div>
   </section>
 </template>
 
@@ -127,9 +149,16 @@ function formatWhen(value: string): string {
   font-weight: 600;
 }
 
+.panel-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
 .panel-action {
   width: 100%;
-  margin-top: auto;
   margin-left: 0;
 }
 

@@ -2,20 +2,53 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { Close, Document, Edit, Money, Plus, Refresh, Search, Timer, VideoPlay, View } from '@element-plus/icons-vue';
+import {
+  Close,
+  Document,
+  Edit,
+  Money,
+  Plus,
+  Refresh,
+  Search,
+  Timer,
+  VideoPlay,
+  View,
+} from '@element-plus/icons-vue';
 import type { ContractListItem, ContractPublic, ProductPublic } from '@ruiding/shared';
-import { createContract, getContractStats, listContracts, putItems, putParties, putShipments } from '../../api/contract';
+import {
+  createContract,
+  getContractStats,
+  listContracts,
+  putItems,
+  putParties,
+  putShipments,
+} from '../../api/contract';
 import { getOrg, searchOrgs } from '../../api/organization';
+import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { getOpp, listOpps } from '../../api/opportunity';
 import { listProducts, createProduct } from '../../api/catalog';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
-import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
+import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('contract'));
+const canViewAmount = computed(() => auth.canViewContractField('canViewAmount'));
+const canViewActualAmount = computed(() => auth.canViewContractField('canViewActualAmount'));
+const canViewBuyer = computed(() => auth.canViewContractField('canViewBuyer'));
+const canViewPaymentStatus = computed(
+  () => auth.canViewContractField('canViewPaymentStatus') || auth.canView('payment'),
+);
+const canArchive = computed(() =>
+  Boolean(
+    auth.account?.isAdmin ||
+    auth.account?.permissions.some((item) => item.module === 'contract' && item.canArchive),
+  ),
+);
+const canViewContacts = computed(() => auth.canView('research'));
 
 type EquipmentRow = {
   productId: number | null;
@@ -30,6 +63,7 @@ const items = ref<ContractListItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const stats = ref<Awaited<ReturnType<typeof getContractStats>> | null>(null);
 const ownerOptions = ref<AccountOption[]>([]);
 const orgFilterLabel = ref('');
@@ -37,8 +71,12 @@ const editorOpen = ref(false);
 const form = ref({
   title: '',
   amountCentsYuan: '',
+  actualAmountCentsYuan: '',
   buyerOrgId: 0,
   buyerOrgLabel: '',
+  endUserOrgId: 0,
+  endUserOrgLabel: '',
+  endUserContactId: 0,
   opportunityId: 0,
   opportunityLabel: '',
   warrantyStart: '',
@@ -66,6 +104,8 @@ const opportunityId = computed(() => String(route.query.opportunityId ?? ''));
 const ownerAccountId = computed(() => String(route.query.ownerAccountId ?? ''));
 const signDateFrom = computed(() => String(route.query.signDateFrom ?? ''));
 const signDateTo = computed(() => String(route.query.signDateTo ?? ''));
+const includeArchived = computed(() => route.query.includeArchived === '1');
+const progressSort = computed(() => route.query.sort === 'statusProgress');
 const page = computed(() => Math.max(1, Number(route.query.page) || 1));
 const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
 
@@ -91,6 +131,7 @@ function setQuery(next: Record<string, string | number | undefined>) {
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     const data = await listContracts({
       q: q.value || undefined,
@@ -100,6 +141,8 @@ async function load() {
       ownerAccountId: ownerAccountId.value || undefined,
       signDateFrom: signDateFrom.value || undefined,
       signDateTo: signDateTo.value || undefined,
+      archived: includeArchived.value ? true : undefined,
+      sort: progressSort.value ? 'statusProgress' : undefined,
       page: page.value,
       pageSize: pageSize.value,
     });
@@ -109,8 +152,9 @@ async function load() {
       setQuery({ page: undefined });
     }
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载合同';
+    const failure = parseContentLoadFailure(error, '无法加载合同');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -130,15 +174,14 @@ function reload() {
 }
 
 onMounted(async () => {
-  await load();
-  void loadStats();
-  void listAccountOptions()
+  const accountOptions = listAccountOptions()
     .then((data) => {
       ownerOptions.value = data;
     })
     .catch(() => {
       ownerOptions.value = [];
     });
+  await Promise.all([load(), loadStats(), accountOptions]);
   if (route.query.create === '1' && canEdit.value) {
     if (opportunityId.value) {
       try {
@@ -167,10 +210,32 @@ onMounted(async () => {
     editorOpen.value = true;
   }
 });
-watch([q, statusFilter, organizationUnitId, opportunityId, ownerAccountId, signDateFrom, signDateTo, page, pageSize], load);
+watch(
+  [
+    q,
+    statusFilter,
+    organizationUnitId,
+    opportunityId,
+    ownerAccountId,
+    signDateFrom,
+    signDateTo,
+    includeArchived,
+    progressSort,
+    page,
+    pageSize,
+  ],
+  load,
+);
 
 function yuan(cents: number): string {
   return (cents / 100).toLocaleString();
+}
+
+function equipmentLineTotalYuan(row: EquipmentRow): string {
+  const unitPriceCents = Math.round(Number(row.unitPriceYuan || 0) * 100);
+  const quantity = row.quantity > 0 ? row.quantity : 1;
+  const totalCents = unitPriceCents * quantity;
+  return Number.isSafeInteger(totalCents) ? yuan(totalCents) : '—';
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -189,7 +254,10 @@ const STATUS_TAG_TYPES: Record<string, string> = {
   cancelled: 'danger',
 };
 
-async function searchOrganization(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+async function searchOrganization(
+  query: string,
+  cb: (items: Array<{ value: string; id: number }>) => void,
+) {
   if (!query.trim()) {
     cb([]);
     return;
@@ -207,13 +275,73 @@ function onPickOrgFilter(item: { id: number; value: string }) {
   setQuery({ organizationUnitId: String(item.id), page: undefined });
 }
 
+function formatEndUserContactLabel(contact: {
+  name: string;
+  primaryOrganizationPath?: string[];
+}): string {
+  const org = (contact.primaryOrganizationPath ?? []).join(' / ');
+  return org ? `${contact.name} — ${org}` : contact.name;
+}
+
+function primaryOrgIdFromContact(contact: ContactDetail): number | null {
+  const primary = contact.affiliations.find((item) => item.isPrimary && !item.endDate);
+  return primary?.organizationUnitId ?? contact.affiliations[0]?.organizationUnitId ?? null;
+}
+
+async function searchEndUserContact(
+  query: string,
+  cb: (items: Array<{ value: string; contactId: number }>) => void,
+) {
+  if (!query.trim()) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await listContacts({ q: query, pageSize: '10' });
+    cb(
+      data.items.map((contact) => ({
+        value: formatEndUserContactLabel(contact),
+        contactId: contact.id,
+      })),
+    );
+  } catch {
+    cb([]);
+  }
+}
+
 function onPickBuyer(item: { id: number; value: string }) {
   form.value.buyerOrgId = item.id;
   form.value.buyerOrgLabel = item.value;
 }
 
+async function onPickEndUser(item: { contactId: number; value: string }) {
+  try {
+    const contact = await getContact(item.contactId);
+    const orgId = primaryOrgIdFromContact(contact);
+    if (!orgId) {
+      ElMessage.warning('该联系人没有任职机构，无法设为实际使用者');
+      form.value.endUserContactId = 0;
+      form.value.endUserOrgId = 0;
+      form.value.endUserOrgLabel = '';
+      return;
+    }
+    form.value.endUserContactId = contact.id;
+    form.value.endUserOrgId = orgId;
+    form.value.endUserOrgLabel = item.value;
+  } catch (error) {
+    ElMessage.error(formatApiError(error, '读取联系人失败'));
+  }
+}
+
+function openContact(id: number) {
+  void router.push({ path: '/contacts', query: { contactId: String(id) } });
+}
+
 /** slice-06: link contracts directly to sales opportunities. */
-async function searchOpportunity(query: string, cb: (items: Array<{ value: string; id: number }>) => void) {
+async function searchOpportunity(
+  query: string,
+  cb: (items: Array<{ value: string; id: number }>) => void,
+) {
   if (!query.trim()) {
     cb([]);
     return;
@@ -240,6 +368,8 @@ function resetFilters() {
     ownerAccountId: undefined,
     signDateFrom: undefined,
     signDateTo: undefined,
+    includeArchived: undefined,
+    sort: undefined,
     page: undefined,
   });
 }
@@ -261,6 +391,8 @@ function filledShipments() {
     (row) => row.trackingNo.trim() || row.recipientContact.trim() || row.recipientAddress.trim(),
   );
 }
+
+const hasShipmentInfo = computed(() => filledShipments().length > 0);
 
 function emptyEquipmentRow(): EquipmentRow {
   return {
@@ -322,7 +454,8 @@ async function onQuickCreateProduct() {
     const created = await createProduct({
       brand: quickProduct.value.brand.trim(),
       model: quickProduct.value.model.trim(),
-      name: quickProduct.value.name.trim() || `${quickProduct.value.brand} ${quickProduct.value.model}`,
+      name:
+        quickProduct.value.name.trim() || `${quickProduct.value.brand} ${quickProduct.value.model}`,
       category: 'instrument',
     });
     pickProduct(created);
@@ -330,8 +463,7 @@ async function onQuickCreateProduct() {
     quickProduct.value = { brand: '', model: '', name: '' };
     ElMessage.success('产品已加入产品库');
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '创建产品失败';
+    errorMessage.value = formatApiError(error, '创建产品失败');
   }
 }
 
@@ -339,11 +471,13 @@ function warrantyMonthsFromDates(): number {
   if (!form.value.warrantyStart || !form.value.warrantyEnd) return 0;
   const start = new Date(form.value.warrantyStart);
   const end = new Date(form.value.warrantyEnd);
-  const months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+  const months =
+    (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
   return Math.max(0, months);
 }
 
 function filledEquipment() {
+  if (!canViewAmount.value) return [];
   return equipmentRows.value.filter(
     (row) => row.brandSnapshot.trim() || row.modelSnapshot.trim() || row.description.trim(),
   );
@@ -361,26 +495,52 @@ async function onCreate() {
       const qty = row.quantity > 0 ? row.quantity : 1;
       return sum + unit * qty;
     }, 0);
-    const amountCents = form.value.amountCentsYuan.trim()
+    const amountCents = canViewAmount.value && form.value.amountCentsYuan.trim()
       ? Math.round(Number(form.value.amountCentsYuan) * 100)
       : itemTotalCents;
+    const actualAmountCents = canViewActualAmount.value && form.value.actualAmountCentsYuan.trim()
+      ? Math.round(Number(form.value.actualAmountCentsYuan) * 100)
+      : amountCents;
+    if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
+      throw new Error('合同总金额必须是有效的非负金额');
+    }
+    if (!Number.isSafeInteger(actualAmountCents) || actualAmountCents < 0) {
+      throw new Error('实际合同额必须是有效的非负金额');
+    }
 
     let created = await createContract({
       title: form.value.title.trim() || undefined,
-      amountCents,
+      ...(canViewAmount.value ? { amountCents } : {}),
+      ...(canViewActualAmount.value ? { actualAmountCents } : {}),
       opportunityIds,
     });
 
-    if (form.value.buyerOrgId) {
-      const name = form.value.buyerOrgLabel.split(' / ').pop() ?? form.value.buyerOrgLabel;
-      created = await putParties(
-        created.id,
-        [
-          { organizationUnitId: form.value.buyerOrgId, role: 'buyer', nameSnapshot: name },
-          { organizationUnitId: form.value.buyerOrgId, role: 'end_user', nameSnapshot: name },
-        ],
-        created.rowVersion,
-      );
+    if (form.value.buyerOrgId || form.value.endUserOrgId) {
+      const parties = [];
+      if (canViewBuyer.value && form.value.buyerOrgId) {
+        const name = form.value.buyerOrgLabel.split(' / ').pop() ?? form.value.buyerOrgLabel;
+        parties.push({
+          organizationUnitId: form.value.buyerOrgId,
+          role: 'buyer',
+          nameSnapshot: name,
+        });
+      }
+      if (form.value.endUserOrgId) {
+        let nameSnapshot = form.value.endUserOrgLabel.split(' — ')[0] ?? form.value.endUserOrgLabel;
+        let contactSnapshot: string | null = null;
+        if (form.value.endUserContactId) {
+          const contact = await getContact(form.value.endUserContactId);
+          nameSnapshot = contact.name;
+          contactSnapshot = contact.phone ?? contact.email ?? null;
+        }
+        parties.push({
+          organizationUnitId: form.value.endUserOrgId,
+          role: 'end_user',
+          nameSnapshot,
+          contactSnapshot,
+        });
+      }
+      created = await putParties(created.id, parties, created.rowVersion);
     }
 
     if (equipment.length) {
@@ -401,7 +561,9 @@ async function onCreate() {
             quantity: qty,
             unitPriceCents: unitCents,
             warrantyMonths: months,
-            warrantyStartRule: form.value.warrantyStart ? ('specified' as const) : ('installation' as const),
+            warrantyStartRule: form.value.warrantyStart
+              ? ('specified' as const)
+              : ('installation' as const),
             specifiedWarrantyStartDate: form.value.warrantyStart || null,
           };
         }),
@@ -425,8 +587,7 @@ async function onCreate() {
     editorOpen.value = false;
     void router.push(`/contracts/${created.id}`);
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '创建失败';
+    errorMessage.value = formatApiError(error, '创建失败');
   }
 }
 
@@ -434,8 +595,12 @@ function openCreate() {
   form.value = {
     title: '',
     amountCentsYuan: '',
+    actualAmountCentsYuan: '',
     buyerOrgId: 0,
     buyerOrgLabel: '',
+    endUserOrgId: 0,
+    endUserOrgLabel: '',
+    endUserContactId: 0,
     opportunityId: 0,
     opportunityLabel: '',
     warrantyStart: '',
@@ -467,6 +632,7 @@ type StatCardView = {
   icon: typeof Document;
   color: string;
   bg: string;
+  showDelta: boolean;
 };
 
 const statCards = computed<StatCardView[]>(() => {
@@ -493,11 +659,12 @@ const statCards = computed<StatCardView[]>(() => {
       display: format(value),
       deltaLabel: format(Math.abs(delta)),
       pct,
-      arrow: delta > 0 ? '↑' : delta < 0 ? '↓' : '—',
+      arrow: delta > 0 ? '↑' : delta < 0 ? '↓' : '持平',
       tone: delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat',
       icon,
       color,
       bg,
+      showDelta: true,
     };
   };
   const count = (value: number) => String(value);
@@ -506,24 +673,40 @@ const statCards = computed<StatCardView[]>(() => {
     build('total', '合同总数', s?.total, count, Document, '#165dff', '#e8f0ff'),
     build('performing', '执行中合同', s?.performing, count, VideoPlay, '#00b42a', '#e8ffea'),
     build('monthSigned', '本月签约金额', s?.monthSignedCents, money, Money, '#ff7d00', '#fff3e8'),
+    {
+      key: 'yearSigned',
+      label: '本年已签实际合同额',
+      display: money(s?.yearSignedActualCents ?? 0),
+      deltaLabel: '',
+      pct: '',
+      arrow: '',
+      tone: 'flat' as const,
+      icon: Money,
+      color: '#0f8f6c',
+      bg: '#e8f7f1',
+      showDelta: false,
+    },
     build('warranty', '即将到期质保', undefined, count, Timer, '#722ed1', '#f1eaff'),
-  ].map((card, index) => {
-    if (index === 3) {
+  ]
+    .filter((card) => canViewAmount.value || !['monthSigned', 'yearSigned'].includes(card.key))
+    .map((card) => {
+    if (card.key === 'warranty') {
       return {
         ...card,
         display: String(s?.warrantyExpiringCount ?? 0),
         deltaLabel: '',
         pct: '',
-        arrow: '—',
+        arrow: '暂无对比',
         tone: 'flat' as const,
+        showDelta: false,
       };
     }
-    return card;
-  });
+      return card;
+    });
 });
 
 function opportunityCell(row: ContractListItem): string {
-  if (!row.opportunityTitle) return '—';
+  if (!row.opportunityTitle) return '未关联';
   return row.opportunityExtraCount > 0
     ? `${row.opportunityTitle} 等${row.opportunityExtraCount + 1}个`
     : row.opportunityTitle;
@@ -554,7 +737,7 @@ function openDetail(row: ContractPublic) {
         <div class="stat-card__body">
           <span class="stat-card__label">{{ card.label }}</span>
           <strong class="stat-card__value">{{ card.display }}</strong>
-          <span class="stat-card__delta">
+          <span v-if="card.showDelta" class="stat-card__delta">
             较上月
             <em :class="card.tone">{{ card.arrow }} {{ card.deltaLabel }}</em>
             <template v-if="card.pct"> {{ card.pct }}</template>
@@ -567,7 +750,7 @@ function openDetail(row: ContractPublic) {
       <el-input
         :model-value="q"
         class="filter-bar__search"
-        placeholder="搜索合同号 / 合同主题 / 客户机构"
+        :placeholder="canViewBuyer ? '搜索合同号 / 合同主题 / 客户机构' : '搜索合同号 / 合同主题'"
         clearable
         :prefix-icon="Search"
         @update:model-value="setQuery({ q: $event || undefined, page: undefined })"
@@ -607,96 +790,144 @@ function openDetail(row: ContractPublic) {
       <el-date-picker
         :model-value="signDateRange"
         type="daterange"
-        range-separator="—"
+        range-separator="至"
         start-placeholder="签约日期"
         end-placeholder="签约日期"
         value-format="YYYY-MM-DD"
         class="filter-bar__range"
         @update:model-value="signDateRange = $event"
       />
+      <el-checkbox
+        v-if="canArchive"
+        :model-value="includeArchived"
+        @update:model-value="
+          setQuery({ includeArchived: $event ? '1' : undefined, page: undefined })
+        "
+        >含已归档</el-checkbox
+      >
       <div class="filter-bar__spacer"></div>
+      <el-button
+        :type="progressSort ? 'primary' : 'default'"
+        :plain="progressSort"
+        @click="setQuery({ sort: progressSort ? undefined : 'statusProgress', page: undefined })"
+      >
+        {{ progressSort ? '恢复默认排序' : '按进度排序' }}
+      </el-button>
       <el-button circle :icon="Refresh" title="刷新" @click="reload" />
       <el-button @click="resetFilters">重置筛选</el-button>
     </section>
 
     <section class="table-card">
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-      <el-skeleton v-if="loading" :rows="6" animated />
-      <el-empty v-else-if="items.length === 0" description="没有匹配的合同" />
-      <el-table
-        v-else
-        :data="items"
-        data-testid="contract-table"
-        class="table-card__table"
-        @row-click="openDetail"
-      >
-        <el-table-column prop="contractNo" label="合同号" width="130" />
-        <el-table-column prop="title" label="标题" min-width="170" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.title || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="合同甲方" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.buyerName || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="关联商机" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">{{ opportunityCell(row) }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag size="small" :type="(STATUS_TAG_TYPES[row.status as string] ?? 'info') as 'info'">
-              {{ STATUS_LABELS[row.status as string] ?? row.status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="合同金额（元）" width="130" align="right">
-          <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
-        </el-table-column>
-        <el-table-column label="签约日期" width="110">
-          <template #default="{ row }">{{ row.signDate ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="质保截止" width="110">
-          <template #default="{ row }">{{ row.warrantyEnd ?? '—' }}</template>
-        </el-table-column>
-        <el-table-column label="回款进度" width="130">
-          <template #default="{ row }">
-            <span class="pay-cell">
-              <el-progress
-                class="pay-cell__bar"
-                :percentage="row.receivedPct"
-                :stroke-width="6"
-                :show-text="false"
-              />
-              <span class="pay-cell__text">{{ row.receivedPct }}%</span>
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="负责人" width="110">
-          <template #default="{ row }">
-            <span class="cell-owner">
-              <span class="avatar" :style="{ background: avatarColor(row.ownerName) }">{{ row.ownerName.charAt(0) }}</span>
-              {{ row.ownerName }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
-          <template #default="{ row }">
-            <el-button link :icon="View" title="查看" @click.stop="openDetail(row)" />
-            <el-button v-if="canEdit" link :icon="Edit" title="编辑" @click.stop="openDetail(row)" />
-          </template>
-        </el-table-column>
-      </el-table>
-      <div class="table-card__foot">
-        <span class="table-card__total">共 {{ total }} 条</span>
-        <el-pagination
-          :current-page="page"
-          :page-size="pageSize"
-          :page-sizes="[10, 20, 50]"
-          :total="total"
-          background
-          layout="sizes, prev, pager, next, jumper"
-          @current-change="setQuery({ page: $event > 1 ? $event : undefined })"
-          @size-change="setQuery({ pageSize: $event, page: undefined })"
+      <el-alert
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}`">
+        <el-skeleton v-if="loading" :rows="6" animated />
+        <el-empty
+          v-else-if="items.length === 0"
+          :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的合同')"
         />
-      </div>
+        <el-table
+          v-else
+          :data="items"
+          data-testid="contract-table"
+          class="table-card__table"
+          @row-click="openDetail"
+        >
+          <el-table-column prop="contractNo" label="合同号" width="130" />
+          <el-table-column prop="title" label="标题" min-width="170" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.title || '未填写' }}</template>
+          </el-table-column>
+          <el-table-column v-if="canViewBuyer" label="合同甲方" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
+          </el-table-column>
+          <el-table-column label="实际使用者" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span>{{ row.endUserName || '未填写' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="关联商机" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ opportunityCell(row) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <span class="status-cell">
+                <el-tag
+                  size="small"
+                  :type="(STATUS_TAG_TYPES[row.status as string] ?? 'info') as 'info'"
+                >
+                  {{ STATUS_LABELS[row.status as string] ?? row.status }}
+                </el-tag>
+                <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="canViewAmount" label="合同金额（元）" width="130" align="right">
+            <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
+          </el-table-column>
+          <el-table-column v-if="canViewActualAmount" label="实际合同额（元）" width="140" align="right">
+            <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
+          </el-table-column>
+          <el-table-column label="签约日期" width="110">
+            <template #default="{ row }">{{ row.signDate ?? '未签署' }}</template>
+          </el-table-column>
+          <el-table-column label="质保截止" width="110">
+            <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
+          </el-table-column>
+          <el-table-column v-if="canViewPaymentStatus" label="回款进度" width="130">
+            <template #default="{ row }">
+              <span class="pay-cell">
+                <el-progress
+                  class="pay-cell__bar"
+                  :percentage="row.receivedPct"
+                  :stroke-width="6"
+                  :show-text="false"
+                />
+                <span class="pay-cell__text">{{ row.receivedPct }}%</span>
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="负责人" width="110">
+            <template #default="{ row }">
+              <span class="cell-owner">
+                <span class="avatar" :style="{ background: avatarColor(row.ownerName) }">{{
+                  row.ownerName.charAt(0)
+                }}</span>
+                {{ row.ownerName }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90" fixed="right">
+            <template #default="{ row }">
+              <el-button link :icon="View" title="查看" @click.stop="openDetail(row)" />
+              <el-button
+                v-if="canEdit"
+                link
+                :icon="Edit"
+                title="编辑"
+                @click.stop="openDetail(row)"
+              />
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="table-card__foot">
+          <span class="table-card__total">共 {{ total }} 条</span>
+          <el-pagination
+            :current-page="page"
+            :page-size="pageSize"
+            :page-sizes="[10, 20, 50]"
+            :total="total"
+            background
+            layout="sizes, prev, pager, next, jumper"
+            @current-change="setQuery({ page: $event > 1 ? $event : undefined })"
+            @size-change="setQuery({ pageSize: $event, page: undefined })"
+          />
+        </div>
+      </MotionReveal>
     </section>
 
     <el-drawer v-model="editorOpen" title="新建合同" size="560px" data-testid="contract-drawer">
@@ -707,7 +938,7 @@ function openDetail(row: ContractPublic) {
             <label>合同主题</label>
             <el-input v-model="form.title" placeholder="可空" />
           </div>
-          <div class="form-item">
+          <div v-if="canViewBuyer" class="form-item">
             <label>合同甲方</label>
             <el-autocomplete
               v-model="form.buyerOrgLabel"
@@ -716,6 +947,29 @@ function openDetail(row: ContractPublic) {
               style="width: 100%"
               @select="onPickBuyer"
             />
+          </div>
+          <div class="form-item">
+            <label>实际使用者</label>
+            <el-autocomplete
+              v-model="form.endUserOrgLabel"
+              :fetch-suggestions="searchEndUserContact"
+              placeholder="搜索联系人姓名（可空）"
+              style="width: 100%"
+              clearable
+              @select="onPickEndUser"
+              @clear="
+                form.endUserContactId = 0;
+                form.endUserOrgId = 0;
+              "
+            />
+            <el-button
+              v-if="form.endUserContactId && canViewContacts"
+              link
+              type="primary"
+              size="small"
+              @click="openContact(form.endUserContactId)"
+              >查看联系人</el-button
+            >
           </div>
           <div class="form-item">
             <label>关联销售机会</label>
@@ -727,32 +981,20 @@ function openDetail(row: ContractPublic) {
               @select="onPickOpportunity"
             />
           </div>
-          <div class="form-item">
+          <div v-if="canViewAmount" class="form-item">
             <label>合同总金额（元）</label>
             <el-input v-model="form.amountCentsYuan" placeholder="可空；不填则按设备行加总" />
           </div>
-          <div class="form-item">
-            <label>质保起始</label>
-            <el-date-picker
-              v-model="form.warrantyStart"
-              type="date"
-              placeholder="选择日期"
-              value-format="YYYY-MM-DD"
-              style="width: 100%"
-            />
-          </div>
-          <div class="form-item">
-            <label>质保截止</label>
-            <el-date-picker
-              v-model="form.warrantyEnd"
-              type="date"
-              placeholder="选择日期"
-              value-format="YYYY-MM-DD"
-              style="width: 100%"
+          <div v-if="canViewActualAmount" class="form-item">
+            <label>实际合同额（元）</label>
+            <el-input
+              v-model="form.actualAmountCentsYuan"
+              placeholder="可空；不填则与合同总金额一致"
             />
           </div>
         </div>
 
+        <template v-if="canViewAmount">
         <h4 class="section-title">设备 / 产品</h4>
         <el-table :data="equipmentRows" size="small" class="drawer-table">
           <el-table-column label="产品名称" min-width="120">
@@ -775,10 +1017,13 @@ function openDetail(row: ContractPublic) {
               <el-input v-model.number="row.quantity" size="small" type="number" />
             </template>
           </el-table-column>
-          <el-table-column label="本合同成交价（元）" width="110">
+          <el-table-column label="成交单价（元）" width="110">
             <template #default="{ row }">
               <el-input v-model="row.unitPriceYuan" size="small" />
             </template>
+          </el-table-column>
+          <el-table-column label="成交总价（元）" width="110" align="right">
+            <template #default="{ row }">{{ equipmentLineTotalYuan(row) }}</template>
           </el-table-column>
           <el-table-column label="" width="40">
             <template #default="{ $index }">
@@ -786,8 +1031,11 @@ function openDetail(row: ContractPublic) {
             </template>
           </el-table-column>
         </el-table>
-        <div class="drawer-links">
-          <el-button link type="primary" :icon="Plus" @click="openProductPickerForNewRow">从产品库选择</el-button>
+        </template>
+        <div v-if="canViewAmount" class="drawer-links">
+          <el-button link type="primary" :icon="Plus" @click="openProductPickerForNewRow"
+            >从产品库选择</el-button
+          >
           <el-button link type="primary" :icon="Plus" @click="addEquipmentRow">添加一行</el-button>
         </div>
 
@@ -821,7 +1069,35 @@ function openDetail(row: ContractPublic) {
           </el-table-column>
         </el-table>
         <div class="drawer-links">
-          <el-button link type="primary" :icon="Plus" @click="addShipmentRow">添加发货记录</el-button>
+          <el-button link type="primary" :icon="Plus" @click="addShipmentRow"
+            >添加发货记录</el-button
+          >
+        </div>
+
+        <div v-if="hasShipmentInfo" class="warranty-panel">
+          <h4 class="section-title">质保信息</h4>
+          <div class="form-grid">
+            <div class="form-item">
+              <label>质保起始</label>
+              <el-date-picker
+                v-model="form.warrantyStart"
+                type="date"
+                placeholder="选择日期"
+                value-format="YYYY-MM-DD"
+                style="width: 100%"
+              />
+            </div>
+            <div class="form-item">
+              <label>质保截止</label>
+              <el-date-picker
+                v-model="form.warrantyEnd"
+                type="date"
+                placeholder="选择日期"
+                value-format="YYYY-MM-DD"
+                style="width: 100%"
+              />
+            </div>
+          </div>
         </div>
       </div>
       <template #footer>
@@ -832,19 +1108,29 @@ function openDetail(row: ContractPublic) {
 
     <el-dialog v-model="productPickerOpen" title="从产品库选择" width="520px" append-to-body>
       <el-input v-model="productSearchQ" placeholder="搜索品牌/型号/名称" @input="searchProducts" />
-      <el-table :data="productHits" size="small" class="mt" max-height="240" @row-click="pickProduct">
+      <el-table
+        :data="productHits"
+        size="small"
+        class="mt"
+        max-height="240"
+        @row-click="pickProduct"
+      >
         <el-table-column prop="brand" label="品牌" width="90" />
         <el-table-column prop="model" label="型号" width="90" />
         <el-table-column prop="name" label="名称" />
       </el-table>
-      <el-button class="mt" link type="primary" @click="quickProductOpen = true">找不到？新建产品</el-button>
+      <el-button class="mt" link type="primary" @click="quickProductOpen = true"
+        >找不到？新建产品</el-button
+      >
     </el-dialog>
 
     <el-dialog v-model="quickProductOpen" title="新建产品" width="400px" append-to-body>
       <el-form label-position="top">
         <el-form-item label="品牌"><el-input v-model="quickProduct.brand" /></el-form-item>
         <el-form-item label="型号"><el-input v-model="quickProduct.model" /></el-form-item>
-        <el-form-item label="名称"><el-input v-model="quickProduct.name" placeholder="可空，默认品牌+型号" /></el-form-item>
+        <el-form-item label="名称"
+          ><el-input v-model="quickProduct.name" placeholder="可空，默认品牌+型号"
+        /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="quickProductOpen = false">取消</el-button>
@@ -854,13 +1140,11 @@ function openDetail(row: ContractPublic) {
   </div>
 </template>
 
-
-
 <style scoped>
 .contracts-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .contracts-page__head {
@@ -872,8 +1156,8 @@ function openDetail(row: ContractPublic) {
 
 .contracts-page__head h1 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 24px;
+  font-weight: 650;
   letter-spacing: -0.03em;
 }
 
@@ -889,12 +1173,13 @@ function openDetail(row: ContractPublic) {
 
 .stat-cards {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0;
   overflow: hidden;
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
   background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
 }
 
 .stat-card {
@@ -910,6 +1195,14 @@ function openDetail(row: ContractPublic) {
 
 .stat-card:last-child {
   border-right: 0;
+}
+
+.stat-card:first-child {
+  box-shadow: inset 3px 0 0 var(--rd-accent);
+}
+
+.stat-card:first-child .stat-card__value {
+  color: var(--rd-accent-strong);
 }
 
 .stat-card__icon {
@@ -937,8 +1230,8 @@ function openDetail(row: ContractPublic) {
 }
 
 .stat-card__value {
-  font-size: 21px;
-  font-weight: 600;
+  font-size: 23px;
+  font-weight: 700;
   font-family: var(--rd-mono);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
@@ -974,7 +1267,8 @@ function openDetail(row: ContractPublic) {
   padding: 12px 14px;
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
-  background: var(--rd-paper-raised);
+  background: var(--rd-surface-subtle);
+  box-shadow: var(--rd-shadow-sm);
 }
 
 .filter-bar__search {
@@ -1005,6 +1299,7 @@ function openDetail(row: ContractPublic) {
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
   background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
   min-width: 0;
 }
 
@@ -1024,6 +1319,13 @@ function openDetail(row: ContractPublic) {
 .table-card__total {
   color: var(--rd-muted);
   font-size: 13px;
+}
+
+.status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 
 .pay-cell {
@@ -1074,6 +1376,12 @@ function openDetail(row: ContractPublic) {
   font-size: 14px;
   font-weight: 600;
   line-height: 1.3;
+}
+
+.warranty-panel {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rd-line);
 }
 
 .form-grid {

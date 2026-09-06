@@ -11,8 +11,9 @@ import {
   listProducts,
   patchProduct,
 } from '../../api/catalog';
-import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
+import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -23,6 +24,7 @@ const items = ref<ProductPublic[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const editorOpen = ref(false);
 const editing = ref<ProductPublic | null>(null);
 const form = ref({ brand: '', model: '', name: '', category: '', description: '' });
@@ -47,6 +49,7 @@ function setQuery(next: Record<string, string | number | undefined>) {
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     const data = await listProducts({
       q: q.value || undefined,
@@ -59,7 +62,9 @@ async function load() {
     items.value = data.items;
     total.value = data.total;
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载产品';
+    const failure = parseContentLoadFailure(error, '无法加载产品');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -94,14 +99,7 @@ function openEdit(row: ProductPublic) {
 }
 
 function conflictText(error: unknown): string {
-  if (!(error instanceof ApiClientError)) {
-    return '保存失败';
-  }
-  const fields = error.envelope.error.fields;
-  if (fields?.existingName) {
-    return `${error.envelope.error.message}（已有：${fields.existingName}）`;
-  }
-  return error.envelope.error.message;
+  return formatApiError(error, '保存失败');
 }
 
 async function onSave() {
@@ -127,7 +125,8 @@ async function onToggle(row: ProductPublic) {
     }
     await load();
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '更新失败';
+    errorMessage.value =
+      formatApiError(error, '更新失败');
   }
 }
 
@@ -135,7 +134,9 @@ async function openDetail(row: ProductPublic) {
   try {
     detail.value = await getProduct(row.id);
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '无法读取详情');
+    ElMessage.error(
+      formatApiError(error, '无法读取详情'),
+    );
   }
 }
 </script>
@@ -149,9 +150,21 @@ async function openDetail(row: ProductPublic) {
       </div>
     </template>
     <div class="filters">
-      <el-input :model-value="q" placeholder="搜索品牌/型号/名称" @update:model-value="setQuery({ q: $event, page: 1 })" />
-      <el-input :model-value="brand" placeholder="品牌" @update:model-value="setQuery({ brand: $event, page: 1 })" />
-      <el-input :model-value="category" placeholder="类别" @update:model-value="setQuery({ category: $event, page: 1 })" />
+      <el-input
+        :model-value="q"
+        placeholder="搜索品牌/型号/名称"
+        @update:model-value="setQuery({ q: $event, page: 1 })"
+      />
+      <el-input
+        :model-value="brand"
+        placeholder="品牌"
+        @update:model-value="setQuery({ brand: $event, page: 1 })"
+      />
+      <el-input
+        :model-value="category"
+        placeholder="类别"
+        @update:model-value="setQuery({ category: $event, page: 1 })"
+      />
       <el-checkbox
         :model-value="includeInactive"
         @update:model-value="setQuery({ includeInactive: $event ? '1' : undefined, page: 1 })"
@@ -160,40 +173,49 @@ async function openDetail(row: ProductPublic) {
       </el-checkbox>
     </div>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <el-skeleton v-if="loading" :rows="5" animated />
-    <el-empty v-else-if="items.length === 0" description="没有匹配的产品" />
-    <el-table v-else :data="items">
-      <el-table-column prop="brand" label="品牌" />
-      <el-table-column prop="model" label="型号" />
-      <el-table-column prop="name" label="名称" />
-      <el-table-column prop="category" label="类别" />
-      <el-table-column label="状态">
-        <template #default="{ row }">{{ row.isActive ? '启用' : '停用' }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="260">
-        <template #default="{ row }">
-          <el-button @click="openDetail(row)">详情</el-button>
-          <el-button v-if="canEdit" @click="openEdit(row)">编辑</el-button>
-          <el-button v-if="canEdit" @click="onToggle(row)">{{ row.isActive ? '停用' : '启用' }}</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-    <el-pagination
-      v-if="total > 20"
-      layout="prev, pager, next"
-      :total="total"
-      :page-size="20"
-      :current-page="page"
-      @current-change="setQuery({ page: $event })"
-    />
+    <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}`">
+      <el-skeleton v-if="loading" :rows="5" animated />
+      <el-empty
+        v-else-if="items.length === 0"
+        :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的产品')"
+      />
+      <el-table v-else :data="items">
+        <el-table-column prop="brand" label="品牌" />
+        <el-table-column prop="model" label="型号" />
+        <el-table-column prop="name" label="名称" />
+        <el-table-column prop="category" label="类别" />
+        <el-table-column label="状态">
+          <template #default="{ row }">{{ row.isActive ? '启用' : '停用' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="260">
+          <template #default="{ row }">
+            <el-button @click="openDetail(row)">详情</el-button>
+            <el-button v-if="canEdit" @click="openEdit(row)">编辑</el-button>
+            <el-button v-if="canEdit" @click="onToggle(row)">{{
+              row.isActive ? '停用' : '启用'
+            }}</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        v-if="total > 20"
+        layout="prev, pager, next"
+        :total="total"
+        :page-size="20"
+        :current-page="page"
+        @current-change="setQuery({ page: $event })"
+      />
+    </MotionReveal>
 
-    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'">
+    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body>
       <el-form label-position="top">
         <el-form-item label="品牌"><el-input v-model="form.brand" /></el-form-item>
         <el-form-item label="型号"><el-input v-model="form.model" /></el-form-item>
         <el-form-item label="名称"><el-input v-model="form.name" /></el-form-item>
         <el-form-item label="类别"><el-input v-model="form.category" /></el-form-item>
-        <el-form-item label="说明"><el-input v-model="form.description" type="textarea" /></el-form-item>
+        <el-form-item label="说明"
+          ><el-input v-model="form.description" type="textarea"
+        /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editorOpen = false">取消</el-button>
@@ -201,14 +223,23 @@ async function openDetail(row: ProductPublic) {
       </template>
     </el-dialog>
 
-    <el-dialog :model-value="detail !== null" title="产品详情" @close="detail = null">
+    <el-dialog
+      :model-value="detail !== null"
+      title="产品详情"
+      append-to-body
+      @close="detail = null"
+    >
       <el-descriptions v-if="detail" :column="1" border>
         <el-descriptions-item label="品牌">{{ detail.brand }}</el-descriptions-item>
         <el-descriptions-item label="型号">{{ detail.model }}</el-descriptions-item>
         <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
         <el-descriptions-item label="类别">{{ detail.category }}</el-descriptions-item>
-        <el-descriptions-item label="状态">{{ detail.isActive ? '启用' : '停用' }}</el-descriptions-item>
-        <el-descriptions-item label="说明">{{ detail.description || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{
+          detail.isActive ? '启用' : '停用'
+        }}</el-descriptions-item>
+        <el-descriptions-item label="说明">{{
+          detail.description || '未填写'
+        }}</el-descriptions-item>
       </el-descriptions>
     </el-dialog>
   </el-card>

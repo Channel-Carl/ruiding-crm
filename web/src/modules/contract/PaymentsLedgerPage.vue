@@ -1,122 +1,786 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { Download, RefreshRight } from '@element-plus/icons-vue';
+import type { ContractReceivablePublic, ContractReceivableSummary } from '@ruiding/shared';
 import { useRoute, useRouter } from 'vue-router';
-import type { ContractReceivablePublic } from '@ruiding/shared';
-import { listContractReceivables } from '../../api/contract';
-import { ApiClientError } from '../../api/client';
+import { getContractReceivableSummary, listContractReceivables } from '../../api/contract';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import MotionReveal from '../../components/MotionReveal.vue';
+import { useAuthStore } from '../../stores/auth';
 
 const route = useRoute();
 const router = useRouter();
-
+const auth = useAuthStore();
+const canViewContract = computed(() => auth.canView('contract'));
 const rows = ref<ContractReceivablePublic[]>([]);
 const total = ref(0);
+const summary = ref<ContractReceivableSummary | null>(null);
 const loading = ref(false);
 const errorMessage = ref('');
-
-const outstandingOnly = computed(() => route.query.outstandingOnly !== 'false');
+const forbiddenEmpty = ref(false);
+const selectedCollectionPeriod = ref<'year' | 'month' | 'week'>('year');
+const hoveredMonth = ref<string | null>(null);
+const outstandingOnly = computed(() => route.query.outstandingOnly === 'true');
 const q = computed(() => String(route.query.q ?? ''));
 const page = computed(() => Number(route.query.page ?? '1') || 1);
+const view = computed(() => (outstandingOnly.value ? 'outstanding' : 'all'));
+const collectionPeriod = computed(() =>
+  summary.value?.collectionPeriods.find((period) => period.key === selectedCollectionPeriod.value),
+);
+const collectionRate = computed(() => {
+  if (!collectionPeriod.value?.dueCents) return 0;
+  return Math.min(
+    100,
+    Math.round((collectionPeriod.value.receivedCents / collectionPeriod.value.dueCents) * 100),
+  );
+});
+const progressBackground = computed(
+  () => `conic-gradient(var(--collection-blue) ${collectionRate.value * 3.6}deg, #e8eef8 0deg)`,
+);
+const trendMaxCents = computed(() =>
+  Math.max(
+    1,
+    ...(summary.value?.months.flatMap((month) => [month.signedCents, month.receivedCents]) ?? [0]),
+  ),
+);
 
 function setQuery(next: Record<string, string | number | undefined>) {
   const merged = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(merged)) {
+  for (const [key, value] of Object.entries(merged))
     if (value === '' || value === undefined) delete merged[key];
-  }
   void router.replace({ query: merged });
 }
-
+function selectView(next: 'all' | 'outstanding') {
+  setQuery({ outstandingOnly: next === 'outstanding' ? 'true' : undefined, page: 1 });
+}
+function resetFilters() {
+  setQuery({ q: undefined, outstandingOnly: undefined, page: undefined });
+}
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
-    const data = await listContractReceivables({
-      q: q.value || undefined,
-      outstandingOnly: outstandingOnly.value ? 'true' : 'false',
-      page: page.value,
-      pageSize: 20,
-    });
-    rows.value = data.items;
-    total.value = data.total;
+    const [ledger, nextSummary] = await Promise.all([
+      listContractReceivables({
+        q: q.value || undefined,
+        outstandingOnly: outstandingOnly.value ? 'true' : 'false',
+        page: page.value,
+        pageSize: 20,
+      }),
+      getContractReceivableSummary(),
+    ]);
+    rows.value = ledger.items;
+    total.value = ledger.total;
+    summary.value = nextSummary;
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载应收货款';
+    const failure = parseContentLoadFailure(error, '无法加载应收货款');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
 }
-
 onMounted(load);
 watch([outstandingOnly, q, page], load);
-
 function yuan(cents: number): string {
-  return (cents / 100).toLocaleString();
+  return (cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+function compactYuan(cents: number): string {
+  const value = cents / 100;
+  return Math.abs(value) >= 10_000
+    ? `${(value / 10_000).toFixed(value >= 100_000 ? 0 : 1)}万`
+    : yuan(cents);
+}
+function monthLabel(month: string): string {
+  return `${Number(month.slice(5))}月`;
+}
+function barHeight(cents: number): string {
+  return `${Math.max(0, Math.min(100, (cents / trendMaxCents.value) * 100))}%`;
+}
+function collectionPeriodLabel(key: 'year' | 'month' | 'week'): string {
+  return { year: '本年', month: '本月', week: '本周' }[key];
+}
+function receivableStatus(row: ContractReceivablePublic): 'settled' | 'partial' | 'outstanding' {
+  if (row.outstandingCents <= 0) return 'settled';
+  return row.receivedTotalCents > 0 ? 'partial' : 'outstanding';
+}
+const STATUS_LABELS = { settled: '已收清', partial: '部分收款', outstanding: '未收款' } as const;
+const COLLECTION_PERIODS = ['year', 'month', 'week'] as const;
+function exportCurrentRows() {
+  const lines = [
+    ['合同号', '标题', '合同金额（元）', '已到款（元）', '未收（元）', '状态', '签约日'].join(','),
+    ...rows.value.map((row) =>
+      [
+        row.contractNo,
+        `"${row.title.replaceAll('"', '""')}"`,
+        yuan(row.amountCents),
+        yuan(row.receivedTotalCents),
+        yuan(row.outstandingCents),
+        STATUS_LABELS[receivableStatus(row)],
+        row.signDate ?? '',
+      ].join(','),
+    ),
+  ];
+  const url = URL.createObjectURL(
+    new Blob([`\ufeff${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' }),
+  );
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `应收货款-${summary.value?.asOf ?? '导出'}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 </script>
 
 <template>
-  <el-card>
-    <template #header>
-      <span>应收货款</span>
-    </template>
-    <div class="filters">
-      <el-input
-        :model-value="q"
-        placeholder="搜索合同号/标题"
-        style="width: 220px"
-        @update:model-value="setQuery({ q: $event, page: 1 })"
+  <section class="receivables-page">
+    <header class="page-heading">
+      <div>
+        <p class="eyebrow">CONTRACT COLLECTION</p>
+        <h1>应收货款</h1>
+        <p>管理合同回款，集中查看待收金额与回款进度。</p>
+      </div>
+      <div class="heading-actions">
+        <el-button :icon="Download" @click="exportCurrentRows">导出本页</el-button>
+        <el-button v-if="canViewContract" type="primary" @click="router.push('/contracts')">查看合同台账</el-button>
+      </div>
+    </header>
+
+    <MotionReveal :content-key="loading ? 'summary-loading' : `summary-${summary?.asOf}`">
+      <el-skeleton v-if="loading && !summary" :rows="7" animated />
+      <div v-else-if="summary" class="analytics-grid">
+        <section class="analytics-card trend-card">
+          <div class="card-heading">
+            <div>
+              <p class="card-kicker">12 MONTHS</p>
+              <h2>签约与回款走势</h2>
+            </div>
+            <div class="trend-key">
+              <span><i class="signed-key" />签约额</span
+              ><span><i class="received-key" />已回款</span>
+            </div>
+          </div>
+          <div class="trend-chart" aria-label="近十二个月签约与回款走势">
+            <div
+              v-for="point in summary.months"
+              :key="point.month"
+              class="trend-column"
+              tabindex="0"
+              @mouseenter="hoveredMonth = point.month"
+              @mouseleave="hoveredMonth = null"
+              @focus="hoveredMonth = point.month"
+              @blur="hoveredMonth = null"
+            >
+              <div v-if="hoveredMonth === point.month" class="trend-tooltip" role="status">
+                <strong>{{ point.month }}</strong>
+                <span>签约额 ¥{{ yuan(point.signedCents) }}</span>
+                <span>已收款 ¥{{ yuan(point.receivedCents) }}</span>
+              </div>
+              <div class="bar-area">
+                <span class="signed-bar" :style="{ height: barHeight(point.signedCents) }" /><span
+                  class="received-bar"
+                  :style="{ height: barHeight(point.receivedCents) }"
+                />
+              </div>
+              <span>{{ monthLabel(point.month) }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="analytics-card outstanding-card">
+          <div class="outstanding-orb">￥</div>
+          <div>
+            <p>当前待收（元）</p>
+            <strong>{{ yuan(summary.outstandingTotalCents) }}</strong
+            ><span>共 {{ summary.outstandingContractCount }} 份合同待跟进</span>
+          </div>
+        </section>
+
+        <section class="analytics-card progress-card">
+          <div class="card-heading compact-heading">
+            <div>
+              <p class="card-kicker">COLLECTION RATE</p>
+              <h2>回款进度</h2>
+            </div>
+            <div class="period-switch" aria-label="回款进度口径">
+              <button
+                v-for="period in COLLECTION_PERIODS"
+                :key="period"
+                :class="{ active: selectedCollectionPeriod === period }"
+                @click="selectedCollectionPeriod = period"
+              >
+                {{ collectionPeriodLabel(period) }}
+              </button>
+            </div>
+          </div>
+          <div class="progress-body">
+            <div class="progress-ring" :style="{ background: progressBackground }">
+              <div>
+                <strong>{{ collectionRate }}%</strong
+                ><span>{{ collectionPeriodLabel(selectedCollectionPeriod) }}回款率</span>
+              </div>
+            </div>
+            <dl>
+              <div>
+                <dt>已回款（元）</dt>
+                <dd>{{ yuan(collectionPeriod?.receivedCents ?? 0) }}</dd>
+              </div>
+              <div>
+                <dt>应回款（元）</dt>
+                <dd>{{ yuan(collectionPeriod?.dueCents ?? 0) }}</dd>
+              </div>
+              <div>
+                <dt>回款笔数</dt>
+                <dd>
+                  {{ collectionPeriod?.receivedCount ?? 0 }} /
+                  {{ collectionPeriod?.dueCount ?? 0 }} 笔
+                </dd>
+              </div>
+              <div class="progress-track"><i :style="{ width: `${collectionRate}%` }" /></div>
+            </dl>
+          </div>
+        </section>
+      </div>
+    </MotionReveal>
+
+    <section class="ledger-shell">
+      <div class="ledger-tabs">
+        <button :class="{ active: view === 'all' }" @click="selectView('all')">
+          全部 <span>{{ summary?.contractCount ?? 0 }}</span>
+        </button>
+        <button :class="{ active: view === 'outstanding' }" @click="selectView('outstanding')">
+          待收款 <span>{{ summary?.outstandingContractCount ?? 0 }}</span>
+        </button>
+        <span class="tab-note">部分收款 {{ summary?.partialContractCount ?? 0 }} 份</span>
+      </div>
+      <div class="ledger-toolbar">
+        <el-input
+          :model-value="q"
+          placeholder="搜索合同号或合同主题"
+          clearable
+          class="ledger-search"
+          @update:model-value="setQuery({ q: $event, page: 1 })"
+        />
+        <el-button :icon="RefreshRight" @click="resetFilters">重置</el-button>
+        <span class="toolbar-summary"
+          >本页待收
+          <strong>{{
+            compactYuan(rows.reduce((sum, row) => sum + row.outstandingCents, 0))
+          }}</strong>
+          元</span
+        >
+      </div>
+      <el-alert
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
       />
-      <el-checkbox
-        :model-value="outstandingOnly"
-        @update:model-value="setQuery({ outstandingOnly: $event ? undefined : 'false', page: 1 })"
-      >
-        只显示未收清
-      </el-checkbox>
-    </div>
-    <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <el-skeleton v-if="loading" :rows="5" animated />
-    <el-empty v-else-if="rows.length === 0" description="没有匹配的合同" />
-    <el-table v-else :data="rows" size="small" @row-click="(row: ContractReceivablePublic) => router.push(`/contracts/${row.id}`)">
-      <el-table-column prop="contractNo" label="合同号" width="130" />
-      <el-table-column prop="title" label="标题" min-width="180" />
-      <el-table-column label="合同金额（元）" width="130">
-        <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
-      </el-table-column>
-      <el-table-column label="已到款（元）" width="120">
-        <template #default="{ row }">{{ yuan(row.receivedTotalCents) }}</template>
-      </el-table-column>
-      <el-table-column label="未收（元）" width="120">
-        <template #default="{ row }">
-          <span :class="{ 'text-alert': row.outstandingCents > 0 }">{{ yuan(row.outstandingCents) }}</span>
+      <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}-${view}`">
+        <el-skeleton v-if="loading" :rows="6" animated />
+        <el-empty
+          v-else-if="rows.length === 0"
+          :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的应收合同')"
+        />
+        <template v-else>
+          <el-table
+            :data="rows"
+            class="receivables-table"
+            @row-click="(row: ContractReceivablePublic) => canViewContract && router.push(`/contracts/${row.id}`)"
+          >
+            <el-table-column prop="contractNo" label="合同号" min-width="142" />
+            <el-table-column prop="title" label="合同主题" min-width="190" show-overflow-tooltip />
+            <el-table-column label="合同金额（元）" width="145" align="right"
+              ><template #default="{ row }">{{ yuan(row.amountCents) }}</template></el-table-column
+            >
+            <el-table-column label="已到款（元）" width="130" align="right"
+              ><template #default="{ row }">{{
+                yuan(row.receivedTotalCents)
+              }}</template></el-table-column
+            >
+            <el-table-column label="未收（元）" width="130" align="right"
+              ><template #default="{ row }"
+                ><span :class="{ 'text-alert': row.outstandingCents > 0 }">{{
+                  yuan(row.outstandingCents)
+                }}</span></template
+              ></el-table-column
+            >
+            <el-table-column label="状态" width="112" align="center"
+              ><template #default="{ row }"
+                ><el-tag
+                  :type="
+                    receivableStatus(row) === 'settled'
+                      ? 'success'
+                      : receivableStatus(row) === 'partial'
+                        ? 'primary'
+                        : 'warning'
+                  "
+                  effect="light"
+                  size="small"
+                  >{{ STATUS_LABELS[receivableStatus(row)] }}</el-tag
+                ></template
+              ></el-table-column
+            >
+            <el-table-column prop="signDate" label="签约日" width="116" />
+            <el-table-column v-if="canViewContract" label="操作" width="76" fixed="right"
+              ><template #default="{ row }"
+                ><el-button link type="primary" @click.stop="router.push(`/contracts/${row.id}`)"
+                  >查看</el-button
+                ></template
+              ></el-table-column
+            >
+          </el-table>
+          <footer class="ledger-footer">
+            <span>共 {{ total }} 份合同</span
+            ><el-pagination
+              v-if="total > 20"
+              layout="prev, pager, next"
+              :total="total"
+              :page-size="20"
+              :current-page="page"
+              @current-change="setQuery({ page: $event })"
+            />
+          </footer>
         </template>
-      </el-table-column>
-      <el-table-column prop="signDate" label="签约日" width="110" />
-      <el-table-column label="操作" width="90">
-        <template #default="{ row }">
-          <el-button link type="primary" @click.stop="router.push(`/contracts/${row.id}`)">合同</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-    <el-pagination
-      v-if="total > 20"
-      layout="prev, pager, next"
-      :total="total"
-      :page-size="20"
-      :current-page="page"
-      @current-change="setQuery({ page: $event })"
-    />
-  </el-card>
+      </MotionReveal>
+    </section>
+  </section>
 </template>
 
 <style scoped>
-.filters {
+.receivables-page {
+  --collection-navy: #172b4d;
+  --collection-blue: #1369e8;
+  --collection-pale: #a9d0ff;
+  --collection-line: #e4ebf5;
+  color: var(--collection-navy);
+}
+.page-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 2px 4px 20px;
+}
+.eyebrow,
+.card-kicker {
+  margin: 0 0 4px;
+  color: #6d86a7;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+.page-heading h1 {
+  margin: 0;
+  font-size: 26px;
+  letter-spacing: -0.04em;
+}
+.page-heading p:not(.eyebrow) {
+  margin: 6px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+.heading-actions {
+  display: flex;
+  gap: 8px;
+}
+.analytics-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(235px, 0.9fr) minmax(340px, 1.12fr);
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.analytics-card,
+.ledger-shell {
+  border: 1px solid var(--collection-line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(23, 43, 77, 0.035);
+}
+.analytics-card {
+  min-height: 166px;
+  padding: 14px 16px;
+}
+.card-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 12px;
+}
+.card-heading h2 {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+.trend-key {
   display: flex;
   gap: 12px;
+  color: #60718d;
+  font-size: 12px;
+}
+.trend-key span {
+  display: inline-flex;
   align-items: center;
-  margin-bottom: 12px;
-  flex-wrap: wrap;
+  gap: 5px;
+  white-space: nowrap;
+}
+.trend-key i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.signed-key {
+  background: var(--collection-pale);
+}
+.received-key {
+  background: var(--collection-blue);
+}
+.trend-chart {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(18px, 1fr));
+  align-items: end;
+  gap: 8px;
+  height: 104px;
+  margin-top: 9px;
+  padding: 5px 4px 0;
+  border-bottom: 1px solid #eaf0f7;
+  background: repeating-linear-gradient(to bottom, transparent 0, transparent 25px, #edf2f8 26px);
+}
+.trend-column {
+  position: relative;
+  display: grid;
+  grid-template-rows: 76px auto;
+  gap: 5px;
+  min-width: 0;
+  color: #71809a;
+  font-size: 11px;
+  text-align: center;
+  outline: none;
+  cursor: crosshair;
+}
+.trend-column:focus-visible .bar-area {
+  outline: 2px solid color-mix(in srgb, var(--collection-blue) 45%, transparent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.bar-area {
+  position: relative;
+  align-self: end;
+  height: 76px;
+}
+.signed-bar,
+.received-bar {
+  position: absolute;
+  right: 12%;
+  bottom: 0;
+  left: 12%;
+  border-radius: 4px 4px 0 0;
+  transition: height 0.25s ease;
+}
+.signed-bar {
+  background: var(--collection-pale);
+}
+.received-bar {
+  background: var(--collection-blue);
+}
+.trend-tooltip {
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  display: grid;
+  min-width: 142px;
+  gap: 3px;
+  padding: 8px 9px;
+  border: 1px solid #d7e4f5;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 8px 20px rgb(24 52 93 / 0.14);
+  color: #4d6281;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: left;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.trend-tooltip strong {
+  color: var(--collection-navy);
+  font-size: 12px;
+}
+.outstanding-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: linear-gradient(135deg, #fff 0%, #fff 67%, #fbfcff 100%);
+}
+.outstanding-orb {
+  display: grid;
+  flex: 0 0 52px;
+  width: 52px;
+  height: 52px;
+  place-items: center;
+  border-radius: 50%;
+  color: #e64c51;
+  background: #fff0f1;
+  font-size: 22px;
+  font-weight: 700;
+}
+.outstanding-card p {
+  margin: 0 0 5px;
+  color: #7b899d;
+  font-size: 13px;
+}
+.outstanding-card strong {
+  display: block;
+  color: #ef3139;
+  font-size: 23px;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+.outstanding-card span {
+  display: block;
+  margin-top: 8px;
+  color: #71809a;
+  font-size: 12px;
+}
+.progress-card {
+  padding-bottom: 13px;
+}
+.compact-heading {
+  margin-bottom: 5px;
+}
+.period-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid #dce6f4;
+  border-radius: 6px;
+  background: #f8fbff;
+}
+.period-switch button {
+  min-width: 36px;
+  height: 27px;
+  padding: 0 8px;
+  border: 0;
+  border-left: 1px solid #dce6f4;
+  background: transparent;
+  color: #60718d;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.period-switch button:first-child {
+  border-left: 0;
+}
+.period-switch button.active {
+  background: var(--collection-blue);
+  color: #fff;
+  font-weight: 700;
+}
+.progress-body {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
+.progress-ring {
+  display: grid;
+  flex: 0 0 104px;
+  width: 104px;
+  height: 104px;
+  place-items: center;
+  border-radius: 50%;
+}
+.progress-ring > div {
+  display: grid;
+  width: 76px;
+  height: 76px;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+}
+.progress-ring strong {
+  display: block;
+  font-size: 23px;
+  line-height: 1;
+}
+.progress-ring span {
+  color: #71809a;
+  font-size: 10px;
+}
+.progress-body dl {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.progress-body dl > div:not(.progress-track) {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+.progress-body dt {
+  color: #6c7d96;
+}
+.progress-body dd {
+  margin: 0;
+  color: #1a2e50;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.progress-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: #e8eef7;
+}
+.progress-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--collection-blue);
+}
+.ledger-shell {
+  overflow: hidden;
+}
+.ledger-tabs {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  min-height: 51px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--collection-line);
+}
+.ledger-tabs button {
+  height: 51px;
+  padding: 0 5px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: #5f708b;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ledger-tabs button.active {
+  border-color: var(--collection-blue);
+  color: var(--collection-blue);
+  font-weight: 700;
+}
+.ledger-tabs button span {
+  margin-left: 3px;
+}
+.tab-note {
+  margin-left: auto;
+  color: #8190a8;
+  font-size: 12px;
+}
+.ledger-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--collection-line);
+  background: #fcfdff;
+}
+.ledger-search {
+  width: min(330px, 100%);
+}
+.toolbar-summary {
+  margin-left: auto;
+  color: #70809a;
+  font-size: 12px;
+}
+.toolbar-summary strong {
+  margin: 0 3px;
+  color: var(--collection-blue);
+  font-size: 15px;
+}
+.receivables-table :deep(th.el-table__cell) {
+  height: 48px;
+  color: #536782;
+  background: #fbfcff;
+  font-size: 12px;
+  font-weight: 700;
+}
+.receivables-table :deep(td.el-table__cell) {
+  height: 48px;
+  color: #364b6b;
+}
+.receivables-table :deep(.el-table__row) {
+  cursor: pointer;
 }
 .text-alert {
-  color: var(--rd-alert);
-  font-weight: 600;
+  color: #e83b43;
+  font-weight: 700;
+}
+.ledger-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 54px;
+  padding: 0 16px;
+  color: #7b8ba3;
+  font-size: 12px;
+}
+@media (max-width: 1180px) {
+  .analytics-grid {
+    grid-template-columns: minmax(0, 1.3fr) minmax(260px, 1fr);
+  }
+  .progress-card {
+    grid-column: span 2;
+  }
+  .page-heading {
+    align-items: start;
+  }
+}
+@media (max-width: 760px) {
+  .page-heading,
+  .heading-actions,
+  .ledger-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .page-heading h1 {
+    font-size: 23px;
+  }
+  .analytics-grid {
+    grid-template-columns: 1fr;
+  }
+  .progress-card {
+    grid-column: auto;
+  }
+  .trend-key {
+    gap: 8px;
+    font-size: 11px;
+  }
+  .analytics-card {
+    padding: 16px;
+  }
+  .progress-body {
+    justify-content: center;
+  }
+  .ledger-tabs {
+    gap: 16px;
+    overflow-x: auto;
+  }
+  .tab-note {
+    display: none;
+  }
+  .ledger-search {
+    width: 100%;
+  }
+  .toolbar-summary {
+    margin-left: 0;
+  }
+  .ledger-footer {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 16px;
+  }
 }
 </style>

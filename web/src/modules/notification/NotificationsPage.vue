@@ -9,7 +9,8 @@ import {
   markNotificationUnread,
 } from '../../api/notification';
 import { getTask } from '../../api/work';
-import { ApiClientError } from '../../api/client';
+import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -18,6 +19,7 @@ const items = ref<NotificationPublic[]>([]);
 const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 
 const unreadOnly = computed(() => route.query.unreadOnly === 'true');
 const typeFilter = computed(() => String(route.query.type ?? ''));
@@ -62,6 +64,7 @@ function entityLink(item: NotificationPublic): string | null {
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     const data = await listNotifications({
       unreadOnly: unreadOnly.value || undefined,
@@ -72,8 +75,9 @@ async function load() {
     items.value = data.items;
     total.value = data.total;
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '无法加载通知';
+    const failure = parseContentLoadFailure(error, '无法加载通知');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -88,7 +92,7 @@ async function onMarkRead(item: NotificationPublic) {
     await load();
   } catch (error) {
     errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '操作失败';
+      formatApiError(error, '操作失败');
   }
 }
 
@@ -98,7 +102,7 @@ async function onMarkUnread(item: NotificationPublic) {
     await load();
   } catch (error) {
     errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '操作失败';
+      formatApiError(error, '操作失败');
   }
 }
 
@@ -108,7 +112,7 @@ async function onReadAll() {
     await load();
   } catch (error) {
     errorMessage.value =
-      error instanceof ApiClientError ? error.envelope.error.message : '操作失败';
+      formatApiError(error, '操作失败');
   }
 }
 
@@ -165,8 +169,12 @@ async function goToEntity(item: NotificationPublic) {
       </el-select>
     </div>
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+    <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}`">
     <el-skeleton v-if="loading" :rows="5" animated />
-    <el-empty v-else-if="items.length === 0" description="暂无通知" />
+    <el-empty
+      v-else-if="items.length === 0"
+      :description="contentEmptyDescription(forbiddenEmpty, '暂无通知')"
+    />
     <el-table v-else :data="items">
       <el-table-column label="状态" width="70">
         <template #default="{ row }">
@@ -199,6 +207,7 @@ async function goToEntity(item: NotificationPublic) {
       :current-page="page"
       @current-change="setQuery({ page: $event })"
     />
+    </MotionReveal>
   </el-card>
 </template>
 

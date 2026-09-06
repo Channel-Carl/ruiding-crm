@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import {
-  ArrowUp,
   Document,
   Headset,
   Location,
@@ -13,7 +12,11 @@ import {
   TrendCharts,
   User,
 } from '@element-plus/icons-vue';
-import type { OrganizationOverview, OrganizationUnitPublic, ResearchTopicPublic } from '@ruiding/shared';
+import type {
+  OrganizationOverview,
+  OrganizationUnitPublic,
+  ResearchTopicPublic,
+} from '@ruiding/shared';
 import { ORGANIZATION_TYPE_LABELS, ORGANIZATION_IMPORTANCE_LABELS, labelOf } from '@ruiding/shared';
 import OrgActivityPanel from './OrgActivityPanel.vue';
 import OrgTasksPanel from './OrgTasksPanel.vue';
@@ -37,7 +40,11 @@ const props = defineProps<{
   topicsEditing: boolean;
   topicOptions: ResearchTopicPublic[];
   canEdit: boolean;
+  canContactEdit: boolean;
   canOpportunityEdit: boolean;
+  canContractEdit: boolean;
+  canAssetEdit: boolean;
+  canServiceEdit: boolean;
   canArchive: boolean;
   isAdmin: boolean;
 }>();
@@ -89,7 +96,9 @@ const kpiCards = computed(() => [
   {
     key: 'opportunities',
     label: '活跃商机',
-    value: props.overview?.opportunities.forbidden ? '—' : (props.overview?.opportunities.total ?? 0),
+    value: props.overview?.opportunities.forbidden
+      ? '暂无'
+      : (props.overview?.opportunities.total ?? 0),
     unit: '个',
     icon: TrendCharts,
     tone: 'purple',
@@ -97,7 +106,7 @@ const kpiCards = computed(() => [
   {
     key: 'assets',
     label: '设备',
-    value: props.overview?.assets.forbidden ? '—' : (props.overview?.assets.total ?? 0),
+    value: props.overview?.assets.forbidden ? '暂无' : (props.overview?.assets.total ?? 0),
     unit: '台',
     icon: Monitor,
     tone: 'green',
@@ -105,7 +114,9 @@ const kpiCards = computed(() => [
   {
     key: 'service',
     label: '售后工单',
-    value: props.overview?.serviceCases.forbidden ? '—' : (props.overview?.serviceCases.total ?? 0),
+    value: props.overview?.serviceCases.forbidden
+      ? '暂无'
+      : (props.overview?.serviceCases.total ?? 0),
     unit: '个',
     icon: Headset,
     tone: 'orange',
@@ -141,11 +152,17 @@ function closeTopicsDialog() {
 }
 
 function viewAllContacts() {
-  void router.push({ path: '/contacts', query: { organizationUnitId: String(props.detail.id), includeDescendants: '1' } });
+  void router.push({
+    path: '/contacts',
+    query: { organizationUnitId: String(props.detail.id), includeDescendants: '1' },
+  });
 }
 
 function viewAllOpportunities() {
-  void router.push({ path: '/opportunities', query: { organizationUnitId: String(props.detail.id) } });
+  void router.push({
+    path: '/opportunities',
+    query: { organizationUnitId: String(props.detail.id) },
+  });
 }
 
 function viewAllContracts() {
@@ -157,7 +174,31 @@ function viewAllAssets() {
 }
 
 function viewAllServiceCases() {
-  void router.push({ path: '/service-cases', query: { organizationUnitId: String(props.detail.id) } });
+  void router.push({
+    path: '/service-cases',
+    query: { organizationUnitId: String(props.detail.id) },
+  });
+}
+
+function createContract() {
+  void router.push({
+    path: '/contracts',
+    query: { create: '1', organizationUnitId: String(props.detail.id) },
+  });
+}
+
+function createAsset() {
+  void router.push({
+    path: '/assets',
+    query: { create: '1', organizationUnitId: String(props.detail.id) },
+  });
+}
+
+function createServiceCase() {
+  void router.push({
+    path: '/service-cases',
+    query: { create: '1', organizationUnitId: String(props.detail.id) },
+  });
 }
 </script>
 
@@ -169,32 +210,66 @@ function viewAllServiceCases() {
           <h1>{{ detail.name }}</h1>
           <div class="org-360-tags">
             <el-tag effect="plain" size="small">
-              <span data-testid="org-detail-type">{{ labelOf(ORGANIZATION_TYPE_LABELS, detail.type) }}</span>
+              <span data-testid="org-detail-type">{{
+                labelOf(ORGANIZATION_TYPE_LABELS, detail.type)
+              }}</span>
             </el-tag>
-            <el-tag v-if="detail.importance === 'key'" type="warning" effect="plain" size="small">重点客户</el-tag>
+            <el-tag v-if="detail.importance === 'key'" type="warning" effect="plain" size="small"
+              >重点客户</el-tag
+            >
             <el-tag :type="detail.archivedAt ? 'info' : 'success'" effect="plain" size="small">
               {{ detail.archivedAt ? '已归档' : '有效' }}
             </el-tag>
           </div>
         </div>
         <div class="org-360-meta">
-          <span><el-icon><Location /></el-icon>{{ regionLabel }}</span>
-          <span><el-icon><Medal /></el-icon>客户级别：{{ labelOf(ORGANIZATION_IMPORTANCE_LABELS, detail.importance) }}</span>
+          <span
+            ><el-icon><Location /></el-icon>{{ regionLabel }}</span
+          >
+          <span
+            ><el-icon><Medal /></el-icon>客户级别：{{
+              labelOf(ORGANIZATION_IMPORTANCE_LABELS, detail.importance)
+            }}</span
+          >
         </div>
       </div>
       <div class="org-360-hero__side">
         <small v-if="updatedLabel" class="org-360-updated">最近更新：{{ updatedLabel }}</small>
         <div class="org-360-actions">
           <el-button v-if="canEdit" size="small" @click="emit('edit')">编辑机构</el-button>
-          <el-button v-if="canEdit" size="small" data-testid="org-create-contact" @click="emit('createContact')">新增联系人</el-button>
-          <el-button v-if="canOpportunityEdit" type="primary" size="small" @click="emit('createOpportunity')">新增商机</el-button>
-          <el-button v-if="canEdit" size="small" data-testid="org-topics-manage" @click="openTopicsDialog">研究方向</el-button>
-          <el-dropdown v-if="canEdit || canArchive || isAdmin" trigger="click" @command="(cmd: string) => emit('more', cmd)">
+          <el-button
+            v-if="canContactEdit"
+            size="small"
+            data-testid="org-create-contact"
+            @click="emit('createContact')"
+            >新增联系人</el-button
+          >
+          <el-button
+            v-if="canOpportunityEdit"
+            type="primary"
+            size="small"
+            @click="emit('createOpportunity')"
+            >新增商机</el-button
+          >
+          <el-button
+            v-if="canEdit"
+            size="small"
+            data-testid="org-topics-manage"
+            @click="openTopicsDialog"
+            >研究方向</el-button
+          >
+          <el-dropdown
+            v-if="canEdit || canArchive || isAdmin"
+            trigger="click"
+            @command="(cmd: string) => emit('more', cmd)"
+          >
             <el-button size="small" :icon="MoreFilled" aria-label="更多操作" />
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item v-if="canEdit" command="move">移动机构</el-dropdown-item>
-                <el-dropdown-item v-if="canArchive" command="archive">{{ detail.archivedAt ? '恢复机构' : '归档机构' }}</el-dropdown-item>
+                <el-dropdown-item v-if="canArchive" command="archive">{{
+                  detail.archivedAt ? '恢复机构' : '归档机构'
+                }}</el-dropdown-item>
                 <el-dropdown-item v-if="isAdmin" divided command="merge">合并机构</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -213,7 +288,7 @@ function viewAllServiceCases() {
           <strong class="kpi-card__value">
             {{ card.value }}<small>{{ card.unit }}</small>
           </strong>
-          <span class="kpi-card__delta">较上月 <em class="flat"><ArrowUp /> —</em></span>
+          <span class="kpi-card__delta">较上月 <em class="flat">暂无对比</em></span>
         </div>
       </article>
     </section>
@@ -226,59 +301,122 @@ function viewAllServiceCases() {
         </header>
         <ul v-if="orgContacts.length" class="block-list">
           <li v-for="item in orgContacts.slice(0, 3)" :key="item.id">
-            <el-button link class="block-list__title" @click="router.push({ path: '/contacts', query: { contactId: String(item.id) } })">
+            <el-button
+              link
+              class="block-list__title"
+              @click="router.push({ path: '/contacts', query: { contactId: String(item.id) } })"
+            >
               {{ item.name }}
             </el-button>
             <p v-if="item.title" class="block-list__sub">{{ item.title }}</p>
           </li>
         </ul>
         <p v-else class="block-empty">暂无联系人</p>
-        <el-button class="block-card__action" size="small" plain @click="viewAllContacts">查看全部</el-button>
+        <div class="block-card__actions">
+          <el-button class="block-card__action" size="small" plain @click="viewAllContacts"
+            >查看全部</el-button
+          >
+          <el-button
+            v-if="canContactEdit"
+            class="block-card__action"
+            size="small"
+            type="primary"
+            @click="emit('createContact')"
+            >新建</el-button
+          >
+        </div>
       </article>
 
       <article class="block-card block-card--accent">
         <header class="block-card__head">
           <h3>销售机会</h3>
-          <span>{{ overview.opportunities.forbidden ? '无权限' : overview.opportunities.total }}</span>
+          <span>{{
+            overview.opportunities.forbidden ? '暂无' : overview.opportunities.total
+          }}</span>
         </header>
         <ul v-if="overview.opportunities.items.length" class="block-list">
           <li v-for="item in overview.opportunities.items.slice(0, 3)" :key="item.id">
             <div class="block-list__row">
-              <el-button link class="block-list__title" @click="router.push(`/opportunities/${item.id}`)">{{ item.title }}</el-button>
-              <span v-if="item.trackingStatus" class="block-tag block-tag--blue">{{ item.trackingStatus }}</span>
+              <el-button
+                link
+                class="block-list__title"
+                @click="router.push(`/opportunities/${item.id}`)"
+                >{{ item.title }}</el-button
+              >
+              <span v-if="item.trackingStatus" class="block-tag block-tag--blue">{{
+                item.trackingStatus
+              }}</span>
             </div>
-            <p v-if="item.amountCents > 0" class="block-list__sub">{{ formatYuan(item.amountCents) }}</p>
+            <p v-if="item.amountCents > 0" class="block-list__sub">
+              {{ formatYuan(item.amountCents) }}
+            </p>
           </li>
         </ul>
-        <p v-else class="block-empty">{{ overview.opportunities.forbidden ? '无商机查看权限' : '暂无销售机会' }}</p>
-        <el-button v-if="!overview.opportunities.forbidden" class="block-card__action" size="small" plain @click="viewAllOpportunities">查看全部</el-button>
+        <p v-else class="block-empty">
+          {{ overview.opportunities.forbidden ? '暂无' : '暂无销售机会' }}
+        </p>
+        <div v-if="!overview.opportunities.forbidden" class="block-card__actions">
+          <el-button class="block-card__action" size="small" plain @click="viewAllOpportunities"
+            >查看全部</el-button
+          >
+          <el-button
+            v-if="canOpportunityEdit"
+            class="block-card__action"
+            size="small"
+            type="primary"
+            @click="emit('createOpportunity')"
+            >新建</el-button
+          >
+        </div>
       </article>
 
       <article class="block-card">
         <header class="block-card__head">
           <h3>合同</h3>
-          <span>{{ overview.contracts.forbidden ? '无权限' : overview.contracts.total }}</span>
+          <span>{{ overview.contracts.forbidden ? '暂无' : overview.contracts.total }}</span>
         </header>
         <ul v-if="overview.contracts.items.length" class="block-list">
           <li v-for="item in overview.contracts.items.slice(0, 3)" :key="item.id">
             <div class="block-list__row">
-              <el-button link class="block-list__title" @click="router.push(`/contracts/${item.id}`)">
+              <el-button
+                link
+                class="block-list__title"
+                @click="router.push(`/contracts/${item.id}`)"
+              >
                 <el-icon><Document /></el-icon>{{ item.contractNo }}
               </el-button>
-              <span class="block-tag" :class="item.outstandingCents > 0 ? 'block-tag--orange' : 'block-tag--green'">
+              <span
+                v-if="overview.contracts.paymentStatusVisible"
+                class="block-tag"
+                :class="item.outstandingCents > 0 ? 'block-tag--orange' : 'block-tag--green'"
+              >
                 {{ contractPaymentLabel(item.outstandingCents) }}
               </span>
             </div>
           </li>
         </ul>
-        <p v-else class="block-empty">{{ overview.contracts.forbidden ? '无合同查看权限' : '暂无合同' }}</p>
-        <el-button v-if="!overview.contracts.forbidden" class="block-card__action" size="small" plain @click="viewAllContracts">查看全部</el-button>
+        <p v-else class="block-empty">
+          {{ overview.contracts.forbidden ? '暂无' : '暂无合同' }}
+        </p>
+        <div v-if="!overview.contracts.forbidden" class="block-card__actions">
+          <el-button class="block-card__action" size="small" plain @click="viewAllContracts"
+            >查看全部</el-button
+          >
+          <el-button
+            v-if="canContractEdit"
+            class="block-card__action"
+            size="small"
+            type="primary"
+            @click="createContract"
+            >新建</el-button
+          >
+        </div>
       </article>
 
       <article class="block-card">
         <header class="block-card__head">
           <h3>设备</h3>
-          <span>{{ overview.assets.forbidden ? '无权限' : overview.assets.total }}</span>
+          <span>{{ overview.assets.forbidden ? '暂无' : overview.assets.total }}</span>
         </header>
         <ul v-if="overview.assets.items.length" class="block-list">
           <li v-for="item in overview.assets.items.slice(0, 3)" :key="item.id">
@@ -291,26 +429,63 @@ function viewAllServiceCases() {
             <p v-if="item.serialNo" class="block-list__sub">{{ item.serialNo }}</p>
           </li>
         </ul>
-        <p v-else class="block-empty">{{ overview.assets.forbidden ? '无设备查看权限' : '暂无设备' }}</p>
-        <el-button v-if="!overview.assets.forbidden" class="block-card__action" size="small" plain @click="viewAllAssets">查看全部</el-button>
+        <p v-else class="block-empty">
+          {{ overview.assets.forbidden ? '暂无' : '暂无设备' }}
+        </p>
+        <div v-if="!overview.assets.forbidden" class="block-card__actions">
+          <el-button class="block-card__action" size="small" plain @click="viewAllAssets"
+            >查看全部</el-button
+          >
+          <el-button
+            v-if="canAssetEdit"
+            class="block-card__action"
+            size="small"
+            type="primary"
+            @click="createAsset"
+            >新建</el-button
+          >
+        </div>
       </article>
 
       <article class="block-card">
         <header class="block-card__head">
           <h3>售后</h3>
-          <span>{{ overview.serviceCases.forbidden ? '无权限' : overview.serviceCases.total }}</span>
+          <span>{{
+            overview.serviceCases.forbidden ? '暂无' : overview.serviceCases.total
+          }}</span>
         </header>
         <ul v-if="overview.serviceCases.items.length" class="block-list">
           <li v-for="item in overview.serviceCases.items.slice(0, 3)" :key="item.id">
             <div class="block-list__row">
-              <el-button link class="block-list__title" @click="router.push(`/service-cases/${item.id}`)">{{ item.subject }}</el-button>
+              <el-button
+                link
+                class="block-list__title"
+                @click="router.push(`/service-cases/${item.id}`)"
+                >{{ item.subject }}</el-button
+              >
               <span class="block-tag block-tag--blue">待处理</span>
             </div>
-            <p v-if="item.scheduledAt" class="block-list__sub">{{ formatSchedule(item.scheduledAt) }}</p>
+            <p v-if="item.scheduledAt" class="block-list__sub">
+              {{ formatSchedule(item.scheduledAt) }}
+            </p>
           </li>
         </ul>
-        <p v-else class="block-empty">{{ overview.serviceCases.forbidden ? '无售后查看权限' : '暂无售后' }}</p>
-        <el-button v-if="!overview.serviceCases.forbidden" class="block-card__action" size="small" plain @click="viewAllServiceCases">查看全部</el-button>
+        <p v-else class="block-empty">
+          {{ overview.serviceCases.forbidden ? '暂无' : '暂无售后' }}
+        </p>
+        <div v-if="!overview.serviceCases.forbidden" class="block-card__actions">
+          <el-button class="block-card__action" size="small" plain @click="viewAllServiceCases"
+            >查看全部</el-button
+          >
+          <el-button
+            v-if="canServiceEdit"
+            class="block-card__action"
+            size="small"
+            type="primary"
+            @click="createServiceCase"
+            >新建</el-button
+          >
+        </div>
       </article>
     </section>
 
@@ -323,13 +498,21 @@ function viewAllServiceCases() {
           <span v-if="detail.children.length">下级 {{ detail.children.length }} 个</span>
         </div>
         <div v-if="detail.parentId || detail.children.length" class="org-tree">
-          <div v-if="detail.parentId" class="tree-node tree-node--clickable" @click="emit('openDetail', detail.parentId!)">
-            <span class="tree-avatar"><el-icon><OfficeBuilding /></el-icon></span>
+          <div
+            v-if="detail.parentId"
+            class="tree-node tree-node--clickable"
+            @click="emit('openDetail', detail.parentId!)"
+          >
+            <span class="tree-avatar"
+              ><el-icon><OfficeBuilding /></el-icon
+            ></span>
             <span class="tree-name">{{ parentNameLabel }}</span>
           </div>
           <span v-if="detail.parentId" class="tree-drop"></span>
           <div class="tree-node tree-node--current">
-            <span class="tree-avatar tree-avatar--self"><el-icon><OfficeBuilding /></el-icon></span>
+            <span class="tree-avatar tree-avatar--self"
+              ><el-icon><OfficeBuilding /></el-icon
+            ></span>
             <span class="tree-name tree-name--self">{{ detail.name }}</span>
           </div>
           <template v-if="detail.children.length">
@@ -337,11 +520,15 @@ function viewAllServiceCases() {
             <div class="tree-children">
               <div v-for="child in detail.children.slice(0, 4)" :key="child.id" class="tree-child">
                 <div class="tree-node tree-node--clickable" @click="emit('openDetail', child.id)">
-                  <span class="tree-avatar"><el-icon><OfficeBuilding /></el-icon></span>
+                  <span class="tree-avatar"
+                    ><el-icon><OfficeBuilding /></el-icon
+                  ></span>
                   <span class="tree-name">{{ child.name }}</span>
                 </div>
               </div>
-              <span v-if="detail.children.length > 4" class="tree-more">等 {{ detail.children.length }} 个</span>
+              <span v-if="detail.children.length > 4" class="tree-more"
+                >等 {{ detail.children.length }} 个</span
+              >
             </div>
           </template>
         </div>
@@ -349,7 +536,13 @@ function viewAllServiceCases() {
       </section>
     </section>
 
-    <el-dialog v-model="topicsDialogOpen" title="研究方向" width="480px" @close="closeTopicsDialog">
+    <el-dialog
+      v-model="topicsDialogOpen"
+      title="研究方向"
+      width="480px"
+      append-to-body
+      @close="closeTopicsDialog"
+    >
       <p class="topics-hint">为当前机构关联研究方向标签，便于检索与归类。</p>
       <el-select
         :model-value="detail.topicIds ?? []"
@@ -361,10 +554,17 @@ function viewAllServiceCases() {
         style="width: 100%"
         @update:model-value="(ids: number[]) => emit('topics', ids)"
       >
-        <el-option v-for="topic in topicOptions" :key="topic.id" :label="topic.path.join(' / ')" :value="topic.id" />
+        <el-option
+          v-for="topic in topicOptions"
+          :key="topic.id"
+          :label="topic.path.join(' / ')"
+          :value="topic.id"
+        />
       </el-select>
       <div v-if="(detail.topicIds ?? []).length" class="topic-preview">
-        <el-tag v-for="id in detail.topicIds" :key="id" effect="plain" size="small">{{ topicLabel(id) }}</el-tag>
+        <el-tag v-for="id in detail.topicIds" :key="id" effect="plain" size="small">{{
+          topicLabel(id)
+        }}</el-tag>
       </div>
       <template #footer>
         <el-button type="primary" @click="closeTopicsDialog">完成</el-button>
@@ -669,9 +869,15 @@ function viewAllServiceCases() {
   font-size: 12px;
 }
 
+.block-card__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: auto;
+}
+
 .block-card__action {
   width: 100%;
-  margin-top: auto;
   margin-left: 0;
 }
 
@@ -805,7 +1011,7 @@ function viewAllServiceCases() {
 }
 
 .tree-children::before {
-  content: "";
+  content: '';
   position: absolute;
   top: 0;
   right: 24px;
@@ -820,7 +1026,7 @@ function viewAllServiceCases() {
 }
 
 .tree-child::before {
-  content: "";
+  content: '';
   position: absolute;
   top: 0;
   left: 50%;

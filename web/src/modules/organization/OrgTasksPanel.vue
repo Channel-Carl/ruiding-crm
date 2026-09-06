@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus';
 import type { TaskListItem, TaskPublic } from '@ruiding/shared';
 import { completeTask, listTasks } from '../../api/work';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
-import { ApiClientError } from '../../api/client';
+import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 
 const props = defineProps<{ orgId: number }>();
@@ -15,6 +15,7 @@ const auth = useAuthStore();
 const canComplete = computed(() => auth.canEdit('work'));
 const loading = ref(false);
 const errorMessage = ref('');
+const forbiddenEmpty = ref(false);
 const items = ref<TaskListItem[]>([]);
 const total = ref(0);
 const accounts = ref<AccountOption[]>([]);
@@ -22,6 +23,7 @@ const accounts = ref<AccountOption[]>([]);
 async function load() {
   loading.value = true;
   errorMessage.value = '';
+  forbiddenEmpty.value = false;
   try {
     const data = await listTasks({
       organizationUnitId: props.orgId,
@@ -32,7 +34,9 @@ async function load() {
     items.value = data.items;
     total.value = data.total;
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '无法加载待跟进事项';
+    const failure = parseContentLoadFailure(error, '无法加载待跟进事项');
+    errorMessage.value = failure.errorMessage;
+    forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
   }
@@ -88,7 +92,7 @@ async function onComplete(task: TaskPublic) {
     await load();
     emit('changed');
   } catch (error) {
-    ElMessage.error(error instanceof ApiClientError ? error.envelope.error.message : '操作失败');
+    ElMessage.error(formatApiError(error, '操作失败'));
   }
 }
 </script>
@@ -100,6 +104,7 @@ async function onComplete(task: TaskPublic) {
     </div>
     <el-skeleton v-if="loading" :rows="3" animated />
     <el-alert v-else-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+    <p v-else-if="forbiddenEmpty" class="panel-empty">暂无</p>
     <p v-else-if="items.length === 0" class="panel-empty">暂无待跟进事项</p>
     <ul v-else class="task-list">
       <li v-for="task in items" :key="task.id">
