@@ -10,3 +10,9 @@ export function formatServiceCaseRegion(input: {
   if (region && detail) return `${region} ${detail}`;
   return region || detail || '—';
 }
+
+export function serviceCaseMethodLabel(isOnline?: boolean | null): string {
+  if (isOnline === true) return '远程指导';
+  if (isOnline === false) return '现场服务';
+  return '未填写';
+}

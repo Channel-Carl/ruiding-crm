@@ -18,6 +18,7 @@ export type AppBindings = {
   Variables: {
     requestId: string;
     account?: AuthenticatedAccount;
+    actor?: import('./db/repositories/account.repository').AccountRow;
     sessionId?: number;
   };
 };

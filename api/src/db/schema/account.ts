@@ -51,6 +51,10 @@ export const accountPermission = sqliteTable(
     canView: integer('can_view').notNull().default(0),
     canEdit: integer('can_edit').notNull().default(0),
     canArchive: integer('can_archive').notNull().default(0),
+    canViewContractAmount: integer('can_view_contract_amount').notNull().default(0),
+    canViewActualContractAmount: integer('can_view_actual_contract_amount').notNull().default(0),
+    canViewContractBuyer: integer('can_view_contract_buyer').notNull().default(0),
+    canViewPaymentStatus: integer('can_view_payment_status').notNull().default(0),
     updatedAt: text('updated_at').notNull(),
     updatedByAccountId: integer('updated_by_account_id')
       .notNull()
@@ -60,14 +64,22 @@ export const accountPermission = sqliteTable(
     primaryKey({ columns: [table.accountId, table.module] }),
     check(
       'account_permission_module',
-      sql`${table.module} IN ('customer_map','research','opportunity','work','contract','asset','service','dashboard','system')`,
+      sql`${table.module} IN ('customer_map','research','opportunity','work','contract','payment','asset','service','dashboard','system')`,
     ),
     check('account_permission_can_view', sql`${table.canView} IN (0, 1)`),
     check('account_permission_can_edit', sql`${table.canEdit} IN (0, 1)`),
     check('account_permission_can_archive', sql`${table.canArchive} IN (0, 1)`),
+    check('account_permission_contract_amount', sql`${table.canViewContractAmount} IN (0, 1)`),
+    check('account_permission_actual_contract_amount', sql`${table.canViewActualContractAmount} IN (0, 1)`),
+    check('account_permission_contract_buyer', sql`${table.canViewContractBuyer} IN (0, 1)`),
+    check('account_permission_payment_status', sql`${table.canViewPaymentStatus} IN (0, 1)`),
     check(
       'account_permission_view_required',
       sql`(${table.canEdit} = 0 AND ${table.canArchive} = 0) OR ${table.canView} = 1`,
+    ),
+    check(
+      'account_permission_contract_fields_scope',
+      sql`(${table.canViewContractAmount} = 0 AND ${table.canViewActualContractAmount} = 0 AND ${table.canViewContractBuyer} = 0 AND ${table.canViewPaymentStatus} = 0) OR (${table.module} = 'contract' AND ${table.canView} = 1)`,
     ),
   ],
 );

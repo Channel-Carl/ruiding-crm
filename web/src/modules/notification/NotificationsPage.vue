@@ -8,12 +8,14 @@ import {
   markNotificationRead,
   markNotificationUnread,
 } from '../../api/notification';
-import { getTask } from '../../api/work';
+import { getInstallment } from '../../api/contract';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { useAuthStore } from '../../stores/auth';
 
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
 
 const items = ref<NotificationPublic[]>([]);
 const total = ref(0);
@@ -51,9 +53,9 @@ function entityLink(item: NotificationPublic): string | null {
     case 'service_case':
       return `/service-cases/${item.entityId}`;
     case 'opportunity':
-      return null;
+      return `/opportunities/${item.entityId}`;
     case 'task':
-      return '/workbench?tab=tasks';
+      return `/workbench?tab=tasks&taskId=${item.entityId}`;
     case 'payment_installment':
       return '/payments';
     default:
@@ -119,25 +121,26 @@ async function onReadAll() {
 async function goToEntity(item: NotificationPublic) {
   if (!item.entityId) return;
   if (item.entityType === 'task') {
-    try {
-      const task = await getTask(item.entityId);
-      if (task.opportunityId) {
-        void router.push(`/opportunities/${task.opportunityId}`);
-        return;
-      }
-      if (task.serviceCaseId) {
-        void router.push(`/service-cases/${task.serviceCaseId}`);
-        return;
-      }
-    } catch {
-      /* fall through */
-    }
-    void router.push('/workbench?tab=tasks');
+    void router.push(`/workbench?tab=tasks&taskId=${item.entityId}`);
     return;
   }
   if (item.entityType === 'opportunity') {
     void router.push(`/opportunities/${item.entityId}`);
     return;
+  }
+  if (item.entityType === 'payment_installment') {
+    if (!auth.canView('contract')) {
+      void router.push('/payments');
+      return;
+    }
+    try {
+      const installment = await getInstallment(item.entityId);
+      void router.push(`/contracts/${installment.contractId}`);
+      return;
+    } catch {
+      void router.push('/payments');
+      return;
+    }
   }
   const link = entityLink(item);
   if (link) void router.push(link);
@@ -178,8 +181,8 @@ async function goToEntity(item: NotificationPublic) {
     <el-table v-else :data="items">
       <el-table-column label="状态" width="70">
         <template #default="{ row }">
-          <el-tag :type="row.readAt ? 'info' : 'warning'" size="small">
-            {{ row.readAt ? '已读' : '未读' }}
+          <el-tag :type="row.resolvedAt || row.readAt ? 'info' : 'warning'" size="small">
+            {{ row.resolvedAt ? '已解决' : row.readAt ? '已读' : '未读' }}
           </el-tag>
         </template>
       </el-table-column>

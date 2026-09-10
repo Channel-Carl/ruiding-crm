@@ -19,7 +19,7 @@ describe('API 404 envelope', () => {
       requestId: string;
     };
     expect(body.error.code).toBe('NOT_FOUND');
-    expect(body.error.message).toBe('接口不存在');
+    expect(body.error.message).toBe('找不到这个页面，请返回首页或刷新后再试');
     expect(body.requestId).toMatch(/^req_/);
     expect(response.headers.get('content-type')).toContain('application/json');
   });

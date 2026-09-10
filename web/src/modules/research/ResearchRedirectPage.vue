@@ -5,7 +5,7 @@ import { resolveLegacyNeed } from '../../api/opportunity';
 
 /**
  * slice-06 URL compatibility: old bookmarks under /research/* land here and are
- * forwarded to the unified sales opportunity (or the list) — never a 404 screen.
+ * forwarded to the unified sales opportunity (or the list), never a 404 screen.
  */
 const route = useRoute();
 const router = useRouter();

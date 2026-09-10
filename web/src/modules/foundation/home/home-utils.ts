@@ -2,14 +2,14 @@ import type { DashboardWidgetValue } from '@ruiding/shared';
 
 export function formatMoney(cents: number | null | undefined): string {
   if (cents === null || cents === undefined) {
-    return '—';
+    return '暂无';
   }
   return `¥${(cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`;
 }
 
 export function formatCount(value: number | null | undefined): string {
   if (value === null || value === undefined) {
-    return '—';
+    return '暂无';
   }
   return value.toLocaleString('zh-CN');
 }
@@ -17,7 +17,7 @@ export function formatCount(value: number | null | undefined): string {
 /** Basis points (1/10000) to display percentage. */
 export function formatDelta(deltaPct: number | null | undefined): string {
   if (deltaPct === null || deltaPct === undefined) {
-    return '—';
+    return '暂无';
   }
   const pct = deltaPct / 100;
   const sign = pct > 0 ? '+' : '';
@@ -75,6 +75,8 @@ export type MetricCard = {
   key: string;
   label: string;
   value: string;
+  rawValue: number | null | undefined;
+  format: 'money' | 'count';
   sub?: string;
   delta?: string;
   deltaTone: ReturnType<typeof deltaTone>;
@@ -96,6 +98,8 @@ export function metricFromWidget(
     key,
     label,
     value,
+    rawValue: widget.value,
+    format,
     sub:
       widget.count !== undefined && format === 'money' && subLabel
         ? `${subLabel} ${widget.count}`

@@ -35,7 +35,10 @@ export type ContactListPage = {
   total?: number;
 };
 
-export async function listContacts(params: Record<string, string | undefined>) {
+export async function listContacts(
+  params: Record<string, string | undefined>,
+  signal?: AbortSignal,
+) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value) search.set(key, value);
@@ -43,15 +46,16 @@ export async function listContacts(params: Record<string, string | undefined>) {
   const query = search.toString();
   return apiRequest<{ items: ContactPublic[]; page: ContactListPage }>(
     `/api/v1/contacts${query ? `?${query}` : ''}`,
+    { signal },
   );
 }
 
-export async function getContactStats() {
-  return apiRequest<ContactStats>('/api/v1/contacts/stats');
+export async function getContactStats(signal?: AbortSignal) {
+  return apiRequest<ContactStats>('/api/v1/contacts/stats', { signal });
 }
 
-export async function getContact(id: number) {
-  return apiRequest<ContactDetail>(`/api/v1/contacts/${id}`);
+export async function getContact(id: number, signal?: AbortSignal) {
+  return apiRequest<ContactDetail>(`/api/v1/contacts/${id}`, { signal });
 }
 
 export async function createContact(input: Record<string, unknown>) {

@@ -32,7 +32,8 @@ export const PERMISSION_MODULE_LABELS: Record<string, string> = {
   research: '销售机会（兼容）',
   opportunity: '销售机会',
   work: '跟进与待办',
-  contract: '合同与回款',
+  contract: '合同',
+  payment: '回款',
   asset: '设备台账',
   service: '售后',
   dashboard: '经营看板',
@@ -120,13 +121,6 @@ export const OPPORTUNITY_STATUS_LABELS: Record<string, string> = {
   lost: '已失败',
 };
 
-export const OPPORTUNITY_HEALTH_LABELS: Record<string, string> = {
-  healthy: '正常',
-  attention: '需关注',
-  stale: '停滞',
-  blocked: '受阻',
-};
-
 export const OPPORTUNITY_LOST_REASON_LABELS: Record<string, string> = {
   no_budget: '没有预算',
   project_cancelled: '项目取消',
@@ -212,7 +206,7 @@ export const CONTRACT_PARTY_ROLE_LABELS: Record<string, string> = {
   buyer: '购买方',
   payer: '付款方',
   invoice_party: '开票方',
-  end_user: '最终用户',
+  end_user: '实际使用者',
   receiver: '收货方',
 };
 
@@ -343,6 +337,21 @@ export function auditActionLabel(action: string): string {
     'auth.login': '登录成功',
     'auth.login_failed': '登录失败',
     'account.permissions': '调整权限',
+    'contract.create': '新建合同',
+    'contract.update': '更新合同基本信息',
+    'contract.opportunities': '更新关联销售机会',
+    'contract.parties': '更新合同方信息',
+    'contract.items': '更新合同产品明细',
+    'contract.warranty.update': '更新质保信息',
+    'contract.shipments': '更新发货信息',
+    'contract.sign': '合同签署',
+    'contract.sign_with_win': '合同签署并赢单',
+    'contract.start_performance': '开始执行合同',
+    'contract.complete': '完成合同',
+    'contract.complete_override': '提前完成合同',
+    'contract.cancel': '作废合同',
+    'contract.archive': '归档合同',
+    'contract.restore': '恢复合同',
   }[action];
   if (mapped) {
     return mapped;
@@ -358,6 +367,62 @@ export function auditActionLabel(action: string): string {
   }
   const extra = rest.length > 0 ? `（${rest.join(' ')}）` : '';
   return `${verbLabel}${entityLabel}${extra}`;
+}
+
+/** Human-readable titles for timeline / recent-activity feeds (audit keys and collector prefixes). */
+const TIMELINE_EVENT_TITLE_PREFIX_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ['contract.warranty.update', '更新质保信息'],
+  ['contract.sign_with_win', '合同签署并赢单'],
+  ['contract.start_performance', '开始执行合同'],
+  ['contract.complete_override', '提前完成合同'],
+  ['contract.opportunities', '更新关联销售机会'],
+  ['contract.parties', '更新合同方信息'],
+  ['contract.items', '更新合同产品明细'],
+  ['contract.shipments', '更新发货信息'],
+  ['contract.created', '新建合同'],
+  ['contract.create', '新建合同'],
+  ['contract.receipt', '登记回款'],
+  ['contract.sign', '合同签署'],
+  ['contract.signed', '合同签署'],
+  ['contract.update', '更新合同基本信息'],
+  ['contract.warranty', '更新质保信息'],
+  ['contract.complete', '完成合同'],
+  ['contract.cancel', '作废合同'],
+  ['contract.archive', '归档合同'],
+  ['contract.restore', '恢复合同'],
+  ['opportunity.created', '新建销售机会'],
+  ['opp.created', '新建销售机会'],
+  ['asset.delivery', '设备发货'],
+  ['asset.installation', '设备安装'],
+  ['asset.acceptance', '设备验收'],
+  ['asset.accepted', '设备验收'],
+  ['asset.created', '新增设备'],
+  ['asset.transfer', '设备调拨'],
+  ['asset.retirement', '设备退役'],
+  ['asset.status_change', '设备状态变更'],
+  ['asset.service_summary', '设备售后摘要'],
+  ['asset.correction', '设备信息更正'],
+  ['service.created', '新建售后工单'],
+  ['service.action', '售后处理记录'],
+  ['task.created', '新建待办'],
+  ['task.completed', '完成待办'],
+  ['task.cancelled', '取消待办'],
+  ['stage ', '推进销售阶段'],
+];
+
+export function timelineEventTitleLabel(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return trimmed;
+  const normalized = trimmed.toLowerCase();
+  const matched = TIMELINE_EVENT_TITLE_PREFIX_LABELS.find(([prefix]) => normalized.startsWith(prefix));
+  const firstToken = trimmed.split(/\s+/)[0] ?? '';
+  const baseLabel = matched
+    ? matched[1]
+    : /^[a-z_]+(?:\.[a-z_]+)+$/i.test(firstToken)
+      ? auditActionLabel(firstToken)
+      : trimmed;
+  const identifier = trimmed.match(/(?:#\d+|RD\d+[A-Z0-9]*|SV\d+)/i)?.[0];
+  return identifier ? `${baseLabel} · ${identifier}` : baseLabel;
 }
 
 export function formatDisplayValue(value: unknown): string {

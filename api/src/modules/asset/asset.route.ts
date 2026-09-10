@@ -14,6 +14,7 @@ import {
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
+import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { requireAuth, requireModule } from '../../middleware/session';
@@ -25,13 +26,14 @@ const edit = requireModule('asset', 'edit');
 const archivePerm = requireModule('asset', 'archive');
 
 function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
-  return assetListQuerySchema.parse({
+  return parseQuery(assetListQuerySchema, {
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q') || undefined,
     brand: c.req.query('brand') || undefined,
     model: c.req.query('model') || undefined,
     productId: c.req.query('productId'),
+    contractId: c.req.query('contractId'),
     ownerOrganizationUnitId: c.req.query('ownerOrganizationUnitId'),
     installedOrganizationUnitId: c.req.query('installedOrganizationUnitId'),
     custodianContactId: c.req.query('custodianContactId'),
@@ -42,13 +44,26 @@ function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
     purchaseDateTo: c.req.query('purchaseDateTo') || undefined,
     installDateFrom: c.req.query('installDateFrom') || undefined,
     installDateTo: c.req.query('installDateTo') || undefined,
-    olderThanFiveYears: (c.req.query('olderThanFiveYears') || undefined) as 'true' | 'false' | undefined,
-    warrantyExpiring: (c.req.query('warrantyExpiring') || undefined) as 'true' | 'false' | undefined,
-    maintenanceOverdue: (c.req.query('maintenanceOverdue') || undefined) as 'true' | 'false' | undefined,
+    olderThanFiveYears: (c.req.query('olderThanFiveYears') || undefined) as
+      'true' | 'false' | undefined,
+    warrantyExpiring: (c.req.query('warrantyExpiring') || undefined) as
+      'true' | 'false' | undefined,
+    maintenanceOverdue: (c.req.query('maintenanceOverdue') || undefined) as
+      'true' | 'false' | undefined,
     competitor: (c.req.query('competitor') || undefined) as 'true' | 'false' | undefined,
     archived: (c.req.query('archived') || undefined) as 'true' | 'false' | undefined,
   });
 }
+
+assetRoutes.get('/assets/aggregations', requireAuth, view, async (c) => {
+  const query = listQuery(c);
+  const data = await new AssetService(c.env.DB).aggregations({
+    ...query,
+    groupLimit: c.req.query('groupLimit') ? Number(c.req.query('groupLimit')) : undefined,
+    nowIso: nowUtc(),
+  });
+  return c.json(success(data, c.get('requestId')));
+});
 
 assetRoutes.get('/assets', requireAuth, view, async (c) => {
   const query = listQuery(c);
@@ -64,7 +79,7 @@ assetRoutes.get('/assets', requireAuth, view, async (c) => {
 });
 
 assetRoutes.post('/assets', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createAssetRequestSchema);
   const created = await new AssetService(c.env.DB).create({
     actor,
@@ -82,7 +97,7 @@ assetRoutes.get('/assets/:id', requireAuth, view, async (c) => {
 });
 
 assetRoutes.patch('/assets/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchAssetRequestSchema);
   const updated = await new AssetService(c.env.DB).patch({
     actor,
@@ -96,7 +111,7 @@ assetRoutes.patch('/assets/:id', requireAuth, edit, async (c) => {
 });
 
 assetRoutes.post('/assets/:id/archive', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveAssetRequestSchema);
   const updated = await new AssetService(c.env.DB).archive({
     actor,
@@ -110,7 +125,7 @@ assetRoutes.post('/assets/:id/archive', requireAuth, archivePerm, async (c) => {
 });
 
 assetRoutes.post('/assets/:id/restore', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, restoreAssetRequestSchema);
   const updated = await new AssetService(c.env.DB).restore({
     actor,
@@ -124,7 +139,7 @@ assetRoutes.post('/assets/:id/restore', requireAuth, archivePerm, async (c) => {
 });
 
 assetRoutes.post('/contract-items/:id/generate-assets', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, generateAssetsRequestSchema);
   const created = await new AssetService(c.env.DB).generateFromContractItem({
     actor,
@@ -138,7 +153,7 @@ assetRoutes.post('/contract-items/:id/generate-assets', requireAuth, edit, async
 });
 
 assetRoutes.post('/assets/:id/split', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, splitAssetRequestSchema);
   const result = await new AssetService(c.env.DB).split({
     actor,
@@ -152,7 +167,7 @@ assetRoutes.post('/assets/:id/split', requireAuth, edit, async (c) => {
 });
 
 assetRoutes.post('/assets/:id/record-delivery', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, recordEventRequestSchema);
   const updated = await new AssetService(c.env.DB).recordDelivery({
     actor,
@@ -168,7 +183,7 @@ assetRoutes.post('/assets/:id/record-delivery', requireAuth, edit, async (c) => 
 });
 
 assetRoutes.post('/assets/:id/record-installation', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, recordEventRequestSchema);
   const updated = await new AssetService(c.env.DB).recordInstallation({
     actor,
@@ -184,7 +199,7 @@ assetRoutes.post('/assets/:id/record-installation', requireAuth, edit, async (c)
 });
 
 assetRoutes.post('/assets/:id/record-acceptance', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, recordEventRequestSchema);
   const updated = await new AssetService(c.env.DB).recordAcceptance({
     actor,
@@ -200,7 +215,7 @@ assetRoutes.post('/assets/:id/record-acceptance', requireAuth, edit, async (c) =
 });
 
 assetRoutes.post('/assets/:id/transfer', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, transferAssetRequestSchema);
   const updated = await new AssetService(c.env.DB).transfer({
     actor,
@@ -214,7 +229,7 @@ assetRoutes.post('/assets/:id/transfer', requireAuth, edit, async (c) => {
 });
 
 assetRoutes.post('/assets/:id/change-status', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, changeAssetStatusRequestSchema);
   const updated = await new AssetService(c.env.DB).changeStatus({
     actor,

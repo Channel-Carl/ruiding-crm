@@ -60,7 +60,7 @@ authRoutes.post('/auth/logout', requireAuth, async (c) => {
   const account = c.get('account');
   const sessionId = c.get('sessionId');
   if (!account || !sessionId) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
   }
   await new AuthService(c.env.DB).logout({
     sessionId,
@@ -74,11 +74,11 @@ authRoutes.post('/auth/logout', requireAuth, async (c) => {
 });
 
 authRoutes.get('/auth/me', requireAuth, async (c) => {
-  const account = c.get('account');
+  const account = c.get('actor');
   if (!account) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
   }
-  const data = await new AuthService(c.env.DB).me(account.id);
+  const data = await new AuthService(c.env.DB).me(account);
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -86,12 +86,12 @@ authRoutes.post('/auth/change-password', requireAuth, async (c) => {
   const accountCtx = c.get('account');
   const sessionId = c.get('sessionId');
   if (!accountCtx || !sessionId) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
   }
   const body = await parseJson(c.req.raw, changePasswordRequestSchema);
-  const account = await new AccountRepository(c.env.DB).findById(accountCtx.id);
+  const account = c.get('actor');
   if (!account) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
   }
   await new AuthService(c.env.DB).changePassword({
     account,

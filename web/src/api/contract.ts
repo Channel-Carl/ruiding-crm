@@ -1,6 +1,7 @@
 import type {
   ContractListItem,
   ContractPublic,
+  ContractCompletionCheck,
   ContractStats,
   InstallmentPublic,
   InstallmentWithDerived,
@@ -40,7 +41,6 @@ export interface ContractDetail extends ContractPublic {
     amountDifferenceCents: number | null;
     planDifferenceCents: number | null;
     missingRoles: string[];
-    hasOverdueInstallment: boolean;
   };
   warnings: string[];
   shipments?: Array<{
@@ -73,12 +73,12 @@ function query(params: Record<string, unknown>): string {
   return text ? `?${text}` : '';
 }
 
-export async function listContracts(params: Record<string, unknown>) {
-  return apiRequest<ContractListResult>(`/api/v1/contracts${query(params)}`);
+export async function listContracts(params: Record<string, unknown>, signal?: AbortSignal) {
+  return apiRequest<ContractListResult>(`/api/v1/contracts${query(params)}`, { signal });
 }
 
-export async function getContractStats() {
-  return apiRequest<ContractStats>('/api/v1/contracts/stats');
+export async function getContractStats(signal?: AbortSignal) {
+  return apiRequest<ContractStats>('/api/v1/contracts/stats', { signal });
 }
 
 export async function listContractReceivables(params: Record<string, unknown>) {
@@ -90,8 +90,18 @@ export async function listContractReceivables(params: Record<string, unknown>) {
   }>(`/api/v1/contracts/receivables${query(params)}`);
 }
 
+export async function getContractReceivableSummary() {
+  return apiRequest<import('@ruiding/shared').ContractReceivableSummary>(
+    '/api/v1/contracts/receivables/summary',
+  );
+}
+
 export async function getContract(id: number) {
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}`);
+}
+
+export async function getContractCompletionCheck(id: number) {
+  return apiRequest<ContractCompletionCheck>(`/api/v1/contracts/${id}/completion-check`);
 }
 
 export async function createContract(input: Record<string, unknown>) {
@@ -126,6 +136,16 @@ export async function putItems(id: number, items: unknown[], rowVersion: number)
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/items`, {
     method: 'PUT',
     body: JSON.stringify({ items, rowVersion }),
+  });
+}
+
+export async function updateWarranty(
+  id: number,
+  input: { warrantyStart: string | null; warrantyEnd: string | null; rowVersion: number },
+) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/warranty`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
   });
 }
 
@@ -164,6 +184,20 @@ export async function cancelContract(id: number, input: Record<string, unknown>)
   });
 }
 
+export async function archiveContract(id: number, rowVersion: number, reason: string) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/archive`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
+export async function restoreContract(id: number, rowVersion: number, reason: string) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
 // ---- Payments (3C) ---------------------------------------------------------
 
 export async function listInstallments(contractId: number) {
@@ -172,14 +206,40 @@ export async function listInstallments(contractId: number) {
   );
 }
 
+export async function getContractPaymentFeed(contractId: number) {
+  return apiRequest<{
+    installments: Array<InstallmentWithDerived & { contractId: number }>;
+    receipts: ReceiptPublic[];
+  }>(`/api/v1/contracts/${contractId}/payment-feed`);
+}
+
+export async function getInstallment(installmentId: number) {
+  return apiRequest<InstallmentWithDerived & { contractId: number }>(
+    `/api/v1/payment-installments/${installmentId}`,
+  );
+}
+
 export async function putInstallments(
   contractId: number,
-  items: Array<{ seqNo: number; name: string; dueDate: string; amountCents: number; conditionText?: string | null }>,
+  items: Array<{
+    seqNo: number;
+    name: string;
+    dueDate: string;
+    amountCents: number;
+    conditionText?: string | null;
+  }>,
   rowVersion: number,
 ) {
   return apiRequest<{ items: Array<InstallmentWithDerived> }>(
     `/api/v1/contracts/${contractId}/payment-installments`,
     { method: 'PUT', body: JSON.stringify({ items, rowVersion }) },
+  );
+}
+
+export async function ensureDefaultInstallmentPlan(contractId: number) {
+  return apiRequest<{ items: Array<InstallmentWithDerived> }>(
+    `/api/v1/contracts/${contractId}/payment-installments/default`,
+    { method: 'POST' },
   );
 }
 

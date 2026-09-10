@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { getSetupStatus, setupAdmin } from '../../api/auth';
-import { ApiClientError } from '../../api/client';
+import { formatApiError } from '../../lib/api-error';
 
 const router = useRouter();
 const bootstrapToken = ref('');
@@ -36,7 +36,7 @@ async function onSubmit() {
     });
     await router.replace('/login');
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '初始化失败';
+    errorMessage.value = formatApiError(error, '初始化失败');
   } finally {
     loading.value = false;
   }

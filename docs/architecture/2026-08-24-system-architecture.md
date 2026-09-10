@@ -29,7 +29,7 @@
 | ADR-007 | 数据访问 | Drizzle ORM 负责类型化普通 CRUD；事务关键路径允许直接使用 D1 prepared statement 与 `batch()` |
 | ADR-008 | 数据迁移 | Drizzle schema 是类型来源，提交并人工审查生成的 SQL migration；生产环境只运行已提交 migration |
 | ADR-009 | 身份认证 | 用户名和密码 + D1 持久会话；浏览器 Cookie 保存随机令牌，D1 只存令牌哈希 |
-| ADR-010 | 权限 | 服务端模块级 RBAC；查看/编辑/归档，永久删除仅管理员 |
+| ADR-010 | 权限 | 服务端模块级 RBAC；查看/编辑/归档；合同敏感字段另设开关；通知生成、列表与未读计数服从目标模块查看权限，负责人身份不越权；永久删除仅管理员 |
 | ADR-011 | 删除策略 | 主业务数据归档，关系表按明确外键策略处理；关键业务记录禁止无痕删除 |
 | ADR-012 | 时间 | 时间点存 UTC ISO 8601；业务日期和定时规则按 Asia/Shanghai |
 | ADR-013 | 定时任务 | 同一 Worker 的 `scheduled()` 每日执行；所有任务幂等 |
@@ -340,8 +340,9 @@ request-id → 安全头/Origin → session → active account → module permis
 
 - 管理员可以绕过模块权限，但不能绕过业务完整性校验和审计。
 - `can_edit` 包含新建和修改；归档要求 `can_archive`。
+- 合同与回款使用独立的 `contract`、`payment` 模块权限；合同额、实际合同额、合同甲方、回款状态还需通过合同字段开关。字段无权限时 API 必须脱敏，相关写入必须返回 403。
 - 活动/待办工作台由 `work` 模块控制；跳转到合同、设备等关联详情仍需对应模块查看权限。
-- Dashboard API 按调用者权限裁剪各指标，不能先返回全部数据再由前端隐藏。
+- Dashboard API 按调用者权限裁剪各指标，不能先返回全部数据再由前端隐藏；首页“重点高校 / 研究所分布”归属 `customer_map`，回款预览归属 `payment`。
 - 返回 403 时不得在错误信息中泄露无权限对象的具体字段。
 
 ## 10. D1 数据访问与一致性
@@ -363,7 +364,7 @@ Cloudflare Cron 使用 UTC，因此北京时间每日 07:00 配置为 `0 23 * * 
 `scheduled()` 只负责调度以下独立 job：
 
 1. `warranty_expiry`：未来 30 天保修到期。
-2. `payment_overdue`：未结清且已过到期日的回款期次。
+2. `payment_overdue`：合同最近一次有效发货已满 90 天，且合同累计有效到款仍低于合同金额；无发货记录不提醒。
 3. `task_due`：今日到期或已逾期待办。
 4. `opportunity_stale`：达到当前阶段停滞阈值或缺少下一步。
 5. `service_schedule`：次日售后预约。

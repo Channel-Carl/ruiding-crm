@@ -1,12 +1,9 @@
 import {
   isBackwardStageMove,
   isLargeStageJump,
-  OPPORTUNITY_STAGES,
   STAGE_DEFAULT_PROBABILITY,
-  weightedAmountCents,
   OPPORTUNITY_STATUS_LABELS,
   labelOf,
-  type OpportunityHealth,
   type OpportunityOutcome,
   type OpportunityParameterInfluence,
   type OpportunitySource,
@@ -20,9 +17,7 @@ import { auditStatement, guardedAuditStatement } from '../../db/transaction/audi
 import { escapeLike } from '../../lib/query';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
-  computeOpportunityHealth,
   isMissingNextAction,
-  parseStaleDaysConfig,
   sumLineAmounts,
 } from '../../lib/opportunity-math';
 import {
@@ -150,45 +145,17 @@ export class OpportunityService {
     return new OpportunityRepository(this.db);
   }
 
-  private async staleConfig() {
-    const setting = await this.db
-      .prepare("SELECT value_json FROM system_setting WHERE key = 'opportunity.stale_days_by_stage'")
-      .first<{ value_json: string }>();
-    return parseStaleDaysConfig(setting?.value_json ?? null);
-  }
-
-  private derive(
-    row: OpportunityRow,
-    staleDaysByStage: Record<OpportunityStage, number>,
-    nowIso: string,
-  ) {
-    const open = row.status === 'open' && !row.archived_at;
-    if (!open) {
-      return {
-        health: 'healthy' as OpportunityHealth,
-        staleDays: 0,
-        missingNextAction: isMissingNextAction(row.next_action_summary, row.next_action_due_date),
-      };
-    }
-    const derived = computeOpportunityHealth({
-      currentBlocker: row.current_blocker,
-      stage: row.stage as OpportunityStage,
-      lastMeaningfulActivityAt: row.last_meaningful_activity_at,
-      createdAt: row.created_at,
-      now: nowIso,
-      staleDaysByStage,
-    });
+  private derive(row: OpportunityRow) {
     return {
-      ...derived,
       missingNextAction: isMissingNextAction(row.next_action_summary, row.next_action_due_date),
     };
   }
 
-  async get(id: number, nowIso?: string) {
+  async get(id: number, _nowIso?: string) {
     const repo = this.repo();
     const row = await repo.findById(id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '销售机会不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     const [products, stakeholders, competitors] = await Promise.all([
       repo.products(id),
@@ -205,7 +172,6 @@ export class OpportunityService {
           .bind(row.primary_contact_id)
           .first<{ name: string }>()
       : null;
-    const staleDaysByStage = await this.staleConfig();
     const warnings = await this.stakeholderWarnings(
       row.organization_unit_id,
       stakeholders.map((item) => item.contact_id),
@@ -218,7 +184,7 @@ export class OpportunityService {
       stakeholders: stakeholders.map(toPublicStakeholder),
       competitors: competitors.map(toPublicCompetitor),
       warnings,
-      ...this.derive(row, staleDaysByStage, nowIso ?? new Date().toISOString()),
+      ...this.derive(row),
     };
   }
 
@@ -234,15 +200,12 @@ export class OpportunityService {
     productId?: number;
     expectedCloseFrom?: string;
     expectedCloseTo?: string;
-    health?: OpportunityHealth;
     missingNextAction?: boolean;
     archived?: boolean;
     sort?: string;
     page: number;
     pageSize: number;
-    nowIso: string;
   }) {
-    const staleDaysByStage = await this.staleConfig();
     const { rows, total } = await this.repo().list({
       q: input.q ? escapeLike(input.q.trim()) : undefined,
       organizationUnitId: input.organizationUnitId,
@@ -255,16 +218,13 @@ export class OpportunityService {
       productId: input.productId,
       expectedCloseFrom: input.expectedCloseFrom,
       expectedCloseTo: input.expectedCloseTo,
-      health: input.health,
       missingNextAction: input.missingNextAction,
       archived: input.archived ?? false,
       orderBy: opportunityOrderBy(input.sort),
       page: input.page,
       pageSize: input.pageSize,
-      staleDaysByStageJson: staleDaysByStage,
-      nowIso: input.nowIso,
     });
-    const items = await this.resolveListItems(rows, staleDaysByStage, input.nowIso);
+    const items = await this.resolveListItems(rows);
     return {
       items,
       page: input.page,
@@ -274,11 +234,7 @@ export class OpportunityService {
   }
 
   /** Enrich list rows with organization/contact/owner display names (batched, no N+1). */
-  private async resolveListItems(
-    rows: OpportunityRow[],
-    staleDaysByStage: Record<OpportunityStage, number>,
-    nowIso: string,
-  ) {
+  private async resolveListItems(rows: OpportunityRow[]) {
     const orgIds = [...new Set(rows.map((row) => row.organization_unit_id))];
     const contactIds = [
       ...new Set(rows.map((row) => row.primary_contact_id).filter((id): id is number => typeof id === 'number')),
@@ -291,7 +247,7 @@ export class OpportunityService {
     ]);
     return rows.map((row) => ({
       ...toPublic(row),
-      ...this.derive(row, staleDaysByStage, nowIso),
+      ...this.derive(row),
       organizationName: orgNames.get(row.organization_unit_id) ?? '',
       primaryContactName: row.primary_contact_id ? contactNames.get(row.primary_contact_id) ?? null : null,
       ownerName: ownerNames.get(row.owner_account_id) ?? '',
@@ -322,18 +278,16 @@ export class OpportunityService {
   /** Aggregated header metrics for the opportunities list page. */
   async stats(nowIso: string) {
     const repo = this.repo();
-    const staleDaysByStage = await this.staleConfig();
     const window = monthWindow(nowIso);
-    const [active, activePrev, monthExpected, monthExpectedPrev, stale, distribution, wonMonth, lostMonth] =
+    const [active, activePrev, monthExpected, monthExpectedPrev, distribution, wonMonth, lostMonth] =
       await Promise.all([
         repo.activeSummary(),
         repo.activeSummaryAsOf(window.monthStartUtcIso, window.monthStart),
         repo.expectedCloseSummary(window.monthStart, window.monthEnd, false),
         repo.expectedCloseSummary(window.prevStart, window.prevEnd, true),
-        repo.staleCount(nowIso, staleDaysByStage),
         repo.trackingDistribution(),
-        repo.outcomeMonthSummary('won', window.monthStart, window.monthEnd),
-        repo.outcomeMonthSummary('lost', window.monthStart, window.monthEnd),
+        repo.outcomeSummary('won'),
+        repo.outcomeSummary('lost'),
       ]);
     const presets = [...TRACKING_STRIP_PRESETS];
     const byLabel = new Map(distribution.map((row) => [row.label, row]));
@@ -361,34 +315,8 @@ export class OpportunityService {
       activeAmountCentsPrev: activePrev.amountCents,
       monthExpectedCents: monthExpected,
       monthExpectedCentsPrev: monthExpectedPrev,
-      staleCount: stale,
       tracking: buckets,
     };
-  }
-
-  async pipeline(input: { perStageLimit: number; nowIso: string }) {
-    const staleDaysByStage = await this.staleConfig();
-    const stages = [] as Array<{
-      stage: OpportunityStage;
-      count: number;
-      amountCents: number;
-      weightedAmountCents: number;
-      cards: ReturnType<typeof toPublic>[];
-    }>;
-    for (const stage of OPPORTUNITY_STAGES) {
-      const result = await this.repo().pipelineStage(stage, input.perStageLimit);
-      stages.push({
-        stage,
-        count: result.count,
-        amountCents: result.amountCents,
-        weightedAmountCents: weightedAmountCents(result.amountTimesProbability),
-        cards: result.cards.map((row) => ({
-          ...toPublic(row),
-          ...this.derive(row, staleDaysByStage, input.nowIso),
-        })),
-      });
-    }
-    return { stages };
   }
 
   /** Warnings (never errors) when stakeholder contacts lack a current affiliation inside the opp org tree. */
@@ -431,7 +359,7 @@ export class OpportunityService {
     if (winProbability !== STAGE_DEFAULT_PROBABILITY[stage] && !reason) {
       throw new AppError(
         'OPPORTUNITY_PROBABILITY_OVERRIDE_REASON_REQUIRED',
-        '手工调整与阶段默认不同时必须填写覆盖原因',
+        '赢单概率和默认值不同，请填写原因后再保存',
         { probabilityOverrideReason: '必填' },
       );
     }
@@ -475,7 +403,7 @@ export class OpportunityService {
       .bind(organizationUnitId)
       .first<{ id: number }>();
     if (!org) {
-      throw new AppError('NOT_FOUND', '所属机构不存在或已归档');
+      throw new AppError('NOT_FOUND', '所选机构不存在或已归档，请重新选择所属机构。');
     }
     if (input.primaryContactId) {
       const contact = await this.db
@@ -483,7 +411,7 @@ export class OpportunityService {
         .bind(input.primaryContactId)
         .first<{ id: number }>();
       if (!contact) {
-        throw new AppError('NOT_FOUND', '主要联系人不存在');
+        throw new AppError('NOT_FOUND', '所选主要联系人不存在，请重新选择。');
       }
     }
     // Tracking status drives the outcome fields (slice-06 ??3.1).
@@ -599,7 +527,7 @@ export class OpportunityService {
     const repo = this.repo();
     const current = await repo.findById(input.id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '销售机会不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -687,7 +615,7 @@ export class OpportunityService {
         .bind(nextOrg)
         .first<{ id: number }>();
       if (!org) {
-        throw new AppError('NOT_FOUND', '所属机构不存在或已归档');
+        throw new AppError('NOT_FOUND', '所选机构不存在或已归档，请重新选择所属机构。');
       }
     }
     if (input.primaryContactId !== undefined && input.primaryContactId !== null) {
@@ -696,7 +624,7 @@ export class OpportunityService {
         .bind(input.primaryContactId)
         .first<{ id: number }>();
       if (!contact) {
-        throw new AppError('NOT_FOUND', '主要联系人不存在');
+        throw new AppError('NOT_FOUND', '所选主要联系人不存在，请重新选择。');
       }
     }
 
@@ -723,7 +651,7 @@ export class OpportunityService {
     ) {
       throw new AppError(
         'OPPORTUNITY_AMOUNT_OVERRIDE_REASON_REQUIRED',
-        '金额与产品明细汇总不一致，必须填写覆盖原因',
+        '金额和产品明细合计不一致，请填写原因后再保存',
       );
     }
 
@@ -828,13 +756,16 @@ export class OpportunityService {
   private async loadOpen(id: number, rowVersion: number): Promise<OpportunityRow> {
     const row = await this.repo().findById(id);
     if (!row || row.archived_at) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     if (row.row_version !== rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     if (row.status !== 'open') {
-      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', `商机处于「${labelOf(OPPORTUNITY_STATUS_LABELS, row.status)}」状态，不能执行该动作`);
+      throw new AppError(
+        'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+        `销售机会目前是「${labelOf(OPPORTUNITY_STATUS_LABELS, row.status)}」，不能做这个操作。请先恢复跟进或重新开启后续机会。`,
+      );
     }
     return row;
   }
@@ -852,13 +783,16 @@ export class OpportunityService {
     const current = await this.loadOpen(input.id, input.rowVersion);
     const fromStage = current.stage as OpportunityStage;
     if (fromStage === input.toStage) {
-      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '目标阶段与当前阶段相同');
+      throw new AppError(
+        'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+        '已经是这个阶段了，不用再换。请刷新后查看当前阶段。',
+      );
     }
     if (
       (isBackwardStageMove(fromStage, input.toStage) || isLargeStageJump(fromStage, input.toStage)) &&
       !input.reason?.trim()
     ) {
-      throw new AppError('VALIDATION_ERROR', '退回或跨两级以上必须填写原因', { reason: '必填' });
+      throw new AppError('VALIDATION_ERROR', '阶段回退或一次跳过多级时，请填写原因', { reason: '必填' });
     }
     const nextProbability = this.validateProbability(
       input.toStage,
@@ -913,7 +847,7 @@ export class OpportunityService {
       throw error;
     }
     if ((results[1]?.meta.changes ?? 0) === 0) {
-      throw new AppError('INTERNAL_ERROR', '阶段变更未能生效');
+      throw new AppError('INTERNAL_ERROR', '阶段没有改成功，请刷新后再试');
     }
     return this.get(input.id, input.now);
   }
@@ -1032,13 +966,16 @@ export class OpportunityService {
   async resume(input: ServiceBase & { id: number; rowVersion: number }) {
     const current = await this.repo().findById(input.id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     if (current.status !== 'on_hold') {
-      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '只有暂停中的商机可以恢复');
+      throw new AppError(
+        'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+        '只有暂停中的销售机会可以恢复。请刷新后查看当前状态。',
+      );
     }
     const statements = [
       this.db
@@ -1082,13 +1019,16 @@ export class OpportunityService {
   ) {
     const original = await this.repo().findById(input.id);
     if (!original) {
-      throw new AppError('NOT_FOUND', '原商机不存在');
+      throw new AppError('NOT_FOUND', '找不到原来的销售机会。请刷新后再试。');
     }
     if (original.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     if (original.status !== 'won' && original.status !== 'lost') {
-      throw new AppError('OPPORTUNITY_STAGE_TRANSITION_INVALID', '只有成交或失败商机可以重新开启后续机会');
+      throw new AppError(
+        'OPPORTUNITY_STAGE_TRANSITION_INVALID',
+        '只有已成交或已丢单的销售机会可以重新开启后续机会。请刷新后查看当前状态。',
+      );
     }
     const newTitle = (input.title ?? `${original.title}（后续机会）`).trim();
     const insertNew = this.db
@@ -1147,7 +1087,7 @@ export class OpportunityService {
   async archive(input: ServiceBase & { id: number; rowVersion: number; restore: boolean; reason: string }) {
     const current = await this.repo().findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -1197,7 +1137,7 @@ export class OpportunityService {
   ) {
     const current = await this.repo().findById(input.id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -1205,7 +1145,7 @@ export class OpportunityService {
     const seen = new Set<number>();
     for (const item of input.items) {
       if (seen.has(item.productId)) {
-        throw new AppError('OPPORTUNITY_PRODUCT_DUPLICATE', `产品 ${item.productId} 重复出现`);
+        throw new AppError('OPPORTUNITY_PRODUCT_DUPLICATE', '产品方案里有重复产品，请去掉重复项后再保存');
       }
       seen.add(item.productId);
       const product = await this.db
@@ -1213,7 +1153,7 @@ export class OpportunityService {
         .bind(item.productId)
         .first<{ is_active: number }>();
       if (!product || product.is_active !== 1) {
-        throw new AppError('VALIDATION_ERROR', `产品 ${item.productId} 不存在或已停用`, {
+        throw new AppError('VALIDATION_ERROR', '所选产品不存在或已停用，请从产品目录重新选择', {
           items: String(item.productId),
         });
       }
@@ -1281,7 +1221,7 @@ export class OpportunityService {
       throw error;
     }
     if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
-      throw new AppError('INTERNAL_ERROR', '产品方案替换未能生效');
+      throw new AppError('INTERNAL_ERROR', '产品方案没有保存成功，请刷新后再试');
     }
     return this.get(input.id, input.now);
   }
@@ -1301,7 +1241,7 @@ export class OpportunityService {
   ) {
     const current = await this.repo().findById(input.id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -1312,7 +1252,7 @@ export class OpportunityService {
         .bind(item.contactId)
         .first<{ id: number }>();
       if (!contact) {
-        throw new AppError('NOT_FOUND', `联系人 ${item.contactId} 不存在`);
+        throw new AppError('NOT_FOUND', '所选联系人不存在，请重新选择相关人员');
       }
     }
     const statements: D1PreparedStatement[] = [
@@ -1369,7 +1309,7 @@ export class OpportunityService {
       throw error;
     }
     if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
-      throw new AppError('INTERNAL_ERROR', '相关人员保存未能生效');
+      throw new AppError('INTERNAL_ERROR', '相关人员没有保存成功，请刷新后再试');
     }
     return this.get(input.id, input.now);
   }
@@ -1387,7 +1327,7 @@ export class OpportunityService {
   ) {
     const current = await this.repo().findById(input.id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '商机不存在');
+      throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
     const result = await this.db
       .prepare(
@@ -1437,7 +1377,7 @@ export class OpportunityService {
       .bind(input.competitorId, input.id)
       .first<CompetitorRow>();
     if (!existing) {
-      throw new AppError('NOT_FOUND', '竞品记录不存在');
+      throw new AppError('NOT_FOUND', '找不到这条竞品记录。请刷新后再试。');
     }
     await this.db
       .prepare(
@@ -1477,7 +1417,7 @@ export class OpportunityService {
       .bind(input.competitorId, input.id)
       .first<CompetitorRow>();
     if (!existing) {
-      throw new AppError('NOT_FOUND', '竞品记录不存在');
+      throw new AppError('NOT_FOUND', '找不到这条竞品记录。请刷新后再试。');
     }
     const deleteAudit = auditStatement({
       accountId: input.actor.id,

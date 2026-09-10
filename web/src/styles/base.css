@@ -586,6 +586,13 @@ a:hover {
   letter-spacing: 0.08em;
 }
 
+.auth-card .password-hint {
+  margin: 6px 0 0;
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .auth-card .el-card__header {
   background: transparent;
   border-bottom-color: var(--rd-line);

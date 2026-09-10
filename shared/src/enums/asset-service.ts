@@ -97,7 +97,7 @@ export const JOB_NAMES = [
   'warranty_expiry',
   'payment_overdue',
   'task_due',
-  'opportunity_stale',
+  'opportunity_no_next_action',
   'service_schedule',
   'maintenance_cleanup',
 ] as const;

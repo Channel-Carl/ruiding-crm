@@ -31,12 +31,12 @@ export class SetupService {
         new TextEncoder().encode(await sha256Hex(input.expectedToken)),
       ))
     ) {
-      throw new AppError('FORBIDDEN', '开通口令不正确');
+      throw new AppError('FORBIDDEN', '开通口令不对，请向系统负责人确认后再试');
     }
 
     const usernameNormalized = normalizeUsername(input.username);
     if (!usernameNormalized) {
-      throw new AppError('VALIDATION_ERROR', '用户名规范化后为空', { username: '用户名无效' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的用户名（不要只填空格或符号）', { username: '请填写有效用户名' });
     }
 
     const hashed = await hashPassword(input.password);
@@ -89,12 +89,14 @@ export class SetupService {
         this.db
           .prepare(
             `INSERT INTO system_setting (key, value_json, description, updated_by_account_id, updated_at)
-             SELECT ?, ?, ?, a.id, ?
+             SELECT ?, CASE WHEN ? = 'security.super_admin_account_id' THEN CAST(a.id AS TEXT) ELSE ? END,
+                    ?, a.id, ?
              FROM account a
              WHERE a.username_normalized = ? AND a.created_at = ?
                AND NOT EXISTS (SELECT 1 FROM system_setting s WHERE s.key = ?)`,
           )
           .bind(
+            setting.key,
             setting.key,
             JSON.stringify(setting.value),
             setting.description,
@@ -111,7 +113,11 @@ export class SetupService {
       action: 'setup.admin',
       entityType: 'account',
       entityId: null,
-      after: { username: input.username.trim(), displayName: input.displayName.trim(), isAdmin: true },
+      after: {
+        username: input.username.trim(),
+        displayName: input.displayName.trim(),
+        isAdmin: true,
+      },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -144,14 +150,16 @@ export class SetupService {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (message.toLowerCase().includes('unique')) {
-        throw new AppError('ALREADY_INITIALIZED', '系统已初始化');
+        throw new AppError('ALREADY_INITIALIZED', '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。');
       }
       throw error;
     }
 
-    const created = await new AccountRepository(this.db).findByNormalizedUsername(usernameNormalized);
+    const created = await new AccountRepository(this.db).findByNormalizedUsername(
+      usernameNormalized,
+    );
     if (!created || created.created_at !== input.now) {
-      throw new AppError('ALREADY_INITIALIZED', '系统已初始化');
+      throw new AppError('ALREADY_INITIALIZED', '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。');
     }
     return { id: created.id };
   }

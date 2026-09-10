@@ -1,4 +1,4 @@
-import type { TaskPriority, TaskStatus } from '@ruiding/shared';
+import { TASK_STATUS_LABELS, labelOf, type TaskPriority, type TaskStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
 import type { AccountRow } from '../../db/repositories/account.repository';
@@ -96,7 +96,7 @@ export class TaskService {
     if (input.parentTaskId) {
       const parent = await this.repo().findTaskById(input.parentTaskId);
       if (!parent || parent.archived_at) {
-        throw new AppError('NOT_FOUND', '上级待办不存在');
+        throw new AppError('NOT_FOUND', '所选上级待办不存在，请重新选择。');
       }
       if (parent.parent_task_id) {
         throw new AppError('VALIDATION_ERROR', '子待办不能再挂子待办，请选择顶级待办');
@@ -154,12 +154,13 @@ export class TaskService {
   async getTask(id: number) {
     const row = await this.repo().findTaskById(id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '待办不存在');
+      throw new AppError('NOT_FOUND', '找不到这条待办。请返回列表刷新后再打开。');
     }
     return toPublicTask(row);
   }
 
   async listTasks(input: {
+    id?: number;
     q?: string;
     assigneeAccountId?: number;
     mineAccountId?: number;
@@ -304,7 +305,7 @@ export class TaskService {
   private async loadMutable(id: number, rowVersion: number): Promise<TaskRow> {
     const current = await this.repo().findTaskById(id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '待办不存在');
+      throw new AppError('NOT_FOUND', '找不到这条待办。请返回列表刷新后再打开。');
     }
     if (current.row_version !== rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -378,7 +379,10 @@ export class TaskService {
   }) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     if (input.requireStatus && current.status !== input.requireStatus) {
-      throw new AppError('TASK_STATUS_TRANSITION_INVALID', `只有 ${input.requireStatus} 状态的待办可以执行该动作`);
+      throw new AppError(
+        'TASK_STATUS_TRANSITION_INVALID',
+        `只有「${labelOf(TASK_STATUS_LABELS, input.requireStatus)}」的待办才能这样做。请刷新后查看当前状态。`,
+      );
     }
     const statements = [
       this.db
@@ -406,7 +410,7 @@ export class TaskService {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (message.includes('CHECK constraint failed') && message.includes('completed')) {
-        throw new AppError('INTERNAL_ERROR', '待办状态变更未能生效');
+        throw new AppError('INTERNAL_ERROR', '待办状态没改成功，请刷新后再试');
       }
       throw error;
     }
@@ -439,7 +443,7 @@ export class TaskService {
   async reopen(input: ServiceBase & { id: number; rowVersion: number; dueAt?: string }) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     if (current.status !== 'completed' && current.status !== 'cancelled') {
-      throw new AppError('TASK_STATUS_TRANSITION_INVALID', '只有已完成或已取消的待办可以重新打开');
+      throw new AppError('TASK_STATUS_TRANSITION_INVALID', '只有已完成或已取消的待办可以重新打开。请刷新后查看当前状态');
     }
     return this.transition({
       ...input,

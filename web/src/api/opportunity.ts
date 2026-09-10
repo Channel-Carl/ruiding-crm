@@ -8,32 +8,6 @@ export interface OppListResult {
   total: number;
 }
 
-export interface PipelineCardDto {
-  id: number;
-  title: string;
-  amountCents: number;
-  expectedCloseDate: string | null;
-  winProbability: number;
-  parameterInfluence: string;
-  stage: string;
-  currentBlocker: string | null;
-  nextActionSummary: string | null;
-  nextActionDueDate: string | null;
-  health: string;
-  missingNextAction: boolean;
-  staleDays: number;
-}
-
-export interface PipelineResult {
-  stages: Array<{
-    stage: string;
-    count: number;
-    amountCents: number;
-    weightedAmountCents: number;
-    cards: PipelineCardDto[];
-  }>;
-}
-
 function query(params: Record<string, unknown>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -43,16 +17,12 @@ function query(params: Record<string, unknown>): string {
   return text ? `?${text}` : '';
 }
 
-export async function listOpps(params: Record<string, unknown>) {
-  return apiRequest<OppListResult>(`/api/v1/opportunities${query(params)}`);
+export async function listOpps(params: Record<string, unknown>, signal?: AbortSignal) {
+  return apiRequest<OppListResult>(`/api/v1/opportunities${query(params)}`, { signal });
 }
 
-export async function oppStats() {
-  return apiRequest<OpportunityStats>('/api/v1/opportunities/stats');
-}
-
-export async function pipeline(perStageLimit = 10) {
-  return apiRequest<PipelineResult>(`/api/v1/opportunities/pipeline?perStageLimit=${perStageLimit}`);
+export async function oppStats(signal?: AbortSignal) {
+  return apiRequest<OpportunityStats>('/api/v1/opportunities/stats', { signal });
 }
 
 export async function getOpp(id: number) {

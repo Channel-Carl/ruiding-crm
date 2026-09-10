@@ -48,19 +48,20 @@
 4. 已知限制和未完成项。
 5. 是否存在任何偏离设计的实现；没有也要明确写“无偏离”。
 
-## 交付后自动部署 Preview（默认开启）
+## 交付后自动部署生产（默认开启）
 
-用户要求：**代码改完后自动部署上线**。此处「上线」指 **Preview 环境**（https://preview.crm.reading.trade），不是生产。
+用户要求：**代码改完后自动部署到正式环境** https://reading.trade（不是 Preview）。
 
 完成**有代码或 migration 的实质性修改**后，在发送最终答复前**必须**执行：
 
 1. `pnpm typecheck`（失败则修复，不得部署）
-2. 若本次含新 migration：`pnpm db:migrate:preview`
-3. `pnpm deploy:preview`（或等价的一键命令 `pnpm ship:preview`）
-4. 在实施完成报告中写明 **Worker 版本 ID** 与 Preview URL
+2. 若本次含新 migration：`pnpm db:migrate:prod`
+3. `pnpm deploy:prod`（或等价的一键命令 `pnpm ship:prod`）
+4. 在实施完成报告中写明 **Worker 版本 ID** 与 https://reading.trade
 
 **不自动部署的情况**：
 
 - 仅问答、设计讨论、只读审查，未改代码
 - 用户当轮明确说「先别部署」「本地就好」
-- **生产环境**：必须单独人工授权，禁止自动执行 `deploy:prod` 或生产 migration
+
+**Preview**（https://preview.crm.reading.trade）仅用户明确要求或需要沙盒验收时手动 `pnpm ship:preview`，不作为默认目标。

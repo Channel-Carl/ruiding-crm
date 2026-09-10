@@ -5,9 +5,14 @@ import { useQuery } from '@tanstack/vue-query';
 import type { TaskListItem } from '@ruiding/shared';
 import { TASK_PRIORITY_LABELS, labelOf } from '@ruiding/shared';
 import { listTasks } from '../../../api/work';
+import MotionReveal from '../../../components/MotionReveal.vue';
 
 const router = useRouter();
 const tab = ref<'today' | 'overdue'>('today');
+const props = defineProps<{
+  todayCount: number;
+  overdueCount: number;
+}>();
 
 function taskQuery(tabValue: 'today' | 'overdue') {
   return () =>
@@ -28,12 +33,13 @@ const today = useQuery({
 const overdue = useQuery({
   queryKey: ['home', 'tasks', 'overdue'],
   queryFn: taskQuery('overdue'),
+  enabled: computed(() => tab.value === 'overdue'),
 });
 
 const active = computed(() => (tab.value === 'today' ? today : overdue));
 const tasks = computed(() => active.value.data.value?.items ?? []);
-const todayCount = computed(() => today.data.value?.total ?? 0);
-const overdueCount = computed(() => overdue.data.value?.total ?? 0);
+const todayCount = computed(() => today.data.value?.total ?? props.todayCount);
+const overdueCount = computed(() => overdue.data.value?.total ?? props.overdueCount);
 
 const PRIORITY_TAG: Record<string, 'danger' | 'warning' | 'primary' | 'info'> = {
   urgent: 'danger',
@@ -59,7 +65,9 @@ function openTask(task: TaskListItem) {
     void router.push(`/opportunities/${task.opportunityId}`);
     return;
   }
-  void router.push(`/workbench?tab=tasks&${tab.value === 'overdue' ? 'overdue=true' : 'today=true'}`);
+  void router.push(
+    `/workbench?tab=tasks&${tab.value === 'overdue' ? 'overdue=true' : 'today=true'}`,
+  );
 }
 
 function openAll() {
@@ -93,23 +101,31 @@ function openAll() {
       <el-button link type="primary" @click="openAll">查看全部</el-button>
     </header>
 
-    <el-skeleton v-if="active.isPending.value" :rows="4" animated />
-    <el-alert v-else-if="active.isError.value" type="error" :closable="false" show-icon title="待办加载失败" />
-    <el-empty
-      v-else-if="!tasks.length"
-      :description="tab === 'today' ? '今日暂无待办' : '暂无逾期待办'"
-    />
-    <ul v-else class="task-list">
-      <li v-for="task in tasks" :key="task.id">
-        <button type="button" class="task-row" @click="openTask(task)">
-          <time>{{ formatDue(task.dueAt) }}</time>
-          <span class="task-title">{{ task.title }}</span>
-          <el-tag size="small" effect="light" round :type="PRIORITY_TAG[task.priority] ?? 'info'">
-            {{ labelOf(TASK_PRIORITY_LABELS, task.priority) }}
-          </el-tag>
-        </button>
-      </li>
-    </ul>
+    <MotionReveal :content-key="`${tab}-${active.isPending.value ? 'p' : tasks.length}`">
+      <el-skeleton v-if="active.isPending.value" :rows="4" animated />
+      <el-alert
+        v-else-if="active.isError.value"
+        type="error"
+        :closable="false"
+        show-icon
+        title="待办加载失败"
+      />
+      <el-empty
+        v-else-if="!tasks.length"
+        :description="tab === 'today' ? '今日暂无待办' : '暂无逾期待办'"
+      />
+      <ul v-else class="task-list">
+        <li v-for="task in tasks" :key="task.id">
+          <button type="button" class="task-row" @click="openTask(task)">
+            <time>{{ formatDue(task.dueAt) }}</time>
+            <span class="task-title">{{ task.title }}</span>
+            <el-tag size="small" effect="light" round :type="PRIORITY_TAG[task.priority] ?? 'info'">
+              {{ labelOf(TASK_PRIORITY_LABELS, task.priority) }}
+            </el-tag>
+          </button>
+        </li>
+      </ul>
+    </MotionReveal>
   </section>
 </template>
 

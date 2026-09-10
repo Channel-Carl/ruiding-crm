@@ -66,7 +66,7 @@ Cloudflare 账户级凭据（`CLOUDFLARE_API_TOKEN` 等）仅保存在操作者�
 |---|---|---|
 | local | `http://localhost:8787` | wrangler dev |
 | preview | `https://preview.crm.reading.trade` | 人工验收环境 |
-| production | `https://crm.reading.trade` | 需明确授权后部署 |
+| production | `https://reading.trade` | 默认自动部署目标 |
 
 ## 常用命令
 
@@ -78,10 +78,11 @@ pnpm test:integration
 pnpm test:e2e
 pnpm build
 pnpm db:migrate:local
-pnpm db:migrate:preview    # 需 Cloudflare 授权
-pnpm deploy:preview        # 需 Cloudflare 授权
-pnpm deploy:prod           # 故意失败；生产须人工授权
-pnpm db:migrate:prod       # 故意失败；生产 migration 须人工授权后用 wrangler 执行
+pnpm db:migrate:preview    # 需 Cloudflare 授权；仅沙盒验收
+pnpm deploy:preview
+pnpm ship:prod             # 默认：typecheck + migrate + deploy 到 reading.trade
+pnpm db:migrate:prod
+pnpm deploy:prod
 pnpm deploy:dry-run
 ```
 

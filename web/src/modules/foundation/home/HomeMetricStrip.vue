@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router';
 import { Coin, Histogram, Money, PieChart } from '@element-plus/icons-vue';
 import type { DashboardWidgetValue } from '@ruiding/shared';
 import { metricFromWidget, type MetricCard } from './home-utils';
+import CountUpText from '../../../components/CountUpText.vue';
 
 const props = defineProps<{
   widgets: Record<string, DashboardWidgetValue>;
@@ -19,7 +20,13 @@ const METRIC_TONE: Tone = { soft: '#eaf2ff', ink: '#1769e0' };
 const cards = computed<MetricCardWithTone[]>(() =>
   [
     {
-      card: metricFromWidget('homeActiveAmount', '活跃商机金额', props.widgets.homeActiveAmount, 'money', '商机数'),
+      card: metricFromWidget(
+        'homeActiveAmount',
+        '活跃商机金额',
+        props.widgets.homeActiveAmount,
+        'money',
+        '商机数',
+      ),
       tone: METRIC_TONE,
       icon: Coin as Component,
     },
@@ -29,18 +36,27 @@ const cards = computed<MetricCardWithTone[]>(() =>
       icon: Histogram as Component,
     },
     {
-      card: metricFromWidget('homeSignedAmount', '本月成交金额', props.widgets.homeSignedAmount, 'money', '成交数'),
+      card: metricFromWidget(
+        'homeSignedAmount',
+        '本月成交金额',
+        props.widgets.homeSignedAmount,
+        'money',
+        '成交数',
+      ),
       tone: METRIC_TONE,
       icon: Money as Component,
     },
     {
-      card: metricFromWidget('homeAvgContractValue', '客单价', props.widgets.homeAvgContractValue, 'money'),
+      card: metricFromWidget(
+        'homeAvgContractValue',
+        '客单价',
+        props.widgets.homeAvgContractValue,
+        'money',
+      ),
       tone: METRIC_TONE,
       icon: PieChart as Component,
     },
-  ].flatMap((entry) =>
-    entry.card ? [{ ...entry.card, tone: entry.tone, icon: entry.icon }] : [],
-  ),
+  ].flatMap((entry) => (entry.card ? [{ ...entry.card, tone: entry.tone, icon: entry.icon }] : [])),
 );
 
 function open(path: string | null) {
@@ -57,7 +73,7 @@ function open(path: string | null) {
       :key="card.key"
       type="button"
       class="metric-card"
-      :class="{ clickable: !!card.path }"
+      :class="{ clickable: !!card.path, 'metric-card--lead': card.key === 'homeActiveAmount' }"
       @click="open(card.path)"
     >
       <span
@@ -69,11 +85,14 @@ function open(path: string | null) {
       </span>
       <div class="metric-main">
         <span class="metric-label">{{ card.label }}</span>
-        <strong class="metric-value">{{ card.value }}</strong>
-        <span v-if="card.delta !== '—'" class="metric-delta" :class="card.deltaTone">
-          较上月 {{ card.deltaTone === 'up' ? '↑' : card.deltaTone === 'down' ? '↓' : '' }}{{ card.delta }}
+        <strong class="metric-value">
+          <CountUpText :value="card.rawValue" :format="card.format" />
+        </strong>
+        <span v-if="card.delta !== '暂无'" class="metric-delta" :class="card.deltaTone">
+          较上月 {{ card.deltaTone === 'up' ? '↑' : card.deltaTone === 'down' ? '↓' : ''
+          }}{{ card.delta }}
         </span>
-        <span v-else class="metric-delta none">较上月 —</span>
+        <span v-else class="metric-delta none">较上月暂无对比</span>
       </div>
       <span v-if="card.sub" class="metric-sub">{{ card.sub }}</span>
     </button>
@@ -119,6 +138,18 @@ function open(path: string | null) {
   background: #f7f9fc;
 }
 
+.metric-card--lead {
+  box-shadow: inset 3px 0 0 var(--rd-accent);
+}
+
+.metric-card--lead.clickable:hover {
+  background: var(--rd-surface-subtle);
+}
+
+.metric-card--lead .metric-value {
+  color: var(--rd-accent-strong);
+}
+
 .metric-icon {
   position: absolute;
   top: 16px;
@@ -144,7 +175,7 @@ function open(path: string | null) {
 }
 
 .metric-value {
-  font-size: 24px;
+  font-size: clamp(22px, 2vw, 27px);
   font-weight: 700;
   font-family: var(--rd-mono);
   font-variant-numeric: tabular-nums;
@@ -219,6 +250,16 @@ function open(path: string | null) {
 
   .metric-main {
     max-width: 100%;
+  }
+
+  .metric-card {
+    min-height: 118px;
+    padding: 16px;
+  }
+
+  .metric-sub {
+    right: 16px;
+    bottom: 15px;
   }
 }
 </style>

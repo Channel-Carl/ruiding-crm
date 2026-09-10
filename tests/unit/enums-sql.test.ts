@@ -13,9 +13,13 @@ const migration = readFileSync(
   path.join(process.cwd(), 'migrations', '0001_slice_01_foundation.sql'),
   'utf8',
 );
+const permissionMigration = readFileSync(
+  path.join(process.cwd(), 'migrations', '0015_split_contract_payment_permissions.sql'),
+  'utf8',
+);
 
-function extractInList(column: string): string[] {
-  const match = migration.match(new RegExp(`${column}[\\s\\S]*?IN \\(([\\s\\S]*?)\\)`));
+function extractInList(column: string, source = migration): string[] {
+  const match = source.match(new RegExp(`${column}[\\s\\S]*?IN \\(([\\s\\S]*?)\\)`));
   if (!match?.[1]) {
     throw new Error(`Unable to find CHECK IN list for ${column}`);
   }
@@ -24,7 +28,9 @@ function extractInList(column: string): string[] {
 
 describe('shared enums match SQL CHECK lists', () => {
   it('matches permission modules', () => {
-    expect(extractInList('module TEXT NOT NULL CHECK')).toEqual([...PERMISSION_MODULES]);
+    expect(extractInList('module TEXT NOT NULL CHECK', permissionMigration)).toEqual([
+      ...PERMISSION_MODULES,
+    ]);
   });
 
   it('matches organization types', () => {

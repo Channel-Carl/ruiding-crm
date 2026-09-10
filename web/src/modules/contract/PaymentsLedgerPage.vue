@@ -4,7 +4,7 @@ import { Download, RefreshRight } from '@element-plus/icons-vue';
 import type { ContractReceivablePublic, ContractReceivableSummary } from '@ruiding/shared';
 import { useRoute, useRouter } from 'vue-router';
 import { getContractReceivableSummary, listContractReceivables } from '../../api/contract';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useAuthStore } from '../../stores/auth';
 
@@ -12,6 +12,8 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const canViewContract = computed(() => auth.canView('contract'));
+const canViewBuyer = computed(() => auth.canViewContractField('canViewBuyer'));
+const canViewAmount = computed(() => auth.canViewContractField('canViewAmount'));
 const rows = ref<ContractReceivablePublic[]>([]);
 const total = ref(0);
 const summary = ref<ContractReceivableSummary | null>(null);
@@ -20,7 +22,9 @@ const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
 const selectedCollectionPeriod = ref<'year' | 'month' | 'week'>('year');
 const hoveredMonth = ref<string | null>(null);
-const outstandingOnly = computed(() => route.query.outstandingOnly === 'true');
+const outstandingOnly = computed(
+  () => canViewAmount.value && route.query.outstandingOnly === 'true',
+);
 const q = computed(() => String(route.query.q ?? ''));
 const page = computed(() => Number(route.query.page ?? '1') || 1);
 const view = computed(() => (outstandingOnly.value ? 'outstanding' : 'all'));
@@ -28,7 +32,7 @@ const collectionPeriod = computed(() =>
   summary.value?.collectionPeriods.find((period) => period.key === selectedCollectionPeriod.value),
 );
 const collectionRate = computed(() => {
-  if (!collectionPeriod.value?.dueCents) return 0;
+  if (!canViewAmount.value || !collectionPeriod.value?.dueCents) return 0;
   return Math.min(
     100,
     Math.round((collectionPeriod.value.receivedCents / collectionPeriod.value.dueCents) * 100),
@@ -37,11 +41,24 @@ const collectionRate = computed(() => {
 const progressBackground = computed(
   () => `conic-gradient(var(--collection-blue) ${collectionRate.value * 3.6}deg, #e8eef8 0deg)`,
 );
-const trendMaxCents = computed(() =>
-  Math.max(
+const trendMaxCents = computed(() => {
+  if (!canViewAmount.value) {
+    const actuals = summary.value?.months.map((month) => month.actualReceivedCents) ?? [0];
+    return Math.max(1, ...actuals);
+  }
+  return Math.max(
     1,
-    ...(summary.value?.months.flatMap((month) => [month.signedCents, month.receivedCents]) ?? [0]),
-  ),
+    ...(summary.value?.months.flatMap((month) => [
+      month.signedCents,
+      month.receivedCents,
+      month.actualReceivedCents,
+    ]) ?? [0]),
+  );
+});
+const actualReceivedLinePoints = computed(() =>
+  (summary.value?.months ?? [])
+    .map((month, index) => `${50 + index * 100},${lineY(month.actualReceivedCents)}`)
+    .join(' '),
 );
 
 function setQuery(next: Record<string, string | number | undefined>) {
@@ -98,6 +115,9 @@ function monthLabel(month: string): string {
 function barHeight(cents: number): string {
   return `${Math.max(0, Math.min(100, (cents / trendMaxCents.value) * 100))}%`;
 }
+function lineY(cents: number): number {
+  return Math.max(3, 73 - (cents / trendMaxCents.value) * 70);
+}
 function collectionPeriodLabel(key: 'year' | 'month' | 'week'): string {
   return { year: '本年', month: '本月', week: '本周' }[key];
 }
@@ -108,16 +128,22 @@ function receivableStatus(row: ContractReceivablePublic): 'settled' | 'partial' 
 const STATUS_LABELS = { settled: '已收清', partial: '部分收款', outstanding: '未收款' } as const;
 const COLLECTION_PERIODS = ['year', 'month', 'week'] as const;
 function exportCurrentRows() {
+  const headers = ['合同号', '标题'];
+  if (canViewBuyer.value) headers.push('合同甲方');
+  if (canViewAmount.value) headers.push('合同金额（元）', '未收（元）');
+  headers.push('已到款（元）', '状态', '签约日');
   const lines = [
-    ['合同号', '标题', '合同金额（元）', '已到款（元）', '未收（元）', '状态', '签约日'].join(','),
+    headers.join(','),
     ...rows.value.map((row) =>
       [
         row.contractNo,
         `"${row.title.replaceAll('"', '""')}"`,
-        yuan(row.amountCents),
+        ...(canViewBuyer.value ? [`"${(row.buyerName ?? '').replaceAll('"', '""')}"`] : []),
+        ...(canViewAmount.value
+          ? [yuan(row.amountCents), yuan(row.outstandingCents)]
+          : []),
         yuan(row.receivedTotalCents),
-        yuan(row.outstandingCents),
-        STATUS_LABELS[receivableStatus(row)],
+        canViewAmount.value ? STATUS_LABELS[receivableStatus(row)] : '—',
         row.signDate ?? '',
       ].join(','),
     ),
@@ -154,14 +180,18 @@ function exportCurrentRows() {
           <div class="card-heading">
             <div>
               <p class="card-kicker">12 MONTHS</p>
-              <h2>签约与回款走势</h2>
+              <h2>合同回款进度与到账趋势</h2>
             </div>
             <div class="trend-key">
-              <span><i class="signed-key" />签约额</span
-              ><span><i class="received-key" />已回款</span>
+              <span v-if="canViewAmount"><i class="signed-key" />当月签约额</span
+              ><span v-if="canViewAmount"><i class="received-key" />累计已回款</span
+              ><span><i class="actual-received-key" />当月到账</span>
             </div>
           </div>
-          <div class="trend-chart" aria-label="近十二个月签约与回款走势">
+          <div
+            class="trend-chart"
+            aria-label="近十二个月按合同签约月统计的回款进度及按到账月统计的回款趋势"
+          >
             <div
               v-for="point in summary.months"
               :key="point.month"
@@ -174,21 +204,51 @@ function exportCurrentRows() {
             >
               <div v-if="hoveredMonth === point.month" class="trend-tooltip" role="status">
                 <strong>{{ point.month }}</strong>
-                <span>签约额 ¥{{ yuan(point.signedCents) }}</span>
-                <span>已收款 ¥{{ yuan(point.receivedCents) }}</span>
+                <span v-if="canViewAmount">当月签约额 ¥{{ yuan(point.signedCents) }}</span>
+                <span v-if="canViewAmount">累计已回款 ¥{{ yuan(point.receivedCents) }}</span>
+                <span>当月实际到账 ¥{{ yuan(point.actualReceivedCents) }}</span>
+                <span v-if="canViewAmount"
+                  >回款进度
+                  {{
+                    point.signedCents
+                      ? Math.round((point.receivedCents / point.signedCents) * 100)
+                      : 0
+                  }}%</span
+                >
               </div>
               <div class="bar-area">
-                <span class="signed-bar" :style="{ height: barHeight(point.signedCents) }" /><span
+                <span
+                  v-if="canViewAmount"
+                  class="signed-bar"
+                  :style="{ height: barHeight(point.signedCents) }"
+                /><span
+                  v-if="canViewAmount"
                   class="received-bar"
                   :style="{ height: barHeight(point.receivedCents) }"
                 />
               </div>
               <span>{{ monthLabel(point.month) }}</span>
             </div>
+            <svg
+              class="actual-received-line"
+              viewBox="0 0 1200 76"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <polyline :points="actualReceivedLinePoints" />
+              <ellipse
+                v-for="(point, index) in summary.months"
+                :key="`actual-${point.month}`"
+                :cx="50 + index * 100"
+                :cy="lineY(point.actualReceivedCents)"
+                rx="8"
+                ry="3.5"
+              />
+            </svg>
           </div>
         </section>
 
-        <section class="analytics-card outstanding-card">
+        <section v-if="canViewAmount" class="analytics-card outstanding-card">
           <div class="outstanding-orb">￥</div>
           <div>
             <p>当前待收（元）</p>
@@ -197,7 +257,7 @@ function exportCurrentRows() {
           </div>
         </section>
 
-        <section class="analytics-card progress-card">
+        <section v-if="canViewAmount" class="analytics-card progress-card">
           <div class="card-heading compact-heading">
             <div>
               <p class="card-kicker">COLLECTION RATE</p>
@@ -249,21 +309,25 @@ function exportCurrentRows() {
         <button :class="{ active: view === 'all' }" @click="selectView('all')">
           全部 <span>{{ summary?.contractCount ?? 0 }}</span>
         </button>
-        <button :class="{ active: view === 'outstanding' }" @click="selectView('outstanding')">
+        <button
+          v-if="canViewAmount"
+          :class="{ active: view === 'outstanding' }"
+          @click="selectView('outstanding')"
+        >
           待收款 <span>{{ summary?.outstandingContractCount ?? 0 }}</span>
         </button>
-        <span class="tab-note">部分收款 {{ summary?.partialContractCount ?? 0 }} 份</span>
+        <span v-if="canViewAmount" class="tab-note">部分收款 {{ summary?.partialContractCount ?? 0 }} 份</span>
       </div>
       <div class="ledger-toolbar">
         <el-input
           :model-value="q"
-          placeholder="搜索合同号或合同主题"
+          :placeholder="canViewBuyer ? '搜索合同号、合同主题或合同甲方' : '搜索合同号或合同主题'"
           clearable
           class="ledger-search"
           @update:model-value="setQuery({ q: $event, page: 1 })"
         />
         <el-button :icon="RefreshRight" @click="resetFilters">重置</el-button>
-        <span class="toolbar-summary"
+        <span v-if="canViewAmount" class="toolbar-summary"
           >本页待收
           <strong>{{
             compactYuan(rows.reduce((sum, row) => sum + row.outstandingCents, 0))
@@ -292,7 +356,19 @@ function exportCurrentRows() {
           >
             <el-table-column prop="contractNo" label="合同号" min-width="142" />
             <el-table-column prop="title" label="合同主题" min-width="190" show-overflow-tooltip />
-            <el-table-column label="合同金额（元）" width="145" align="right"
+            <el-table-column
+              v-if="canViewBuyer"
+              label="合同甲方"
+              min-width="160"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
+            </el-table-column>
+            <el-table-column
+              v-if="canViewAmount"
+              label="合同金额（元）"
+              width="145"
+              align="right"
               ><template #default="{ row }">{{ yuan(row.amountCents) }}</template></el-table-column
             >
             <el-table-column label="已到款（元）" width="130" align="right"
@@ -300,14 +376,18 @@ function exportCurrentRows() {
                 yuan(row.receivedTotalCents)
               }}</template></el-table-column
             >
-            <el-table-column label="未收（元）" width="130" align="right"
+            <el-table-column
+              v-if="canViewAmount"
+              label="未收（元）"
+              width="130"
+              align="right"
               ><template #default="{ row }"
                 ><span :class="{ 'text-alert': row.outstandingCents > 0 }">{{
                   yuan(row.outstandingCents)
                 }}</span></template
               ></el-table-column
             >
-            <el-table-column label="状态" width="112" align="center"
+            <el-table-column v-if="canViewAmount" label="状态" width="112" align="center"
               ><template #default="{ row }"
                 ><el-tag
                   :type="
@@ -437,7 +517,15 @@ function exportCurrentRows() {
 .received-key {
   background: var(--collection-blue);
 }
+.actual-received-key {
+  width: 14px !important;
+  height: 6px !important;
+  border-radius: 0 !important;
+  background: radial-gradient(circle, #168b72 0 2px, transparent 2.5px),
+    linear-gradient(transparent 2px, #168b72 2px 4px, transparent 4px);
+}
 .trend-chart {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(12, minmax(18px, 1fr));
   align-items: end;
@@ -485,9 +573,32 @@ function exportCurrentRows() {
 .received-bar {
   background: var(--collection-blue);
 }
-.trend-tooltip {
+.actual-received-line {
   position: absolute;
   z-index: 2;
+  top: 5px;
+  right: 4px;
+  left: 4px;
+  width: calc(100% - 8px);
+  height: 76px;
+  overflow: visible;
+  pointer-events: none;
+}
+.actual-received-line polyline {
+  fill: none;
+  stroke: #168b72;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.actual-received-line ellipse {
+  fill: #fff;
+  stroke: #168b72;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.trend-tooltip {
+  position: absolute;
+  z-index: 4;
   bottom: calc(100% + 8px);
   left: 50%;
   display: grid;

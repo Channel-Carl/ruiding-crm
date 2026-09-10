@@ -38,6 +38,8 @@ export const assetPublicSchema = z.object({
   archivedAt: z.string().nullable(),
   contractId: z.number().int().positive().nullable().optional(),
   contractNo: z.string().nullable().optional(),
+  endUserName: z.string().nullable().optional(),
+  endUserOrganizationLabel: z.string().nullable().optional(),
 });
 export type AssetPublic = z.infer<typeof assetPublicSchema>;
 
@@ -153,6 +155,7 @@ export const assetListQuerySchema = z.object({
   brand: z.string().max(100).optional(),
   model: z.string().max(100).optional(),
   productId: z.coerce.number().int().positive().optional(),
+  contractId: z.coerce.number().int().positive().optional(),
   ownerOrganizationUnitId: z.coerce.number().int().positive().optional(),
   installedOrganizationUnitId: z.coerce.number().int().positive().optional(),
   custodianContactId: z.coerce.number().int().positive().optional(),
@@ -183,5 +186,34 @@ export const assetListQuerySchema = z.object({
     .enum(['true', 'false'])
     .transform((v) => v === 'true')
     .optional(),
+});
+
+export const assetAggregationsQuerySchema = assetListQuerySchema.extend({
+  groupLimit: z.coerce.number().int().min(1).max(50).optional(),
+});
+
+export const assetAggregationContractGroupSchema = z.object({
+  contractId: z.number().int().positive().nullable(),
+  contractNo: z.string().nullable(),
+  unitCount: z.number().int().positive(),
+  label: z.string(),
+});
+
+export const assetAggregationDeviceGroupSchema = z.object({
+  brand: z.string(),
+  model: z.string(),
+  brandNormalized: z.string(),
+  modelNormalized: z.string(),
+  unitCount: z.number().int().positive(),
+  label: z.string(),
+});
+
+export const assetAggregationsSchema = z.object({
+  totalUnits: z.number().int().nonnegative(),
+  recordCount: z.number().int().nonnegative(),
+  contractCount: z.number().int().nonnegative(),
+  deviceTypeCount: z.number().int().nonnegative(),
+  byContract: z.array(assetAggregationContractGroupSchema),
+  byDevice: z.array(assetAggregationDeviceGroupSchema),
 });
 export type AssetListQuery = z.infer<typeof assetListQuerySchema>;

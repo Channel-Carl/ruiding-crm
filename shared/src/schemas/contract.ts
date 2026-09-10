@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   CONTRACT_PARTY_ROLES,
   CONTRACT_STATUSES,
+  EDITABLE_CONTRACT_PARTY_ROLES,
   PAYMENT_METHODS,
   WARRANTY_START_RULES,
 } from '../enums/contract';
@@ -20,6 +21,7 @@ export const contractPublicSchema = z.object({
   signDate: businessDateSchema.nullable(),
   effectiveDate: businessDateSchema.nullable(),
   amountCents: nonNegativeCentsSchema,
+  actualAmountCents: nonNegativeCentsSchema,
   ownerAccountId: z.number().int().positive(),
   paymentTerms: z.string().nullable(),
   deliveryRequirement: z.string().nullable(),
@@ -33,9 +35,41 @@ export const contractPublicSchema = z.object({
 });
 export type ContractPublic = z.infer<typeof contractPublicSchema>;
 
+export const contractCompletionCheckItemSchema = z.object({
+  key: z.enum([
+    'title',
+    'buyer',
+    'end_user',
+    'opportunity',
+    'items',
+    'item_fields',
+    'shipment',
+    'shipment_fields',
+    'warranty_start',
+    'warranty_end',
+    'asset_serial_no',
+    'payment_settlement',
+  ]),
+  label: z.string(),
+});
+
+export const contractCompletionCheckSchema = z.object({
+  rowVersion: rowVersionSchema,
+  isComplete: z.boolean(),
+  missingItems: z.array(contractCompletionCheckItemSchema),
+  payment: z.object({
+    amountCents: nonNegativeCentsSchema,
+    receivedCents: nonNegativeCentsSchema,
+    outstandingCents: nonNegativeCentsSchema,
+    settled: z.boolean(),
+  }),
+});
+export type ContractCompletionCheck = z.infer<typeof contractCompletionCheckSchema>;
+
 export const createContractRequestSchema = z.object({
   title: z.string().max(200).optional(),
   amountCents: nonNegativeCentsSchema.optional(),
+  actualAmountCents: nonNegativeCentsSchema.optional(),
   ownerAccountId: z.number().int().positive().optional(),
   paymentTerms: z.string().max(2000).nullable().optional(),
   deliveryRequirement: z.string().max(2000).nullable().optional(),
@@ -50,9 +84,10 @@ const patchFields = {
   paymentTerms: z.string().max(2000).nullable(),
   deliveryRequirement: z.string().max(2000).nullable(),
   acceptanceRequirement: z.string().max(2000).nullable(),
+  actualAmountCents: nonNegativeCentsSchema,
 };
 
-/** Signed contracts may only touch these non-financial fields plus completion note. */
+/** Signed contracts may touch non-financial fields, the tracked actual amount, and completion note. */
 export const patchContractRequestSchema = z
   .object({ ...patchFields, completionNote: z.string().max(2000).nullable() })
   .partial()
@@ -72,7 +107,7 @@ export const putContractOpportunitiesRequestSchema = z.object({
 
 export const contractPartyInputSchema = z.object({
   organizationUnitId: z.number().int().positive(),
-  role: contractPartyRoleSchema,
+  role: z.enum(EDITABLE_CONTRACT_PARTY_ROLES),
   nameSnapshot: z.string().min(1).max(200),
   addressSnapshot: z.string().max(300).nullable().optional(),
   contactSnapshot: z.string().max(200).nullable().optional(),
@@ -100,6 +135,34 @@ export const putContractItemsRequestSchema = z.object({
   items: z.array(contractItemInputSchema).max(200),
   rowVersion: rowVersionSchema,
 });
+
+/**
+ * A signed contract keeps its commercial lines immutable, but its warranty
+ * dates may need correction after delivery.  This deliberately accepts only
+ * the two warranty dates, never line-item pricing or quantities.
+ */
+export const updateContractWarrantyRequestSchema = z
+  .object({
+    warrantyStart: businessDateSchema.nullable(),
+    warrantyEnd: businessDateSchema.nullable(),
+    rowVersion: rowVersionSchema,
+  })
+  .superRefine((value, context) => {
+    if (Boolean(value.warrantyStart) !== Boolean(value.warrantyEnd)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '质保起始和截止日期请同时填写，或同时清空。',
+        path: ['warrantyEnd'],
+      });
+    }
+    if (value.warrantyStart && value.warrantyEnd && value.warrantyEnd < value.warrantyStart) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '质保截止日期不能早于质保起始日期。',
+        path: ['warrantyEnd'],
+      });
+    }
+  });
 
 export const signContractRequestSchema = z.object({
   signDate: businessDateSchema,
@@ -144,6 +207,7 @@ export const contractListQuerySchema = z.object({
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
     .optional(),
+  sort: z.enum(['signDate', 'createdAt', 'amountCents', 'title', 'statusProgress']).optional(),
 });
 
 export const contractShipmentPublicSchema = z.object({
@@ -174,14 +238,48 @@ export const putContractShipmentsRequestSchema = z.object({
 });
 
 export const contractReceivablePublicSchema = contractPublicSchema.extend({
+  buyerName: z.string().nullable(),
   receivedTotalCents: nonNegativeCentsSchema,
   outstandingCents: nonNegativeCentsSchema,
 });
 export type ContractReceivablePublic = z.infer<typeof contractReceivablePublicSchema>;
 
+export const contractReceivableSummarySchema = z.object({
+  asOf: businessDateSchema,
+  contractCount: z.number().int().nonnegative(),
+  paidContractCount: z.number().int().nonnegative(),
+  partialContractCount: z.number().int().nonnegative(),
+  outstandingContractCount: z.number().int().nonnegative(),
+  contractTotalCents: nonNegativeCentsSchema,
+  receivedTotalCents: nonNegativeCentsSchema,
+  outstandingTotalCents: nonNegativeCentsSchema,
+  months: z.array(
+    z.object({
+      month: z.string().regex(/^\d{4}-\d{2}$/),
+      signedCents: nonNegativeCentsSchema,
+      /** Effective receipts for contracts signed in this month, regardless of receipt date. */
+      receivedCents: nonNegativeCentsSchema,
+      /** Effective receipts whose actual received date falls in this month. */
+      actualReceivedCents: nonNegativeCentsSchema,
+    }),
+  ),
+  collectionPeriods: z.array(
+    z.object({
+      key: z.enum(['year', 'month', 'week']),
+      dueCents: nonNegativeCentsSchema,
+      receivedCents: nonNegativeCentsSchema,
+      dueCount: z.number().int().nonnegative(),
+      receivedCount: z.number().int().nonnegative(),
+    }),
+  ),
+});
+export type ContractReceivableSummary = z.infer<typeof contractReceivableSummarySchema>;
+
 /** List row enriched with display fields for the contracts list page. */
 export const contractListItemSchema = contractPublicSchema.extend({
   buyerName: z.string().nullable(),
+  endUserName: z.string().nullable(),
+  endUserOrganizationId: z.number().int().nullable(),
   opportunityTitle: z.string().nullable(),
   opportunityExtraCount: z.number().int().nonnegative(),
   /** Latest computable warranty end across items (specified-start rule only). */
@@ -205,6 +303,8 @@ export const contractStatsSchema = z.object({
   performing: contractStatsCardSchema,
   /** Amount signed (signed/performing/completed) inside the Beijing month. */
   monthSignedCents: contractStatsCardSchema,
+  /** Actual contract amount signed in the current Beijing calendar year. */
+  yearSignedActualCents: nonNegativeCentsSchema,
   /** Assets whose warranty ends within 30 days (same caliber as home dashboard). */
   warrantyExpiringCount: z.number().int().nonnegative(),
 });

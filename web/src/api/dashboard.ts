@@ -30,14 +30,6 @@ export async function getDashboardSummary(params?: { asOf?: string }) {
   return apiRequest<DashboardResponse>(`/api/v1/dashboard/summary${query(params ?? {})}`);
 }
 
-export async function getDashboardPipeline(params?: { asOf?: string }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/pipeline${query(params ?? {})}`);
-}
-
-export async function getDashboardForecast(params?: { asOf?: string; months?: number }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/forecast${query(params ?? {})}`);
-}
-
 export async function getDashboardCoverage(params?: { asOf?: string }) {
   return apiRequest<DashboardResponse>(`/api/v1/dashboard/coverage${query(params ?? {})}`);
 }

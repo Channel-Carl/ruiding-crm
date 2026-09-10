@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import worker from '../../api/src/index';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
+import { shanghaiToday } from '../../api/src/lib/payment-status';
 
 const origin = env.APP_ORIGIN;
 
@@ -15,7 +16,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     headers.set('Content-Type', 'application/json');
   }
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://localhost${path}`, { ...init, headers }), env, ctx);
+  const response = await worker.fetch(
+    new Request(`https://localhost${path}`, { ...init, headers }),
+    env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -33,7 +38,11 @@ async function adminCookie(): Promise<string> {
   await call('/api/v1/setup/admin', {
     method: 'POST',
     headers: { 'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token' },
-    body: JSON.stringify({ username: 'loop-root', displayName: '闭环管理员', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: 'loop-root',
+      displayName: '闭环管理员',
+      password: 'LocalDevPassw0rd!',
+    }),
   });
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
@@ -56,24 +65,29 @@ interface DraftFixture {
   rowVersion: number;
 }
 
-async function draftContract(opts?: { withEndUser?: boolean; withItems?: boolean }): Promise<DraftFixture> {
+async function draftContract(opts?: {
+  withEndUser?: boolean;
+  withItems?: boolean;
+  withPlan?: boolean;
+}): Promise<DraftFixture> {
   const cookie = await adminCookie();
   const stamp = `${Date.now()}-${Math.random()}`;
   const withEndUser = opts?.withEndUser ?? false;
   const withItems = opts?.withItems ?? true;
+  const withPlan = opts?.withPlan ?? true;
 
   const orgId = (
-    (await json<{ data: { id: number } }>(
+    await json<{ data: { id: number } }>(
       await call('/api/v1/organization-units', {
         method: 'POST',
         headers: { Cookie: cookie },
         body: JSON.stringify({ type: 'university', name: `闭环大学-${stamp}` }),
       }),
-    )).data.id
-  );
+    )
+  ).data.id;
 
   const productId = (
-    (await json<{ data: { id: number } }>(
+    await json<{ data: { id: number } }>(
       await call('/api/v1/products', {
         method: 'POST',
         headers: { Cookie: cookie },
@@ -84,34 +98,41 @@ async function draftContract(opts?: { withEndUser?: boolean; withItems?: boolean
           category: '测试',
         }),
       }),
-    )).data.id
-  );
+    )
+  ).data.id;
 
   const oppId = (
-    (await json<{ data: { id: number } }>(
+    await json<{ data: { id: number } }>(
       await call('/api/v1/opportunities', {
         method: 'POST',
         headers: { Cookie: cookie },
-        body: JSON.stringify({ organizationUnitId: orgId, title: `闭环商机-${stamp}`, source: 'outbound' }),
+        body: JSON.stringify({
+          organizationUnitId: orgId,
+          title: `闭环商机-${stamp}`,
+          source: 'outbound',
+        }),
       }),
-    )).data.id
-  );
+    )
+  ).data.id;
 
   const created = await json<{ data: { id: number; rowVersion: number } }>(
     await call('/api/v1/contracts', {
       method: 'POST',
       headers: { Cookie: cookie },
-      body: JSON.stringify({ title: `闭环合同-${stamp}`, amountCents: 100000, opportunityIds: [oppId] }),
+      body: JSON.stringify({
+        title: `闭环合同-${stamp}`,
+        amountCents: 100000,
+        opportunityIds: [oppId],
+      }),
     }),
   );
-  expect((await call(`/api/v1/contracts/${created.data.id}`, { headers: { Cookie: cookie } })).status).toBe(200);
+  expect(
+    (await call(`/api/v1/contracts/${created.data.id}`, { headers: { Cookie: cookie } })).status,
+  ).toBe(200);
   let rowVersion = created.data.rowVersion;
   const contractId = created.data.id;
 
-  const parties = [
-    { organizationUnitId: orgId, role: 'seller', nameSnapshot: '卖方' },
-    { organizationUnitId: orgId, role: 'buyer', nameSnapshot: '买方' },
-  ];
+  const parties = [{ organizationUnitId: orgId, role: 'buyer', nameSnapshot: '买方' }];
   if (withEndUser) {
     parties.push({ organizationUnitId: orgId, role: 'end_user', nameSnapshot: '最终用户' });
   }
@@ -148,15 +169,17 @@ async function draftContract(opts?: { withEndUser?: boolean; withItems?: boolean
     rowVersion = (await json<{ data: { rowVersion: number } }>(items)).data.rowVersion;
   }
 
-  const plan = await call(`/api/v1/contracts/${contractId}/payment-installments`, {
-    method: 'PUT',
-    headers: { Cookie: cookie },
-    body: JSON.stringify({
-      items: [{ seqNo: 1, name: '全款', dueDate: '2026-12-31', amountCents: 100000 }],
-      rowVersion,
-    }),
-  });
-  expect(plan.status).toBe(200);
+  if (withPlan) {
+    const plan = await call(`/api/v1/contracts/${contractId}/payment-installments`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        items: [{ seqNo: 1, name: '全款', dueDate: '2026-12-31', amountCents: 100000 }],
+        rowVersion,
+      }),
+    });
+    expect(plan.status).toBe(200);
+  }
   const beforeSign = await json<{ data: { rowVersion: number } }>(
     await call(`/api/v1/contracts/${contractId}`, { headers: { Cookie: cookie } }),
   );
@@ -166,6 +189,277 @@ async function draftContract(opts?: { withEndUser?: boolean; withItems?: boolean
 }
 
 describe('closed-loop fixes', () => {
+  it('keeps the contract and receivables totals in sync when draft product items change', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: true, withPlan: true });
+    const response = await call(`/api/v1/contracts/${fx.contractId}/items`, {
+      method: 'PUT',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        items: [
+          {
+            seqNo: 1,
+            productId: fx.productId,
+            brandSnapshot: '联动品牌',
+            modelSnapshot: '联动型号',
+            description: '两台联动设备',
+            quantity: 2,
+            unitPriceCents: 65000,
+            warrantyMonths: 12,
+            warrantyStartRule: 'installation',
+          },
+        ],
+        rowVersion: fx.rowVersion,
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    const body = await json<{
+      data: {
+        amountCents: number;
+        actualAmountCents: number;
+        derived: {
+          itemTotalCents: number;
+          plannedTotalCents: number;
+          outstandingCents: number;
+          amountDifferenceCents: number | null;
+          planDifferenceCents: number | null;
+        };
+      };
+    }>(response);
+    expect(body.data.amountCents).toBe(130000);
+    expect(body.data.actualAmountCents).toBe(130000);
+    expect(body.data.derived.itemTotalCents).toBe(130000);
+    expect(body.data.derived.outstandingCents).toBe(130000);
+    expect(body.data.derived.amountDifferenceCents).toBe(0);
+    expect(body.data.derived.plannedTotalCents).toBe(100000);
+    expect(body.data.derived.planDifferenceCents).toBe(-30000);
+  });
+
+  it('defaults the actual contract amount and lets signed contracts edit it independently', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: true, withPlan: true });
+    const before = await json<{
+      data: { amountCents: number; actualAmountCents: number; rowVersion: number };
+    }>(await call(`/api/v1/contracts/${fx.contractId}`, { headers: { Cookie: fx.cookie } }));
+    expect(before.data.actualAmountCents).toBe(before.data.amountCents);
+
+    const signed = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-09-05', rowVersion: before.data.rowVersion }),
+    });
+    expect(signed.status).toBe(200);
+    const signedBody = await json<{
+      data: { amountCents: number; actualAmountCents: number; rowVersion: number };
+    }>(signed);
+
+    const updated = await call(`/api/v1/contracts/${fx.contractId}`, {
+      method: 'PATCH',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ actualAmountCents: 88000, rowVersion: signedBody.data.rowVersion }),
+    });
+    expect(updated.status).toBe(200);
+    const updatedBody = await json<{
+      data: {
+        amountCents: number;
+        actualAmountCents: number;
+        derived: { outstandingCents: number };
+      };
+    }>(updated);
+    expect(updatedBody.data.amountCents).toBe(100000);
+    expect(updatedBody.data.actualAmountCents).toBe(88000);
+    expect(updatedBody.data.derived.outstandingCents).toBe(100000);
+
+    expect(
+      await env.DB.prepare(
+        `SELECT COUNT(*) AS count FROM audit_log
+         WHERE entity_type = 'contract' AND entity_id = ? AND action = 'contract.update'
+           AND after_json LIKE '%"actualAmountCents":88000%'`,
+      )
+        .bind(fx.contractId)
+        .first<{ count: number }>(),
+    ).toMatchObject({ count: 1 });
+  });
+
+  it('groups a later receipt into the contract signing month in the twelve-month trend', async () => {
+    const before = await json<{
+      data: {
+        months: Array<{
+          month: string;
+          signedCents: number;
+          receivedCents: number;
+          actualReceivedCents: number;
+        }>;
+      };
+    }>(
+      await call('/api/v1/contracts/receivables/summary', {
+        headers: { Cookie: await adminCookie() },
+      }),
+    );
+    const fx = await draftContract({ withEndUser: true, withItems: false, withPlan: true });
+    const signed = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-06-10', rowVersion: fx.rowVersion }),
+    });
+    expect(signed.status).toBe(200);
+
+    const plan = await json<{ data: { items: Array<{ id: number }> } }>(
+      await call(`/api/v1/contracts/${fx.contractId}/payment-installments`, {
+        headers: { Cookie: fx.cookie },
+      }),
+    );
+    const receipt = await call(
+      `/api/v1/payment-installments/${plan.data.items[0]!.id}/receipts`,
+      {
+        method: 'POST',
+        headers: { Cookie: fx.cookie },
+        body: JSON.stringify({
+          receivedDate: '2026-07-15',
+          amountCents: 25000,
+          method: 'bank_transfer',
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      },
+    );
+    expect(receipt.status).toBe(201);
+
+    const response = await call('/api/v1/contracts/receivables/summary', {
+      headers: { Cookie: fx.cookie },
+    });
+    expect(response.status).toBe(200);
+    const body = await json<{
+      data: {
+        contractCount: number;
+        outstandingTotalCents: number;
+        months: Array<{
+          month: string;
+          signedCents: number;
+          receivedCents: number;
+          actualReceivedCents: number;
+        }>;
+      };
+    }>(response);
+    expect(body.data.contractCount).toBeGreaterThan(0);
+    expect(body.data.outstandingTotalCents).toBeGreaterThanOrEqual(100000);
+    expect(body.data.months).toHaveLength(12);
+    expect(body.data.months.every((month) => /^\d{4}-\d{2}$/.test(month.month))).toBe(true);
+    const beforeJune = before.data.months.find((month) => month.month === '2026-06');
+    const beforeJuly = before.data.months.find((month) => month.month === '2026-07');
+    const june = body.data.months.find((month) => month.month === '2026-06');
+    const july = body.data.months.find((month) => month.month === '2026-07');
+    expect(june?.signedCents).toBe((beforeJune?.signedCents ?? 0) + 100000);
+    expect(june?.receivedCents).toBe((beforeJune?.receivedCents ?? 0) + 25000);
+    expect(july?.receivedCents).toBe(beforeJuly?.receivedCents ?? 0);
+    expect(june?.actualReceivedCents).toBe(beforeJune?.actualReceivedCents ?? 0);
+    expect(july?.actualReceivedCents).toBe((beforeJuly?.actualReceivedCents ?? 0) + 25000);
+    expect(body.data.collectionPeriods.map((period) => period.key)).toEqual([
+      'year',
+      'month',
+      'week',
+    ]);
+    expect(body.data.collectionPeriods[0]?.dueCents).toBeGreaterThanOrEqual(0);
+  });
+
+  it('updates warranty for a signed contract without reopening its commercial terms', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: true });
+    const signed = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-08-27', rowVersion: fx.rowVersion }),
+    });
+    expect(signed.status).toBe(200);
+    const signedBody = await json<{ data: { rowVersion: number; items: Array<{ id: number }> } }>(
+      signed,
+    );
+
+    const updated = await call(`/api/v1/contracts/${fx.contractId}/warranty`, {
+      method: 'PUT',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        warrantyStart: '2026-09-01',
+        warrantyEnd: '2027-08-01',
+        rowVersion: signedBody.data.rowVersion,
+      }),
+    });
+    expect(updated.status).toBe(200);
+    const detail = await json<{
+      data: {
+        amountCents: number;
+        rowVersion: number;
+        items: Array<{
+          id: number;
+          warrantyMonths: number;
+          warrantyStartRule: string;
+          specifiedWarrantyStartDate: string | null;
+        }>;
+      };
+    }>(updated);
+    expect(detail.data.amountCents).toBe(100000);
+    expect(detail.data.items[0]).toMatchObject({
+      warrantyMonths: 11,
+      warrantyStartRule: 'specified',
+      specifiedWarrantyStartDate: '2026-09-01',
+    });
+    expect(
+      await env.DB.prepare(
+        `SELECT warranty_start_date, warranty_until FROM asset
+         WHERE contract_item_id = ?`,
+      )
+        .bind(detail.data.items[0]!.id)
+        .first<{ warranty_start_date: string | null; warranty_until: string | null }>(),
+    ).toMatchObject({ warranty_start_date: '2026-09-01', warranty_until: '2027-08-01' });
+    expect(
+      await env.DB.prepare(
+        `SELECT COUNT(*) AS count FROM audit_log
+         WHERE entity_type = 'contract' AND entity_id = ? AND action = 'contract.warranty.update'`,
+      )
+        .bind(fx.contractId)
+        .first<{ count: number }>(),
+    ).toMatchObject({ count: 1 });
+
+    const invalid = await call(`/api/v1/contracts/${fx.contractId}/warranty`, {
+      method: 'PUT',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        warrantyStart: '2026-09-01',
+        warrantyEnd: '2027-08-02',
+        rowVersion: detail.data.rowVersion,
+      }),
+    });
+    expect(invalid.status).toBe(422);
+  });
+
+  it('rejects new seller parties while retaining the legacy database role', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: false });
+    const response = await call(`/api/v1/contracts/${fx.contractId}/parties`, {
+      method: 'PUT',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        parties: [{ organizationUnitId: fx.orgId, role: 'seller', nameSnapshot: '瑞顶' }],
+        rowVersion: fx.rowVersion,
+      }),
+    });
+
+    expect(response.status).toBe(422);
+  });
+
+  it('does not require or warn about a seller party', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: true });
+    const detail = await json<{
+      data: { derived: { missingRoles: string[] }; warnings: string[] };
+    }>(await call(`/api/v1/contracts/${fx.contractId}`, { headers: { Cookie: fx.cookie } }));
+
+    expect(detail.data.derived.missingRoles).toEqual([]);
+    expect(detail.data.warnings.join('\n')).not.toMatch(/seller|销售方/);
+
+    const sign = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-08-27', rowVersion: fx.rowVersion }),
+    });
+    expect(sign.status).toBe(200);
+  });
+
   it('rejects sign when product lines exist without an end_user', async () => {
     const fx = await draftContract({ withEndUser: false, withItems: true });
     const sign = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
@@ -174,26 +468,32 @@ describe('closed-loop fixes', () => {
       body: JSON.stringify({ signDate: '2026-08-27', rowVersion: fx.rowVersion }),
     });
     expect(sign.status).toBe(409);
-    expect((await json<{ error: { code: string } }>(sign)).error.code).toBe('CONTRACT_SIGN_INCOMPLETE');
+    expect((await json<{ error: { code: string } }>(sign)).error.code).toBe(
+      'CONTRACT_SIGN_INCOMPLETE',
+    );
   });
 
   it('sets current_blocker to 已成交 on win and on sign-with-win', async () => {
     const cookie = await adminCookie();
     const stamp = `${Date.now()}-${Math.random()}`;
     const orgId = (
-      (await json<{ data: { id: number } }>(
+      await json<{ data: { id: number } }>(
         await call('/api/v1/organization-units', {
           method: 'POST',
           headers: { Cookie: cookie },
           body: JSON.stringify({ type: 'university', name: `成交大学-${stamp}` }),
         }),
-      )).data.id
-    );
+      )
+    ).data.id;
     const created = await json<{ data: { id: number; rowVersion: number } }>(
       await call('/api/v1/opportunities', {
         method: 'POST',
         headers: { Cookie: cookie },
-        body: JSON.stringify({ organizationUnitId: orgId, title: `成交商机-${stamp}`, source: 'outbound' }),
+        body: JSON.stringify({
+          organizationUnitId: orgId,
+          title: `成交商机-${stamp}`,
+          source: 'outbound',
+        }),
       }),
     );
     const won = await call(`/api/v1/opportunities/${created.data.id}/win`, {
@@ -202,7 +502,9 @@ describe('closed-loop fixes', () => {
       body: JSON.stringify({ rowVersion: created.data.rowVersion, wonDate: '2026-08-27' }),
     });
     expect(won.status).toBe(200);
-    expect((await json<{ data: { currentBlocker: string | null; status: string } }>(won)).data).toMatchObject({
+    expect(
+      (await json<{ data: { currentBlocker: string | null; status: string } }>(won)).data,
+    ).toMatchObject({
       status: 'won',
       currentBlocker: '已成交',
     });
@@ -240,9 +542,111 @@ describe('closed-loop fixes', () => {
       }),
     );
     const empty = await json<{ data: { items: Array<{ id: number }>; total: number } }>(
-      await call(`/api/v1/contracts?opportunityId=${otherOpp.data.id}`, { headers: { Cookie: fx.cookie } }),
+      await call(`/api/v1/contracts?opportunityId=${otherOpp.data.id}`, {
+        headers: { Cookie: fx.cookie },
+      }),
     );
     expect(empty.data.items.some((row) => row.id === fx.contractId)).toBe(false);
+  });
+
+  it('enriches contract list rows with buyer and linked opportunity', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: false });
+    const listed = await json<{
+      data: {
+        items: Array<{
+          id: number;
+          buyerName: string | null;
+          endUserName: string | null;
+          endUserOrganizationId: number | null;
+          opportunityTitle: string | null;
+          opportunityExtraCount: number;
+        }>;
+      };
+    }>(
+      await call(`/api/v1/contracts?opportunityId=${fx.oppId}`, { headers: { Cookie: fx.cookie } }),
+    );
+    const row = listed.data.items.find((item) => item.id === fx.contractId);
+    expect(row).toBeDefined();
+    expect(row?.buyerName).toBe('买方');
+    expect(row?.endUserName).toBe('最终用户');
+    expect(row?.endUserOrganizationId).toBe(fx.orgId);
+    expect(row?.opportunityTitle).toMatch(/^闭环商机-/);
+    expect(row?.opportunityExtraCount).toBe(0);
+  });
+
+  it('includes the contract buyer in receivables rows and buyer search', async () => {
+    const fx = await draftContract({ withItems: false, withPlan: true });
+    const signed = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-09-07', rowVersion: fx.rowVersion }),
+    });
+    expect(signed.status).toBe(200);
+
+    const response = await call('/api/v1/contracts/receivables?q=%E4%B9%B0%E6%96%B9', {
+      headers: { Cookie: fx.cookie },
+    });
+    expect(response.status).toBe(200);
+    const body = await json<{
+      data: { items: Array<{ id: number; buyerName: string | null }> };
+    }>(response);
+    expect(body.data.items).toContainEqual(
+      expect.objectContaining({ id: fx.contractId, buyerName: '买方' }),
+    );
+  });
+
+  it('archives and restores a draft contract', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: false });
+    const archived = await json<{
+      data: { id: number; archivedAt: string | null; rowVersion: number };
+    }>(
+      await call(`/api/v1/contracts/${fx.contractId}/archive`, {
+        method: 'POST',
+        headers: { Cookie: fx.cookie },
+        body: JSON.stringify({ rowVersion: fx.rowVersion, reason: '测试归档' }),
+      }),
+    );
+    expect(archived.data.archivedAt).toBeTruthy();
+
+    const hidden = await json<{ data: { items: Array<{ id: number }> } }>(
+      await call('/api/v1/contracts', { headers: { Cookie: fx.cookie } }),
+    );
+    expect(hidden.data.items.some((item) => item.id === fx.contractId)).toBe(false);
+
+    const visible = await json<{ data: { items: Array<{ id: number }> } }>(
+      await call('/api/v1/contracts?archived=true', { headers: { Cookie: fx.cookie } }),
+    );
+    expect(visible.data.items.some((item) => item.id === fx.contractId)).toBe(true);
+
+    const restored = await json<{ data: { archivedAt: string | null } }>(
+      await call(`/api/v1/contracts/${fx.contractId}/restore`, {
+        method: 'POST',
+        headers: { Cookie: fx.cookie },
+        body: JSON.stringify({ rowVersion: archived.data.rowVersion, reason: '测试恢复' }),
+      }),
+    );
+    expect(restored.data.archivedAt).toBeNull();
+  });
+
+  it('archives a cancelled contract', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: false });
+    const cancelled = await json<{ data: { rowVersion: number; status: string } }>(
+      await call(`/api/v1/contracts/${fx.contractId}/cancel`, {
+        method: 'POST',
+        headers: { Cookie: fx.cookie },
+        body: JSON.stringify({ rowVersion: fx.rowVersion, reason: '测试作废后归档' }),
+      }),
+    );
+    expect(cancelled.data.status).toBe('cancelled');
+
+    const archived = await json<{ data: { archivedAt: string | null } }>(
+      await call(`/api/v1/contracts/${fx.contractId}/archive`, {
+        method: 'POST',
+        headers: { Cookie: fx.cookie },
+        body: JSON.stringify({ rowVersion: cancelled.data.rowVersion, reason: '作废合同归档' }),
+      }),
+    );
+    expect(archived.data.archivedAt).toBeTruthy();
   });
 
   it('blocks cancelling a signed installment that would unbalance the plan total', async () => {
@@ -255,7 +659,9 @@ describe('closed-loop fixes', () => {
     expect(sign.status).toBe(200);
 
     const plan = await json<{ data: { items: Array<{ id: number; rowVersion: number }> } }>(
-      await call(`/api/v1/contracts/${fx.contractId}/payment-installments`, { headers: { Cookie: fx.cookie } }),
+      await call(`/api/v1/contracts/${fx.contractId}/payment-installments`, {
+        headers: { Cookie: fx.cookie },
+      }),
     );
     const installment = plan.data.items[0];
     expect(installment).toBeDefined();
@@ -274,16 +680,16 @@ describe('closed-loop fixes', () => {
     const cookie = await adminCookie();
     const stamp = `${Date.now()}-${Math.random()}`;
     const orgId = (
-      (await json<{ data: { id: number } }>(
+      await json<{ data: { id: number } }>(
         await call('/api/v1/organization-units', {
           method: 'POST',
           headers: { Cookie: cookie },
           body: JSON.stringify({ type: 'university', name: `售后闭环-${stamp}` }),
         }),
-      )).data.id
-    );
+      )
+    ).data.id;
     const assetId = (
-      (await json<{ data: { id: number } }>(
+      await json<{ data: { id: number } }>(
         await call('/api/v1/assets', {
           method: 'POST',
           headers: { Cookie: cookie },
@@ -295,10 +701,12 @@ describe('closed-loop fixes', () => {
             installedOrganizationUnitId: orgId,
           }),
         }),
-      )).data.id
-    );
+      )
+    ).data.id;
 
-    const created = await json<{ data: { id: number; rowVersion: number; scheduledAt: string | null } }>(
+    const created = await json<{
+      data: { id: number; rowVersion: number; scheduledAt: string | null };
+    }>(
       await call('/api/v1/service-cases', {
         method: 'POST',
         headers: { Cookie: cookie },
@@ -329,7 +737,9 @@ describe('closed-loop fixes', () => {
       body: JSON.stringify({ subject: '闭环售后-改标题', rowVersion: created.data.rowVersion }),
     });
     expect(patched.status).toBe(200);
-    const after = await json<{ data: { scheduledAt: string | null; subject: string; rowVersion: number } }>(patched);
+    const after = await json<{
+      data: { scheduledAt: string | null; subject: string; rowVersion: number };
+    }>(patched);
     expect(after.data.subject).toBe('闭环售后-改标题');
     expect(after.data.scheduledAt).toBe('2026-08-27T02:00:00.000Z');
 
@@ -339,6 +749,315 @@ describe('closed-loop fixes', () => {
       body: JSON.stringify({ scheduledAt: null, rowVersion: after.data.rowVersion }),
     });
     expect(cleared.status).toBe(200);
-    expect((await json<{ data: { scheduledAt: string | null } }>(cleared)).data.scheduledAt).toBeNull();
+    expect(
+      (await json<{ data: { scheduledAt: string | null } }>(cleared)).data.scheduledAt,
+    ).toBeNull();
+  });
+
+  it('registers a receipt on a performing contract that was signed without a payment plan', async () => {
+    const fx = await draftContract({ withEndUser: true, withPlan: false });
+    const signed = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        signDate: '2026-08-27',
+        rowVersion: fx.rowVersion,
+        markLinkedOpportunitiesWon: false,
+      }),
+    });
+    expect(signed.status).toBe(200);
+    let rowVersion = (await json<{ data: { rowVersion: number } }>(signed)).data.rowVersion;
+
+    const afterSign = await json<{
+      data: { items: Array<{ id: number; amountCents: number; cancelledAt: string | null }> };
+    }>(
+      await call(`/api/v1/contracts/${fx.contractId}/payment-installments`, {
+        headers: { Cookie: fx.cookie },
+      }),
+    );
+    expect(afterSign.data.items).toHaveLength(1);
+    expect(afterSign.data.items[0]?.amountCents).toBe(100000);
+
+    await env.DB.prepare('DELETE FROM payment_installment WHERE contract_id = ?')
+      .bind(fx.contractId)
+      .run();
+
+    const started = await call(`/api/v1/contracts/${fx.contractId}/start-performance`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ rowVersion }),
+    });
+    expect(started.status).toBe(200);
+    rowVersion = (await json<{ data: { rowVersion: number } }>(started)).data.rowVersion;
+
+    const replace = await call(`/api/v1/contracts/${fx.contractId}/payment-installments`, {
+      method: 'PUT',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        items: [{ seqNo: 1, name: '全款', dueDate: '2026-12-31', amountCents: 100000 }],
+        rowVersion,
+      }),
+    });
+    expect(replace.status).toBe(409);
+    expect((await json<{ error: { code: string; message: string } }>(replace)).error.code).toBe(
+      'CONTRACT_STATUS_TRANSITION_INVALID',
+    );
+
+    const ensured = await call(`/api/v1/contracts/${fx.contractId}/payment-installments/default`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+    });
+    expect(ensured.status).toBe(200);
+    const plan = await json<{
+      data: { items: Array<{ id: number; amountCents: number; cancelledAt: string | null }> };
+    }>(ensured);
+    expect(plan.data.items.filter((item) => item.cancelledAt === null)).toHaveLength(1);
+    expect(plan.data.items[0]?.amountCents).toBe(100000);
+
+    const again = await call(`/api/v1/contracts/${fx.contractId}/payment-installments/default`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+    });
+    expect(again.status).toBe(200);
+    expect((await json<{ data: { items: Array<{ id: number }> } }>(again)).data.items[0]?.id).toBe(
+      plan.data.items[0]?.id,
+    );
+
+    const receipt = await call(`/api/v1/payment-installments/${plan.data.items[0]!.id}/receipts`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        receivedDate: shanghaiToday(new Date().toISOString()),
+        amountCents: 100000,
+        method: 'bank_transfer',
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+    expect(receipt.status).toBe(201);
+
+    const detail = await json<{ data: { derived: { receivedTotalCents: number } } }>(
+      await call(`/api/v1/contracts/${fx.contractId}`, { headers: { Cookie: fx.cookie } }),
+    );
+    expect(detail.data.derived.receivedTotalCents).toBe(100000);
+  });
+
+  it('rejects an incomplete active plan and uses the next sequence after cancelled history', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: false, withPlan: false });
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO payment_installment
+         (contract_id, seq_no, name, due_date, amount_cents, created_at, updated_at)
+       VALUES (?, 1, '历史首期', '2026-12-31', 50000, ?, ?)`,
+    )
+      .bind(fx.contractId, now, now)
+      .run();
+
+    const mismatch = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-09-01', rowVersion: fx.rowVersion }),
+    });
+    expect(mismatch.status).toBe(422);
+    expect((await json<{ error: { code: string } }>(mismatch)).error.code).toBe(
+      'PAYMENT_PLAN_TOTAL_MISMATCH',
+    );
+
+    await env.DB.prepare(
+      `UPDATE payment_installment
+       SET cancelled_at = ?, cancelled_by_account_id = 1, cancel_reason = '测试历史取消'
+       WHERE contract_id = ? AND seq_no = 1`,
+    )
+      .bind(now, fx.contractId)
+      .run();
+    const signed = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-09-01', rowVersion: fx.rowVersion }),
+    });
+    expect(signed.status).toBe(200);
+    const rows = await env.DB.prepare(
+      `SELECT seq_no, amount_cents FROM payment_installment
+       WHERE contract_id = ? AND cancelled_at IS NULL`,
+    )
+      .bind(fx.contractId)
+      .all<{ seq_no: number; amount_cents: number }>();
+    expect(rows.results).toEqual([{ seq_no: 2, amount_cents: 100000 }]);
+  });
+
+  it('validates receipt amounts, deduplicates retries, and reverses exactly once', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: false, withPlan: true });
+    const signed = await call(`/api/v1/contracts/${fx.contractId}/sign`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ signDate: '2026-09-01', rowVersion: fx.rowVersion }),
+    });
+    expect(signed.status).toBe(200);
+    const plan = await json<{ data: { items: Array<{ id: number }> } }>(
+      await call(`/api/v1/contracts/${fx.contractId}/payment-installments`, {
+        headers: { Cookie: fx.cookie },
+      }),
+    );
+    const installmentId = plan.data.items[0]!.id;
+    const path = `/api/v1/payment-installments/${installmentId}/receipts`;
+
+    for (const amountCents of [undefined, 0]) {
+      const invalid = await call(path, {
+        method: 'POST',
+        headers: { Cookie: fx.cookie },
+        body: JSON.stringify({
+          receivedDate: shanghaiToday(new Date().toISOString()),
+          ...(amountCents === undefined ? {} : { amountCents }),
+          method: 'bank_transfer',
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      });
+      expect(invalid.status).toBe(422);
+      expect((await json<{ error: { code: string } }>(invalid)).error.code).toBe(
+        'VALIDATION_ERROR',
+      );
+    }
+
+    const idempotencyKey = crypto.randomUUID();
+    const payload = {
+      receivedDate: shanghaiToday(new Date().toISOString()),
+      amountCents: 50000,
+      method: 'bank_transfer',
+      idempotencyKey,
+    };
+    const first = await call(path, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify(payload),
+    });
+    const replay = await call(path, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify(payload),
+    });
+    expect(first.status).toBe(201);
+    expect(replay.status).toBe(201);
+    const firstId = (await json<{ data: { id: number } }>(first)).data.id;
+    expect((await json<{ data: { id: number } }>(replay)).data.id).toBe(firstId);
+    const count = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM payment_receipt WHERE payment_installment_id = ? AND idempotency_key = ?',
+    )
+      .bind(installmentId, idempotencyKey)
+      .first<{ count: number }>();
+    expect(count?.count).toBe(1);
+
+    const reversed = await call(`/api/v1/payment-receipts/${firstId}/reverse`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ receivedDate: payload.receivedDate, reason: '测试冲正' }),
+    });
+    expect(reversed.status).toBe(201);
+    const duplicate = await call(`/api/v1/payment-receipts/${firstId}/reverse`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({ receivedDate: payload.receivedDate, reason: '重复冲正' }),
+    });
+    expect(duplicate.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(duplicate)).error.code).toBe(
+      'PAYMENT_REVERSAL_DUPLICATE',
+    );
+  });
+
+  it('maps invalid list query parameters to validation errors instead of 500', async () => {
+    const cookie = await adminCookie();
+    for (const path of [
+      '/api/v1/contracts?pageSize=999',
+      '/api/v1/opportunities?pageSize=999',
+      '/api/v1/payments/ledger?pageSize=999',
+    ]) {
+      const response = await call(path, { headers: { Cookie: cookie } });
+      expect(response.status, path).toBe(422);
+      expect((await json<{ error: { code: string } }>(response)).error.code).toBe(
+        'VALIDATION_ERROR',
+      );
+    }
+  });
+
+  it('sorts contracts by lifecycle progress and totals only current-year signed actual amounts', async () => {
+    const cookie = await adminCookie();
+    const account = await env.DB.prepare('SELECT id FROM account WHERE username = ?')
+      .bind('loop-root')
+      .first<{ id: number }>();
+    const baselineResponse = await call('/api/v1/contracts/stats', { headers: { Cookie: cookie } });
+    const baseline = (
+      await json<{ data: { yearSignedActualCents: number } }>(baselineResponse)
+    ).data.yearSignedActualCents;
+    const marker = `进度排序-${Date.now()}-${Math.random()}`;
+    const baseDigits = String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0');
+    const now = new Date().toISOString();
+    const statuses = ['draft', 'signed', 'performing', 'completed', 'cancelled'] as const;
+
+    for (const [index, status] of statuses.entries()) {
+      const signDate = status === 'draft' || status === 'cancelled' ? null : '2026-09-03';
+      await env.DB.prepare(
+        `INSERT INTO contract (
+           contract_no, title, status, sign_date, amount_cents, actual_amount_cents, owner_account_id,
+           cancelled_reason, created_by_account_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          `RD${baseDigits}${String(index).padStart(2, '0')}`,
+          `${marker}-${status}`,
+          status,
+          signDate,
+          10100 + index,
+          20100 + index,
+          account!.id,
+          status === 'cancelled' ? '测试作废' : null,
+          account!.id,
+          now,
+          now,
+        )
+        .run();
+    }
+    await env.DB.prepare(
+      `INSERT INTO contract (
+         contract_no, title, status, sign_date, amount_cents, owner_account_id,
+         created_by_account_id, created_at, updated_at, archived_at, archived_by_account_id
+       ) VALUES (?, ?, 'signed', '2026-09-03', 999999, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        `RD${baseDigits}90`,
+        `${marker}-archived`,
+        account!.id,
+        account!.id,
+        now,
+        now,
+        now,
+        account!.id,
+      )
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO contract (
+         contract_no, title, status, sign_date, amount_cents, owner_account_id,
+         created_by_account_id, created_at, updated_at
+       ) VALUES (?, ?, 'signed', '2025-12-31', 888888, ?, ?, ?, ?)`,
+    )
+      .bind(`RD${baseDigits}91`, `${marker}-prior-year`, account!.id, account!.id, now, now)
+      .run();
+
+    const sorted = await call(
+      `/api/v1/contracts?q=${encodeURIComponent(marker)}&sort=statusProgress&pageSize=20`,
+      { headers: { Cookie: cookie } },
+    );
+    expect(sorted.status).toBe(200);
+    const sortedBody = await json<{ data: { items: Array<{ status: string; title: string }> } }>(
+      sorted,
+    );
+    expect(
+      sortedBody.data.items
+        .filter((item) => !item.title.endsWith('prior-year'))
+        .map((item) => item.status),
+    ).toEqual(['draft', 'signed', 'performing', 'completed', 'cancelled']);
+
+    const afterResponse = await call('/api/v1/contracts/stats', { headers: { Cookie: cookie } });
+    const after = (
+      await json<{ data: { yearSignedActualCents: number } }>(afterResponse)
+    ).data.yearSignedActualCents;
+    expect(after - baseline).toBe(20101 + 20102 + 20103);
   });
 });

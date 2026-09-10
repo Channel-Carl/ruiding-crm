@@ -1,24 +1,26 @@
 # 瑞顶科研仪器 CRM
 
-面向生态科研仪器代理业务的内部 CRM，覆盖客户机构地图、科研项目与采购需求、销售机会、合同回款、设备存量和售后生命周期。
+面向生态科研仪器代理业务的内部销售作战系统，覆盖客户机构地图、销售机会、合同回款、设备台账与售后生命周期。
 
 ## 当前状态
 
-切片 1（1A–1F）编码已完成：可本地初始化、登录、维护字典、客户地图、联系人、基础看板、数据质量和审计。Preview 部署（F06）仍待 Cloudflare 授权。按用户指示，当前不进入切片 2。
+CRM V1 已全量交付并运行于生产环境 **https://reading.trade**：
+- **客户地图与联系人**：高校/研究所组织架构树、任职履历、360 度全景及近期动态；
+- **销售机会**：统一销售机会，支持五档跟进状态与下一步行动闭环（科研项目、采购需求、8 阶段看板与金额预测已退役）；
+- **合同与回款**：支持实际合同额、产品明细联动、多条发货记录、应收台账（严格合同金额字段权限脱敏）与到款冲正幂等；
+- **设备台账**：合同明细签署后自动生成设备占位、序列号补录、设备调拨、质保同步更新；
+- **售后服务**：支持跨合同 1–50 台设备关联、处理记录追加/作废（受乐观锁保护）、预约冲突提醒；
+- **基础与治理**：站内通知、全局即时搜索、统一归档中心（支持精确深链定位）、全站 Vue Query 缓存与企业控制台界面。
 
 ## 设计基线
 
 1. [业务设计](docs/superpowers/specs/2026-08-24-crm-design.md)
 2. [全局技术架构](docs/architecture/2026-08-24-system-architecture.md)
 3. [物理数据库设计](docs/architecture/2026-08-24-physical-data-model.md)
-4. [全量编码任务总调度](docs/implementation/00-coding-ai-master-plan.md)
-5. [切片 1：基础底座](docs/implementation/slice-01-foundation-task-pack.md)
-6. [切片 2：销售核心](docs/implementation/slice-02-sales-core-task-pack.md)
-7. [切片 3：合同回款](docs/implementation/slice-03-contract-payment-task-pack.md)
-8. [切片 4：设备售后与通知](docs/implementation/slice-04-asset-service-notification-task-pack.md)
-9. [切片 5：经营视图与最终验收](docs/implementation/slice-05-integration-final-acceptance-task-pack.md)
-10. [Codex 最终审查清单](docs/implementation/final-codex-review-checklist.md)
-11. [项目记忆](对话精华.md)
+4. [切片 6：统一销售机会任务包](docs/implementation/slice-06-unify-sales-opportunity-task-pack.md)
+5. [升级清单](docs/implementation/2026-09-07-upgrade-backlog.md)
+6. [网站使用指导手册](docs/user-manual/瑞顶科研仪器CRM网站使用指导手册.md)
+7. [项目记忆](对话精华.md)
 
 ## 技术栈
 
@@ -86,10 +88,11 @@ pnpm deploy:preview
 
 ```text
 pnpm db:migrate:preview
-pnpm db:migrate:prod
+pnpm deploy:preview
+pnpm ship:prod
 ```
 
-生产迁移和部署必须在获得明确授权后执行。`pnpm deploy:prod` 默认拒绝执行。
+默认交付后自动部署到 **https://reading.trade**。Preview 仅沙盒验收时手动执行 `pnpm ship:preview`。
 
 ## 密钥
 
@@ -97,16 +100,13 @@ pnpm db:migrate:prod
 2. 将 `BOOTSTRAP_TOKEN` 等 Secret 写在本地 `.dev.vars` 或 Cloudflare dashboard，不要提交仓库。
 3. 不要把真实客户数据、D1 导出、备份或 sqlite 文件加入 git。
 
-## Preview 部署（待授权）
-
-当前 `wrangler.jsonc` 中 Preview / production 的 `database_id` 是占位 UUID，不能对真实 Cloudflare 执行远程命令。获得授权并替换为真实 D1 ID、配置 `APP_ORIGIN` 与 Secrets 后：
+## Preview 部署（仅沙盒）
 
 ```text
-pnpm db:migrate:preview
-pnpm deploy:preview
+pnpm ship:preview
 ```
 
-在 Preview 空库访问 `/setup` 初始化管理员，再跑核心旅程。备份与恢复按 D1 Time Travel / 导出流程，部署后若有合法新数据，不得机械覆盖。`pnpm deploy:prod` 默认拒绝执行，必须另行授权。
+在 Preview 空库访问 `/setup` 初始化管理员，再跑核心旅程。备份与恢复按 D1 Time Travel / 导出流程，部署后若有合法新数据，不得机械覆盖。
 
 ## 故障排查
 

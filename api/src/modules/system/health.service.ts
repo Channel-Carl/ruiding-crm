@@ -12,6 +12,6 @@ export async function checkDatabase(db: D1Database): Promise<boolean> {
 export async function requireDatabase(db: D1Database): Promise<void> {
   const reachable = await checkDatabase(db);
   if (!reachable) {
-    throw new AppError('DATABASE_UNAVAILABLE', '数据库暂时不可用');
+    throw new AppError('DATABASE_UNAVAILABLE', '数据库暂时连不上，请稍后刷新再试');
   }
 }

@@ -56,7 +56,9 @@ contactRoutes.get('/contacts', requireAuth, view, async (c) => {
     includeDescendants: queryFlag(c.req.query('includeDescendants')),
     title: c.req.query('title') || undefined,
     topicId: c.req.query('topicId') ? Number(c.req.query('topicId')) : undefined,
-    ownerAccountId: c.req.query('ownerAccountId') ? Number(c.req.query('ownerAccountId')) : undefined,
+    ownerAccountId: c.req.query('ownerAccountId')
+      ? Number(c.req.query('ownerAccountId'))
+      : undefined,
     includeArchived: queryFlag(c.req.query('includeArchived')),
     ...parseCursor(c.req.query('cursor')),
     page: pageRaw ? Math.max(1, Number(pageRaw) || 1) : undefined,
@@ -72,7 +74,7 @@ contactRoutes.get('/contacts/:id', requireAuth, view, async (c) => {
 });
 
 contactRoutes.post('/contacts', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createContactRequestSchema);
   const created = await new ContactService(c.env.DB).create({
     actor,
@@ -85,7 +87,7 @@ contactRoutes.post('/contacts', requireAuth, edit, async (c) => {
 });
 
 contactRoutes.patch('/contacts/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchContactRequestSchema);
   const updated = await new ContactService(c.env.DB).patch({
     actor,
@@ -99,7 +101,7 @@ contactRoutes.patch('/contacts/:id', requireAuth, edit, async (c) => {
 });
 
 contactRoutes.post('/contacts/:id/archive', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, rowVersionRequestSchema);
   const updated = await new ContactService(c.env.DB).setArchived({
     actor,
@@ -114,7 +116,7 @@ contactRoutes.post('/contacts/:id/archive', requireAuth, archive, async (c) => {
 });
 
 contactRoutes.post('/contacts/:id/restore', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, rowVersionRequestSchema);
   const updated = await new ContactService(c.env.DB).setArchived({
     actor,
@@ -129,7 +131,7 @@ contactRoutes.post('/contacts/:id/restore', requireAuth, archive, async (c) => {
 });
 
 contactRoutes.post('/contacts/:id/affiliations', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createAffiliationRequestSchema);
   const updated = await new ContactService(c.env.DB).addAffiliation({
     actor,
@@ -143,7 +145,7 @@ contactRoutes.post('/contacts/:id/affiliations', requireAuth, edit, async (c) =>
 });
 
 contactRoutes.patch('/contacts/:id/affiliations/:affiliationId', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchAffiliationRequestSchema);
   const updated = await new ContactService(c.env.DB).patchAffiliation({
     actor,
@@ -157,23 +159,28 @@ contactRoutes.patch('/contacts/:id/affiliations/:affiliationId', requireAuth, ed
   return c.json(success(updated, c.get('requestId')));
 });
 
-contactRoutes.post('/contacts/:id/affiliations/:affiliationId/end', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const body = await parseJson(c.req.raw, endAffiliationRequestSchema);
-  const updated = await new ContactService(c.env.DB).endAffiliation({
-    actor,
-    contactId: Number(c.req.param('id')),
-    affiliationId: Number(c.req.param('affiliationId')),
-    endDate: body.endDate,
-    now: nowUtc(),
-    requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env),
-  });
-  return c.json(success(updated, c.get('requestId')));
-});
+contactRoutes.post(
+  '/contacts/:id/affiliations/:affiliationId/end',
+  requireAuth,
+  edit,
+  async (c) => {
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const body = await parseJson(c.req.raw, endAffiliationRequestSchema);
+    const updated = await new ContactService(c.env.DB).endAffiliation({
+      actor,
+      contactId: Number(c.req.param('id')),
+      affiliationId: Number(c.req.param('affiliationId')),
+      endDate: body.endDate,
+      now: nowUtc(),
+      requestId: c.get('requestId'),
+      ipHash: await requestIpHash(c.req.raw, c.env),
+    });
+    return c.json(success(updated, c.get('requestId')));
+  },
+);
 
 contactRoutes.put('/contacts/:id/topics', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putContactTopicsRequestSchema);
   const updated = await new ContactService(c.env.DB).replaceTopics({
     actor,
@@ -196,7 +203,7 @@ contactRoutes.get('/contacts/:id/merge-preview', requireAuth, requireAdmin, asyn
 });
 
 contactRoutes.post('/contacts/:id/merge', requireAuth, requireAdmin, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, mergeContactRequestSchema);
   const updated = await new ContactService(c.env.DB).merge({
     actor,

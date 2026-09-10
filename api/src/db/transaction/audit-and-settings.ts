@@ -30,7 +30,7 @@ export const DEFAULT_SYSTEM_SETTINGS: Array<{ key: string; value: unknown; descr
         procurement: 21,
         commercial: 21,
       },
-      description: '各商机阶段停滞天数',
+      description: '【已废弃 2026-09-07】原 8 阶段看板停滞阈值，不再读取',
     },
     {
       key: 'notification.warranty_days',
@@ -48,6 +48,11 @@ export const DEFAULT_SYSTEM_SETTINGS: Array<{ key: string; value: unknown; descr
       description: '会话默认有效天数',
     },
     {
+      key: 'security.super_admin_account_id',
+      value: null,
+      description: '最高管理者账号 ID',
+    },
+    {
       key: 'company.internal_organization_unit_id',
       value: null,
       description: '本公司内部机构',
@@ -61,7 +66,13 @@ export function defaultSettingStatements(
   return DEFAULT_SYSTEM_SETTINGS.map((setting) => ({
     sql: `INSERT INTO system_setting (key, value_json, description, updated_by_account_id, updated_at)
           VALUES (?, ?, ?, ?, ?)`,
-    params: [setting.key, JSON.stringify(setting.value), setting.description, adminId, now],
+    params: [
+      setting.key,
+      JSON.stringify(setting.key === 'security.super_admin_account_id' ? adminId : setting.value),
+      setting.description,
+      adminId,
+      now,
+    ],
   }));
 }
 
@@ -107,6 +118,7 @@ const GUARDABLE_TABLES: ReadonlySet<string> = new Set([
   'payment_installment',
   'payment_receipt',
   'asset',
+  'service_case',
 ]);
 
 export type AuditVersionGuard = {

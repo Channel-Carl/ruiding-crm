@@ -9,7 +9,6 @@ import {
   opportunityListQuerySchema,
   patchCompetitorRequestSchema,
   patchOpportunityRequestSchema,
-  pipelineQuerySchema,
   putOpportunityProductsRequestSchema,
   putStakeholdersRequestSchema,
   reopenOpportunityRequestSchema,
@@ -19,6 +18,7 @@ import {
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
+import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { requireAuth, requireModuleAny } from '../../middleware/session';
@@ -31,7 +31,7 @@ const edit = requireModuleAny(['opportunity', 'research'], 'edit');
 const archive = requireModuleAny(['opportunity', 'research'], 'archive');
 
 opportunityRoutes.get('/opportunities', requireAuth, view, async (c) => {
-  const query = opportunityListQuerySchema.parse({
+  const query = parseQuery(opportunityListQuerySchema, {
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q') || undefined,
@@ -45,8 +45,8 @@ opportunityRoutes.get('/opportunities', requireAuth, view, async (c) => {
     productId: c.req.query('productId'),
     expectedCloseFrom: c.req.query('expectedCloseFrom') || undefined,
     expectedCloseTo: c.req.query('expectedCloseTo') || undefined,
-    health: c.req.query('health') || undefined,
-    missingNextAction: (c.req.query('missingNextAction') || undefined) as 'true' | 'false' | undefined,
+    missingNextAction: (c.req.query('missingNextAction') || undefined) as
+      'true' | 'false' | undefined,
     archived: (c.req.query('archived') || undefined) as 'true' | 'false' | undefined,
   });
   const data = await new OpportunityService(c.env.DB).list({
@@ -54,22 +54,12 @@ opportunityRoutes.get('/opportunities', requireAuth, view, async (c) => {
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
     sort: c.req.query('sort') || undefined,
-    nowIso: nowUtc(),
   });
   return c.json(success(data, c.get('requestId')));
 });
 
 opportunityRoutes.get('/opportunities/stats', requireAuth, view, async (c) => {
   const data = await new OpportunityService(c.env.DB).stats(nowUtc());
-  return c.json(success(data, c.get('requestId')));
-});
-
-opportunityRoutes.get('/opportunities/pipeline', requireAuth, view, async (c) => {
-  const query = pipelineQuerySchema.parse({ perStageLimit: c.req.query('perStageLimit') });
-  const data = await new OpportunityService(c.env.DB).pipeline({
-    perStageLimit: query.perStageLimit ?? 10,
-    nowIso: nowUtc(),
-  });
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -90,7 +80,7 @@ opportunityRoutes.get('/opportunities/resolve-legacy', requireAuth, view, async 
 });
 
 opportunityRoutes.post('/opportunities', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createOpportunityRequestSchema);
   const created = await new OpportunityService(c.env.DB).create({
     actor,
@@ -108,7 +98,7 @@ opportunityRoutes.get('/opportunities/:id', requireAuth, view, async (c) => {
 });
 
 opportunityRoutes.patch('/opportunities/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchOpportunityRequestSchema);
   const updated = await new OpportunityService(c.env.DB).patch({
     actor,
@@ -122,7 +112,7 @@ opportunityRoutes.patch('/opportunities/:id', requireAuth, edit, async (c) => {
 });
 
 opportunityRoutes.post('/opportunities/:id/change-stage', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, changeStageRequestSchema);
   const updated = await new OpportunityService(c.env.DB).changeStage({
     actor,
@@ -140,7 +130,7 @@ opportunityRoutes.post('/opportunities/:id/change-stage', requireAuth, edit, asy
 });
 
 opportunityRoutes.post('/opportunities/:id/hold', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, holdOpportunityRequestSchema);
   const updated = await new OpportunityService(c.env.DB).hold({
     actor,
@@ -156,7 +146,7 @@ opportunityRoutes.post('/opportunities/:id/hold', requireAuth, edit, async (c) =
 });
 
 opportunityRoutes.post('/opportunities/:id/resume', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, resumeOpportunityRequestSchema);
   const updated = await new OpportunityService(c.env.DB).resume({
     actor,
@@ -170,7 +160,7 @@ opportunityRoutes.post('/opportunities/:id/resume', requireAuth, edit, async (c)
 });
 
 opportunityRoutes.post('/opportunities/:id/win', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, winOpportunityRequestSchema);
   const updated = await new OpportunityService(c.env.DB).win({
     actor,
@@ -185,7 +175,7 @@ opportunityRoutes.post('/opportunities/:id/win', requireAuth, edit, async (c) =>
 });
 
 opportunityRoutes.post('/opportunities/:id/lose', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, loseOpportunityRequestSchema);
   const updated = await new OpportunityService(c.env.DB).lose({
     actor,
@@ -201,7 +191,7 @@ opportunityRoutes.post('/opportunities/:id/lose', requireAuth, edit, async (c) =
 });
 
 opportunityRoutes.post('/opportunities/:id/reopen', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, reopenOpportunityRequestSchema);
   const created = await new OpportunityService(c.env.DB).reopen({
     actor,
@@ -217,7 +207,7 @@ opportunityRoutes.post('/opportunities/:id/reopen', requireAuth, edit, async (c)
 });
 
 opportunityRoutes.post('/opportunities/:id/archive', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveOpportunityRequestSchema);
   const updated = await new OpportunityService(c.env.DB).archive({
     actor,
@@ -233,7 +223,7 @@ opportunityRoutes.post('/opportunities/:id/archive', requireAuth, archive, async
 });
 
 opportunityRoutes.post('/opportunities/:id/restore', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveOpportunityRequestSchema);
   const updated = await new OpportunityService(c.env.DB).archive({
     actor,
@@ -249,7 +239,7 @@ opportunityRoutes.post('/opportunities/:id/restore', requireAuth, archive, async
 });
 
 opportunityRoutes.put('/opportunities/:id/products', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putOpportunityProductsRequestSchema);
   const updated = await new OpportunityService(c.env.DB).replaceProducts({
     actor,
@@ -264,7 +254,7 @@ opportunityRoutes.put('/opportunities/:id/products', requireAuth, edit, async (c
 });
 
 opportunityRoutes.put('/opportunities/:id/stakeholders', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putStakeholdersRequestSchema);
   const updated = await new OpportunityService(c.env.DB).replaceStakeholders({
     actor,
@@ -279,7 +269,7 @@ opportunityRoutes.put('/opportunities/:id/stakeholders', requireAuth, edit, asyn
 });
 
 opportunityRoutes.post('/opportunities/:id/competitors', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createCompetitorRequestSchema);
   const updated = await new OpportunityService(c.env.DB).addCompetitor({
     actor,
@@ -297,38 +287,48 @@ opportunityRoutes.post('/opportunities/:id/competitors', requireAuth, edit, asyn
   return c.json(success(updated, c.get('requestId')), 201);
 });
 
-opportunityRoutes.patch('/opportunities/:id/competitors/:competitorId', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const body = await parseJson(c.req.raw, patchCompetitorRequestSchema);
-  const updated = await new OpportunityService(c.env.DB).patchCompetitor({
-    actor,
-    id: Number(c.req.param('id')),
-    competitorId: Number(c.req.param('competitorId')),
-    competitorName: body.competitorName,
-    productText: body.productText,
-    status: body.status,
-    strengths: body.strengths,
-    weaknesses: body.weaknesses,
-    remark: body.remark,
-    now: nowUtc(),
-    requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env),
-  });
-  return c.json(success(updated, c.get('requestId')));
-});
+opportunityRoutes.patch(
+  '/opportunities/:id/competitors/:competitorId',
+  requireAuth,
+  edit,
+  async (c) => {
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const body = await parseJson(c.req.raw, patchCompetitorRequestSchema);
+    const updated = await new OpportunityService(c.env.DB).patchCompetitor({
+      actor,
+      id: Number(c.req.param('id')),
+      competitorId: Number(c.req.param('competitorId')),
+      competitorName: body.competitorName,
+      productText: body.productText,
+      status: body.status,
+      strengths: body.strengths,
+      weaknesses: body.weaknesses,
+      remark: body.remark,
+      now: nowUtc(),
+      requestId: c.get('requestId'),
+      ipHash: await requestIpHash(c.req.raw, c.env),
+    });
+    return c.json(success(updated, c.get('requestId')));
+  },
+);
 
-opportunityRoutes.delete('/opportunities/:id/competitors/:competitorId', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const updated = await new OpportunityService(c.env.DB).deleteCompetitor({
-    actor,
-    id: Number(c.req.param('id')),
-    competitorId: Number(c.req.param('competitorId')),
-    now: nowUtc(),
-    requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env),
-  });
-  return c.json(success(updated, c.get('requestId')));
-});
+opportunityRoutes.delete(
+  '/opportunities/:id/competitors/:competitorId',
+  requireAuth,
+  edit,
+  async (c) => {
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const updated = await new OpportunityService(c.env.DB).deleteCompetitor({
+      actor,
+      id: Number(c.req.param('id')),
+      competitorId: Number(c.req.param('competitorId')),
+      now: nowUtc(),
+      requestId: c.get('requestId'),
+      ipHash: await requestIpHash(c.req.raw, c.env),
+    });
+    return c.json(success(updated, c.get('requestId')));
+  },
+);
 
 opportunityRoutes.get('/opportunities/:id/stage-history', requireAuth, view, async (c) => {
   const data = await new OpportunityService(c.env.DB).stageHistory(Number(c.req.param('id')));

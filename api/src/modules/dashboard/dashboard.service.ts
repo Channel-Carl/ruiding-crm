@@ -1,4 +1,5 @@
 import {
+  beijingDayBoundsFromUtc,
   weightedAmountCents,
   type DashboardSummary,
   type DashboardFunnelStage,
@@ -6,18 +7,15 @@ import {
   type DashboardOrgRankRow,
   type DashboardWarrantyPreview,
   type DashboardPaymentPreview,
-  type OpportunityStage,
 } from '@ruiding/shared';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   DashboardRepository,
-  forecastHorizonEnd,
   previousMonthRange,
   shanghaiMonthRange,
   type DashboardContext,
 } from '../../db/repositories/dashboard.repository';
 import { averageCents, computeDeltaPct } from '../../lib/dashboard-math';
-import { parseStaleDaysConfig } from '../../lib/opportunity-math';
 import { shanghaiToday } from '../../lib/payment-status';
 
 type ModuleName =
@@ -26,6 +24,7 @@ type ModuleName =
   | 'opportunity'
   | 'work'
   | 'contract'
+  | 'payment'
   | 'asset'
   | 'service';
 
@@ -49,16 +48,6 @@ type HomeBoardSections = {
 
 type WidgetLoader = () => Promise<Record<string, DashboardWidgetValue>>;
 
-function shanghaiDayBounds(nowIso: string): { startUtc: string; endUtc: string } {
-  const offset = 8 * 60 * 60 * 1000;
-  const localDay = Math.floor((Date.parse(nowIso) + offset) / 86_400_000);
-  const startMs = localDay * 86_400_000 - offset;
-  return {
-    startUtc: new Date(startMs).toISOString(),
-    endUtc: new Date(startMs + 86_400_000).toISOString(),
-  };
-}
-
 function upcoming7DayEndUtc(nowIso: string): string {
   const offset = 8 * 60 * 60 * 1000;
   const localDay = Math.floor((Date.parse(nowIso) + offset) / 86_400_000);
@@ -73,21 +62,12 @@ export class DashboardService {
     return new DashboardRepository(this.db);
   }
 
-  private async staleConfig(): Promise<Record<OpportunityStage, number>> {
-    const setting = await this.db
-      .prepare("SELECT value_json FROM system_setting WHERE key = 'opportunity.stale_days_by_stage'")
-      .first<{ value_json: string }>();
-    return parseStaleDaysConfig(setting?.value_json ?? null);
-  }
-
   private async canViewModule(actor: AccountRow, module: ModuleName): Promise<boolean> {
     if (actor.is_admin === 1) {
       return true;
     }
     const row = await this.db
-      .prepare(
-        `SELECT can_view FROM account_permission WHERE account_id = ? AND module = ?`,
-      )
+      .prepare(`SELECT can_view FROM account_permission WHERE account_id = ? AND module = ?`)
       .bind(actor.id, module)
       .first<{ can_view: number }>();
     return row?.can_view === 1;
@@ -100,13 +80,32 @@ export class DashboardService {
       'opportunity',
       'work',
       'contract',
+      'payment',
       'asset',
       'service',
     ];
-    const entries = await Promise.all(
-      modules.map(async (module) => [module, await this.canViewModule(actor, module)] as const),
-    );
+    if (actor.is_admin === 1) {
+      return Object.fromEntries(modules.map((m) => [m, true])) as Record<ModuleName, boolean>;
+    }
+    const rows = await this.db
+      .prepare('SELECT module, can_view FROM account_permission WHERE account_id = ?')
+      .bind(actor.id)
+      .all<{ module: string; can_view: number }>();
+    const map = new Map(rows.results.map((r) => [r.module, r.can_view === 1]));
+    const entries = modules.map((m) => [m, map.get(m) ?? false] as const);
     return Object.fromEntries(entries) as Record<ModuleName, boolean>;
+  }
+
+  private async canViewContractAmount(actor: AccountRow): Promise<boolean> {
+    if (actor.is_admin === 1) return true;
+    const row = await this.db
+      .prepare(
+        `SELECT can_view_contract_amount FROM account_permission
+         WHERE account_id = ? AND module = 'contract'`,
+      )
+      .bind(actor.id)
+      .first<{ can_view_contract_amount: number }>();
+    return row?.can_view_contract_amount === 1;
   }
 
   private envelope(
@@ -164,7 +163,6 @@ export class DashboardService {
     return {
       asOf,
       nowIso,
-      staleDaysByStage: await this.staleConfig(),
     };
   }
 
@@ -172,11 +170,10 @@ export class DashboardService {
     return async () => {
       const repo = this.repo();
       const prevEnd = previousMonthRange(ctx.asOf).end;
-      const [active, prevActive, won, stale, missing, overdueNext] = await Promise.all([
+      const [active, prevActive, won, missing, overdueNext] = await Promise.all([
         repo.activeOpportunities(),
         repo.activeOpportunitiesAt(prevEnd),
         repo.wonThisMonth(ctx),
-        repo.staleOpportunities(ctx),
         repo.missingNextActionCount(),
         repo.overdueNextActionCount(ctx.asOf),
       ]);
@@ -203,11 +200,6 @@ export class DashboardService {
           value: weightedAmountCents(active.amountTimesProbability),
           count: active.count,
           drillDown: { status: 'open' },
-        },
-        staleOpportunities: {
-          value: null,
-          count: stale,
-          drillDown: { status: 'open', health: 'stale' },
         },
         missingNextAction: {
           value: null,
@@ -251,8 +243,7 @@ export class DashboardService {
         homeAvgContractValue: {
           value: avg,
           previousValue: prevAvg,
-          deltaPct:
-            avg !== null && prevAvg !== null ? computeDeltaPct(avg, prevAvg) : null,
+          deltaPct: avg !== null && prevAvg !== null ? computeDeltaPct(avg, prevAvg) : null,
           drillDown: { signDateFrom: currentRange.start, signDateTo: currentRange.end },
         },
       };
@@ -285,6 +276,7 @@ export class DashboardService {
     perms: Record<ModuleName, boolean>,
     ctx: DashboardContext,
     nowIso: string,
+    canViewContractAmount: boolean,
   ): Promise<HomeBoardSections> {
     const repo = this.repo();
     const sections: HomeBoardSections = {};
@@ -297,26 +289,26 @@ export class DashboardService {
         amountCents: row.amountCents,
         drillDown: this.funnelDrillDown(row.key),
       }));
-      if (perms.customer_map) {
-        const [provinces, keyOrganizationRanking] = await Promise.all([
-          repo.activeOpportunitiesByProvince(),
-          repo.keyOrganizationRanking(5),
-        ]);
-        sections.provinces = provinces.map((row) => ({
-          province: row.province,
-          count: row.count,
-          amountCents: row.amountCents,
-          drillDown: { status: 'open', province: row.province },
-        }));
-        sections.keyOrganizationRanking = keyOrganizationRanking.map((row) => ({
-          organizationId: row.organizationId,
-          name: row.name,
-          province: row.province,
-          count: row.count,
-          amountCents: row.amountCents,
-          drillDown: { status: 'open', organizationUnitId: String(row.organizationId) },
-        }));
-      }
+    }
+    if (perms.customer_map) {
+      const [provinces, keyOrganizationRanking] = await Promise.all([
+        repo.keyOrganizationsByProvince(),
+        repo.keyOrganizationRanking(5),
+      ]);
+      sections.provinces = provinces.map((row) => ({
+        province: row.province,
+        count: row.count,
+        amountCents: row.amountCents,
+        drillDown: { province: row.province, importance: 'key' },
+      }));
+      sections.keyOrganizationRanking = keyOrganizationRanking.map((row) => ({
+        organizationId: row.organizationId,
+        name: row.name,
+        province: row.province,
+        count: row.count,
+        amountCents: row.amountCents,
+        drillDown: { id: String(row.organizationId) },
+      }));
     }
     if (perms.asset) {
       const warrantyRows = await repo.warrantyExpiringPreview(nowIso);
@@ -329,7 +321,7 @@ export class DashboardService {
         drillDown: { warrantyExpiring: 'true' },
       }));
     }
-    if (perms.contract) {
+    if (perms.payment && canViewContractAmount) {
       const paymentRows = await repo.paymentDuePreview(shanghaiToday(nowIso));
       sections.paymentPreview = paymentRows.map((row) => ({
         contractId: row.contractId,
@@ -384,23 +376,26 @@ export class DashboardService {
     };
   }
 
-  private contractWidgets(nowIso: string): WidgetLoader {
+  private contractWidgets(nowIso: string, canViewContractAmount: boolean): WidgetLoader {
     return async () => {
       const totals = await this.repo().financeTotals(shanghaiToday(nowIso));
-      return {
-        receivable: {
-          value: totals.receivableCents,
-          drillDown: {},
-        },
+      const widgets: Record<string, DashboardWidgetValue> = {
         received: {
           value: totals.receivedCents,
           drillDown: {},
         },
-        overdueReceivable: {
+      };
+      if (canViewContractAmount) {
+        widgets.receivable = {
+          value: totals.receivableCents,
+          drillDown: {},
+        };
+        widgets.overdueReceivable = {
           value: totals.overdueCents,
           drillDown: { status: 'overdue' },
-        },
-      };
+        };
+      }
+      return widgets;
     };
   }
 
@@ -430,9 +425,17 @@ export class DashboardService {
     };
   }
 
-  async summary(actor: AccountRow, asOf: string, nowIso: string, requestId: string): Promise<DashboardResponse> {
-    const perms = await this.permissions(actor);
-    const ctx = await this.context(asOf, nowIso);
+  async summary(
+    actor: AccountRow,
+    asOf: string,
+    nowIso: string,
+    requestId: string,
+  ): Promise<DashboardResponse> {
+    const [perms, ctx, canViewContractAmount] = await Promise.all([
+      this.permissions(actor),
+      this.context(asOf, nowIso),
+      this.canViewContractAmount(actor),
+    ]);
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
     const canSales = perms.opportunity || perms.research;
     const salesModule: ModuleName = perms.opportunity ? 'opportunity' : 'research';
@@ -440,14 +443,14 @@ export class DashboardService {
       loaders.push({ module: salesModule, run: this.homeOpportunityWidgets(ctx) });
       loaders.push({ module: salesModule, run: this.salesWidgets() });
     }
-    if (perms.contract) {
+    if (perms.contract && canViewContractAmount) {
       loaders.push({ module: 'contract', run: this.homeContractWidgets(ctx) });
     }
     if (perms.work) {
       loaders.push({
         module: 'work',
         run: async () => {
-          const bounds = shanghaiDayBounds(nowIso);
+          const bounds = beijingDayBoundsFromUtc(nowIso);
           const counts = await this.repo().myWorkCounts({
             assigneeAccountId: actor.id,
             nowIso,
@@ -472,135 +475,21 @@ export class DashboardService {
     }
     const [{ widgets, partial }, sections] = await Promise.all([
       this.loadWidgets(loaders, perms, requestId),
-      this.loadHomeSections(perms, ctx, nowIso).catch(() => ({})),
+      this.loadHomeSections(perms, ctx, nowIso, canViewContractAmount).catch(() => ({})),
     ]);
     return this.envelope(asOf, nowIso, widgets, partial, undefined, sections);
   }
 
-  async pipeline(actor: AccountRow, asOf: string, nowIso: string, requestId: string): Promise<DashboardResponse> {
-    const perms = await this.permissions(actor);
-    if (!perms.opportunity) {
-      return this.envelope(asOf, nowIso, {});
-    }
-    const { widgets, partial } = await this.loadWidgets(
-      [
-        {
-          module: 'opportunity',
-          run: async () => {
-            const stages = await this.repo().pipelineStages();
-            const result: Record<string, DashboardWidgetValue> = {};
-            for (const stage of stages) {
-              result[`stage_${stage.stage}`] = {
-                value: stage.amountCents,
-                count: stage.count,
-                drillDown: {
-                  status: 'open',
-                  stage: stage.stage,
-                },
-              };
-              result[`stage_${stage.stage}_weighted`] = {
-                value: weightedAmountCents(stage.amountTimesProbability),
-                count: stage.count,
-                drillDown: {
-                  status: 'open',
-                  stage: stage.stage,
-                },
-              };
-            }
-            result.pipelineTotal = {
-              value: stages.reduce((sum, row) => sum + row.amountCents, 0),
-              count: stages.reduce((sum, row) => sum + row.count, 0),
-              drillDown: { status: 'open' },
-            };
-            result.pipelineTotalWeighted = {
-              value: weightedAmountCents(
-                stages.reduce((sum, row) => sum + row.amountTimesProbability, 0),
-              ),
-              count: stages.reduce((sum, row) => sum + row.count, 0),
-              drillDown: { status: 'open' },
-            };
-            return result;
-          },
-        },
-      ],
-      perms,
-      requestId,
-    );
-    return this.envelope(asOf, nowIso, widgets, partial);
-  }
-
-  async forecast(
+  async coverage(
     actor: AccountRow,
     asOf: string,
     nowIso: string,
-    months: number,
     requestId: string,
   ): Promise<DashboardResponse> {
     const perms = await this.permissions(actor);
-    if (!perms.opportunity) {
-      return this.envelope(asOf, nowIso, {});
-    }
-    const ctx = await this.context(asOf, nowIso);
-    const { widgets, partial } = await this.loadWidgets(
-      [
-        {
-          module: 'opportunity',
-          run: async () => {
-            const forecast = await this.repo().forecast(ctx, months);
-            const result: Record<string, DashboardWidgetValue> = {
-              forecastHorizon: {
-                value: null,
-                count: months,
-                drillDown: {
-                  expectedCloseFrom: asOf,
-                  expectedCloseTo: forecastHorizonEnd(asOf, months),
-                },
-              },
-              unknownCloseDate: {
-                value: forecast.unknown.amountCents,
-                count: forecast.unknown.count,
-                drillDown: { status: 'open', missingExpectedClose: 'true' },
-              },
-              unknownCloseDateWeighted: {
-                value: weightedAmountCents(forecast.unknown.amountTimesProbability),
-                count: forecast.unknown.count,
-                drillDown: { status: 'open', missingExpectedClose: 'true' },
-              },
-            };
-            for (const month of forecast.months) {
-              result[`month_${month.month}`] = {
-                value: month.amountCents,
-                count: month.count,
-                drillDown: {
-                  status: 'open',
-                  expectedCloseFrom: `${month.month}-01`,
-                  expectedCloseTo: `${month.month}-31`,
-                },
-              };
-              result[`month_${month.month}_weighted`] = {
-                value: weightedAmountCents(month.amountTimesProbability),
-                count: month.count,
-                drillDown: {
-                  status: 'open',
-                  expectedCloseFrom: `${month.month}-01`,
-                  expectedCloseTo: `${month.month}-31`,
-                },
-              };
-            }
-            return result;
-          },
-        },
-      ],
-      perms,
-      requestId,
-    );
-    return this.envelope(asOf, nowIso, widgets, partial);
-  }
-
-  async coverage(actor: AccountRow, asOf: string, nowIso: string, requestId: string): Promise<DashboardResponse> {
-    const perms = await this.permissions(actor);
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
-    if (perms.customer_map) loaders.push({ module: 'customer_map', run: this.customerMapWidgets(asOf) });
+    if (perms.customer_map)
+      loaders.push({ module: 'customer_map', run: this.customerMapWidgets(asOf) });
     const salesPerm = perms.opportunity || perms.research;
     if (salesPerm) loaders.push({ module: 'research', run: this.salesWidgets() });
     const { widgets, partial } = await this.loadWidgets(loaders, perms, requestId);
@@ -631,10 +520,7 @@ export class DashboardService {
               attributionRule: {
                 value: null,
                 drillDown: {
-                  rule:
-                    dimension === 'product'
-                      ? 'opportunity_product'
-                      : 'organization>contact',
+                  rule: dimension === 'product' ? 'opportunity_product' : 'organization>contact',
                 },
               },
             };
@@ -663,20 +549,33 @@ export class DashboardService {
     return this.envelope(asOf, nowIso, widgets, partial);
   }
 
-  async finance(actor: AccountRow, asOf: string, nowIso: string, requestId: string): Promise<DashboardResponse> {
-    const perms = await this.permissions(actor);
-    if (!perms.contract) {
+  async finance(
+    actor: AccountRow,
+    asOf: string,
+    nowIso: string,
+    requestId: string,
+  ): Promise<DashboardResponse> {
+    const [perms, canViewContractAmount] = await Promise.all([
+      this.permissions(actor),
+      this.canViewContractAmount(actor),
+    ]);
+    if (!perms.payment) {
       return this.envelope(asOf, nowIso, {});
     }
     const { widgets, partial } = await this.loadWidgets(
-      [{ module: 'contract', run: this.contractWidgets(nowIso) }],
+      [{ module: 'payment', run: this.contractWidgets(nowIso, canViewContractAmount) }],
       perms,
       requestId,
     );
     return this.envelope(asOf, nowIso, widgets, partial);
   }
 
-  async service(actor: AccountRow, asOf: string, nowIso: string, requestId: string): Promise<DashboardResponse> {
+  async service(
+    actor: AccountRow,
+    asOf: string,
+    nowIso: string,
+    requestId: string,
+  ): Promise<DashboardResponse> {
     const perms = await this.permissions(actor);
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
     if (perms.asset) loaders.push({ module: 'asset', run: this.assetWidgets(nowIso) });
@@ -685,12 +584,17 @@ export class DashboardService {
     return this.envelope(asOf, nowIso, widgets, partial);
   }
 
-  async myWork(actor: AccountRow, asOf: string, nowIso: string, requestId: string): Promise<DashboardResponse> {
+  async myWork(
+    actor: AccountRow,
+    asOf: string,
+    nowIso: string,
+    requestId: string,
+  ): Promise<DashboardResponse> {
     const perms = await this.permissions(actor);
     if (!perms.work) {
       return this.envelope(asOf, nowIso, {});
     }
-    const bounds = shanghaiDayBounds(nowIso);
+    const bounds = beijingDayBoundsFromUtc(nowIso);
     const preview = await this.repo().myWorkPreview(actor.id);
     const { widgets, partial } = await this.loadWidgets(
       [

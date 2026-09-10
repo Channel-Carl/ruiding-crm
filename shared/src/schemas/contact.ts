@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '请选择有效日期');
 
 export const affiliationPublicSchema = z.object({
   id: z.number().int().positive(),

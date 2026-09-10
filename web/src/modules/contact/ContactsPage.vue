@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   Box,
@@ -12,7 +13,7 @@ import {
   User,
   UserFilled,
 } from '@element-plus/icons-vue';
-import type { ContactPublic, ContactStats } from '@ruiding/shared';
+import type { ContactPublic } from '@ruiding/shared';
 import {
   archiveContact,
   createContact,
@@ -35,6 +36,7 @@ import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('customer_map'));
 const canArchive = computed(() =>
@@ -43,15 +45,7 @@ const canArchive = computed(() =>
     auth.account?.permissions.some((item) => item.module === 'customer_map' && item.canArchive),
   ),
 );
-const items = ref<ContactPublic[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
-const detail = ref<ContactDetail | null>(null);
 const detailDrawerOpen = ref(false);
-const detailLoading = ref(false);
-const stats = ref<ContactStats | null>(null);
 const createOpen = ref(false);
 const form = ref({
   name: '',
@@ -71,6 +65,81 @@ const includeDescendants = computed(() => route.query.includeDescendants === '1'
 const includeArchived = computed(() => route.query.includeArchived === '1');
 const page = computed(() => Math.max(1, Number(route.query.page) || 1));
 const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
+
+const listFilters = computed(() => ({
+  q: q.value || undefined,
+  organizationUnitId: organizationUnitId.value || undefined,
+  includeDescendants: includeDescendants.value ? 'true' : undefined,
+  includeArchived: includeArchived.value ? 'true' : undefined,
+  page: String(page.value),
+  pageSize: String(pageSize.value),
+}));
+
+const {
+  data: listResult,
+  isPending: listPending,
+  isFetching: listFetching,
+  isPlaceholderData,
+  isError: listIsError,
+  error: listError,
+} = useQuery({
+  queryKey: computed(() => ['contacts', listFilters.value]),
+  queryFn: ({ signal }) => listContacts(listFilters.value, signal),
+  placeholderData: keepPreviousData,
+});
+
+const lastTotal = ref(0);
+watch(
+  () => listResult.value?.page.total ?? listResult.value?.items.length,
+  (val) => {
+    if (typeof val === 'number') lastTotal.value = val;
+  },
+  { immediate: true },
+);
+
+const items = computed(() => listResult.value?.items ?? []);
+const total = computed(
+  () => listResult.value?.page.total ?? listResult.value?.items.length ?? lastTotal.value,
+);
+const loading = computed(() => listPending.value);
+const listFailure = computed(() => {
+  if (!listIsError.value || !listError.value) {
+    return { errorMessage: '', forbiddenEmpty: false };
+  }
+  return parseContentLoadFailure(listError.value, '无法加载联系人');
+});
+const errorMessage = computed(() => listFailure.value.errorMessage);
+const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+watch([listResult, page], () => {
+  if (isPlaceholderData.value) return;
+  const data = listResult.value;
+  if (data && data.items.length === 0 && page.value > 1 && (data.page.total ?? 0) > 0) {
+    setQuery({ page: undefined });
+  }
+});
+
+const { data: stats } = useQuery({
+  queryKey: ['contacts', 'stats'],
+  queryFn: ({ signal }) => getContactStats(signal),
+});
+
+const {
+  data: detail,
+  isPending: detailLoading,
+} = useQuery({
+  queryKey: computed(() => ['contacts', 'detail', openContactId.value]),
+  queryFn: ({ signal }) => getContact(openContactId.value!, signal),
+  enabled: computed(() => openContactId.value !== null),
+});
+
+function invalidateContacts() {
+  return queryClient.invalidateQueries({ queryKey: ['contacts'] });
+}
+
+function reload() {
+  void invalidateContacts();
+}
 
 async function resolveOrgLabel(orgId: number): Promise<string> {
   if (!orgId) return '';
@@ -111,44 +180,14 @@ function setQuery(next: Record<string, string | undefined>) {
   void router.replace({ query });
 }
 
-async function load() {
-  loading.value = true;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    const data = await listContacts({
-      q: q.value || undefined,
-      organizationUnitId: organizationUnitId.value || undefined,
-      includeDescendants: includeDescendants.value ? 'true' : undefined,
-      includeArchived: includeArchived.value ? 'true' : undefined,
-      page: String(page.value),
-      pageSize: String(pageSize.value),
-    });
-    items.value = data.items;
-    total.value = data.page.total ?? data.items.length;
-    if (data.items.length === 0 && page.value > 1 && total.value > 0) {
-      setQuery({ page: undefined });
-    }
-  } catch (error) {
-    const failure = parseContentLoadFailure(error, '无法加载联系人');
-    errorMessage.value = failure.errorMessage;
-    forbiddenEmpty.value = failure.forbiddenEmpty;
-  } finally {
-    loading.value = false;
-  }
+function onPageChange(newPage: number) {
+  if (newPage === page.value) return;
+  setQuery({ page: newPage > 1 ? String(newPage) : undefined });
 }
 
-async function loadStats() {
-  try {
-    stats.value = await getContactStats();
-  } catch {
-    stats.value = null;
-  }
-}
-
-function reload() {
-  void load();
-  void loadStats();
+function onSizeChange(newSize: number) {
+  if (newSize === pageSize.value) return;
+  setQuery({ pageSize: String(newSize), page: undefined });
 }
 
 onMounted(async () => {
@@ -162,35 +201,17 @@ onMounted(async () => {
   } else if (organizationUnitId.value) {
     orgFilterLabel.value = await resolveOrgLabel(Number(organizationUnitId.value));
   }
-  await Promise.all([load(), loadStats()]);
   if (openContactId.value) {
     detailDrawerOpen.value = true;
-    await openDetail(openContactId.value);
   }
 });
-watch([q, organizationUnitId, includeDescendants, includeArchived, page, pageSize], () => {
-  void load();
-});
-watch(openContactId, async (id) => {
+watch(openContactId, (id) => {
   if (id) {
     detailDrawerOpen.value = true;
-    if (detail.value?.id !== id) {
-      await openDetail(id);
-    }
     return;
   }
   detailDrawerOpen.value = false;
-  detail.value = null;
 });
-
-async function openDetail(id: number) {
-  detailLoading.value = true;
-  try {
-    detail.value = await getContact(id);
-  } finally {
-    detailLoading.value = false;
-  }
-}
 
 async function selectContact(id: number) {
   setQuery({ contactId: String(id) });
@@ -213,7 +234,6 @@ function onDetailDrawerClosed() {
   if (openContactId.value) {
     setQuery({ contactId: undefined });
   }
-  detail.value = null;
 }
 
 async function createWithConfirm(confirmDuplicate = false) {
@@ -244,8 +264,7 @@ async function onCreate() {
       organizationUnitId: form.value.organizationUnitId,
       organizationLabel: form.value.organizationLabel,
     };
-    await load();
-    void loadStats();
+    await invalidateContacts();
     await selectContact(created.id);
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmDuplicate) {
@@ -253,13 +272,12 @@ async function onCreate() {
         `可能重复：${error.envelope.error.fields.similarNames}。仍要创建？`,
         '重复预警',
       );
-      await createWithConfirm(true);
+      const created = await createWithConfirm(true);
       createOpen.value = false;
-      await load();
-      void loadStats();
+      await invalidateContacts();
+      await selectContact(created.id);
     } else {
-      errorMessage.value =
-        formatApiError(error, '创建失败');
+      ElMessage.error(formatApiError(error, '创建失败'));
     }
   }
 }
@@ -281,7 +299,7 @@ function onOpenEdit() {
 async function onSaveEdit() {
   if (!detail.value) return;
   try {
-    const updated = await patchContact(detail.value.id, {
+    await patchContact(detail.value.id, {
       name: editForm.value.name || undefined,
       phone: editForm.value.phone || null,
       email: editForm.value.email || null,
@@ -290,9 +308,7 @@ async function onSaveEdit() {
     });
     editOpen.value = false;
     ElMessage.success('联系人已保存');
-    await load();
-    void loadStats();
-    detail.value = await getContact(updated.id);
+    await invalidateContacts();
   } catch (error) {
     if (error instanceof ApiClientError && error.envelope.error.fields?.confirmDuplicate) {
       try {
@@ -309,8 +325,7 @@ async function onSaveEdit() {
           confirmDuplicate: true,
         });
         editOpen.value = false;
-        await load();
-        detail.value = await getContact(detail.value.id);
+        await invalidateContacts();
       } catch (retryError) {
         if (retryError instanceof ApiClientError) {
           ElMessage.error(formatApiError(retryError, '保存失败'));
@@ -330,9 +345,7 @@ async function onArchive() {
     await ElMessageBox.confirm('归档后任职和研究方向历史仍会保留。确认归档？', '归档联系人');
     await archiveContact(detail.value.id, detail.value.rowVersion);
   }
-  await load();
-  void loadStats();
-  detail.value = await getContact(detail.value.id);
+  await invalidateContacts();
 }
 
 async function onMerge() {
@@ -359,8 +372,7 @@ async function onMerge() {
     previewHash: preview.previewHash,
     reason: '界面合并',
   });
-  await load();
-  void loadStats();
+  await invalidateContacts();
   await selectContact(target.id);
 }
 
@@ -504,7 +516,9 @@ async function onSaveFollowUp() {
     });
     followUpOpen.value = false;
     ElMessage.success('跟进已记录');
-    await openDetail(detail.value.id);
+    await queryClient.invalidateQueries({
+      queryKey: ['contacts', 'detail', detail.value!.id],
+    });
   } catch (error) {
     ElMessage.error(formatApiError(error, '记录失败'));
   }
@@ -615,9 +629,10 @@ function resetFilters() {
             v-else-if="items.length === 0"
             :description="contentEmptyDescription(forbiddenEmpty, '暂无联系人')"
           />
+        <template v-else>
           <el-table
-            v-else
             :data="items"
+            v-loading="listFetching"
             data-testid="contact-table"
             row-key="id"
             :current-row-key="detail?.id"
@@ -658,10 +673,11 @@ function resetFilters() {
               :total="total"
               background
               layout="sizes, prev, pager, next, jumper"
-              @current-change="setQuery({ page: $event > 1 ? String($event) : undefined })"
-              @size-change="setQuery({ pageSize: String($event), page: undefined })"
+              @current-change="onPageChange"
+              @size-change="onSizeChange"
             />
           </div>
+        </template>
         </MotionReveal>
       </section>
     </div>

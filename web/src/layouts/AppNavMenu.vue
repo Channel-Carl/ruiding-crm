@@ -5,6 +5,7 @@ import {
   Calendar,
   CollectionTag,
   Document,
+  FolderOpened,
   House,
   Money,
   Monitor,
@@ -22,7 +23,6 @@ import { useAuthStore } from '../stores/auth';
 defineProps<{
   activeMenu: string;
   unreadCount?: number;
-  collapsed?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -42,29 +42,25 @@ function prefetchPath(path: string) {
 </script>
 
 <template>
-  <el-menu
-    :key="activeMenu"
-    router
-    :default-active="activeMenu"
-    :collapse="collapsed"
-    class="side-menu"
-    @select="onSelect"
-  >
+  <el-menu router :default-active="activeMenu" class="side-menu" @select="onSelect">
     <el-menu-item-group title="工作台">
-      <el-menu-item index="/" @mouseenter="prefetchPath('/')">
+      <el-menu-item index="/" title="首页" @mouseenter="prefetchPath('/')">
         <el-icon><House /></el-icon>
-        <template #title>首页</template>
+        <template #title><span class="aside-label">首页</span></template>
       </el-menu-item>
       <el-menu-item
         index="/notifications"
+        title="通知"
         :class="{ 'menu-notify-item': !!unreadCount }"
         @mouseenter="prefetchPath('/notifications')"
       >
         <el-icon><Bell /></el-icon>
         <template #title>
-          <span class="menu-notify-row">
+          <span class="aside-label menu-notify-row">
             <span>通知</span>
-            <span v-if="unreadCount" class="menu-notify-count">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+            <span v-if="unreadCount" class="menu-notify-count">{{
+              unreadCount > 99 ? '99+' : unreadCount
+            }}</span>
           </span>
         </template>
       </el-menu-item>
@@ -76,78 +72,128 @@ function prefetchPath(path: string) {
       <el-menu-item
         v-if="auth.canView('customer_map')"
         index="/customer-map"
+        title="客户地图"
         @mouseenter="prefetchPath('/customer-map')"
       >
         <el-icon><OfficeBuilding /></el-icon>
-        <template #title>客户地图</template>
+        <template #title><span class="aside-label">客户地图</span></template>
       </el-menu-item>
       <el-menu-item
         v-if="auth.canView('customer_map')"
         index="/contacts"
+        title="联系人"
         @mouseenter="prefetchPath('/contacts')"
       >
         <el-icon><User /></el-icon>
-        <template #title>联系人</template>
+        <template #title><span class="aside-label">联系人</span></template>
       </el-menu-item>
       <el-menu-item
         v-if="auth.canView('opportunity') || auth.canView('research')"
         index="/opportunities"
+        title="销售机会"
         @mouseenter="prefetchPath('/opportunities')"
       >
         <el-icon><TrendCharts /></el-icon>
-        <template #title>销售机会</template>
+        <template #title><span class="aside-label">销售机会</span></template>
       </el-menu-item>
     </el-menu-item-group>
-    <el-menu-item-group v-if="auth.canView('work') || auth.canView('contract')" title="跟进与交易">
-      <el-menu-item v-if="auth.canView('work')" index="/workbench" @mouseenter="prefetchPath('/workbench')">
+    <el-menu-item-group
+      v-if="auth.canView('work') || auth.canView('contract') || auth.canView('payment')"
+      title="跟进与交易"
+    >
+      <el-menu-item
+        v-if="auth.canView('work')"
+        index="/workbench"
+        title="跟进与待办"
+        @mouseenter="prefetchPath('/workbench')"
+      >
         <el-icon><Calendar /></el-icon>
-        <template #title>跟进与待办</template>
+        <template #title><span class="aside-label">跟进与待办</span></template>
       </el-menu-item>
-      <el-menu-item v-if="auth.canView('contract')" index="/contracts" @mouseenter="prefetchPath('/contracts')">
+      <el-menu-item
+        v-if="auth.canView('contract')"
+        index="/contracts"
+        title="合同"
+        @mouseenter="prefetchPath('/contracts')"
+      >
         <el-icon><Document /></el-icon>
-        <template #title>合同</template>
+        <template #title><span class="aside-label">合同</span></template>
       </el-menu-item>
-      <el-menu-item v-if="auth.canView('contract')" index="/payments" @mouseenter="prefetchPath('/payments')">
+      <el-menu-item
+        v-if="auth.canView('payment')"
+        index="/payments"
+        title="应收货款"
+        @mouseenter="prefetchPath('/payments')"
+      >
         <el-icon><Money /></el-icon>
-        <template #title>应收货款</template>
+        <template #title><span class="aside-label">应收货款</span></template>
       </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group v-if="auth.canView('asset') || auth.canView('service')" title="设备与服务">
-      <el-menu-item v-if="auth.canView('asset')" index="/assets" @mouseenter="prefetchPath('/assets')">
+      <el-menu-item
+        v-if="auth.canView('asset')"
+        index="/assets"
+        title="设备台账"
+        @mouseenter="prefetchPath('/assets')"
+      >
         <el-icon><Monitor /></el-icon>
-        <template #title>设备台账</template>
+        <template #title><span class="aside-label">设备台账</span></template>
       </el-menu-item>
       <el-menu-item
         v-if="auth.canView('service')"
         index="/service-cases"
+        title="售后中心"
         @mouseenter="prefetchPath('/service-cases')"
       >
         <el-icon><Service /></el-icon>
-        <template #title>售后中心</template>
+        <template #title><span class="aside-label">售后中心</span></template>
       </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group title="知识与产品">
-      <el-menu-item index="/system/topics" @mouseenter="prefetchPath('/system/topics')">
+      <el-menu-item
+        index="/system/topics"
+        title="研究方向"
+        @mouseenter="prefetchPath('/system/topics')"
+      >
         <el-icon><CollectionTag /></el-icon>
-        <template #title>研究方向</template>
+        <template #title><span class="aside-label">研究方向</span></template>
       </el-menu-item>
-      <el-menu-item index="/system/products" @mouseenter="prefetchPath('/system/products')">
+      <el-menu-item
+        index="/system/products"
+        title="产品型号"
+        @mouseenter="prefetchPath('/system/products')"
+      >
         <el-icon><Box /></el-icon>
-        <template #title>产品型号</template>
+        <template #title><span class="aside-label">产品型号</span></template>
       </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group v-if="auth.isAdmin" title="系统管理">
       <el-menu-item
         v-if="auth.isAdmin"
         index="/system/accounts"
+        title="账号管理"
         @mouseenter="prefetchPath('/system/accounts')"
       >
         <el-icon><UserFilled /></el-icon>
-        <template #title>账号管理</template>
+        <template #title><span class="aside-label">账号管理</span></template>
       </el-menu-item>
-      <el-menu-item v-if="auth.isAdmin" index="/system/audit" @mouseenter="prefetchPath('/system/audit')">
+      <el-menu-item
+        v-if="auth.isAdmin"
+        index="/system/audit"
+        title="操作记录"
+        @mouseenter="prefetchPath('/system/audit')"
+      >
         <el-icon><Tickets /></el-icon>
-        <template #title>操作记录</template>
+        <template #title><span class="aside-label">操作记录</span></template>
+      </el-menu-item>
+      <el-menu-item
+        v-if="auth.isAdmin"
+        index="/system/archive"
+        title="归档中心"
+        @mouseenter="prefetchPath('/system/archive')"
+      >
+        <el-icon><FolderOpened /></el-icon>
+        <template #title><span class="aside-label">归档中心</span></template>
       </el-menu-item>
     </el-menu-item-group>
   </el-menu>

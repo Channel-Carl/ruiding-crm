@@ -1,6 +1,36 @@
 import type { OrganizationOverview, OrganizationUnitPublic } from '@ruiding/shared';
 import { apiRequest } from './client';
 
+const childrenCache = new Map<string, Promise<OrganizationUnitPublic[]>>();
+
+function childrenKey(id: number, includeArchived: boolean): string {
+  return `${includeArchived ? '1' : '0'}:${id}`;
+}
+
+export function rememberOrgChildren(
+  id: number,
+  children: OrganizationUnitPublic[],
+  includeArchived = false,
+): void {
+  childrenCache.set(childrenKey(id, includeArchived), Promise.resolve(children));
+}
+
+export function invalidateOrgChildren(id?: number): void {
+  if (id == null) {
+    childrenCache.clear();
+    return;
+  }
+  childrenCache.delete(childrenKey(id, false));
+  childrenCache.delete(childrenKey(id, true));
+}
+
+export function prefetchOrgChildren(ids: number[]): void {
+  const unique = [...new Set(ids.filter((id) => id > 0))];
+  for (const id of unique) {
+    void listOrgChildren(id);
+  }
+}
+
 export async function getOrgOverview(id: number) {
   return apiRequest<OrganizationOverview>(`/api/v1/organization-units/${id}/overview`);
 }
@@ -11,8 +41,18 @@ export async function listOrgRoots(includeArchived = false) {
 }
 
 export async function listOrgChildren(id: number, includeArchived = false) {
+  const key = childrenKey(id, includeArchived);
+  const cached = childrenCache.get(key);
+  if (cached) return cached;
   const q = includeArchived ? '?includeArchived=true' : '';
-  return apiRequest<OrganizationUnitPublic[]>(`/api/v1/organization-units/${id}/children${q}`);
+  const pending = apiRequest<OrganizationUnitPublic[]>(
+    `/api/v1/organization-units/${id}/children${q}`,
+  ).catch((error) => {
+    childrenCache.delete(key);
+    throw error;
+  });
+  childrenCache.set(key, pending);
+  return pending;
 }
 
 export async function searchOrgs(params: Record<string, string | undefined>) {
@@ -32,6 +72,7 @@ export async function getOrg(id: number) {
       aliases: Array<{ id: number; alias: string }>;
       topicIds: number[];
       children: OrganizationUnitPublic[];
+      ancestors: OrganizationUnitPublic[];
     }
   >(`/api/v1/organization-units/${id}`);
 }

@@ -570,7 +570,14 @@ describe('sensitive account operations atomicity', () => {
 describe('last active admin protection', () => {
   it('G09: version conflict during last-admin demotion reports STALE_WRITE not LAST_ADMIN_REQUIRED', async () => {
     const cookie = await adminCookie();
-    await createSalesAccount(cookie, 'third.admin', true);
+    const protectedAdminId = await createSalesAccount(cookie, 'third.admin', true);
+    await env.DB.prepare(
+      `UPDATE system_setting
+       SET value_json = CAST(? AS TEXT)
+       WHERE key = 'security.super_admin_account_id'`,
+    )
+      .bind(protectedAdminId)
+      .run();
     const me = await call('/api/v1/auth/me', { headers: { Cookie: cookie } });
     const meBody = (await json<{ data: { id: number; rowVersion: number } }>(me)).data;
 
@@ -591,7 +598,14 @@ describe('last active admin protection', () => {
 
   it('G08: concurrent demotion of every other admin cannot deactivate the last one', async () => {
     const cookie = await adminCookie();
-    await createSalesAccount(cookie, 'second.admin', true);
+    const protectedAdminId = await createSalesAccount(cookie, 'second.admin', true);
+    await env.DB.prepare(
+      `UPDATE system_setting
+       SET value_json = CAST(? AS TEXT)
+       WHERE key = 'security.super_admin_account_id'`,
+    )
+      .bind(protectedAdminId)
+      .run();
     const me = await call('/api/v1/auth/me', { headers: { Cookie: cookie } });
     const meBody = (await json<{ data: { id: number; rowVersion: number } }>(me)).data;
     expect(

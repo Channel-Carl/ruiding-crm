@@ -2,7 +2,6 @@ import { z } from 'zod';
 import {
   COMPETITOR_STATUSES,
   INFLUENCE_LEVELS,
-  OPPORTUNITY_HEALTH_VALUES,
   OPPORTUNITY_LOST_REASONS,
   OPPORTUNITY_OUTCOMES,
   OPPORTUNITY_PARAMETER_INFLUENCE,
@@ -10,9 +9,6 @@ import {
   OPPORTUNITY_STAGES,
   STAKEHOLDER_ATTITUDES,
   STAKEHOLDER_ROLES,
-  type OpportunityHealth,
-  type OpportunityParameterInfluence,
-  type OpportunityStage,
 } from '../enums/sales';
 import { businessDateSchema, nonNegativeCentsSchema, positiveCentsSchema, rowVersionSchema } from './common';
 
@@ -99,13 +95,11 @@ export const opportunityPublicSchema = z.object({
 });
 export type OpportunityPublic = z.infer<typeof opportunityPublicSchema>;
 
-/** List row enriched with display names and derived health (slice-06 list page). */
+/** List row enriched with display names (slice-06 list page). */
 export const opportunityListItemSchema = opportunityPublicSchema.extend({
   organizationName: z.string(),
   primaryContactName: z.string().nullable(),
   ownerName: z.string(),
-  health: z.enum(OPPORTUNITY_HEALTH_VALUES),
-  staleDays: z.number().int().nonnegative(),
   missingNextAction: z.boolean(),
 });
 export type OpportunityListItem = z.infer<typeof opportunityListItemSchema>;
@@ -129,7 +123,6 @@ export const opportunityStatsSchema = z.object({
   monthExpectedCents: nonNegativeCentsSchema,
   /** Prev month forecast: same filter but won deals kept (they materialized). */
   monthExpectedCentsPrev: nonNegativeCentsSchema,
-  staleCount: z.number().int().nonnegative(),
   tracking: z.array(opportunityTrackingBucketSchema),
 });
 export type OpportunityStats = z.infer<typeof opportunityStatsSchema>;
@@ -286,7 +279,6 @@ export const opportunityListQuerySchema = z.object({
   productId: z.coerce.number().int().positive().optional(),
   expectedCloseFrom: businessDateSchema.optional(),
   expectedCloseTo: businessDateSchema.optional(),
-  health: z.enum(['healthy', 'attention', 'stale', 'blocked']).optional(),
   missingNextAction: z
     .enum(['true', 'false'])
     .transform((value) => value === 'true')
@@ -298,10 +290,6 @@ export const opportunityListQuerySchema = z.object({
 });
 export type OpportunityListQuery = z.infer<typeof opportunityListQuerySchema>;
 
-export const pipelineQuerySchema = z.object({
-  perStageLimit: z.coerce.number().int().min(1).max(50).optional(),
-});
-
 export const opportunityDetailSchema = opportunityPublicSchema.extend({
   organizationName: z.string(),
   primaryContactName: z.string().nullable(),
@@ -309,38 +297,9 @@ export const opportunityDetailSchema = opportunityPublicSchema.extend({
   stakeholders: z.array(stakeholderPublicSchema),
   competitors: z.array(competitorPublicSchema),
   warnings: z.array(z.string()),
-  health: z.enum(['healthy', 'attention', 'stale', 'blocked']),
-  staleDays: z.number().int().nonnegative(),
   missingNextAction: z.boolean(),
 });
 export type OpportunityDetail = z.infer<typeof opportunityDetailSchema>;
-
-export interface PipelineStageSummary {
-  stage: OpportunityStage;
-  count: number;
-  amountCents: number;
-  weightedAmountCents: number;
-}
-
-export interface PipelineCard {
-  id: number;
-  title: string;
-  organizationUnitId: number;
-  ownerAccountId: number;
-  amountCents: number;
-  expectedCloseDate: string | null;
-  winProbability: number;
-  parameterInfluence: OpportunityParameterInfluence;
-  stage: OpportunityStage;
-  currentBlocker: string | null;
-  nextActionSummary: string | null;
-  nextActionDueDate: string | null;
-  lastMeaningfulActivityAt: string | null;
-  createdAt: string;
-  health: OpportunityHealth;
-  missingNextAction: boolean;
-  staleDays: number;
-}
 
 /** Accumulate amount × probability first, then round once to whole fen (frozen rule). */
 export function weightedAmountCents(totalAmountTimesProbability: number): number {

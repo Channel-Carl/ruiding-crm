@@ -55,12 +55,43 @@ export class ContactRepository {
       .then((result) => result.results);
   }
 
+  affiliationsForContacts(contactIds: number[]): Promise<AffiliationRow[]> {
+    if (contactIds.length === 0) return Promise.resolve([]);
+    const placeholders = contactIds.map(() => '?').join(',');
+    return this.db
+      .prepare(
+        `SELECT * FROM contact_affiliation WHERE contact_id IN (${placeholders})
+         ORDER BY contact_id, end_date IS NULL DESC, is_primary DESC, start_date DESC, id DESC`,
+      )
+      .bind(...contactIds)
+      .all<AffiliationRow>()
+      .then((result) => result.results);
+  }
+
   topicIds(contactId: number): Promise<number[]> {
     return this.db
-      .prepare('SELECT research_topic_id FROM contact_topic WHERE contact_id = ? ORDER BY research_topic_id')
+      .prepare(
+        'SELECT research_topic_id FROM contact_topic WHERE contact_id = ? ORDER BY research_topic_id',
+      )
       .bind(contactId)
       .all<{ research_topic_id: number }>()
       .then((result) => result.results.map((row) => row.research_topic_id));
+  }
+
+  topicIdsForContacts(
+    contactIds: number[],
+  ): Promise<Array<{ contact_id: number; research_topic_id: number }>> {
+    if (contactIds.length === 0) return Promise.resolve([]);
+    const placeholders = contactIds.map(() => '?').join(',');
+    return this.db
+      .prepare(
+        `SELECT contact_id, research_topic_id FROM contact_topic
+         WHERE contact_id IN (${placeholders})
+         ORDER BY contact_id, research_topic_id`,
+      )
+      .bind(...contactIds)
+      .all<{ contact_id: number; research_topic_id: number }>()
+      .then((result) => result.results);
   }
 
   descendantIds(rootId: number): Promise<number[]> {
@@ -131,10 +162,14 @@ export class ContactRepository {
       input.offset !== undefined && input.offset > 0
         ? `SELECT c.* FROM contact c ${clause} ORDER BY c.name ASC, c.id ASC LIMIT ? OFFSET ?`
         : `SELECT c.* FROM contact c ${clause} ORDER BY c.name ASC, c.id ASC LIMIT ?`;
-    const bind = input.offset !== undefined && input.offset > 0
-      ? [...params, input.limit + 1, input.offset]
-      : [...params, input.limit + 1];
-    const result = await this.db.prepare(statement).bind(...bind).all<ContactRow>();
+    const bind =
+      input.offset !== undefined && input.offset > 0
+        ? [...params, input.limit + 1, input.offset]
+        : [...params, input.limit + 1];
+    const result = await this.db
+      .prepare(statement)
+      .bind(...bind)
+      .all<ContactRow>();
     return result.results;
   }
 

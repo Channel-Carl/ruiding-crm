@@ -183,12 +183,13 @@ export class ActivityService {
   async getActivity(id: number) {
     const row = await this.repo().findActivityById(id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '跟进记录不存在');
+      throw new AppError('NOT_FOUND', '找不到这条跟进记录。请刷新后再打开。');
     }
     return toPublicActivity(row);
   }
 
   async listActivities(input: {
+    id?: number;
     organizationUnitId?: number;
     contactId?: number;
     opportunityId?: number;
@@ -226,7 +227,7 @@ export class ActivityService {
     const repo = this.repo();
     const current = await repo.findActivityById(input.id);
     if (!current || current.archived_at) {
-      throw new AppError('NOT_FOUND', '跟进记录不存在');
+      throw new AppError('NOT_FOUND', '找不到这条跟进记录。请刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -309,7 +310,7 @@ export class ActivityService {
   ) {
     const current = await this.repo().findActivityById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '跟进记录不存在');
+      throw new AppError('NOT_FOUND', '找不到这条跟进记录。请刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -356,7 +357,7 @@ export class ActivityService {
   async validateAssignee(assigneeAccountId: number): Promise<void> {
     const active = await this.repo().accountIsActive(assigneeAccountId);
     if (!active) {
-      throw new AppError('ASSIGNEE_INACTIVE', '待办执行人必须是启用状态的账号');
+      throw new AppError('ASSIGNEE_INACTIVE', '这个执行人账号已停用，请改成在用的同事');
     }
   }
 }

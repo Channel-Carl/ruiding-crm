@@ -59,7 +59,7 @@ describe('GET /api/v1/health', () => {
     expect(response.status).toBe(503);
     const body = (await response.json()) as { error: { code: string; message: string } };
     expect(body.error.code).toBe('DATABASE_UNAVAILABLE');
-    expect(body.error.message).toBe('数据库暂时不可用');
+    expect(body.error.message).toBe('数据库暂时连不上，请稍后刷新再试');
     expect(JSON.stringify(body)).not.toContain('/secret');
     expect(JSON.stringify(body)).not.toContain('SQLITE');
   });

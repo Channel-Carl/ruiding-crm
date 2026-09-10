@@ -11,7 +11,10 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/dist/**',
       '**/.wrangler/**',
+      '**/.agents/**',
+      '**/.playwright-cli/**',
       '**/coverage/**',
+      'output/**',
       'playwright-report/**',
       'test-results/**',
       'drizzle/**',
@@ -46,6 +49,17 @@ export default tseslint.config(
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
       ],
       'vue/multi-word-component-names': 'off',
+    },
+  },
+  {
+    files: ['**/*.cjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
     },
   },
 );

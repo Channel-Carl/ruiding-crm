@@ -97,6 +97,8 @@
 
 ### 2.5 首页与待补资料（降级，不改作战结构）
 
+> **2026-09-07 勘误（U-05）：待补资料模块永久删除。** 下列“保留路由/页面/API”已不再有效，以升级清单 U-05 的删除范围为准。
+
 - 侧栏「待补资料」：`AppLayout.vue` 的 `/data-quality` 菜单项删除。
 - 路由 `/data-quality`、页面、API **保留**。
 - 首页已有区块「我需要补充的资料」和「查看待补资料」链接：**保留并作为主入口**；补上 **总数 N**（见 6B）。
@@ -146,7 +148,9 @@
 
 **8 阶段 `stage`：**
 
-- 列、默认值 `lead`、阶段历史表、`/opportunities/pipeline` **保留**（用户暂不删死功能）。
+> **2026-09-07 勘误（U-06）：** 8 阶段看板页面、`GET /opportunities/pipeline` 与 `GET /dashboard/pipeline` 已永久删除；下列“保留 pipeline”描述已作废。列、默认值 `lead`、阶段历史表仍作生产兼容数据保留，日常界面只用五档跟进状态。
+
+- 列、默认值 `lead`、阶段历史表 ~~、`/opportunities/pipeline` **保留**~~（看板 API 已删，库字段暂留）。
 - **日常列表/详情/新建不要出现 8 阶段、赢率、参数影响、干系人、竞品。**
 - 删除 CHECK：`stage = 'lead' OR procurement_need_id IS NOT NULL`。新行 `procurement_need_id` 不存在；`stage` 默认 `lead` 即可。
 - 不要把 pipeline 挂回侧栏。

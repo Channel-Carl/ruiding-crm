@@ -154,7 +154,7 @@ pnpm deploy:dry-run
 - password/newPassword：12–128。
 - 新建账号和重置密码由管理员提供临时密码；保存 `must_change_password=1`。
 - 修改密码成功后 `must_change_password=0`。
-- 权限 PUT 必须提交完整模块矩阵，服务端以事务替换；`edit/archive` 不能在 `view=0` 时开启。
+- 权限 PUT 必须提交完整模块矩阵，服务端以事务替换；`edit/archive` 不能在 `view=0` 时开启。合同与回款模块独立，合同额、实际合同额、合同甲方、回款状态使用合同专用字段开关。
 - API 永不返回 password、salt、hash、token hash。
 
 ### 5.3 强制规则

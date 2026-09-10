@@ -3,17 +3,17 @@ import path from 'node:path';
 import { ERROR_CODES, ERROR_HTTP_STATUS, PERMISSION_MODULES } from '@ruiding/shared';
 import { describe, expect, it } from 'vitest';
 
-const migration = readFileSync(
-  path.join(process.cwd(), 'migrations', '0001_slice_01_foundation.sql'),
+const permissionMigration = readFileSync(
+  path.join(process.cwd(), 'migrations', '0015_split_contract_payment_permissions.sql'),
   'utf8',
 );
 
 describe('slice 1 shared enums', () => {
   it('matches permission modules in SQL CHECK', () => {
     for (const moduleName of PERMISSION_MODULES) {
-      expect(migration).toContain(`'${moduleName}'`);
+      expect(permissionMigration).toContain(`'${moduleName}'`);
     }
-    expect(PERMISSION_MODULES).toHaveLength(9);
+    expect(PERMISSION_MODULES).toHaveLength(10);
   });
 
   it('maps every error code to a status', () => {

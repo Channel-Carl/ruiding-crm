@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   archiveContractRequestSchema,
   cancelContractRequestSchema,
@@ -6,28 +6,49 @@ import {
   contractListQuerySchema,
   contractReceivablesQuerySchema,
   createContractRequestSchema,
-  patchContractRequestSchema,
+  patchDraftContractRequestSchema,
   putContractItemsRequestSchema,
   putContractOpportunitiesRequestSchema,
   putContractPartiesRequestSchema,
   putContractShipmentsRequestSchema,
   signContractRequestSchema,
+  updateContractWarrantyRequestSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
+import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
+import { AppError } from '../../lib/errors';
 import { loadActor, requestIpHash } from '../../lib/actor';
-import { requireAuth, requireModule } from '../../middleware/session';
+import {
+  loadContractFieldAccess,
+  requireAuth,
+  requireContractField,
+  requireModule,
+  type ContractFieldAccess,
+} from '../../middleware/session';
 import { ContractService } from './contract.service';
+import { redactContractData, redactReceivableList, redactReceivableSummary } from './contract-redaction';
 
 export const contractRoutes = new Hono<AppBindings>();
 const view = requireModule('contract', 'view');
 const edit = requireModule('contract', 'edit');
 const archive = requireModule('contract', 'archive');
+const paymentView = requireModule('payment', 'view');
+const amountField = requireContractField('amount');
+const paymentStatusField = requireContractField('paymentStatus');
+
+async function fieldAccess(c: Context<AppBindings>): Promise<ContractFieldAccess> {
+  return loadContractFieldAccess(c.env.DB, c.get('account'));
+}
+
+async function visibleContract<T>(c: Context<AppBindings>, data: T): Promise<T> {
+  return redactContractData(data, await fieldAccess(c));
+}
 
 function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
-  return contractListQuerySchema.parse({
+  return parseQuery(contractListQuerySchema, {
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q') || undefined,
@@ -40,43 +61,71 @@ function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
     signDateTo: c.req.query('signDateTo') || undefined,
     hasOverdue: (c.req.query('hasOverdue') || undefined) as 'true' | 'false' | undefined,
     archived: (c.req.query('archived') || undefined) as 'true' | 'false' | undefined,
+    sort: c.req.query('sort') || undefined,
   });
 }
 
 contractRoutes.get('/contracts', requireAuth, view, async (c) => {
   const query = listQuery(c);
+  const access = await fieldAccess(c);
+  if (!access.amount && query.sort === 'amountCents') {
+    query.sort = undefined;
+  }
   const data = await new ContractService(c.env.DB).list({
     ...query,
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
-    sort: c.req.query('sort') || undefined,
+    sort: query.sort,
+    includeBuyer: access.buyer,
   });
-  return c.json(success(data, c.get('requestId')));
+  return c.json(success(redactContractData(data, access), c.get('requestId')));
 });
 
 contractRoutes.get('/contracts/stats', requireAuth, view, async (c) => {
   const data = await new ContractService(c.env.DB).stats(nowUtc());
-  return c.json(success(data, c.get('requestId')));
+  return c.json(success(await visibleContract(c, data), c.get('requestId')));
 });
 
-contractRoutes.get('/contracts/receivables', requireAuth, view, async (c) => {
-  const query = contractReceivablesQuerySchema.parse({
+contractRoutes.get('/contracts/receivables', requireAuth, paymentView, async (c) => {
+  const query = parseQuery(contractReceivablesQuerySchema, {
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q') || undefined,
     outstandingOnly: (c.req.query('outstandingOnly') || undefined) as 'true' | 'false' | undefined,
   });
+  const access = await fieldAccess(c);
   const data = await new ContractService(c.env.DB).listReceivables({
     ...query,
+    outstandingOnly: access.amount ? query.outstandingOnly : false,
+    orderByOutstanding: access.amount,
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
+    includeBuyer: access.buyer,
   });
-  return c.json(success(data, c.get('requestId')));
+  return c.json(success(redactReceivableList(data, access), c.get('requestId')));
+});
+
+contractRoutes.get('/contracts/receivables/summary', requireAuth, paymentView, async (c) => {
+  const access = await fieldAccess(c);
+  const data = await new ContractService(c.env.DB).receivableSummary(nowUtc());
+  return c.json(success(redactReceivableSummary(data, access), c.get('requestId')));
+});
+
+contractRoutes.get('/contracts/:id/completion-check', requireAuth, edit, paymentStatusField, async (c) => {
+  const data = await new ContractService(c.env.DB).completionCheck(Number(c.req.param('id')));
+  return c.json(success(await visibleContract(c, data), c.get('requestId')));
 });
 
 contractRoutes.post('/contracts', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createContractRequestSchema);
+  const access = await fieldAccess(c);
+  if (body.amountCents !== undefined && !access.amount) {
+    throw new AppError('FORBIDDEN', '没有合同额权限。请联系管理员开通后再试。');
+  }
+  if (body.actualAmountCents !== undefined && !access.actualAmount) {
+    throw new AppError('FORBIDDEN', '没有实际合同额权限。请联系管理员开通后再试。');
+  }
   const created = await new ContractService(c.env.DB).create({
     actor,
     ...body,
@@ -84,17 +133,24 @@ contractRoutes.post('/contracts', requireAuth, edit, async (c) => {
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(created, c.get('requestId')), 201);
+  return c.json(success(redactContractData(created, access), c.get('requestId')), 201);
 });
 
 contractRoutes.get('/contracts/:id', requireAuth, view, async (c) => {
   const data = await new ContractService(c.env.DB).get(Number(c.req.param('id')));
-  return c.json(success(data, c.get('requestId')));
+  return c.json(success(await visibleContract(c, data), c.get('requestId')));
 });
 
 contractRoutes.patch('/contracts/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const body = await parseJson(c.req.raw, patchContractRequestSchema);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, patchDraftContractRequestSchema);
+  const access = await fieldAccess(c);
+  if (body.amountCents !== undefined && !access.amount) {
+    throw new AppError('FORBIDDEN', '没有合同额权限。请联系管理员开通后再试。');
+  }
+  if (body.actualAmountCents !== undefined && !access.actualAmount) {
+    throw new AppError('FORBIDDEN', '没有实际合同额权限。请联系管理员开通后再试。');
+  }
   const updated = await new ContractService(c.env.DB).patch({
     actor,
     id: Number(c.req.param('id')),
@@ -103,11 +159,11 @@ contractRoutes.patch('/contracts/:id', requireAuth, edit, async (c) => {
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(redactContractData(updated, access), c.get('requestId')));
 });
 
 contractRoutes.put('/contracts/:id/opportunities', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putContractOpportunitiesRequestSchema);
   const updated = await new ContractService(c.env.DB).replaceOpportunities({
     actor,
@@ -118,26 +174,36 @@ contractRoutes.put('/contracts/:id/opportunities', requireAuth, edit, async (c) 
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
 contractRoutes.put('/contracts/:id/parties', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putContractPartiesRequestSchema);
-  const updated = await new ContractService(c.env.DB).replaceParties({
+  const access = await fieldAccess(c);
+  if (!access.buyer && body.parties.some((party) => party.role === 'buyer')) {
+    throw new AppError('FORBIDDEN', '没有合同甲方权限。请联系管理员开通后再试。');
+  }
+  const service = new ContractService(c.env.DB);
+  const existingBuyer = access.buyer
+    ? []
+    : (await service.get(Number(c.req.param('id')))).parties.filter(
+        (party) => party.role === 'buyer',
+      );
+  const updated = await service.replaceParties({
     actor,
     id: Number(c.req.param('id')),
-    parties: body.parties,
+    parties: [...existingBuyer, ...body.parties],
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(redactContractData(updated, access), c.get('requestId')));
 });
 
-contractRoutes.put('/contracts/:id/items', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+contractRoutes.put('/contracts/:id/items', requireAuth, edit, amountField, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putContractItemsRequestSchema);
   const updated = await new ContractService(c.env.DB).replaceItems({
     actor,
@@ -148,11 +214,27 @@ contractRoutes.put('/contracts/:id/items', requireAuth, edit, async (c) => {
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
+});
+
+contractRoutes.put('/contracts/:id/warranty', requireAuth, edit, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, updateContractWarrantyRequestSchema);
+  const updated = await new ContractService(c.env.DB).updateWarranty({
+    actor,
+    id: Number(c.req.param('id')),
+    warrantyStart: body.warrantyStart,
+    warrantyEnd: body.warrantyEnd,
+    rowVersion: body.rowVersion,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
 contractRoutes.put('/contracts/:id/shipments', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putContractShipmentsRequestSchema);
   const updated = await new ContractService(c.env.DB).replaceShipments({
     actor,
@@ -163,11 +245,11 @@ contractRoutes.put('/contracts/:id/shipments', requireAuth, edit, async (c) => {
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
 contractRoutes.post('/contracts/:id/sign', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, signContractRequestSchema);
   const updated = await new ContractService(c.env.DB).sign({
     actor,
@@ -180,11 +262,11 @@ contractRoutes.post('/contracts/:id/sign', requireAuth, edit, async (c) => {
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
 contractRoutes.post('/contracts/:id/start-performance', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, completeContractRequestSchema.pick({ rowVersion: true }));
   const updated = await new ContractService(c.env.DB).startPerformance({
     actor,
@@ -194,11 +276,11 @@ contractRoutes.post('/contracts/:id/start-performance', requireAuth, edit, async
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
-contractRoutes.post('/contracts/:id/complete', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+contractRoutes.post('/contracts/:id/complete', requireAuth, edit, paymentStatusField, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, completeContractRequestSchema);
   const updated = await new ContractService(c.env.DB).complete({
     actor,
@@ -210,11 +292,11 @@ contractRoutes.post('/contracts/:id/complete', requireAuth, edit, async (c) => {
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
 contractRoutes.post('/contracts/:id/cancel', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, cancelContractRequestSchema);
   const updated = await new ContractService(c.env.DB).cancel({
     actor,
@@ -226,11 +308,11 @@ contractRoutes.post('/contracts/:id/cancel', requireAuth, edit, async (c) => {
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
 contractRoutes.post('/contracts/:id/archive', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveContractRequestSchema);
   const updated = await new ContractService(c.env.DB).archive({
     actor,
@@ -242,11 +324,11 @@ contractRoutes.post('/contracts/:id/archive', requireAuth, archive, async (c) =>
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
 contractRoutes.post('/contracts/:id/restore', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveContractRequestSchema);
   const updated = await new ContractService(c.env.DB).archive({
     actor,
@@ -258,5 +340,5 @@ contractRoutes.post('/contracts/:id/restore', requireAuth, archive, async (c) =>
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),
   });
-  return c.json(success(updated, c.get('requestId')));
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });

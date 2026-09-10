@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { ActivityPublic, ContractListItem, OpportunityDetail } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
@@ -11,9 +12,11 @@ import { ApiClientError } from '../../api/client';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import EntityTimeline from '../../components/EntityTimeline.vue';
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 // slice-06 §2.4: legacy `research` permission keeps working for sales opportunities.
 const canEdit = computed(() => auth.canEdit('opportunity') || auth.canEdit('research'));
@@ -26,6 +29,7 @@ const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
 const notFound = ref(false);
 
+const editTitle = ref('');
 const trackingStatus = ref('');
 const customStatus = ref('');
 const sourceChannel = ref('');
@@ -34,6 +38,12 @@ const editExpectedDate = ref('');
 const editProjectName = ref('');
 const editProjectCode = ref('');
 const editFundingSource = ref('');
+const saving = ref(false);
+
+const isArchived = computed(() => Boolean(detail.value?.archivedAt));
+const isOpen = computed(() => detail.value?.status === 'open' && !isArchived.value);
+const isEditable = computed(() => canEdit.value && !isArchived.value);
+const isCoreEditable = computed(() => isEditable.value && isOpen.value);
 
 const SOURCE_PRESETS = ['展会', '转介绍', '主动开发', '老客户', '官网'] as const;
 const SOURCE_ENUM_BY_LABEL: Record<string, string> = {
@@ -104,6 +114,7 @@ async function load() {
 }
 
 function hydrateForm(row: OpportunityDetail) {
+  editTitle.value = row.title ?? '';
   const blocker = row.currentBlocker ?? '';
   if ((TRACKING_STATUS_PRESETS as readonly string[]).includes(blocker)) {
     trackingStatus.value = blocker;
@@ -113,7 +124,12 @@ function hydrateForm(row: OpportunityDetail) {
     customStatus.value = blocker;
   }
   sourceChannel.value = sourceLabelOf(row) === '未填写' ? '' : sourceLabelOf(row);
-  editAmountYuan.value = row.amountCents === null ? '' : String(row.amountCents / 100);
+  editAmountYuan.value =
+    row.amountCents === null || row.amountCents === undefined
+      ? ''
+      : row.amountCents === 0
+        ? ''
+        : String(row.amountCents / 100);
   editExpectedDate.value = row.expectedCloseDate ?? '';
   editProjectName.value = row.projectName ?? '';
   editProjectCode.value = row.projectCode ?? '';
@@ -121,6 +137,13 @@ function hydrateForm(row: OpportunityDetail) {
 }
 
 onMounted(load);
+
+function invalidateOpportunityViews() {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['opportunities'] }),
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+  ]);
+}
 
 async function promptReason(title: string): Promise<string | null> {
   const { value } = await ElMessageBox.prompt('请填写原因：', title, {
@@ -132,52 +155,79 @@ async function promptReason(title: string): Promise<string | null> {
   return value;
 }
 
-async function onSaveSourceAndMoney() {
-  if (!detail.value || !canEdit.value) return;
+async function onSave() {
+  if (!detail.value || !isEditable.value || saving.value) return;
+  saving.value = true;
   try {
-    const trimmed = sourceChannel.value.trim();
-    const sourcePatch: Record<string, unknown> = {};
-    if (!trimmed) {
-      // keep the stored enum; just clear a custom label
-      sourcePatch.sourceLabel = null;
-    } else if (SOURCE_ENUM_BY_LABEL[trimmed]) {
-      sourcePatch.source = SOURCE_ENUM_BY_LABEL[trimmed];
-      sourcePatch.sourceLabel = null;
-    } else {
-      sourcePatch.source = 'other';
-      sourcePatch.sourceLabel = trimmed;
-    }
-    detail.value = await patchOpp(detail.value.id, {
-      ...sourcePatch,
-      amountCents: editAmountYuan.value.trim() ? Math.round(Number(editAmountYuan.value) * 100) : 0,
-      expectedCloseDate: editExpectedDate.value.trim() || null,
-      projectName: editProjectName.value.trim() || null,
-      projectCode: editProjectCode.value.trim() || null,
-      fundingSource: editFundingSource.value.trim() || null,
+    const payload: Record<string, unknown> = {
       rowVersion: detail.value.rowVersion,
-    });
+    };
+
+    const trimmedTitle = editTitle.value?.trim();
+    if (trimmedTitle && trimmedTitle !== detail.value.title) {
+      payload.title = trimmedTitle;
+    }
+
+    if (isOpen.value) {
+      const nextBlocker =
+        trackingStatus.value === 'custom'
+          ? customStatus.value?.trim() || null
+          : trackingStatus.value || null;
+      if (nextBlocker !== detail.value.currentBlocker) {
+        payload.currentBlocker = nextBlocker;
+      }
+
+      const trimmedSource = sourceChannel.value?.trim() || '';
+      if (!trimmedSource) {
+        payload.source = 'other';
+        payload.sourceLabel = null;
+      } else if (SOURCE_ENUM_BY_LABEL[trimmedSource]) {
+        payload.source = SOURCE_ENUM_BY_LABEL[trimmedSource];
+        payload.sourceLabel = null;
+      } else {
+        payload.source = 'other';
+        payload.sourceLabel = trimmedSource;
+      }
+
+      const trimmedAmount = editAmountYuan.value?.trim() ?? '';
+      let nextAmountCents = 0;
+      if (trimmedAmount) {
+        const val = Number(trimmedAmount);
+        if (Number.isFinite(val) && val >= 0) {
+          nextAmountCents = Math.round(val * 100);
+        }
+      }
+      payload.amountCents = nextAmountCents;
+
+      if (detail.value.products?.length) {
+        const productSum = detail.value.products.reduce(
+          (sum, p) => sum + p.quantity * p.estimatedUnitPriceCents,
+          0,
+        );
+        if (nextAmountCents !== productSum && nextAmountCents !== detail.value.amountCents) {
+          const reason = await promptReason('金额与产品明细合计不一致，请填写原因');
+          if (reason === null) {
+            saving.value = false;
+            return;
+          }
+          payload.amountOverrideReason = reason;
+        }
+      }
+
+      payload.expectedCloseDate = editExpectedDate.value?.trim() || null;
+      payload.projectName = editProjectName.value?.trim() || null;
+      payload.projectCode = editProjectCode.value?.trim() || null;
+      payload.fundingSource = editFundingSource.value?.trim() || null;
+    }
+
+    detail.value = await patchOpp(detail.value.id, payload);
     hydrateForm(detail.value);
+    await invalidateOpportunityViews();
     ElMessage.success('已保存');
   } catch (error) {
     ElMessage.error(formatApiError(error, '保存失败'));
-  }
-}
-
-async function onSaveTrackingStatus() {
-  if (!detail.value || !canEdit.value) return;
-  const next =
-    trackingStatus.value === 'custom'
-      ? customStatus.value.trim() || null
-      : trackingStatus.value || null;
-  try {
-    detail.value = await patchOpp(detail.value.id, {
-      currentBlocker: next,
-      rowVersion: detail.value.rowVersion,
-    });
-    hydrateForm(detail.value);
-    ElMessage.success('状态已保存');
-  } catch (error) {
-    ElMessage.error(formatApiError(error, '保存失败'));
+  } finally {
+    saving.value = false;
   }
 }
 
@@ -212,6 +262,7 @@ async function onAddTracking() {
         : null,
     });
     trackForm.value = { content: '', nextFollowUpAt: '' };
+    await invalidateOpportunityViews();
     ElMessage.success('已记录');
     await loadActivities();
     detail.value = await getOpp(detail.value.id);
@@ -226,6 +277,7 @@ async function onArchive() {
   if (reason === null) return;
   try {
     detail.value = await archiveOpp(detail.value.id, detail.value.rowVersion, reason, false);
+    await invalidateOpportunityViews();
     ElMessage.success('已归档');
   } catch (error) {
     ElMessage.error(formatApiError(error, '归档失败'));
@@ -238,6 +290,7 @@ async function onRestore() {
   if (reason === null) return;
   try {
     detail.value = await archiveOpp(detail.value.id, detail.value.rowVersion, reason, true);
+    await invalidateOpportunityViews();
     ElMessage.success('已恢复');
   } catch (error) {
     ElMessage.error(formatApiError(error, '恢复失败'));
@@ -253,6 +306,7 @@ async function onReopenFollowUp() {
       rowVersion: detail.value.rowVersion,
       reason,
     });
+    await invalidateOpportunityViews();
     ElMessage.success('已创建后续机会');
     void router.push(`/opportunities/${created.id}`);
   } catch (error) {
@@ -309,7 +363,15 @@ async function onReopenFollowUp() {
           show-icon
         />
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="主题">{{ detail.title }}</el-descriptions-item>
+          <el-descriptions-item label="主题">
+            <el-input
+              v-if="isEditable"
+              v-model="editTitle"
+              placeholder="销售机会主题"
+              style="width: 220px"
+            />
+            <template v-else>{{ detail.title }}</template>
+          </el-descriptions-item>
           <el-descriptions-item label="所属机构">{{
             detail.organizationName
           }}</el-descriptions-item>
@@ -317,7 +379,7 @@ async function onReopenFollowUp() {
             detail.primaryContactName ?? '未关联'
           }}</el-descriptions-item>
           <el-descriptions-item label="来源渠道">
-            <template v-if="canEdit">
+            <template v-if="isCoreEditable">
               <el-select
                 v-model="sourceChannel"
                 placeholder="可空"
@@ -333,7 +395,7 @@ async function onReopenFollowUp() {
           </el-descriptions-item>
           <el-descriptions-item label="预计金额（元）">
             <el-input
-              v-if="canEdit"
+              v-if="isCoreEditable"
               v-model="editAmountYuan"
               placeholder="可空"
               style="width: 140px"
@@ -344,7 +406,7 @@ async function onReopenFollowUp() {
           </el-descriptions-item>
           <el-descriptions-item label="预计成交">
             <el-date-picker
-              v-if="canEdit"
+              v-if="isCoreEditable"
               v-model="editExpectedDate"
               type="date"
               format="YYYY/MM/DD"
@@ -357,7 +419,7 @@ async function onReopenFollowUp() {
           </el-descriptions-item>
           <el-descriptions-item label="课题名称">
             <el-input
-              v-if="canEdit"
+              v-if="isCoreEditable"
               v-model="editProjectName"
               placeholder="可空"
               style="width: 180px"
@@ -366,7 +428,7 @@ async function onReopenFollowUp() {
           </el-descriptions-item>
           <el-descriptions-item label="基金号/编号">
             <el-input
-              v-if="canEdit"
+              v-if="isCoreEditable"
               v-model="editProjectCode"
               placeholder="可空"
               style="width: 160px"
@@ -375,7 +437,7 @@ async function onReopenFollowUp() {
           </el-descriptions-item>
           <el-descriptions-item label="经费来源">
             <el-input
-              v-if="canEdit"
+              v-if="isCoreEditable"
               v-model="editFundingSource"
               placeholder="可空"
               style="width: 180px"
@@ -383,7 +445,7 @@ async function onReopenFollowUp() {
             <template v-else>{{ detail.fundingSource ?? '未填写' }}</template>
           </el-descriptions-item>
           <el-descriptions-item label="跟进状态">
-            <template v-if="canEdit">
+            <template v-if="isCoreEditable">
               <div class="status-row">
                 <el-select
                   v-model="trackingStatus"
@@ -405,22 +467,20 @@ async function onReopenFollowUp() {
                   placeholder="自定义状态"
                   style="width: 160px"
                 />
-                <el-button size="small" type="primary" @click="onSaveTrackingStatus"
-                  >保存</el-button
-                >
               </div>
             </template>
             <template v-else>{{ detail.currentBlocker || '暂无' }}</template>
           </el-descriptions-item>
         </el-descriptions>
         <el-button
-          v-if="canEdit"
+          v-if="isEditable"
           class="save-basics"
           size="small"
           type="primary"
-          @click="onSaveSourceAndMoney"
+          :loading="saving"
+          @click="onSave"
         >
-          保存资料
+          保存修改
         </el-button>
         <div class="sections">
           <section>
@@ -464,6 +524,15 @@ async function onReopenFollowUp() {
               </li>
             </ul>
           </section>
+          <EntityTimeline
+            v-if="detail"
+            entity-type="opportunity"
+            :entity-id="detail.id"
+            title="跨模块动态"
+            :exclude-event-types="['activity']"
+            empty-text="暂无跨模块动态"
+            variant="plain"
+          />
         </div>
         <div v-if="canEdit && !detail.archivedAt" class="actions">
           <el-tag v-if="detail.status === 'won'" type="success">已成交</el-tag>

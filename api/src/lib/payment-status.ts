@@ -1,4 +1,5 @@
 import type { InstallmentViewStatus } from '@ruiding/shared';
+import { beijingToday as beijingTodayFromLib } from '@ruiding/shared';
 
 export interface InstallmentDerivedInput {
   dueDate: string; // YYYY-MM-DD (business date)
@@ -47,5 +48,5 @@ export function businessDayDiff(a: string, b: string): number {
 
 /** Today's Shanghai calendar date for a UTC timestamp. */
 export function shanghaiToday(nowIso: string): string {
-  return new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return beijingTodayFromLib(nowIso);
 }

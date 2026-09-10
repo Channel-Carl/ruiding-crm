@@ -56,7 +56,11 @@ export class TimelineEventCollector {
     }));
   }
 
-  async tasks(rootType: TimelineRootType, rootId: number, ctx?: CollectorContext): Promise<RawEvent[]> {
+  async tasks(
+    rootType: TimelineRootType,
+    rootId: number,
+    ctx?: CollectorContext,
+  ): Promise<RawEvent[]> {
     const column = TASK_LINK_COLUMN[rootType];
     if (!column) return [];
     let sql = `SELECT * FROM task WHERE archived_at IS NULL`;
@@ -85,8 +89,7 @@ export class TimelineEventCollector {
       }>();
     const events: RawEvent[] = [];
     for (const row of rows.results) {
-      const module =
-        row.opportunity_id ? ('opportunity' as const) : ('work' as const);
+      const module = row.opportunity_id ? ('opportunity' as const) : ('work' as const);
       const base = {
         sourceType: 'task',
         sourceId: row.id,
@@ -170,7 +173,9 @@ export class TimelineEventCollector {
       sourceType: 'opportunity_stage',
       sourceId: row.id,
       occurredAt: row.changed_at,
-      eventType: (row.from_stage === null ? 'opportunity_created' : 'opportunity_stage') as RawEvent['eventType'],
+      eventType: (row.from_stage === null
+        ? 'opportunity_created'
+        : 'opportunity_stage') as RawEvent['eventType'],
       module: 'opportunity' as const,
       title: row.from_stage === null ? 'opp.created' : `stage ${row.from_stage} -> ${row.to_stage}`,
       summary: null,
@@ -277,36 +282,32 @@ export class TimelineEventCollector {
     } else if (rootType === 'asset') {
       const rows = await this.db
         .prepare(
-          `SELECT id FROM service_case WHERE asset_id = ? AND archived_at IS NULL
-           ORDER BY reported_at DESC, id DESC LIMIT 200`,
+          `SELECT DISTINCT sc.id, sc.case_no, sc.subject, sc.owner_account_id, sc.reported_at
+           FROM service_case sc
+           JOIN service_case_asset sca ON sca.service_case_id = sc.id
+           WHERE sca.asset_id = ? AND sc.archived_at IS NULL
+           ORDER BY sc.reported_at DESC, sc.id DESC LIMIT 200`,
         )
         .bind(rootId)
-        .all<{ id: number }>();
+        .all<{
+          id: number;
+          case_no: string;
+          subject: string;
+          owner_account_id: number;
+          reported_at: string;
+        }>();
       caseIds = rows.results.map((row) => row.id);
-      for (const caseRow of rows.results) {
-        const detail = await this.db
-          .prepare(
-            `SELECT case_no, subject, owner_account_id, reported_at FROM service_case WHERE id = ?`,
-          )
-          .bind(caseRow.id)
-          .first<{
-            case_no: string;
-            subject: string;
-            owner_account_id: number;
-            reported_at: string;
-          }>();
-        if (detail) {
-          events.push({
-            sourceType: 'service_case',
-            sourceId: caseRow.id,
-            occurredAt: detail.reported_at,
-            eventType: 'service_case_created',
-            module: 'service',
-            title: `service.created ${detail.case_no} ${detail.subject}`,
-            summary: null,
-            actorAccountId: detail.owner_account_id,
-          });
-        }
+      for (const row of rows.results) {
+        events.push({
+          sourceType: 'service_case',
+          sourceId: row.id,
+          occurredAt: row.reported_at,
+          eventType: 'service_case_created',
+          module: 'service',
+          title: `service.created ${row.case_no} ${row.subject}`,
+          summary: null,
+          actorAccountId: row.owner_account_id,
+        });
       }
     } else if (rootType === 'organization_unit') {
       const filter = orgIdFilter(ctx?.orgIds, rootId);
@@ -314,9 +315,11 @@ export class TimelineEventCollector {
         .prepare(
           `SELECT sc.id, sc.case_no, sc.subject, sc.owner_account_id, sc.reported_at
            FROM service_case sc
-           INNER JOIN asset a ON a.id = sc.asset_id
+           INNER JOIN service_case_asset sca ON sca.service_case_id = sc.id
+           INNER JOIN asset a ON a.id = sca.asset_id
            WHERE sc.archived_at IS NULL AND a.archived_at IS NULL
              AND a.installed_organization_unit_id ${filter.clause}
+           GROUP BY sc.id
            ORDER BY sc.reported_at DESC, sc.id DESC LIMIT 200`,
         )
         .bind(...filter.binds)

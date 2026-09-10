@@ -42,7 +42,7 @@ catalogRoutes.get('/products/:id', requireAuth, async (c) => {
 });
 
 catalogRoutes.post('/products', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createProductRequestSchema);
   const created = await new ProductService(c.env.DB).create({
     actor,
@@ -55,7 +55,7 @@ catalogRoutes.post('/products', requireAuth, systemEdit, async (c) => {
 });
 
 catalogRoutes.patch('/products/:id', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchProductRequestSchema);
   const updated = await new ProductService(c.env.DB).patch({
     actor,
@@ -69,7 +69,7 @@ catalogRoutes.patch('/products/:id', requireAuth, systemEdit, async (c) => {
 });
 
 catalogRoutes.post('/products/:id/activate', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, rowVersionRequestSchema);
   const updated = await new ProductService(c.env.DB).setActive({
     actor,
@@ -84,7 +84,7 @@ catalogRoutes.post('/products/:id/activate', requireAuth, systemEdit, async (c) 
 });
 
 catalogRoutes.post('/products/:id/deactivate', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, rowVersionRequestSchema);
   const updated = await new ProductService(c.env.DB).setActive({
     actor,
@@ -99,12 +99,14 @@ catalogRoutes.post('/products/:id/deactivate', requireAuth, systemEdit, async (c
 });
 
 catalogRoutes.get('/research-topics/tree', requireAuth, async (c) => {
-  const data = await new ResearchTopicService(c.env.DB).tree(queryFlag(c.req.query('includeInactive')));
+  const data = await new ResearchTopicService(c.env.DB).tree(
+    queryFlag(c.req.query('includeInactive')),
+  );
   return c.json(success(data, c.get('requestId')));
 });
 
 catalogRoutes.post('/research-topics', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createResearchTopicRequestSchema);
   const id = await new ResearchTopicService(c.env.DB).create({
     actor,
@@ -119,7 +121,7 @@ catalogRoutes.post('/research-topics', requireAuth, systemEdit, async (c) => {
 });
 
 catalogRoutes.patch('/research-topics/:id', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchResearchTopicRequestSchema);
   await new ResearchTopicService(c.env.DB).patch({
     actor,
@@ -135,7 +137,7 @@ catalogRoutes.patch('/research-topics/:id', requireAuth, systemEdit, async (c) =
 });
 
 catalogRoutes.post('/research-topics/:id/activate', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, rowVersionRequestSchema);
   await new ResearchTopicService(c.env.DB).setActive({
     actor,
@@ -150,7 +152,7 @@ catalogRoutes.post('/research-topics/:id/activate', requireAuth, systemEdit, asy
 });
 
 catalogRoutes.post('/research-topics/:id/deactivate', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, rowVersionRequestSchema);
   await new ResearchTopicService(c.env.DB).setActive({
     actor,
@@ -165,7 +167,7 @@ catalogRoutes.post('/research-topics/:id/deactivate', requireAuth, systemEdit, a
 });
 
 catalogRoutes.post('/research-topics/:id/move', requireAuth, systemEdit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, moveResearchTopicRequestSchema);
   await new ResearchTopicService(c.env.DB).move({
     actor,

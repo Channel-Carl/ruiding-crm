@@ -6,6 +6,8 @@ export const SEARCH_HIT_TYPES = [
   'opportunity',
   'contract',
   'asset',
+  'service_case',
+  'task',
 ] as const;
 export type SearchHitType = (typeof SEARCH_HIT_TYPES)[number];
 

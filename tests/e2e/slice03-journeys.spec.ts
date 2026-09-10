@@ -21,13 +21,19 @@ async function ensureApiSession(page: Page): Promise<void> {
     data: { username: ADMIN.username, password: ADMIN.password },
   });
   expect(response.status()).toBe(200);
-  const setCookie = response.headersArray().find((header) => header.name.toLowerCase() === 'set-cookie');
+  const setCookie = response
+    .headersArray()
+    .find((header) => header.name.toLowerCase() === 'set-cookie');
   const match = /__Host-rd_session=([^;]+)/.exec(setCookie?.value ?? '');
   expect(match, 'login must set the session cookie').not.toBeNull();
   sessionToken = match![1];
 }
 
-async function api<T>(page: Page, path: string, init: RequestInit = {}): Promise<{ status: number; data: T }> {
+async function api<T>(
+  page: Page,
+  path: string,
+  init: RequestInit = {},
+): Promise<{ status: number; data: T }> {
   await ensureApiSession(page);
   const response = await page.request.fetch(`${BASE}${path}`, {
     ...init,
@@ -45,7 +51,9 @@ async function loginAdmin(page: Page) {
   await login(page, ADMIN.username, ADMIN.password);
 }
 
-async function seedWorld(page: Page): Promise<{ oppAId: number; oppBId: number; contractId: number }> {
+async function seedWorld(
+  page: Page,
+): Promise<{ oppAId: number; oppBId: number; contractId: number }> {
   const postOrg = await api<{ data?: { id: number }; error?: { message: string } }>(
     page,
     '/api/v1/organization-units',
@@ -66,26 +74,34 @@ async function seedWorld(page: Page): Promise<{ oppAId: number; oppBId: number; 
   const oppAId = await createOpp(OPP_A);
   const oppBId = await createOpp(OPP_B);
 
-  const contract = await api<{ data: { id: number }; error?: { message: string } }>(page, '/api/v1/contracts', {
-    method: 'POST',
-    data: { title: CONTRACT_TITLE, amountCents: 300000, opportunityIds: [oppAId, oppBId] },
-  });
+  const contract = await api<{ data: { id: number }; error?: { message: string } }>(
+    page,
+    '/api/v1/contracts',
+    {
+      method: 'POST',
+      data: { title: CONTRACT_TITLE, amountCents: 300000, opportunityIds: [oppAId, oppBId] },
+    },
+  );
   expect(contract.status, contract.data.error?.message ?? 'create contract').toBe(201);
   const contractId = contract.data.data.id;
 
   return { oppAId, oppBId, contractId };
 }
 
-test('3D-1/2/5: draft with parties/items/plan, mismatch blocks sign then succeeds with batch win', async ({ page }) => {
+test('3D-1/2/5: draft with parties/items/plan, line totals stay synchronized then sign succeeds', async ({
+  page,
+}) => {
   await ensureBootstrap(page);
   await loginAdmin(page);
   const world = await seedWorld(page);
 
   // Parties via API using the real rowVersion from a fresh GET.
   const fetchDetail = async () =>
-    ((await (
-      await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${world.contractId}`)
-    ).data) as { data: { rowVersion: number } }).data;
+    (
+      (await (
+        await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${world.contractId}`)
+      ).data) as { data: { rowVersion: number } }
+    ).data;
   let detail = await fetchDetail();
 
   const partiesPut = await api<{ data?: { rowVersion: number }; error?: { message: string } }>(
@@ -95,7 +111,6 @@ test('3D-1/2/5: draft with parties/items/plan, mismatch blocks sign then succeed
       method: 'PUT',
       data: {
         parties: [
-          { organizationUnitId: 1, role: 'seller', nameSnapshot: `瑞顶虚构-${STAMP}` },
           { organizationUnitId: 1, role: 'buyer', nameSnapshot: `买方-${STAMP}` },
           { organizationUnitId: 1, role: 'end_user', nameSnapshot: `用户组-${STAMP}` },
         ],
@@ -105,22 +120,28 @@ test('3D-1/2/5: draft with parties/items/plan, mismatch blocks sign then succeed
   );
   expect(partiesPut.status, JSON.stringify(partiesPut.data)).toBe(200);
 
-  // Items that do NOT total the contract amount → sign blocked at UI level.
+  // Replacing product lines atomically synchronizes the draft contract amount.
   detail = await fetchDetail();
   await api(page, `/api/v1/contracts/${world.contractId}/items`, {
     method: 'PUT',
     data: {
       items: [
-        { seqNo: 1, brandSnapshot: 'PB', modelSnapshot: 'PM', description: '主机（虚构）', quantity: 1, unitPriceCents: 100000 },
+        {
+          seqNo: 1,
+          brandSnapshot: 'PB',
+          modelSnapshot: 'PM',
+          description: '主机（虚构）',
+          quantity: 1,
+          unitPriceCents: 100000,
+        },
       ],
       rowVersion: detail.rowVersion,
     },
   });
 
   await page.goto(`/contracts/${world.contractId}`);
-  await expect(page.getByRole('heading', { name: '概览' })).toBeVisible();
-  // UI shows a warning about mismatch.
-  await expect(page.getByText('明细总额与合同金额不一致')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '基本信息' })).toBeVisible();
+  await expect(page.getByText('明细总额与合同金额不一致')).toHaveCount(0);
 
   // Fix items to match, then sign through the UI dialog.
   detail = await fetchDetail();
@@ -131,8 +152,22 @@ test('3D-1/2/5: draft with parties/items/plan, mismatch blocks sign then succeed
       method: 'PUT',
       data: {
         items: [
-          { seqNo: 1, brandSnapshot: 'PB', modelSnapshot: 'PM', description: '主机（虚构）', quantity: 1, unitPriceCents: 100000 },
-          { seqNo: 2, brandSnapshot: 'ACC', modelSnapshot: 'AC', description: '配件包（虚构）', quantity: 4, unitPriceCents: 50000 },
+          {
+            seqNo: 1,
+            brandSnapshot: 'PB',
+            modelSnapshot: 'PM',
+            description: '主机（虚构）',
+            quantity: 1,
+            unitPriceCents: 100000,
+          },
+          {
+            seqNo: 2,
+            brandSnapshot: 'ACC',
+            modelSnapshot: 'AC',
+            description: '配件包（虚构）',
+            quantity: 4,
+            unitPriceCents: 50000,
+          },
         ],
         rowVersion: detail.rowVersion,
       },
@@ -160,46 +195,52 @@ test('3D-1/2/5: draft with parties/items/plan, mismatch blocks sign then succeed
 
   // Reload so the browser-side copy reflects the fixed items/plan before signing.
   await page.goto(`/contracts/${world.contractId}`);
-  await expect(page.getByRole('heading', { name: '概览' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '基本信息' })).toBeVisible();
   await expect(page.getByText('明细总额与合同金额不一致')).toHaveCount(0);
 
   await page.getByRole('button', { name: '签署' }).click();
-  await page
-    .getByRole('dialog')
-    .last()
-    .getByRole('textbox')
-    .fill(new Date().toISOString().slice(0, 10));
-  await page.getByRole('dialog').last().getByRole('button', { name: '确定' }).click();
-  await expect(page.getByText('已签署并联动商机成交')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('dialog').last().getByRole('button', { name: '确认签署' }).click();
+  await expect(page.getByRole('button', { name: '开始执行' })).toBeVisible({ timeout: 15_000 });
 
   // Both linked opportunities are won with won_date = sign date.
   for (const oppId of [world.oppAId, world.oppBId]) {
-    const opp = (await (
-      await api<{ data: { status: string; wonDate: string | null } }>(page, `/api/v1/opportunities/${oppId}`)
-    ).data).data;
+    const opp = (
+      await (
+        await api<{ data: { status: string; wonDate: string | null } }>(
+          page,
+          `/api/v1/opportunities/${oppId}`,
+        )
+      ).data
+    ).data;
     expect(opp.status).toBe('won');
     expect(opp.wonDate).not.toBeNull();
   }
 });
 
-test('3D-3/4: partial receipts, overdue second term, void and reversal keep facts straight', async ({ page }) => {
+test('3D-3/4: partial receipts, overdue second term, void and reversal keep facts straight', async ({
+  page,
+}) => {
   await loginAdmin(page);
-  const contracts = (await (
-    await api<{ data: { items: Array<{ id: number; contractNo: string; title: string }> } }>(
-      page,
-      `/api/v1/contracts?q=${encodeURIComponent(CONTRACT_TITLE)}`,
-    )
-  ).data).data;
+  const contracts = (
+    await (
+      await api<{ data: { items: Array<{ id: number; contractNo: string; title: string }> } }>(
+        page,
+        `/api/v1/contracts?q=${encodeURIComponent(CONTRACT_TITLE)}`,
+      )
+    ).data
+  ).data;
   const target = contracts.items.find((item) => item.title === CONTRACT_TITLE);
   expect(target).toBeDefined();
   if (!target) return;
 
-  const installments = (await (
-    await api<{ data: { items: Array<{ id: number; seqNo: number }> } }>(
-      page,
-      `/api/v1/contracts/${target.id}/payment-installments`,
-    )
-  ).data).data.items;
+  const installments = (
+    await (
+      await api<{ data: { items: Array<{ id: number; seqNo: number }> } }>(
+        page,
+        `/api/v1/contracts/${target.id}/payment-installments`,
+      )
+    ).data
+  ).data.items;
   const first = installments.find((item) => item.seqNo === 1);
   const second = installments.find((item) => item.seqNo === 2);
   expect(first).toBeDefined();
@@ -207,28 +248,50 @@ test('3D-3/4: partial receipts, overdue second term, void and reversal keep fact
   if (!first || !second) return;
 
   // First installment: two partial receipts (100k + 50k ≤ 200k).
-  const r1 = await api<{ data: { id: number } }>(page, `/api/v1/payment-installments/${first.id}/receipts`, {
-    method: 'POST',
-    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 100000, method: 'bank_transfer' },
-  });
+  const r1 = await api<{ data: { id: number } }>(
+    page,
+    `/api/v1/payment-installments/${first.id}/receipts`,
+    {
+      method: 'POST',
+      data: {
+        receivedDate: new Date().toISOString().slice(0, 10),
+        amountCents: 100000,
+        method: 'bank_transfer',
+        idempotencyKey: crypto.randomUUID(),
+      },
+    },
+  );
   expect(r1.status).toBe(201);
   await api(page, `/api/v1/payment-installments/${first.id}/receipts`, {
     method: 'POST',
-    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 50000, method: 'cash' },
+    data: {
+      receivedDate: new Date().toISOString().slice(0, 10),
+      amountCents: 50000,
+      method: 'cash',
+      idempotencyKey: crypto.randomUUID(),
+    },
   });
 
   // Over-receipt rejected.
-  const over = await api<{ error?: { code: string } }>(page, `/api/v1/payment-installments/${first.id}/receipts`, {
-    method: 'POST',
-    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 60000, method: 'cash' },
-  });
+  const over = await api<{ error?: { code: string } }>(
+    page,
+    `/api/v1/payment-installments/${first.id}/receipts`,
+    {
+      method: 'POST',
+      data: {
+        receivedDate: new Date().toISOString().slice(0, 10),
+        amountCents: 60000,
+        method: 'cash',
+        idempotencyKey: crypto.randomUUID(),
+      },
+    },
+  );
   expect(over.status).toBe(422);
 
   // First is partial now; second has zero receipts and a future due → not overdue yet.
-  const installmentsAfterPartial = await api<{ data: { items: Array<{ id: number; status: string }> } }>(
-    page,
-    `/api/v1/contracts/${target.id}/payment-installments`,
-  );
+  const installmentsAfterPartial = await api<{
+    data: { items: Array<{ id: number; status: string }> };
+  }>(page, `/api/v1/contracts/${target.id}/payment-installments`);
   expect(installmentsAfterPartial.status).toBe(200);
   const afterPartial = installmentsAfterPartial.data.data.items;
   expect(afterPartial.find((item) => item.id === first.id)?.status).toBe('partial');
@@ -259,7 +322,12 @@ test('3D-3/4: partial receipts, overdue second term, void and reversal keep fact
   // Re-register 100k to settle first fully.
   await api(page, `/api/v1/payment-installments/${first.id}/receipts`, {
     method: 'POST',
-    data: { receivedDate: new Date().toISOString().slice(0, 10), amountCents: 100000, method: 'bank_transfer' },
+    data: {
+      receivedDate: new Date().toISOString().slice(0, 10),
+      amountCents: 100000,
+      method: 'bank_transfer',
+      idempotencyKey: crypto.randomUUID(),
+    },
   });
   const settledList = await api<{ data: { installment: { status: string } } }>(
     page,
@@ -269,30 +337,50 @@ test('3D-3/4: partial receipts, overdue second term, void and reversal keep fact
   const settled = settledList.data.data.installment;
   expect(settled.status).toBe('paid');
 
+  // The detail dialog must skip the paid first installment and target the second one.
+  await page.goto(`/contracts/${target.id}`);
+  await page.getByRole('button', { name: '登记到款' }).click();
+  const receiptDialog = page.getByRole('dialog', { name: '登记到款' });
+  await expect(receiptDialog.getByText(/2\. 尾款 · 未收/)).toBeVisible();
+  await receiptDialog.getByRole('button', { name: '取消' }).click();
+
   // Reverse the 100k bank receipt → first becomes partial again; original stays.
   const bigList = await api<{
-    data: { items: Array<{ id: number; amountCents: number; voidedAt: string | null; reversalOfReceiptId: number | null }> };
+    data: {
+      items: Array<{
+        id: number;
+        amountCents: number;
+        voidedAt: string | null;
+        reversalOfReceiptId: number | null;
+      }>;
+    };
   }>(page, `/api/v1/payment-installments/${first.id}/receipts`);
   expect(bigList.status).toBe(200);
   const bigReceipts = bigList.data.data.items.filter(
-    (receipt) => receipt.amountCents === 100000 && receipt.voidedAt === null && receipt.reversalOfReceiptId === null,
+    (receipt) =>
+      receipt.amountCents === 100000 &&
+      receipt.voidedAt === null &&
+      receipt.reversalOfReceiptId === null,
   );
   expect(bigReceipts.length).toBeGreaterThan(0);
   await api(page, `/api/v1/payment-receipts/${bigReceipts[0].id}/reverse`, {
     method: 'POST',
     data: { receivedDate: new Date().toISOString().slice(0, 10), reason: `冲正-${STAMP}` },
   });
-  const afterReverse = await api<{ data: { installment: { status: string }; effectiveReceivedCents: number } }>(
-    page,
-    `/api/v1/payment-installments/${first.id}/receipts`,
-  );
+  const afterReverse = await api<{
+    data: { installment: { status: string }; effectiveReceivedCents: number };
+  }>(page, `/api/v1/payment-installments/${first.id}/receipts`);
   expect(afterReverse.status).toBe(200);
 
   // Double reversal blocked.
-  const duplicate = await api<{ error?: { code: string } }>(page, `/api/v1/payment-receipts/${bigReceipts[0].id}/reverse`, {
-    method: 'POST',
-    data: { receivedDate: new Date().toISOString().slice(0, 10), reason: '重复' },
-  });
+  const duplicate = await api<{ error?: { code: string } }>(
+    page,
+    `/api/v1/payment-receipts/${bigReceipts[0].id}/reverse`,
+    {
+      method: 'POST',
+      data: { receivedDate: new Date().toISOString().slice(0, 10), reason: '重复' },
+    },
+  );
   expect(duplicate.status).toBeGreaterThanOrEqual(400);
 
   // Ledger shows the contract rows.
@@ -301,5 +389,5 @@ test('3D-3/4: partial receipts, overdue second term, void and reversal keep fact
 
   // UI detail shows receipts area for the first installment without errors.
   await page.goto(`/contracts/${target.id}`);
-  await expect(page.getByRole('heading', { name: '回款计划与记录' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '收款记录' })).toBeVisible();
 });

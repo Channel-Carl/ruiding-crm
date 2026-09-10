@@ -1,6 +1,6 @@
 # 部署运行手册
 
-单 Worker（Static Assets + `/api/v1`）+ D1 的部署、冒烟与回滚流程。生产部署**必须经人工明确授权**，编码代理不得自动执行。
+单 Worker（Static Assets + `/api/v1`）+ D1 的部署、冒烟与回滚流程。默认部署目标为 **https://reading.trade**。
 
 ## 架构速览
 
@@ -27,22 +27,30 @@ git status
 
 确认：migration 已提交、`database_id` 正确、Secrets 已配置、`APP_ORIGIN` 与域名一致。
 
-## 2. Preview 部署
+## 2. Preview 部署（仅手动）
+
+需要沙盒验收时：
 
 ```bash
-pnpm db:migrate:preview
-pnpm deploy:preview
+pnpm ship:preview
 ```
 
 首次空库：设置 `BOOTSTRAP_TOKEN` → `/setup` 创建管理员 → 验证入口关闭 → E2E/冒烟。
 
-## 3. Production 部署
+## 3. Production 部署（默认）
 
-须运维授权后手动执行（`pnpm db:migrate:prod` / `pnpm deploy:prod` 故意失败以防误触）：
+用户已授权编码代理在交付前自动部署生产：
 
 ```bash
-wrangler d1 migrations apply ruiding-crm-prod --env production --remote
-pnpm build && wrangler deploy --env production
+pnpm ship:prod
+# 等价于：pnpm typecheck && pnpm db:migrate:prod && pnpm deploy:prod
+```
+
+或分步：
+
+```bash
+pnpm db:migrate:prod
+pnpm deploy:prod
 ```
 
 ## 4. 部署后冒烟

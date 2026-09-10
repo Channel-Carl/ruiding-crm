@@ -28,15 +28,33 @@ export const router = createRouter({
       component: () => import('../layouts/AppLayout.vue'),
       meta: { auth: true },
       children: [
-        { path: '', name: 'home', component: () => import('../modules/foundation/FoundationHomePage.vue') },
+        {
+          path: '',
+          name: 'home',
+          component: () => import('../modules/foundation/FoundationHomePage.vue'),
+        },
         {
           path: 'system/accounts',
           name: 'accounts',
           component: () => import('../modules/system/AccountsPage.vue'),
           meta: { admin: true },
         },
-        { path: 'system/products', name: 'products', component: () => import('../modules/system/ProductsPage.vue') },
-        { path: 'system/topics', name: 'topics', component: () => import('../modules/system/TopicsPage.vue') },
+        {
+          path: 'system/archive',
+          name: 'archive-center',
+          component: () => import('../modules/system/ArchiveCenterPage.vue'),
+          meta: { admin: true },
+        },
+        {
+          path: 'system/products',
+          name: 'products',
+          component: () => import('../modules/system/ProductsPage.vue'),
+        },
+        {
+          path: 'system/topics',
+          name: 'topics',
+          component: () => import('../modules/system/TopicsPage.vue'),
+        },
         {
           path: 'customer-map',
           name: 'customer-map',
@@ -49,13 +67,6 @@ export const router = createRouter({
           component: () => import('../modules/contact/ContactsPage.vue'),
           meta: { module: 'customer_map' },
         },
-        // 2026-08-26 待补资料模块下线，路由停用（访问 /data-quality 会落入兜底重定向回首页）。
-        // {
-        //   path: 'data-quality',
-        //   name: 'data-quality',
-        //   component: () => import('../modules/foundation/DataQualityPage.vue'),
-        //   meta: { module: 'customer_map' },
-        // },
         {
           path: 'research/projects',
           redirect: '/opportunities',
@@ -109,7 +120,7 @@ export const router = createRouter({
           path: 'payments',
           name: 'payments-ledger',
           component: () => import('../modules/contract/PaymentsLedgerPage.vue'),
-          meta: { module: 'contract' },
+          meta: { module: 'payment' },
         },
         {
           path: 'assets',

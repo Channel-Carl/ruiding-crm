@@ -9,6 +9,7 @@ import {
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
+import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { requireAuth, requireModule } from '../../middleware/session';
@@ -20,7 +21,8 @@ const edit = requireModule('work', 'edit');
 const archivePerm = requireModule('work', 'archive');
 
 activityRoutes.get('/activities', requireAuth, view, async (c) => {
-  const query = activityListQuerySchema.parse({
+  const query = parseQuery(activityListQuerySchema, {
+    id: c.req.query('id'),
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     organizationUnitId: c.req.query('organizationUnitId'),
@@ -43,7 +45,7 @@ activityRoutes.get('/activities', requireAuth, view, async (c) => {
 });
 
 activityRoutes.post('/activities', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createActivityRequestSchema);
   const created = await new ActivityService(c.env.DB).createActivity({
     actor,
@@ -61,7 +63,7 @@ activityRoutes.get('/activities/:id', requireAuth, view, async (c) => {
 });
 
 activityRoutes.patch('/activities/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchActivityRequestSchema);
   const updated = await new ActivityService(c.env.DB).patchActivity({
     actor,
@@ -75,7 +77,7 @@ activityRoutes.patch('/activities/:id', requireAuth, edit, async (c) => {
 });
 
 activityRoutes.post('/activities/:id/archive', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveActivityRequestSchema);
   const updated = await new ActivityService(c.env.DB).archiveActivity({
     actor,
@@ -91,7 +93,7 @@ activityRoutes.post('/activities/:id/archive', requireAuth, archivePerm, async (
 });
 
 activityRoutes.post('/activities/:id/restore', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, restoreActivityRequestSchema);
   const updated = await new ActivityService(c.env.DB).archiveActivity({
     actor,

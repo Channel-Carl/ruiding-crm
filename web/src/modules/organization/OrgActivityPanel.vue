@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { TimelineResult } from '../../api/work';
 import { getTimeline } from '../../api/work';
-import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { parseContentLoadFailure } from '../../lib/api-error';
 import { timelineEventTitleLabel } from '@ruiding/shared';
 import { useAuthStore } from '../../stores/auth';
 

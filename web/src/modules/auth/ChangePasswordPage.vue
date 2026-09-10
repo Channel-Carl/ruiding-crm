@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { changePassword } from '../../api/auth';
-import { ApiClientError } from '../../api/client';
+import { formatApiError } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 
 const router = useRouter();
@@ -25,7 +25,7 @@ async function onSubmit() {
     await auth.hydrate();
     await router.replace('/');
   } catch (error) {
-    errorMessage.value = error instanceof ApiClientError ? error.envelope.error.message : '修改密码失败';
+    errorMessage.value = formatApiError(error, '修改密码失败');
   } finally {
     loading.value = false;
   }
@@ -46,6 +46,7 @@ async function onSubmit() {
       </el-form-item>
       <el-form-item label="新密码">
         <el-input v-model="newPassword" type="password" show-password data-testid="change-new" />
+        <p class="password-hint">至少 12 位，不要用纯数字或过于常见的口令</p>
       </el-form-item>
       <el-form-item label="确认新密码">
         <el-input v-model="confirmPassword" type="password" show-password data-testid="change-confirm" />

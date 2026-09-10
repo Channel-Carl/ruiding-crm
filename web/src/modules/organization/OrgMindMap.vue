@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { FullScreen, Plus, RefreshRight, Minus } from '@element-plus/icons-vue';
 import type { OrganizationUnitPublic } from '@ruiding/shared';
+import { Flip, motionDuration } from '../../lib/motion';
 import {
   CONTACT_CARD_H,
   CONTACT_CARD_W,
@@ -41,6 +42,7 @@ const emit = defineEmits<{
 
 const viewportRef = ref<HTMLElement | null>(null);
 const stageRef = ref<HTMLElement | null>(null);
+const shellRef = ref<HTMLElement | null>(null);
 const isExpanded = ref(false);
 const camera = { x: 24, y: 24, scale: 1 };
 const dragging = { on: false, startX: 0, startY: 0, panX: 0, panY: 0 };
@@ -192,8 +194,21 @@ function fitGraph() {
 }
 
 function toggleExpanded() {
+  const shell = shellRef.value;
+  const state = shell && motionDuration(0.45) ? Flip.getState(shell) : null;
   isExpanded.value = !isExpanded.value;
-  void nextTick(() => fitGraph());
+  void nextTick(() => {
+    if (state && shell) {
+      Flip.from(state, {
+        duration: motionDuration(0.45),
+        ease: 'power3.inOut',
+        absolute: true,
+        onComplete: fitGraph,
+      });
+    } else {
+      fitGraph();
+    }
+  });
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -241,7 +256,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 </script>
 
 <template>
-  <div class="mind-map-shell" :class="{ 'mind-map-shell--expanded': isExpanded }">
+  <div ref="shellRef" class="mind-map-shell" :class="{ 'mind-map-shell--expanded': isExpanded }">
     <div class="mind-toolbar">
       <strong>关系图谱</strong>
       <div class="mind-toolbar-actions">

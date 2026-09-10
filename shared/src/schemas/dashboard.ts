@@ -5,10 +5,6 @@ export const dashboardQuerySchema = z.object({
   asOf: businessDateSchema.optional(),
 });
 
-export const dashboardForecastQuerySchema = dashboardQuerySchema.extend({
-  months: z.coerce.number().int().min(1).max(12).optional(),
-});
-
 export const dashboardDistributionQuerySchema = dashboardQuerySchema.extend({
   dimension: z.enum(['product', 'researchTopic']).optional(),
 });

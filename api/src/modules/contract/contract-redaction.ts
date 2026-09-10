@@ -1,0 +1,130 @@
+import type { ContractFieldAccess } from '../../middleware/session';
+
+const AMOUNT_KEYS = new Set([
+  'amountCents',
+  'unitPriceCents',
+  'itemTotalCents',
+  'amountDifferenceCents',
+  'plannedTotalCents',
+  'receivedTotalCents',
+  'outstandingCents',
+  'planDifferenceCents',
+  'receivedCents',
+]);
+const PAYMENT_KEYS = new Set([
+  'installmentCount',
+  'receivedPct',
+]);
+
+function redactValue(value: unknown, access: ContractFieldAccess): unknown {
+  if (Array.isArray(value)) {
+    return value
+      .filter(
+        (item) =>
+          access.buyer ||
+          typeof item !== 'object' ||
+          item === null ||
+          !('role' in item) ||
+          item.role !== 'buyer',
+      )
+      .map((item) => redactValue(item, access));
+  }
+  if (typeof value !== 'object' || value === null) return value;
+
+  const source = value as Record<string, unknown>;
+  const target: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(source)) {
+    if (!access.amount && key === 'monthSignedCents') {
+      target[key] = { value: 0, previousValue: 0, deltaPct: null };
+    } else if (!access.actualAmount && key === 'yearSignedActualCents') {
+      target[key] = 0;
+    } else if (!access.amount && AMOUNT_KEYS.has(key)) {
+      target[key] = child === null ? null : 0;
+    } else if (!access.actualAmount && key === 'actualAmountCents') {
+      target[key] = 0;
+    } else if (!access.buyer && key === 'buyerName') {
+      target[key] = null;
+    } else if (!access.paymentStatus && key === 'payment') {
+      continue;
+    } else if (!access.paymentStatus && PAYMENT_KEYS.has(key)) {
+      target[key] = typeof child === 'boolean' ? false : child === null ? null : 0;
+    } else if (key === 'warnings' && Array.isArray(child)) {
+      target[key] = child.filter(
+        (warning) =>
+          typeof warning !== 'string' ||
+          ((access.amount || !warning.includes('合同金额')) &&
+            (access.paymentStatus || !/(回款|实收|计划总额)/.test(warning))),
+      );
+    } else if (key === 'missingItems' && Array.isArray(child)) {
+      target[key] = child.filter((item) => {
+        if (typeof item !== 'object' || item === null || !('key' in item)) return true;
+        return (
+          (access.buyer || item.key !== 'buyer') &&
+          (access.paymentStatus || item.key !== 'payment_settlement')
+        );
+      });
+    } else {
+      target[key] = redactValue(child, access);
+    }
+  }
+  if (Array.isArray(target.missingItems)) {
+    target.isComplete = target.missingItems.length === 0;
+  }
+  return target;
+}
+
+export function redactContractData<T>(value: T, access: ContractFieldAccess): T {
+  return redactValue(value, access) as T;
+}
+
+export function redactReceivableList<T extends { items: Array<Record<string, unknown>> }>(
+  value: T,
+  access: ContractFieldAccess,
+): T {
+  return {
+    ...value,
+    items: value.items.map((item) => ({
+      ...item,
+      ...(!access.amount ? { amountCents: 0, outstandingCents: 0 } : {}),
+      ...(!access.actualAmount ? { actualAmountCents: 0 } : {}),
+      ...(access.buyer ? {} : { buyerName: null }),
+    })),
+  };
+}
+
+export function redactReceivableSummary<T extends Record<string, unknown>>(
+  value: T,
+  access: ContractFieldAccess,
+): T {
+  if (access.amount) {
+    return value;
+  }
+  const months = Array.isArray(value.months)
+    ? value.months.map((month) => {
+        if (typeof month !== 'object' || month === null) return month;
+        const row = month as Record<string, unknown>;
+        return {
+          ...row,
+          signedCents: 0,
+          receivedCents: 0,
+        };
+      })
+    : value.months;
+  const collectionPeriods = Array.isArray(value.collectionPeriods)
+    ? value.collectionPeriods.map((period) => {
+        if (typeof period !== 'object' || period === null) return period;
+        const row = period as Record<string, unknown>;
+        return { ...row, dueCents: 0 };
+      })
+    : value.collectionPeriods;
+  return {
+    ...value,
+    paidContractCount: 0,
+    partialContractCount: 0,
+    outstandingContractCount: 0,
+    contractTotalCents: 0,
+    outstandingTotalCents: 0,
+    months,
+    collectionPeriods,
+  };
+}

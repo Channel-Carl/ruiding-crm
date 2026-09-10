@@ -1,9 +1,4 @@
-export {
-  account,
-  accountPermission,
-  loginAttempt,
-  session,
-} from './account';
+export { account, accountPermission, loginAttempt, session } from './account';
 export { contact, contactAffiliation, entityMergeMap } from './contact';
 export { organizationAlias, organizationUnit } from './organization';
 export { product } from './product';
@@ -23,10 +18,10 @@ export {
   contractItem,
   contractOpportunity,
   contractParty,
-    paymentInstallment,
-    paymentReceipt,
-    contractShipment,
-  } from './contract';
+  paymentInstallment,
+  paymentReceipt,
+  contractShipment,
+} from './contract';
 export { asset, assetHistory, jobRun } from './asset';
-export { serviceAction, serviceCase, servicePart } from './service';
+export { serviceAction, serviceCase, serviceCaseAsset, servicePart } from './service';
 export { notification } from './service';

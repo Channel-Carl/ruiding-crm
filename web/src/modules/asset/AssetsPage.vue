@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useQuery, useQueryClient } from '@tanstack/vue-query';
+import { ElMessage } from 'element-plus';
 import type { AssetPublic } from '@ruiding/shared';
 import {
   createAsset,
@@ -15,18 +17,12 @@ import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('asset'));
 
 type DisplayAsset = AssetPublic & { rowKey: string };
 
-const items = ref<AssetPublic[]>([]);
-const total = ref(0);
-const totalUnits = ref(0);
-const aggregations = ref<AssetAggregations | null>(null);
-const loading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
 const editorOpen = ref(false);
 const aggregateTab = ref<'contract' | 'device'>('contract');
 const aggregateExpanded = ref(false);
@@ -51,7 +47,68 @@ const contractId = computed(() => String(route.query.contractId ?? ''));
 const brandFilter = computed(() => String(route.query.brand ?? ''));
 const modelFilter = computed(() => String(route.query.model ?? ''));
 const includeArchived = computed(() => route.query.archived === 'true');
-const page = computed(() => Number(route.query.page ?? '1') || 1);
+const page = computed(() => Math.max(1, Number(route.query.page) || 1));
+
+const baseFilters = computed(() => ({
+  q: q.value || undefined,
+  lifecycleStatus: statusFilter.value || undefined,
+  warrantyExpiring: warrantyExpiring.value || undefined,
+  competitor: competitor.value || undefined,
+  ownerOrganizationUnitId: organizationUnitId.value || undefined,
+  contractId: contractId.value || undefined,
+  brand: brandFilter.value || undefined,
+  model: modelFilter.value || undefined,
+  archived: includeArchived.value || undefined,
+  sort: sortKey.value || undefined,
+}));
+
+const listFilters = computed(() => ({
+  ...baseFilters.value,
+  page: page.value,
+  pageSize: 20,
+}));
+
+const {
+  data: listResult,
+  isPending: listPending,
+  isError: listIsError,
+  error: listError,
+} = useQuery({
+  queryKey: computed(() => ['assets', listFilters.value]),
+  queryFn: ({ signal }) => listAssets(listFilters.value, signal),
+});
+
+const { data: aggregationsData } = useQuery({
+  queryKey: computed(() => ['assets', 'aggregations', baseFilters.value]),
+  queryFn: ({ signal }) => getAssetAggregations(baseFilters.value, signal),
+});
+
+const items = computed(() => listResult.value?.items ?? []);
+const total = computed(() => listResult.value?.total ?? 0);
+const totalUnits = computed(
+  () => listResult.value?.totalUnits ?? aggregationsData.value?.totalUnits ?? 0,
+);
+const aggregations = computed(() => aggregationsData.value ?? null);
+const loading = computed(() => listPending.value);
+const listFailure = computed(() => {
+  if (!listIsError.value || !listError.value) {
+    return { errorMessage: '', forbiddenEmpty: false };
+  }
+  return parseContentLoadFailure(listError.value, '无法加载设备');
+});
+const errorMessage = computed(() => listFailure.value.errorMessage);
+const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+watch([listResult, page], () => {
+  const data = listResult.value;
+  if (data && data.items.length === 0 && page.value > 1 && data.total > 0) {
+    setQuery({ page: undefined });
+  }
+});
+
+function invalidateAssets() {
+  return queryClient.invalidateQueries({ queryKey: ['assets'] });
+}
 
 const STATUS_LABELS: Record<string, string> = {
   planned: '计划中',
@@ -89,21 +146,6 @@ const hasScopedFilter = computed(() =>
   Boolean(contractId.value || (brandFilter.value && modelFilter.value)),
 );
 
-function listParams() {
-  return {
-    q: q.value || undefined,
-    lifecycleStatus: statusFilter.value || undefined,
-    warrantyExpiring: warrantyExpiring.value || undefined,
-    competitor: competitor.value || undefined,
-    ownerOrganizationUnitId: organizationUnitId.value || undefined,
-    contractId: contractId.value || undefined,
-    brand: brandFilter.value || undefined,
-    model: modelFilter.value || undefined,
-    archived: includeArchived.value || undefined,
-    sort: sortKey.value || undefined,
-  };
-}
-
 function setQuery(next: Record<string, string | number | undefined>) {
   const merged = { ...route.query, ...next };
   for (const [key, value] of Object.entries(merged)) {
@@ -116,30 +158,6 @@ function clearScopedFilters() {
   setQuery({ contractId: undefined, brand: undefined, model: undefined, page: 1 });
 }
 
-async function load() {
-  loading.value = true;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    const params = listParams();
-    const [data, agg] = await Promise.all([
-      listAssets({ ...params, page: page.value, pageSize: 20 }),
-      getAssetAggregations(params),
-    ]);
-    items.value = data.items;
-    total.value = data.total;
-    totalUnits.value = data.totalUnits ?? agg.totalUnits;
-    aggregations.value = agg;
-  } catch (error) {
-    const failure = parseContentLoadFailure(error, '无法加载设备');
-    errorMessage.value = failure.errorMessage;
-    forbiddenEmpty.value = failure.forbiddenEmpty;
-  } finally {
-    loading.value = false;
-  }
-}
-
-onMounted(load);
 onMounted(async () => {
   if (route.query.create !== '1' || !canEdit.value) return;
   const organizationId = Number(organizationUnitId.value);
@@ -159,22 +177,6 @@ onMounted(async () => {
   const { create: _, ...rest } = route.query;
   void router.replace({ query: rest });
 });
-watch(
-  [
-    q,
-    statusFilter,
-    warrantyExpiring,
-    competitor,
-    organizationUnitId,
-    contractId,
-    brandFilter,
-    modelFilter,
-    includeArchived,
-    sortKey,
-    page,
-  ],
-  load,
-);
 
 function filterByContract(row: AssetAggregations['byContract'][number]) {
   if (!row.contractId) return;
@@ -207,9 +209,10 @@ async function onCreate() {
         form.value.installedOrganizationUnitId || form.value.ownerOrganizationUnitId || undefined,
     });
     editorOpen.value = false;
+    await invalidateAssets();
     void router.push(`/assets/${created.id}`);
   } catch (error) {
-    errorMessage.value = formatApiError(error, '创建失败');
+    ElMessage.error(formatApiError(error, '创建失败'));
   }
 }
 

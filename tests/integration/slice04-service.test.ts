@@ -70,7 +70,163 @@ async function fixture(): Promise<{ orgId: number; assetId: number }> {
   return { orgId, assetId };
 }
 
+async function contractAsset(
+  orgId: number,
+  suffix: string,
+): Promise<{ contractId: number; assetId: number; contractNo: string }> {
+  const cookie = await adminCookie();
+  const account = await env.DB.prepare('SELECT id FROM account WHERE username = ?')
+    .bind('svc-root')
+    .first<{ id: number }>();
+  const now = new Date().toISOString();
+  const digits = `${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(-9);
+  const contractNo = `RD${digits}`;
+  const inserted = await env.DB.prepare(
+    `INSERT INTO contract (
+       contract_no, title, status, sign_date, amount_cents, owner_account_id,
+       created_by_account_id, created_at, updated_at
+     ) VALUES (?, ?, 'signed', '2026-09-03', 10000, ?, ?, ?, ?)`,
+  )
+    .bind(contractNo, `跨合同-${suffix}`, account!.id, account!.id, now, now)
+    .run();
+  const contractId = Number(inserted.meta.last_row_id);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO contract_party (
+         contract_id, organization_unit_id, role, name_snapshot, created_at, updated_at
+       ) VALUES (?, ?, 'buyer', ?, ?, ?)`,
+    ).bind(contractId, orgId, `甲方-${suffix}`, now, now),
+    env.DB.prepare(
+      `INSERT INTO contract_party (
+         contract_id, organization_unit_id, role, name_snapshot, created_at, updated_at
+       ) VALUES (?, ?, 'end_user', ?, ?, ?)`,
+    ).bind(contractId, orgId, `使用者-${suffix}`, now, now),
+  ]);
+  const item = await env.DB.prepare(
+    `INSERT INTO contract_item (
+       contract_id, seq_no, brand_snapshot, model_snapshot, description, quantity,
+       unit_price_cents, amount_cents, created_at, updated_at
+     ) VALUES (?, 1, ?, ?, ?, 1, 10000, 10000, ?, ?)`,
+  )
+    .bind(contractId, `Brand-${suffix}`, `Model-${suffix}`, `设备-${suffix}`, now, now)
+    .run();
+  const assetResponse = await call('/api/v1/assets', {
+    method: 'POST',
+    headers: { Cookie: cookie },
+    body: JSON.stringify({
+      sourceType: 'our_contract',
+      contractItemId: Number(item.meta.last_row_id),
+      brand: `Brand-${suffix}`,
+      model: `Model-${suffix}`,
+      serialNo: `SN-${suffix}-${digits}`,
+      ownerOrganizationUnitId: orgId,
+      installedOrganizationUnitId: orgId,
+    }),
+  });
+  expect(assetResponse.status).toBe(201);
+  const assetId = ((await assetResponse.json()) as { data: { id: number } }).data.id;
+  return { contractId, assetId, contractNo };
+}
+
 describe('slice-4 service case module', () => {
+  it('creates and adjusts a cross-contract multi-device service case with stable filters', async () => {
+    const { orgId } = await fixture();
+    const cookie = await adminCookie();
+    const first = await contractAsset(orgId, 'A');
+    const second = await contractAsset(orgId, 'B');
+
+    const created = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        assetIds: [first.assetId, second.assetId],
+        type: 'training',
+        subject: '跨合同培训',
+        problemDescription: '联合培训两台设备',
+        isOnline: false,
+        scheduledAt: '2026-09-08T01:00:00.000Z',
+      }),
+    });
+    expect(created.status).toBe(201);
+    const body = (await created.json()) as {
+      data: {
+        id: number;
+        assetId: number;
+        assets: Array<{ assetId: number }>;
+        contracts: Array<{ contractId: number; contractNo: string }>;
+        rowVersion: number;
+      };
+    };
+    expect(body.data.assetId).toBe(first.assetId);
+    expect(body.data.assets.map((item) => item.assetId)).toEqual([first.assetId, second.assetId]);
+    expect(body.data.contracts.map((item) => item.contractNo)).toEqual([
+      first.contractNo,
+      second.contractNo,
+    ]);
+    const links = await env.DB.prepare(
+      'SELECT asset_id, seq_no FROM service_case_asset WHERE service_case_id = ? ORDER BY seq_no',
+    )
+      .bind(body.data.id)
+      .all<{ asset_id: number; seq_no: number }>();
+    expect(links.results).toEqual([
+      { asset_id: first.assetId, seq_no: 1 },
+      { asset_id: second.assetId, seq_no: 2 },
+    ]);
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO service_case_asset (service_case_id, asset_id, seq_no, created_at)
+         VALUES (?, ?, 3, ?)`,
+      )
+        .bind(body.data.id, first.assetId, new Date().toISOString())
+        .run(),
+    ).rejects.toThrow();
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO service_case_asset (service_case_id, asset_id, seq_no, created_at)
+         VALUES (?, ?, 0, ?)`,
+      )
+        .bind(body.data.id, 999999999, new Date().toISOString())
+        .run(),
+    ).rejects.toThrow();
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO service_case_asset (service_case_id, asset_id, seq_no, created_at)
+         VALUES (?, ?, 3, ?)`,
+      )
+        .bind(body.data.id, 999999999, new Date().toISOString())
+        .run(),
+    ).rejects.toThrow();
+
+    for (const contractId of [first.contractId, second.contractId]) {
+      const filtered = await call(`/api/v1/service-cases?contractId=${contractId}`, {
+        headers: { Cookie: cookie },
+      });
+      expect(filtered.status).toBe(200);
+      const filteredBody = (await filtered.json()) as { data: { items: Array<{ id: number }> } };
+      expect(filteredBody.data.items.some((item) => item.id === body.data.id)).toBe(true);
+    }
+
+    const updated = await call(`/api/v1/service-cases/${body.data.id}/assets`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ assetIds: [second.assetId], rowVersion: body.data.rowVersion }),
+    });
+    expect(updated.status).toBe(200);
+    const updatedBody = (await updated.json()) as {
+      data: { assetId: number; assets: Array<{ assetId: number }>; rowVersion: number };
+    };
+    expect(updatedBody.data.assetId).toBe(second.assetId);
+    expect(updatedBody.data.assets).toHaveLength(1);
+
+    const stale = await call(`/api/v1/service-cases/${body.data.id}/assets`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ assetIds: [first.assetId], rowVersion: body.data.rowVersion }),
+    });
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as { error: { code: string } }).error.code).toBe('STALE_WRITE');
+  });
+
   it('4C01/4C02: create with SV number and valid status transitions', async () => {
     const { assetId } = await fixture();
     const cookie = await adminCookie();
@@ -239,6 +395,7 @@ describe('slice-4 service case module', () => {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        rowVersion,
         actionAt: '2026-08-24T10:00:00.000Z',
         actionType: 'onsite',
         description: '现场检查电源',
@@ -252,6 +409,10 @@ describe('slice-4 service case module', () => {
     const actionsBody = (await action.json()) as { data: { items: Array<{ id: number }> } };
     const actionId = actionsBody.data.items[0]?.id;
     expect(actionId).toBeTruthy();
+    const afterAction = await call(`/api/v1/service-cases/${caseData.data.id}`, {
+      headers: { Cookie: cookie },
+    });
+    rowVersion = ((await afterAction.json()) as { data: { rowVersion: number } }).data.rowVersion;
 
     // One follow-up task comes from case creation ("售后：…") plus the action's task.
     const tasks = await env.DB
@@ -273,11 +434,15 @@ describe('slice-4 service case module', () => {
     const voided = await call(`/api/v1/service-actions/${actionId}/void`, {
       method: 'POST',
       headers: { Cookie: cookie },
-      body: JSON.stringify({ reason: '记录重复' }),
+      body: JSON.stringify({ rowVersion, reason: '记录重复' }),
     });
     expect(voided.status).toBe(200);
     const voidBody = (await voided.json()) as { data: { items: Array<{ voidedAt: string | null }> } };
     expect(voidBody.data.items[0]?.voidedAt).not.toBeNull();
+    const afterVoid = await call(`/api/v1/service-cases/${caseData.data.id}`, {
+      headers: { Cookie: cookie },
+    });
+    rowVersion = ((await afterVoid.json()) as { data: { rowVersion: number } }).data.rowVersion;
 
     const resolved = await call(`/api/v1/service-cases/${caseData.data.id}/resolve`, {
       method: 'POST',
@@ -315,5 +480,223 @@ describe('slice-4 service case module', () => {
     });
     expect(partAfterClose.status).toBe(409);
     expect(((await partAfterClose.json()) as { error: { code: string } }).error.code).toBe('SERVICE_CLOSED_IMMUTABLE');
+  });
+
+  it('archives and restores a service case with a reason, audit trail, and list filtering', async () => {
+    const { assetId } = await fixture();
+    const cookie = await adminCookie();
+    const created = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        assetId,
+        type: 'inspection',
+        subject: '归档售后测试',
+        problemDescription: '已完成的历史检查记录',
+      }),
+    });
+    expect(created.status).toBe(201);
+    const serviceCase = (await created.json()) as { data: { id: number; rowVersion: number } };
+
+    const archived = await call(`/api/v1/service-cases/${serviceCase.data.id}/archive`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: serviceCase.data.rowVersion, reason: '历史记录整理' }),
+    });
+    expect(archived.status).toBe(200);
+    const archivedData = (await archived.json()) as {
+      data: { archivedAt: string | null; rowVersion: number };
+    };
+    expect(archivedData.data.archivedAt).not.toBeNull();
+
+    const activeList = await call('/api/v1/service-cases', { headers: { Cookie: cookie } });
+    const activeItems = (await activeList.json()) as { data: { items: Array<{ id: number }> } };
+    expect(activeItems.data.items.some((item) => item.id === serviceCase.data.id)).toBe(false);
+
+    const archivedList = await call('/api/v1/service-cases?archived=true', {
+      headers: { Cookie: cookie },
+    });
+    const archivedItems = (await archivedList.json()) as { data: { items: Array<{ id: number }> } };
+    expect(archivedItems.data.items.some((item) => item.id === serviceCase.data.id)).toBe(true);
+
+    const restored = await call(`/api/v1/service-cases/${serviceCase.data.id}/restore`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        rowVersion: archivedData.data.rowVersion,
+        reason: '仍需保留在售后台账',
+      }),
+    });
+    expect(restored.status).toBe(200);
+    expect(
+      ((await restored.json()) as { data: { archivedAt: string | null } }).data.archivedAt,
+    ).toBeNull();
+
+    const audit = await env.DB.prepare(
+      `SELECT action FROM audit_log WHERE entity_type = 'service_case' AND entity_id = ? ORDER BY id`,
+    )
+      .bind(serviceCase.data.id)
+      .all<{ action: string }>();
+    expect(audit.results.map((row) => row.action)).toEqual(
+      expect.arrayContaining(['service_case.archive', 'service_case.restore']),
+    );
+  });
+
+  it('U-03: scheduled date filters accept Beijing UTC bounds and return matching rows', async () => {
+    const { assetId } = await fixture();
+    const cookie = await adminCookie();
+    const scheduledAt = '2026-09-08T06:00:00.000Z';
+
+    const created = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        assetId,
+        type: 'repair',
+        subject: '日期筛选回归',
+        scheduledAt,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const caseId = ((await created.json()) as { data: { id: number } }).data.id;
+
+    const filtered = await call(
+      '/api/v1/service-cases?scheduledFrom=2026-09-07T16:00:00.000Z&scheduledTo=2026-09-08T16:00:00.000Z',
+      { headers: { Cookie: cookie } },
+    );
+    expect(filtered.status).toBe(200);
+    const body = (await filtered.json()) as { data: { items: Array<{ id: number }> } };
+    expect(body.data.items.some((item) => item.id === caseId)).toBe(true);
+
+    const outside = await call(
+      '/api/v1/service-cases?scheduledFrom=2026-09-08T16:00:00.000Z&scheduledTo=2026-09-09T16:00:00.000Z',
+      { headers: { Cookie: cookie } },
+    );
+    expect(outside.status).toBe(200);
+    const outsideBody = (await outside.json()) as { data: { items: Array<{ id: number }> } };
+    expect(outsideBody.data.items.some((item) => item.id === caseId)).toBe(false);
+  });
+
+  it('U-03: Beijing same-day scheduling conflict covers midnight Beijing appointments', async () => {
+    const { assetId } = await fixture();
+    const cookie = await adminCookie();
+
+    const first = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        assetId,
+        type: 'repair',
+        subject: '北京凌晨预约',
+        scheduledAt: '2026-09-07T16:30:00.000Z',
+      }),
+    });
+    expect(first.status).toBe(201);
+
+    const second = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        assetId,
+        type: 'repair',
+        subject: '北京深夜预约',
+        scheduledAt: '2026-09-08T15:30:00.000Z',
+      }),
+    });
+    expect(second.status).toBe(201);
+    const secondBody = (await second.json()) as { data: { schedulingWarnings?: string[] } };
+    expect(secondBody.data.schedulingWarnings?.length).toBeGreaterThan(0);
+  });
+
+  it('U-11: service action create/void require parent rowVersion and reject stale writes', async () => {
+    const { assetId } = await fixture();
+    const cookie = await adminCookie();
+
+    const created = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        assetId,
+        type: 'repair',
+        subject: '并发守卫回归',
+        problemDescription: '测试',
+      }),
+    });
+    const caseData = (await created.json()) as { data: { id: number; rowVersion: number } };
+    let rowVersion = caseData.data.rowVersion;
+
+    const moved = await call(`/api/v1/service-cases/${caseData.data.id}/change-status`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ toStatus: 'in_progress', rowVersion }),
+    });
+    rowVersion = ((await moved.json()) as { data: { rowVersion: number } }).data.rowVersion;
+
+    const stale = await call(`/api/v1/service-cases/${caseData.data.id}/actions`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        rowVersion: rowVersion - 1,
+        actionAt: '2026-08-24T10:00:00.000Z',
+        actionType: 'note',
+        description: '旧版本',
+      }),
+    });
+    expect(stale.status).toBe(409);
+
+    const action = await call(`/api/v1/service-cases/${caseData.data.id}/actions`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        rowVersion,
+        actionAt: '2026-08-24T11:00:00.000Z',
+        actionType: 'note',
+        description: '有效记录',
+      }),
+    });
+    expect(action.status).toBe(201);
+    const _actionId = (
+      (await action.json()) as { data: { items: Array<{ id: number }> } }
+    ).data.items[0]?.id;
+    const refreshed = await call(`/api/v1/service-cases/${caseData.data.id}`, {
+      headers: { Cookie: cookie },
+    });
+    rowVersion = ((await refreshed.json()) as { data: { rowVersion: number } }).data.rowVersion;
+
+    const cancelled = await call(`/api/v1/service-cases/${caseData.data.id}/cancel`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ reason: '测试取消', rowVersion }),
+    });
+    expect(cancelled.status).toBe(200);
+    rowVersion = ((await cancelled.json()) as { data: { rowVersion: number } }).data.rowVersion;
+
+    const afterClose = await call(`/api/v1/service-cases/${caseData.data.id}/actions`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        rowVersion,
+        actionAt: '2026-08-24T12:00:00.000Z',
+        actionType: 'note',
+        description: '结案后插入',
+      }),
+    });
+    expect(afterClose.status).toBe(409);
+    expect(((await afterClose.json()) as { error: { code: string } }).error.code).toBe(
+      'SERVICE_CLOSED_IMMUTABLE',
+    );
+  });
+
+  it('returns service overview cards from one aggregate endpoint', async () => {
+    const cookie = await adminCookie();
+    const response = await call('/api/v1/service-cases/stats', { headers: { Cookie: cookie } });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { all: number; open: number; today: number; week: number; weekLabel: string };
+    };
+    expect(body.data.all).toBeGreaterThanOrEqual(body.data.open);
+    expect(body.data.today).toBeGreaterThanOrEqual(0);
+    expect(body.data.week).toBeGreaterThanOrEqual(0);
+    expect(body.data.weekLabel).toMatch(/^\d{2}\/\d{2} - \d{2}\/\d{2}$/);
   });
 });

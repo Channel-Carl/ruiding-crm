@@ -53,22 +53,26 @@ export class OrganizationService {
   }
 
   private async withPath(rows: OrganizationUnitRow[]) {
-    const { parentOf, nameOf } = await this.maps();
-    return rows.map((row) => toPublicOrganization(row, ancestorPath(row.id, parentOf, nameOf)));
+    const paths = await new OrganizationRepository(this.db).pathsFor(rows.map((row) => row.id));
+    return rows.map((row) => toPublicOrganization(row, paths.get(row.id) ?? [row.name]));
   }
 
   async roots(includeArchived: boolean) {
-    return this.withPath(await new OrganizationRepository(this.db).roots(includeArchived));
+    const rows = await new OrganizationRepository(this.db).roots(includeArchived);
+    return rows.map((row) => toPublicOrganization(row, [row.name]));
   }
 
   async children(parentId: number, includeArchived: boolean) {
-    const parent = await new OrganizationRepository(this.db).findById(parentId);
-    if (!parent) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+    const repo = new OrganizationRepository(this.db);
+    const [parentPathMap, rows] = await Promise.all([
+      repo.pathsFor([parentId]),
+      repo.children(parentId, includeArchived),
+    ]);
+    const parentPath = parentPathMap.get(parentId);
+    if (!parentPath) {
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
-    return this.withPath(
-      await new OrganizationRepository(this.db).children(parentId, includeArchived),
-    );
+    return rows.map((row) => toPublicOrganization(row, [...parentPath, row.name]));
   }
 
   async search(input: Parameters<OrganizationRepository['search']>[0] & { limit: number }) {
@@ -92,25 +96,29 @@ export class OrganizationService {
     const repo = new OrganizationRepository(this.db);
     const row = await repo.findById(id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
-    const { parentOf, nameOf } = await this.maps();
-    const [children, aliases, topicIds, currentAffiliationCount] = await Promise.all([
+    const [children, aliases, topicIds, currentAffiliationCount, ancestorRows] = await Promise.all([
       repo.children(id, false),
       repo.aliases(id),
       repo.topicIds(id),
       repo.countCurrentAffiliations(id),
+      repo.ancestors(id),
     ]);
+    const paths = await repo.pathsFor([id, ...children.map((child) => child.id), ...ancestorRows.map((item) => item.id)]);
     return {
-      ...toPublicOrganization(row, ancestorPath(id, parentOf, nameOf), { currentAffiliationCount }),
+      ...toPublicOrganization(row, paths.get(id) ?? [row.name], { currentAffiliationCount }),
       aliases: aliases.map((item) => ({
         id: item.id,
         alias: item.alias,
         createdAt: item.created_at,
       })),
       topicIds,
+      ancestors: ancestorRows.map((item) =>
+        toPublicOrganization(item, paths.get(item.id) ?? [item.name]),
+      ),
       children: children.map((child) =>
-        toPublicOrganization(child, ancestorPath(child.id, parentOf, nameOf)),
+        toPublicOrganization(child, paths.get(child.id) ?? [child.name]),
       ),
     };
   }
@@ -159,14 +167,14 @@ export class OrganizationService {
     if (parentId !== null) {
       const parent = await repo.findById(parentId);
       if (!parent) {
-        throw new AppError('NOT_FOUND', '父节点不存在');
+        throw new AppError('NOT_FOUND', '所选上级机构不存在，请重新选择');
       }
     }
     const displayName = defaultText(input.name, '未命名机构');
     const orgType = input.type ?? 'other';
     const normalizedName = normalizeName(displayName);
     if (!normalizedName) {
-      throw new AppError('VALIDATION_ERROR', '名称规范化后为空', { name: '名称无效' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的机构名称', { name: '请填写有效名称' });
     }
     await this.assertSimilar(parentId, normalizedName, input.confirmSimilar);
     const inserted = await this.db
@@ -196,7 +204,7 @@ export class OrganizationService {
       .run();
     const created = await repo.findById(Number(inserted.meta.last_row_id));
     if (!created) {
-      throw new AppError('INTERNAL_ERROR', '创建机构失败');
+      throw new AppError('INTERNAL_ERROR', '机构没有创建成功，请稍后重试');
     }
     await this.db
       .prepare(
@@ -224,8 +232,11 @@ export class OrganizationService {
         }).params,
       )
       .run();
-    const { parentOf, nameOf } = await this.maps();
-    return toPublicOrganization(created, ancestorPath(created.id, parentOf, nameOf));
+    const [publicOrg] = await this.withPath([created]);
+    if (!publicOrg) {
+      throw new AppError('INTERNAL_ERROR', '机构没有创建成功，请稍后重试');
+    }
+    return publicOrg;
   }
 
   async patch(input: {
@@ -252,7 +263,7 @@ export class OrganizationService {
     const repo = new OrganizationRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -260,7 +271,7 @@ export class OrganizationService {
     const name = input.name?.trim() ?? current.name;
     const normalizedName = normalizeName(name);
     if (!normalizedName) {
-      throw new AppError('VALIDATION_ERROR', '名称规范化后为空', { name: '名称无效' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的机构名称', { name: '请填写有效名称' });
     }
     await this.assertSimilar(current.parent_id, normalizedName, input.confirmSimilar, current.id);
     const result = await this.db
@@ -335,7 +346,7 @@ export class OrganizationService {
     const repo = new OrganizationRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -343,12 +354,12 @@ export class OrganizationService {
     if (input.parentId !== null) {
       const parent = await repo.findById(input.parentId);
       if (!parent) {
-        throw new AppError('NOT_FOUND', '父节点不存在');
+        throw new AppError('NOT_FOUND', '所选上级机构不存在，请重新选择');
       }
     }
     const { parentOf, nameOf } = await this.maps();
     if (wouldCreateParentCycle(input.id, input.parentId, parentOf)) {
-      throw new AppError('TREE_CYCLE', '不能将节点移动到自身或后代下面');
+      throw new AppError('TREE_CYCLE', '不能把机构挪到自己或下级下面。请换一个上级');
     }
     const fromPath = ancestorPath(input.id, parentOf, nameOf);
     const result = await this.db
@@ -405,7 +416,7 @@ export class OrganizationService {
     const repo = new OrganizationRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -413,7 +424,7 @@ export class OrganizationService {
     if (!input.restore) {
       const childCount = await repo.countUnarchivedChildren(input.id);
       if (childCount > 0) {
-        throw new AppError('ACTIVE_CHILDREN_EXIST', `存在 ${childCount} 个未归档子节点，不能归档`, {
+        throw new AppError('ACTIVE_CHILDREN_EXIST', `下面还有 ${childCount} 个未归档的下级机构，请先归档下级，再归档这一级`, {
           childCount: String(childCount),
         });
       }
@@ -484,11 +495,11 @@ export class OrganizationService {
   }) {
     const current = await new OrganizationRepository(this.db).findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
     const normalized = normalizeName(input.alias);
     if (!normalized) {
-      throw new AppError('VALIDATION_ERROR', '别名规范化后为空');
+      throw new AppError('VALIDATION_ERROR', '请填写有效的别名');
     }
     try {
       await this.db.batch([
@@ -527,7 +538,7 @@ export class OrganizationService {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (message.toLowerCase().includes('unique')) {
-        throw new AppError('VALIDATION_ERROR', '别名已存在');
+      throw new AppError('VALIDATION_ERROR', '这个别名已经有了，请换一个');
       }
       throw error;
     }
@@ -547,7 +558,7 @@ export class OrganizationService {
       .bind(input.aliasId, input.id)
       .first<{ alias: string }>();
     if (!existing) {
-      throw new AppError('NOT_FOUND', '别名不存在');
+      throw new AppError('NOT_FOUND', '找不到这个别名。请刷新后再试。');
     }
     await this.db.batch([
       this.db.prepare('DELETE FROM organization_alias WHERE id = ?').bind(input.aliasId),
@@ -591,7 +602,7 @@ export class OrganizationService {
   }) {
     const current = await new OrganizationRepository(this.db).findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -648,7 +659,7 @@ export class OrganizationService {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     if ((results[versionUpdateIndex]?.meta.changes ?? 0) === 0) {
-      throw new AppError('INTERNAL_ERROR', '机构研究方向更新未能生效');
+      throw new AppError('INTERNAL_ERROR', '研究方向没有保存成功，请刷新后再试');
     }
     return this.get(input.id);
   }
@@ -658,10 +669,10 @@ export class OrganizationService {
     const source = await repo.findById(sourceId);
     const target = await repo.findById(targetId);
     if (!source || !target) {
-      throw new AppError('NOT_FOUND', '机构不存在');
+      throw new AppError('NOT_FOUND', '找不到这个机构。请返回列表刷新后再打开。');
     }
     if (sourceId === targetId) {
-      throw new AppError('VALIDATION_ERROR', '不能与自身合并');
+      throw new AppError('VALIDATION_ERROR', '不能和自己合并，请选择另一个机构');
     }
     const [aliasCount, affiliationCount, topicCount, childCount] = await Promise.all([
       this.db
@@ -833,7 +844,7 @@ export class OrganizationService {
       (results[sourceArchiveIndex]?.meta.changes ?? 0) === 0 ||
       (results[targetBumpIndex]?.meta.changes ?? 0) === 0
     ) {
-      throw new AppError('INTERNAL_ERROR', '机构合并未能生效');
+      throw new AppError('INTERNAL_ERROR', '合并没有完成，请刷新后再试');
     }
     return this.get(input.targetId);
   }

@@ -1,4 +1,4 @@
-import type { OpportunityHealth, OpportunityParameterInfluence, OpportunityStage, OpportunityOutcome } from '@ruiding/shared';
+import type { OpportunityParameterInfluence, OpportunityStage, OpportunityOutcome } from '@ruiding/shared';
 
 export type OpportunityRow = {
   id: number;
@@ -103,17 +103,13 @@ export class OpportunityRepository {
     productId?: number;
     expectedCloseFrom?: string;
     expectedCloseTo?: string;
-    health?: OpportunityHealth;
     missingNextAction?: boolean;
     archived?: boolean;
     orderBy: string;
     page: number;
     pageSize: number;
-    staleDaysByStageJson: Record<OpportunityStage, number>;
-    nowIso: string;
   }): Promise<{ rows: OpportunityRow[]; total: number }> {
     const where: string[] = [];
-    const having: string[] = [];
     const params: unknown[] = [];
     if (!input.archived) {
       where.push('o.archived_at IS NULL');
@@ -176,82 +172,20 @@ export class OpportunityRepository {
     if (input.missingNextAction === true) {
       where.push("(o.next_action_summary IS NULL OR o.next_action_summary = '' OR o.next_action_due_date IS NULL)");
     }
-    if (input.health) {
-      const anchor =
-        "IFNULL(o.last_meaningful_activity_at, o.created_at)";
-      const days = `(CAST((julianday(? ) - julianday(${anchor})) AS INTEGER))`;
-      // julianday on UTC timestamps; Shanghai calendar-day equivalence holds for day-level buckets.
-      params.push(input.nowIso);
-      switch (input.health) {
-        case 'blocked':
-          having.push("(o.current_blocker IS NOT NULL AND o.current_blocker != '')");
-          break;
-        case 'stale':
-          having.push(
-            `(o.status = 'open' AND (o.current_blocker IS NULL OR o.current_blocker = '') AND ${days} > ${staleCaseExpression(input.staleDaysByStageJson)})`,
-          );
-          break;
-        case 'attention':
-          having.push(
-            `(o.status = 'open' AND (o.current_blocker IS NULL OR o.current_blocker = '') AND ${days} * 5 >= ${staleCaseExpression(input.staleDaysByStageJson)} * 4 AND ${days} <= ${staleCaseExpression(input.staleDaysByStageJson)})`,
-          );
-          break;
-        case 'healthy':
-          having.push(
-            `((o.current_blocker IS NOT NULL AND o.current_blocker != '') OR (o.status = 'open' AND ${days} * 5 < ${staleCaseExpression(input.staleDaysByStageJson)} * 4))`,
-          );
-          break;
-      }
-    }
     const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const havingClause = having.length > 0 ? ` AND (${having.join(' OR ')})` : '';
     const countRow = await this.db
-      .prepare(`SELECT COUNT(*) AS count FROM opportunity o ${whereClause}${havingClause}`)
+      .prepare(`SELECT COUNT(*) AS count FROM opportunity o ${whereClause}`)
       .bind(...params)
       .first<{ count: number }>();
     const rows = await this.db
       .prepare(
-        `SELECT o.* FROM opportunity o ${whereClause}${havingClause}
+        `SELECT o.* FROM opportunity o ${whereClause}
          ORDER BY ${input.orderBy}, o.id DESC
          LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
       .all<OpportunityRow>();
     return { rows: rows.results, total: countRow?.count ?? 0 };
-  }
-
-  async pipelineStage(stage: OpportunityStage, limit: number): Promise<{
-    cards: OpportunityRow[];
-    count: number;
-    amountCents: number;
-    amountTimesProbability: number;
-  }> {
-    const summary = await this.db
-      .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(o.amount_cents), 0) AS amount,
-                COALESCE(SUM(o.amount_cents * o.win_probability), 0) AS weighted
-         FROM opportunity o
-         WHERE o.status = 'open' AND o.archived_at IS NULL AND o.stage = ?`,
-      )
-      .bind(stage)
-      .first<{ count: number; amount: number; weighted: number }>();
-    const cards = await this.db
-      .prepare(
-        `SELECT * FROM (
-           SELECT o.* FROM opportunity o
-           WHERE o.status = 'open' AND o.archived_at IS NULL AND o.stage = ?
-           ORDER BY o.expected_close_date ASC, o.id ASC
-           LIMIT ?
-         ) ORDER BY expected_close_date ASC, id ASC`,
-      )
-      .bind(stage, limit)
-      .all<OpportunityRow>();
-    return {
-      cards: cards.results,
-      count: summary?.count ?? 0,
-      amountCents: summary?.amount ?? 0,
-      amountTimesProbability: summary?.weighted ?? 0,
-    };
   }
 
   /** Active now = open/on_hold and not archived. */
@@ -296,21 +230,6 @@ export class OpportunityRepository {
     return row?.amount ?? 0;
   }
 
-  async staleCount(nowIso: string, staleDaysByStageJson: Record<OpportunityStage, number>): Promise<number> {
-    const anchor = 'IFNULL(o.last_meaningful_activity_at, o.created_at)';
-    const days = `(CAST((julianday(?) - julianday(${anchor})) AS INTEGER))`;
-    const row = await this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM opportunity o
-         WHERE o.archived_at IS NULL AND o.status = 'open'
-           AND (o.current_blocker IS NULL OR o.current_blocker = '')
-           AND ${days} > ${staleCaseExpression(staleDaysByStageJson)}`,
-      )
-      .bind(nowIso)
-      .first<{ count: number }>();
-    return row?.count ?? 0;
-  }
-
   /** Active deals grouped by trimmed current_blocker ('' for unset). */
   async trackingDistribution(): Promise<Array<{ label: string; count: number; amountCents: number }>> {
     const rows = await this.db
@@ -325,19 +244,14 @@ export class OpportunityRepository {
     return rows.results.map((row) => ({ label: row.label, count: row.count, amountCents: row.amount }));
   }
 
-  /** Current-month outcome totals for the tracking strip (won/lost buckets). */
-  async outcomeMonthSummary(
-    status: 'won' | 'lost',
-    from: string,
-    to: string,
-  ): Promise<{ count: number; amountCents: number }> {
-    const dateColumn = status === 'won' ? 'won_date' : 'lost_date';
+  /** Closed-opportunity totals for the tracking strip (won/lost buckets). */
+  async outcomeSummary(status: 'won' | 'lost'): Promise<{ count: number; amountCents: number }> {
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount FROM opportunity
-         WHERE archived_at IS NULL AND status = ? AND ${dateColumn} >= ? AND ${dateColumn} <= ?`,
+         WHERE archived_at IS NULL AND status = ?`,
       )
-      .bind(status, from, to)
+      .bind(status)
       .first<{ count: number; amount: number }>();
     return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
   }
@@ -379,11 +293,4 @@ export class OpportunityRepository {
       .all()
       .then((result) => result.results as never);
   }
-}
-
-function staleCaseExpression(config: Record<OpportunityStage, number>): string {
-  const parts = Object.entries(config).map(
-    ([stage, days]) => `WHEN o.stage = '${stage}' THEN ${Number(days)}`,
-  );
-  return `CASE ${parts.join(' ')} ELSE 30 END`;
 }

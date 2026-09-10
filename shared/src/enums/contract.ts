@@ -1,3 +1,5 @@
+import { beijingCalendarDate } from '../lib/beijing-time';
+
 export const CONTRACT_STATUSES = [
   'draft',
   'signed',
@@ -17,6 +19,15 @@ export const CONTRACT_PARTY_ROLES = [
 ] as const;
 export type ContractPartyRole = (typeof CONTRACT_PARTY_ROLES)[number];
 
+/** Seller is retained only for reading legacy snapshots; new contracts store customer-side roles. */
+export const EDITABLE_CONTRACT_PARTY_ROLES = [
+  'buyer',
+  'payer',
+  'invoice_party',
+  'end_user',
+  'receiver',
+] as const;
+
 export const WARRANTY_START_RULES = ['delivery', 'installation', 'acceptance', 'specified'] as const;
 export type WarrantyStartRule = (typeof WARRANTY_START_RULES)[number];
 
@@ -33,15 +44,15 @@ export const INSTALLMENT_VIEW_STATUSES = [
 ] as const;
 export type InstallmentViewStatus = (typeof INSTALLMENT_VIEW_STATUSES)[number];
 
-/** Roles that must exist at signing time (frozen rule). */
-export const REQUIRED_SIGN_PARTY_ROLES: readonly ContractPartyRole[] = ['seller', 'buyer', 'end_user'];
+/** Product-bearing contracts need an end user at signing so asset placeholders can be created. */
+export const REQUIRED_SIGN_PARTY_ROLES: readonly ContractPartyRole[] = ['end_user'];
 
 /**
  * Shanghai business date key for the counter, derived from a UTC timestamp.
  * `2026-08-31T17:30Z` is already September 1st in Shanghai.
  */
 export function shanghaiBusinessDate(nowIso: string): string {
-  return new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return beijingCalendarDate(nowIso);
 }
 
 /** YYMMDD portion of a business date string (YYYY-MM-DD). */

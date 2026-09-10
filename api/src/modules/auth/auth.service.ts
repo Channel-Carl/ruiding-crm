@@ -79,16 +79,18 @@ export class AuthService {
         .bind(usernameNormalized, ipHash, input.now)
         .run();
       await this.db
-        .prepare(auditStatement({
-          accountId: account?.id ?? null,
-          action: 'auth.login_failed',
-          entityType: 'account',
-          entityId: account?.id ?? null,
-          reason: 'invalid_credentials',
-          requestId: input.requestId,
-          ipHash,
-          createdAt: input.now,
-        }).sql)
+        .prepare(
+          auditStatement({
+            accountId: account?.id ?? null,
+            action: 'auth.login_failed',
+            entityType: 'account',
+            entityId: account?.id ?? null,
+            reason: 'invalid_credentials',
+            requestId: input.requestId,
+            ipHash,
+            createdAt: input.now,
+          }).sql,
+        )
         .bind(
           ...auditStatement({
             accountId: account?.id ?? null,
@@ -102,12 +104,14 @@ export class AuthService {
           }).params,
         )
         .run();
-      const cooldownSince = new Date(new Date(input.now).getTime() - LOGIN_COOLDOWN_MS).toISOString();
+      const cooldownSince = new Date(
+        new Date(input.now).getTime() - LOGIN_COOLDOWN_MS,
+      ).toISOString();
       const again = await attempts.recentFailures(ipHash, cooldownSince);
       if (again >= LOGIN_MAX_FAILURES) {
         throw new AppError('RATE_LIMITED', '登录尝试过多，请稍后再试');
       }
-      throw new AppError('INVALID_CREDENTIALS', '用户名或密码不正确');
+      throw new AppError('INVALID_CREDENTIALS', '用户名或密码不正确。请核对后再试。');
     }
 
     const token = randomToken();
@@ -135,15 +139,17 @@ export class AuthService {
         )
         .bind(usernameNormalized, ipHash, input.now),
       this.db
-        .prepare(auditStatement({
-          accountId: account.id,
-          action: 'auth.login',
-          entityType: 'account',
-          entityId: account.id,
-          requestId: input.requestId,
-          ipHash,
-          createdAt: input.now,
-        }).sql)
+        .prepare(
+          auditStatement({
+            accountId: account.id,
+            action: 'auth.login',
+            entityType: 'account',
+            entityId: account.id,
+            requestId: input.requestId,
+            ipHash,
+            createdAt: input.now,
+          }).sql,
+        )
         .bind(
           ...auditStatement({
             accountId: account.id,
@@ -179,15 +185,17 @@ export class AuthService {
         )
         .bind(input.now, input.sessionId),
       this.db
-        .prepare(auditStatement({
-          accountId: input.accountId,
-          action: 'auth.logout',
-          entityType: 'session',
-          entityId: input.sessionId,
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql)
+        .prepare(
+          auditStatement({
+            accountId: input.accountId,
+            action: 'auth.logout',
+            entityType: 'session',
+            entityId: input.sessionId,
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).sql,
+        )
         .bind(
           ...auditStatement({
             accountId: input.accountId,
@@ -217,7 +225,7 @@ export class AuthService {
       hash: input.account.password_hash,
     });
     if (!ok) {
-      throw new AppError('INVALID_CREDENTIALS', '用户名或密码不正确');
+      throw new AppError('INVALID_CREDENTIALS', '用户名或密码不正确。请核对后再试。');
     }
     const hashed = await hashPassword(input.newPassword);
     await this.db.batch([
@@ -237,16 +245,18 @@ export class AuthService {
         )
         .bind(input.now, input.account.id, input.sessionId),
       this.db
-        .prepare(auditStatement({
-          accountId: input.account.id,
-          action: 'auth.change_password',
-          entityType: 'account',
-          entityId: input.account.id,
-          after: { mustChangePassword: false },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql)
+        .prepare(
+          auditStatement({
+            accountId: input.account.id,
+            action: 'auth.change_password',
+            entityType: 'account',
+            entityId: input.account.id,
+            after: { mustChangePassword: false },
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            createdAt: input.now,
+          }).sql,
+        )
         .bind(
           ...auditStatement({
             accountId: input.account.id,
@@ -262,12 +272,8 @@ export class AuthService {
     ]);
   }
 
-  async me(accountId: number) {
+  async me(account: AccountRow) {
     const accounts = new AccountRepository(this.db);
-    const account = await accounts.findById(accountId);
-    if (!account) {
-      throw new AppError('UNAUTHENTICATED', '请先登录');
-    }
     const permissions = await accounts.permissions(account.id);
     return toPublicAccount(account, permissions);
   }

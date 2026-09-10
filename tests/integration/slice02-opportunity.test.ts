@@ -3,7 +3,6 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import worker from '../../api/src/index';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
-import { OPPORTUNITY_STAGES } from '@ruiding/shared';
 
 const origin = env.APP_ORIGIN;
 
@@ -319,57 +318,6 @@ describe('slice-2 opportunity module', () => {
     });
     const clearedData = (await clearedOverride.json()) as { data: { amountCents: number } };
     expect(clearedData.data.amountCents).toBe(520000);
-  });
-
-  it('2C05/2C06: pipeline summaries are consistent and health filters use configured boundaries', async () => {
-    const data = await fixture();
-    for (const stage of ['lead', 'need_confirmed', 'project_formed'] as const) {
-      const opp = await createOpp(data, {
-        stage,
-        amountCents: 100000,
-        winProbability: stage === 'lead' ? 5 : stage === 'need_confirmed' ? 15 : 25,
-      });
-      void opp;
-    }
-
-    const pipelineResponse = await call('/api/v1/opportunities/pipeline?perStageLimit=10', {
-      headers: { Cookie: await adminCookie() },
-    });
-    expect(pipelineResponse.status).toBe(200);
-    const pipelineData = (await pipelineResponse.json()) as {
-      data: {
-        stages: Array<{
-          stage: string;
-          count: number;
-          amountCents: number;
-          weightedAmountCents: number;
-          cards: unknown[];
-        }>;
-      };
-    };
-    const stagesMap = new Map(pipelineData.data.stages.map((stage) => [stage.stage, stage]));
-    for (const stage of OPPORTUNITY_STAGES) {
-      expect(stagesMap.has(stage)).toBe(true);
-      expect(stagesMap.get(stage)?.cards.length ?? 0).toBeLessThanOrEqual(10);
-    }
-    const dbRows = await env.DB
-      .prepare(
-        "SELECT stage, COUNT(*) AS count, COALESCE(SUM(amount_cents),0) AS amount FROM opportunity WHERE status='open' AND archived_at IS NULL GROUP BY stage",
-      )
-      .all<{ stage: string; count: number; amount: number }>();
-    const expectedByStage = new Map(dbRows.results.map((row) => [row.stage, row]));
-    const globalTotal = dbRows.results.reduce((sum, row) => sum + row.amount, 0);
-    expect([...stagesMap.values()].reduce((sum, stage) => sum + stage.amountCents, 0)).toBe(globalTotal);
-    for (const [stageName, expected] of expectedByStage) {
-      expect(stagesMap.get(stageName)?.count).toBe(expected.count);
-      expect(stagesMap.get(stageName)?.amountCents).toBe(expected.amount);
-      // weighted = round(amount × default probability / 100), accumulated first
-      const defaultProb = { lead: 5, need_confirmed: 15, project_formed: 25, budget_confirmed: 45, solution_proposed: 60, spec_aligned: 75, procurement: 85, commercial: 95 };
-      expect(stagesMap.get(stageName)?.weightedAmountCents ?? 0).toBe(
-        Math.round((expected.amount * defaultProb[stageName as keyof typeof defaultProb]) / 100),
-      );
-    }
-    expect(globalTotal).toBeGreaterThan(0);
   });
 
   it('2C08/2C10: permission enforcement across every opportunity API group', async () => {

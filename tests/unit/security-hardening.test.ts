@@ -22,6 +22,12 @@ describe('security hardening helpers', () => {
     expect(passwordSchema.safeParse('password123456').success).toBe(false);
     expect(passwordSchema.safeParse('123456789012').success).toBe(false);
     expect(passwordSchema.safeParse('aaaaaaaaaaaa').success).toBe(false);
+    expect(passwordSchema.safeParse('ShortPass1').success).toBe(false);
+    const short = passwordSchema.safeParse('short-pass');
+    expect(short.success).toBe(false);
+    if (!short.success) {
+      expect(short.error.issues[0]?.message).toBe('密码至少 12 位');
+    }
   });
 
   it('generates temporary passwords from the charset without modulo leftovers', () => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowLeft, Box, EditPen, MoreFilled } from '@element-plus/icons-vue';
 import type { ServiceActionPublic } from '@ruiding/shared';
@@ -13,10 +14,12 @@ import {
   serviceCaseDoneLabel,
   serviceCaseMethodLabel,
 } from '@ruiding/shared';
+import { SERVICE_ACTION_TYPES } from '@ruiding/shared';
 import {
   archiveServiceCase,
   changeServiceCaseStatus,
   closeServiceCase,
+  createServiceAction,
   getServiceCase,
   listServiceCaseAssetOptions,
   listServiceActions,
@@ -24,6 +27,7 @@ import {
   putServiceCaseAssets,
   resolveServiceCase,
   restoreServiceCase,
+  voidServiceAction,
   type ServiceCaseAssetOption,
 } from '../../api/service-case';
 import { ApiClientError } from '../../api/client';
@@ -33,6 +37,7 @@ import {
   serviceScheduleInput as formatScheduledInput,
   serviceScheduleUtc,
 } from '../../lib/service-schedule';
+import { beijingDateTimeInput } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 
@@ -59,6 +64,7 @@ const ACTION_LABELS: Record<string, string> = {
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('service'));
 const canArchive = computed(
@@ -83,6 +89,20 @@ const assetEditorIds = ref<number[]>([]);
 const assetEditorResults = ref<ServiceCaseAssetOption[]>([]);
 const assetEditorMap = ref(new Map<number, ServiceCaseAssetOption>());
 const assetEditorRequestId = ref(0);
+const actionDialogOpen = ref(false);
+const actionSaving = ref(false);
+const actionForm = ref({
+  actionType: 'diagnosis',
+  actionAt: '',
+  description: '',
+  result: '',
+  nextAction: '',
+});
+
+const actionTypeOptions = SERVICE_ACTION_TYPES.map((key) => ({
+  value: key,
+  label: ACTION_LABELS[key] ?? key,
+}));
 
 const assetEditorOptions = computed(() => {
   const visible = new Map(assetEditorResults.value.map((item) => [item.assetId, item]));
@@ -224,6 +244,13 @@ async function load() {
 
 onMounted(load);
 
+function invalidateServiceViews() {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['service-cases'] }),
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+  ]);
+}
+
 function cancelBasicEdit() {
   syncEditForm();
   editingBasic.value = false;
@@ -257,6 +284,7 @@ async function onSave() {
     syncEditForm();
     editingBasic.value = false;
     editingDesc.value = false;
+    await invalidateServiceViews();
     ElMessage.success('已保存');
   } catch (error) {
     ElMessage.error(formatApiError(error, '保存失败'));
@@ -286,6 +314,7 @@ async function onMarkDone() {
     }
     detail.value = await closeServiceCase(current.id, current.rowVersion);
     syncEditForm();
+    await invalidateServiceViews();
     await load();
     ElMessage.success('已标记完成');
   } catch (error) {
@@ -308,6 +337,7 @@ async function onArchive() {
     detail.value = await archiveServiceCase(detail.value.id, detail.value.rowVersion, reason);
     editingBasic.value = false;
     editingDesc.value = false;
+    await invalidateServiceViews();
     ElMessage.success('已归档');
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
@@ -327,6 +357,7 @@ async function onRestore() {
     });
     detail.value = await restoreServiceCase(detail.value.id, detail.value.rowVersion, reason);
     syncEditForm();
+    await invalidateServiceViews();
     ElMessage.success('已恢复');
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
@@ -397,12 +428,73 @@ async function saveAssets() {
       detail.value.rowVersion,
     );
     assetEditorOpen.value = false;
+    await invalidateServiceViews();
     await load();
     ElMessage.success('关联设备已更新');
   } catch (error) {
     ElMessage.error(formatApiError(error, '更新关联设备失败'));
   } finally {
     assetEditorSaving.value = false;
+  }
+}
+
+function openActionDialog() {
+  actionForm.value = {
+    actionType: 'diagnosis',
+    actionAt: beijingDateTimeInput(new Date().toISOString()),
+    description: '',
+    result: '',
+    nextAction: '',
+  };
+  actionDialogOpen.value = true;
+}
+
+async function onCreateAction() {
+  if (!detail.value || !isEditable.value || actionSaving.value) return;
+  if (!actionForm.value.description.trim()) {
+    ElMessage.warning('请填写处理说明');
+    return;
+  }
+  actionSaving.value = true;
+  try {
+    const actionData = await createServiceAction(detail.value.id, {
+      rowVersion: detail.value.rowVersion,
+      actionType: actionForm.value.actionType,
+      actionAt: serviceScheduleUtc(actionForm.value.actionAt),
+      description: actionForm.value.description.trim(),
+      result: actionForm.value.result.trim() || null,
+      nextAction: actionForm.value.nextAction.trim() || null,
+    });
+    actions.value = actionData.items;
+    detail.value = await getServiceCase(detail.value.id);
+    actionDialogOpen.value = false;
+    await invalidateServiceViews();
+    ElMessage.success('处理记录已添加');
+  } catch (error) {
+    ElMessage.error(formatApiError(error, '添加失败'));
+  } finally {
+    actionSaving.value = false;
+  }
+}
+
+async function onVoidAction(action: ServiceActionPublic) {
+  if (!detail.value || !isEditable.value || action.voidedAt) return;
+  try {
+    const { value: reason } = await ElMessageBox.prompt('作废原因：', '作废处理记录', {
+      confirmButtonText: '作废',
+      cancelButtonText: '取消',
+      inputPattern: /.+/,
+      inputErrorMessage: '必须填写作废原因',
+    });
+    const actionData = await voidServiceAction(action.id, detail.value.rowVersion, reason);
+    actions.value = actionData.items;
+    detail.value = await getServiceCase(detail.value.id);
+    await invalidateServiceViews();
+    ElMessage.success('处理记录已作废');
+  } catch (error) {
+    if (!(error instanceof Error && error.message === 'cancel')) {
+      ElMessage.error(formatApiError(error, '作废失败'));
+    }
   }
 }
 </script>
@@ -704,6 +796,46 @@ async function saveAssets() {
             </section>
 
             <section class="panel">
+              <div class="panel__head">
+                <h2>处理记录</h2>
+                <el-button v-if="isEditable" size="small" type="primary" @click="openActionDialog">
+                  添加处理记录
+                </el-button>
+              </div>
+              <el-empty v-if="actions.length === 0" description="暂无处理记录" />
+              <ul v-else class="action-list">
+                <li
+                  v-for="action in actions"
+                  :key="action.id"
+                  class="action-list__item"
+                  :class="{ 'is-voided': action.voidedAt }"
+                >
+                  <div class="action-list__main">
+                    <strong>{{ ACTION_LABELS[action.actionType] ?? action.actionType }}</strong>
+                    <span>{{ formatDateTime(action.actionAt) }}</span>
+                    <p>{{ action.description }}</p>
+                    <p v-if="action.result" class="action-list__meta">结果：{{ action.result }}</p>
+                    <p v-if="action.nextAction" class="action-list__meta">
+                      下一步：{{ action.nextAction }}
+                    </p>
+                    <p v-if="action.voidedAt" class="action-list__void">
+                      已作废：{{ action.voidReason }}
+                    </p>
+                  </div>
+                  <el-button
+                    v-if="isEditable && !action.voidedAt"
+                    size="small"
+                    type="danger"
+                    link
+                    @click="onVoidAction(action)"
+                  >
+                    作废
+                  </el-button>
+                </li>
+              </ul>
+            </section>
+
+            <section class="panel">
               <h2>处理进度</h2>
               <ol class="timeline">
                 <li
@@ -758,6 +890,45 @@ async function saveAssets() {
         <el-button type="primary" :loading="assetEditorSaving" @click="saveAssets"
           >保存设备</el-button
         >
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="actionDialogOpen" title="添加处理记录" width="520px" append-to-body>
+      <el-form label-position="top">
+        <el-form-item label="类型">
+          <el-select v-model="actionForm.actionType" style="width: 100%">
+            <el-option
+              v-for="item in actionTypeOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="处理时间">
+          <el-date-picker
+            v-model="actionForm.actionAt"
+            type="datetime"
+            format="YYYY/MM/DD HH:mm"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            placeholder="选择时间"
+            popper-class="rd-date-popper"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="actionForm.description" type="textarea" :rows="3" />
+        </el-form-item>
+        <el-form-item label="结果">
+          <el-input v-model="actionForm.result" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="下一步">
+          <el-input v-model="actionForm.nextAction" maxlength="500" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="actionDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="actionSaving" @click="onCreateAction">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -902,8 +1073,51 @@ async function saveAssets() {
 .panel h2 {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
-  color: var(--rd-ink);
+}
+
+.action-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.action-list__item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-md);
+  background: var(--rd-paper);
+}
+
+.action-list__item.is-voided {
+  opacity: 0.65;
+}
+
+.action-list__main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.action-list__main p {
+  margin: 0;
+  color: var(--rd-text);
+}
+
+.action-list__meta {
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.action-list__void {
+  color: var(--rd-danger);
+  font-size: 13px;
 }
 
 .panel__head {

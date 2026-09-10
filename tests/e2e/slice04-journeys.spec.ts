@@ -11,7 +11,8 @@ const ORG = `4F大学-${STAMP}`;
 const CONTRACT_TITLE = `4F合同-${STAMP}`;
 
 let sessionToken = '';
-let sharedWorld: { orgId: number; contractId: number; itemId: number } | null = null;
+let sharedWorld: { orgId: number; contractId: number; itemId: number; contractNo: string } | null =
+  null;
 
 async function ensureApiSession(page: Page): Promise<void> {
   if (sessionToken) return;
@@ -20,13 +21,19 @@ async function ensureApiSession(page: Page): Promise<void> {
     data: { username: ADMIN.username, password: ADMIN.password },
   });
   expect(response.status()).toBe(200);
-  const setCookie = response.headersArray().find((header) => header.name.toLowerCase() === 'set-cookie');
+  const setCookie = response
+    .headersArray()
+    .find((header) => header.name.toLowerCase() === 'set-cookie');
   const match = /__Host-rd_session=([^;]+)/.exec(setCookie?.value ?? '');
   expect(match, 'login must set the session cookie').not.toBeNull();
   sessionToken = match![1];
 }
 
-async function api<T>(page: Page, path: string, init: RequestInit = {}): Promise<{ status: number; data: T }> {
+async function api<T>(
+  page: Page,
+  path: string,
+  init: RequestInit = {},
+): Promise<{ status: number; data: T }> {
   await ensureApiSession(page);
   const response = await page.request.fetch(`${BASE}${path}`, {
     ...init,
@@ -40,23 +47,36 @@ async function api<T>(page: Page, path: string, init: RequestInit = {}): Promise
   return { status: response.status(), data: (await response.json()) as T };
 }
 
-async function seedSignedContract(page: Page, reuse = true): Promise<{
+async function seedSignedContract(
+  page: Page,
+  reuse = true,
+): Promise<{
   orgId: number;
   contractId: number;
   itemId: number;
+  contractNo: string;
 }> {
   if (reuse && sharedWorld) return sharedWorld;
+  const instanceSuffix = reuse ? '' : `-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const org = await api<{ data: { id: number } }>(page, '/api/v1/organization-units', {
     method: 'POST',
-    data: { type: 'university', name: ORG },
+    data: { type: 'university', name: `${ORG}${instanceSuffix}` },
   });
   expect(org.status).toBe(201);
   const orgId = org.data.data.id;
 
-  const contract = await api<{ data: { id: number } }>(page, '/api/v1/contracts', {
-    method: 'POST',
-    data: { title: CONTRACT_TITLE, amountCents: 200000, opportunityIds: [] },
-  });
+  const contract = await api<{ data: { id: number; contractNo: string } }>(
+    page,
+    '/api/v1/contracts',
+    {
+      method: 'POST',
+      data: {
+        title: `${CONTRACT_TITLE}${instanceSuffix}`,
+        amountCents: 200000,
+        opportunityIds: [],
+      },
+    },
+  );
   expect(contract.status).toBe(201);
   const contractId = contract.data.data.id;
 
@@ -68,7 +88,6 @@ async function seedSignedContract(page: Page, reuse = true): Promise<{
     method: 'PUT',
     data: {
       parties: [
-        { organizationUnitId: orgId, role: 'seller', nameSnapshot: `卖方-${STAMP}` },
         { organizationUnitId: orgId, role: 'buyer', nameSnapshot: `买方-${STAMP}` },
         { organizationUnitId: orgId, role: 'end_user', nameSnapshot: `用户-${STAMP}` },
       ],
@@ -76,7 +95,8 @@ async function seedSignedContract(page: Page, reuse = true): Promise<{
     },
   });
 
-  detail = (await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${contractId}`)).data.data;
+  detail = (await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${contractId}`))
+    .data.data;
   const itemsPut = await api<{ data: { items: Array<{ id: number }> } }>(
     page,
     `/api/v1/contracts/${contractId}/items`,
@@ -100,7 +120,8 @@ async function seedSignedContract(page: Page, reuse = true): Promise<{
   expect(itemsPut.status).toBe(200);
   const itemId = itemsPut.data.data.items[0]!.id;
 
-  detail = (await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${contractId}`)).data.data;
+  detail = (await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${contractId}`))
+    .data.data;
   await api(page, `/api/v1/contracts/${contractId}/payment-installments`, {
     method: 'PUT',
     data: {
@@ -109,34 +130,39 @@ async function seedSignedContract(page: Page, reuse = true): Promise<{
     },
   });
 
-  detail = (await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${contractId}`)).data.data;
+  detail = (await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${contractId}`))
+    .data.data;
   const sign = await api(page, `/api/v1/contracts/${contractId}/sign`, {
     method: 'POST',
-    data: { signDate: '2026-08-20', markLinkedOpportunitiesWon: false, rowVersion: detail.rowVersion },
+    data: {
+      signDate: '2026-08-20',
+      markLinkedOpportunitiesWon: false,
+      rowVersion: detail.rowVersion,
+    },
   });
   expect(sign.status).toBe(200);
 
-  sharedWorld = { orgId, contractId, itemId };
-  return sharedWorld;
+  const result = { orgId, contractId, itemId, contractNo: contract.data.data.contractNo };
+  if (reuse) sharedWorld = result;
+  return result;
 }
 
-test('4F-1: signed contract generates assets and asset timeline shows creation', async ({ page }) => {
+test('4F-1: signed contract auto-generates assets and asset timeline shows creation', async ({
+  page,
+}) => {
   await ensureBootstrap(page);
   await login(page, ADMIN.username, ADMIN.password);
   const world = await seedSignedContract(page);
 
-  const generated = await api<{ data: { createdIds: number[] } }>(
-    page,
-    `/api/v1/contract-items/${world.itemId}/generate-assets`,
-    {
-      method: 'POST',
-      data: { quantity: 1, mode: 'per_unit', confirmEndUserOrganizationId: world.orgId },
-    },
-  );
-  expect(generated.status).toBe(201);
-  expect(generated.data.data.createdIds).toHaveLength(1);
+  const listed = await api<{
+    data: { items: Array<{ id: number; contractItemId: number | null }> };
+  }>(page, '/api/v1/assets?q=PB&pageSize=20');
+  const generatedIds = listed.data.data.items
+    .filter((item) => item.contractItemId === world.itemId)
+    .map((item) => item.id);
+  expect(generatedIds).toHaveLength(2);
 
-  const assetId = generated.data.data.createdIds[0]!;
+  const assetId = generatedIds[0]!;
   const timeline = (
     await api<{ data: { items: Array<{ eventType: string }> } }>(
       page,
@@ -146,8 +172,8 @@ test('4F-1: signed contract generates assets and asset timeline shows creation',
   expect(timeline.items.some((event) => event.eventType === 'asset_created')).toBe(true);
 
   await page.goto(`/contracts/${world.contractId}`);
-  await expect(page.getByRole('heading', { name: '概览' })).toBeVisible();
-  await expect(page.getByTestId('generate-assets').first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: '基本信息' })).toBeVisible();
+  await expect(page.locator('#contract-basic').getByText(CONTRACT_TITLE)).toBeVisible();
 });
 
 test('4F-2: service case lifecycle resolve/close and timeline events', async ({ page }) => {
@@ -167,61 +193,59 @@ test('4F-2: service case lifecycle resolve/close and timeline events', async ({ 
   expect(asset.status).toBe(201);
   const assetId = asset.data.data.id;
 
-  const created = await api<{ data: { id: number; rowVersion: number } }>(page, '/api/v1/service-cases', {
-    method: 'POST',
-    data: {
-      assetId,
-      type: 'repair',
-      subject: `报修-${STAMP}`,
-      problemDescription: '设备无法开机（虚构）',
+  const created = await api<{ data: { id: number; rowVersion: number } }>(
+    page,
+    '/api/v1/service-cases',
+    {
+      method: 'POST',
+      data: {
+        assetId,
+        type: 'repair',
+        subject: `报修-${STAMP}`,
+        problemDescription: '设备无法开机（虚构）',
+      },
     },
-  });
+  );
   expect(created.status).toBe(201);
   const caseId = created.data.data.id;
-
-  let rowVersion = created.data.data.rowVersion;
-  const diagnosing = await api(page, `/api/v1/service-cases/${caseId}/change-status`, {
-    method: 'POST',
-    data: { toStatus: 'diagnosing', rowVersion },
-  });
-  expect(diagnosing.status).toBe(200);
-  rowVersion += 1;
-
-  const inProgress = await api(page, `/api/v1/service-cases/${caseId}/change-status`, {
-    method: 'POST',
-    data: { toStatus: 'in_progress', rowVersion },
-  });
-  expect(inProgress.status).toBe(200);
-  rowVersion += 1;
+  let caseRowVersion = created.data.data.rowVersion;
 
   await api(page, `/api/v1/service-cases/${caseId}/actions`, {
     method: 'POST',
     data: {
+      rowVersion: caseRowVersion,
       actionAt: new Date().toISOString(),
       actionType: 'diagnosis',
       description: '检查电源模块（虚构）',
     },
   });
+  const refreshedCase = await api<{ data: { rowVersion: number } }>(
+    page,
+    `/api/v1/service-cases/${caseId}`,
+  );
+  caseRowVersion = refreshedCase.data.data.rowVersion;
 
-  const patched = await api<{ data: { rowVersion: number } }>(page, `/api/v1/service-cases/${caseId}`, {
-    method: 'PATCH',
-    data: { chargeType: 'warranty', rowVersion },
-  });
+  const patched = await api<{ data: { rowVersion: number } }>(
+    page,
+    `/api/v1/service-cases/${caseId}`,
+    {
+      method: 'PATCH',
+      data: { chargeType: 'warranty', rowVersion: caseRowVersion },
+    },
+  );
   expect(patched.status).toBe(200);
-  rowVersion = patched.data.data.rowVersion;
 
-  const resolved = await api(page, `/api/v1/service-cases/${caseId}/resolve`, {
-    method: 'POST',
-    data: { resolution: '更换电源模块后恢复正常（虚构）', rowVersion },
-  });
-  expect(resolved.status).toBe(200);
-  rowVersion += 1;
+  await login(page, ADMIN.username, ADMIN.password);
+  await page.goto(`/service-cases/${caseId}`);
+  await expect(page.getByText('当前状态：新建')).toBeVisible();
+  await page.getByRole('button', { name: '标记完成' }).click();
+  await expect(page.getByText('已标记完成')).toBeVisible();
 
-  const closed = await api(page, `/api/v1/service-cases/${caseId}/close`, {
-    method: 'POST',
-    data: { confirmedComplete: true, rowVersion },
-  });
-  expect(closed.status).toBe(200);
+  const completed = await api<{ data: { status: string } }>(
+    page,
+    `/api/v1/service-cases/${caseId}`,
+  );
+  expect(completed.data.data.status).toBe('closed');
 
   const timeline = (
     await api<{ data: { items: Array<{ eventType: string }> } }>(
@@ -235,21 +259,180 @@ test('4F-2: service case lifecycle resolve/close and timeline events', async ({ 
   expect(timeline.items.some((event) => event.eventType === 'service_case_closed')).toBe(true);
 });
 
+test.describe('appointment persistence', () => {
+  test.use({ timezoneId: 'Asia/Shanghai' });
+
+  test('4F-2A: edited appointment stays synchronized after save and reload', async ({ page }) => {
+    await ensureBootstrap(page);
+    await login(page, ADMIN.username, ADMIN.password);
+    const asset = await api<{ data: { id: number } }>(page, '/api/v1/assets', {
+      method: 'POST',
+      data: { sourceType: 'competitor', brand: '预约测试', model: '测试设备' },
+    });
+    expect(asset.status).toBe(201);
+    const created = await api<{ data: { id: number } }>(page, '/api/v1/service-cases', {
+      method: 'POST',
+      data: {
+        assetId: asset.data.data.id,
+        subject: `预约测试-${STAMP}`,
+        scheduledAt: '2026-09-17T01:00:00.000Z',
+        isOnline: false,
+      },
+    });
+    expect(created.status).toBe(201);
+    const caseId = created.data.data.id;
+    await page.goto(`/service-cases/${caseId}`);
+    const basic = page.locator('.detail-main > .panel').filter({ hasText: '基础信息' });
+    const summary = page.locator('.summary-card').filter({ hasText: '预约时间' });
+    const input = basic.getByPlaceholder('选择日期和时间（可空）');
+    await expect(summary).toContainText('2026-09-17 09:00');
+    await basic.getByRole('button', { name: '编辑', exact: true }).click();
+    await expect(input).toHaveValue('2026/09/17 09:00');
+    await input.fill('2026/09/18 14:30');
+    await input.press('Enter');
+    const saved = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/v1/service-cases/${caseId}`) &&
+        response.request().method() === 'PATCH',
+    );
+    await basic.getByRole('button', { name: '保存', exact: true }).click();
+    expect((await saved).status()).toBe(200);
+    await expect(summary).toContainText('2026-09-18 14:30');
+    await expect(basic).toContainText('2026-09-18 14:30');
+    await expect(page.locator('.next-step')).toContainText('2026-09-18 14:30');
+    await page.reload();
+    await expect(summary).toContainText('2026-09-18 14:30');
+    await expect(basic).toContainText('2026-09-18 14:30');
+
+    // Saving an unchanged input must not subtract another eight hours.
+    await basic.getByRole('button', { name: '编辑', exact: true }).click();
+    await expect(input).toHaveValue('2026/09/18 14:30');
+    await page.locator('.detail-head').getByRole('button', { name: '保存', exact: true }).click();
+    await expect(input).toBeHidden();
+    const stored = await api<{ data: { scheduledAt: string } }>(
+      page,
+      `/api/v1/service-cases/${caseId}`,
+    );
+    expect(stored.data.data.scheduledAt).toBe('2026-09-18T06:30:00.000Z');
+    await page.reload();
+    await expect(summary).toContainText('2026-09-18 14:30');
+
+    await basic.getByRole('button', { name: '编辑', exact: true }).click();
+    await input.fill('');
+    await input.press('Tab');
+    await basic.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(summary).toContainText('未填写');
+    await page.reload();
+    await expect(summary).toContainText('未填写');
+    const cleared = await api<{ data: { scheduledAt: string | null } }>(
+      page,
+      `/api/v1/service-cases/${caseId}`,
+    );
+    expect(cleared.data.data.scheduledAt).toBeNull();
+  });
+});
+
+test('4F-2B: creates a cross-contract multi-device service from the contract card', async ({
+  page,
+}) => {
+  await ensureBootstrap(page);
+  await login(page, ADMIN.username, ADMIN.password);
+  const first = await seedSignedContract(page);
+  const second = await seedSignedContract(page, false);
+  const firstAssets = await api<{
+    data: { items: Array<{ id: number; contractItemId: number | null }> };
+  }>(page, `/api/v1/assets?contractId=${first.contractId}&pageSize=20`);
+  const secondAssets = await api<{
+    data: { items: Array<{ id: number; contractItemId: number | null }> };
+  }>(page, `/api/v1/assets?contractId=${second.contractId}&pageSize=20`);
+  const subject = `跨合同现场培训-${STAMP}`;
+
+  await page.goto(`/contracts/${first.contractId}`);
+  const serviceCard = page.locator('#contract-service');
+  await expect(serviceCard.getByRole('heading', { name: '售后服务' })).toBeVisible();
+  await serviceCard.getByRole('button', { name: '发起售后' }).click();
+
+  const dialog = page.locator('.el-dialog:visible').filter({ hasText: '发起售后服务' });
+  await expect(dialog).toBeVisible();
+  await dialog.locator('.contract-asset-choice').filter({ hasText: 'PB PM' }).first().click();
+  const assetSelector = dialog
+    .locator('.el-form-item')
+    .filter({ hasText: '服务设备' })
+    .locator('.el-select');
+  await assetSelector.click();
+  await assetSelector.locator('input').fill(second.contractNo);
+  await expect(
+    page
+      .locator('.el-select-dropdown:visible .el-select-dropdown__item')
+      .filter({ hasText: first.contractNo }),
+  ).toHaveCount(0);
+  const secondOption = page
+    .locator('.el-select-dropdown:visible .el-select-dropdown__item')
+    .filter({ hasText: second.contractNo })
+    .first();
+  await expect(secondOption).toBeVisible();
+  await secondOption.click();
+  await dialog
+    .locator('.el-form-item')
+    .filter({ hasText: '服务主题' })
+    .getByRole('textbox')
+    .fill(subject);
+  await dialog
+    .locator('.el-form-item')
+    .filter({ hasText: '问题或服务说明' })
+    .getByRole('textbox')
+    .fill('两份合同设备联合现场培训');
+  const methodSelect = dialog.locator('.el-form-item').filter({ hasText: '服务方式' });
+  await methodSelect.locator('.el-select').click();
+  await page.locator('.el-select-dropdown:visible').getByText('现场服务', { exact: true }).click();
+  await dialog.getByRole('button', { name: '创建售后' }).click();
+
+  await expect(dialog).toBeHidden();
+  await expect(serviceCard.getByText(subject)).toBeVisible();
+  const created = await api<{
+    data: { items: Array<{ id: number; subject: string; assets: Array<{ assetId: number }> }> };
+  }>(page, `/api/v1/service-cases?contractId=${first.contractId}&q=${encodeURIComponent(subject)}`);
+  const caseRow = created.data.data.items.find((item) => item.subject === subject);
+  expect(caseRow?.assets).toHaveLength(2);
+  expect(
+    caseRow?.assets.some((asset) =>
+      secondAssets.data.data.items.some((secondAsset) => secondAsset.id === asset.assetId),
+    ),
+  ).toBe(true);
+  expect(
+    caseRow?.assets.some((asset) =>
+      firstAssets.data.data.items.some((firstAsset) => firstAsset.id === asset.assetId),
+    ),
+  ).toBe(true);
+
+  await serviceCard.getByRole('button', { name: '查看全部' }).click();
+  await expect(page).toHaveURL(new RegExp(`contractId=${first.contractId}`));
+  await expect(page.getByText(subject)).toBeVisible();
+  await page.getByText(subject).click();
+  await expect(page.getByText('2 台设备 · 2 份合同')).toBeVisible();
+  await expect(page.getByText(first.contractNo)).toBeVisible();
+  await expect(page.getByText(second.contractNo)).toBeVisible();
+});
+
 test('4F-3: cron creates task_due notification and read API marks it read', async ({ page }) => {
   await ensureApiSession(page);
   const world = await seedSignedContract(page);
 
   const dueAt = new Date();
   dueAt.setUTCHours(12, 0, 0, 0);
-  const task = await api<{ data: { id: number }; error?: { message: string } }>(page, '/api/v1/tasks', {
-    method: 'POST',
-    data: {
-      title: `4F待办-${STAMP}`,
-      dueAt: dueAt.toISOString(),
-      status: 'pending',
-      organizationUnitId: world.orgId,
+  const task = await api<{ data: { id: number }; error?: { message: string } }>(
+    page,
+    '/api/v1/tasks',
+    {
+      method: 'POST',
+      data: {
+        title: `4F待办-${STAMP}`,
+        dueAt: dueAt.toISOString(),
+        status: 'pending',
+        organizationUnitId: world.orgId,
+      },
     },
-  });
+  );
   expect(task.status, task.data.error?.message).toBe(201);
 
   const before = (
@@ -283,7 +466,10 @@ test('4F-3: cron creates task_due notification and read API marks it read', asyn
   expect(read.data.data.readAt).not.toBeNull();
 });
 
-test('4F-4: users without asset/service permission are denied server-side', async ({ page, request }) => {
+test('4F-4: users without asset/service permission are denied server-side', async ({
+  page,
+  request,
+}) => {
   await ensureApiSession(page);
   const username = `e2e.nosvc.${STAMP}`;
   await api(page, '/api/v1/system/accounts', {
@@ -328,7 +514,9 @@ test('4F-4: users without asset/service permission are denied server-side', asyn
     data: { username, password: 'TempPassword12' },
   });
   expect(loginResp.status()).toBe(200);
-  const setCookie = loginResp.headersArray().find((header) => header.name.toLowerCase() === 'set-cookie');
+  const setCookie = loginResp
+    .headersArray()
+    .find((header) => header.name.toLowerCase() === 'set-cookie');
   const match = /__Host-rd_session=([^;]+)/.exec(setCookie?.value ?? '');
   expect(match).not.toBeNull();
   const limitedCookie = `__Host-rd_session=${match![1]}`;

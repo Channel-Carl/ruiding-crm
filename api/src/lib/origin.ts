@@ -7,8 +7,18 @@ export function assertOrigin(request: Request, allowedOrigin: string): void {
     return;
   }
   const origin = request.headers.get('Origin');
-  if (origin !== allowedOrigin) {
-    throw new AppError('FORBIDDEN', '请求来源不被允许');
+  if (!origin) {
+    throw new AppError(
+      'FORBIDDEN',
+      '当前页面打开方式不被允许。请用浏览器直接打开系统网址后再操作，不要用本地文件或其他网站提交。',
+    );
+  }
+  const requestOrigin = new URL(request.url).origin;
+  if (origin !== allowedOrigin && origin !== requestOrigin) {
+    throw new AppError(
+      'FORBIDDEN',
+      '当前页面打开方式不被允许。请用浏览器直接打开系统网址后再操作，不要用本地文件或其他网站提交。',
+    );
   }
 }
 

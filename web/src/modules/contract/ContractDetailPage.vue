@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   ArrowLeft,
@@ -39,8 +40,7 @@ import {
   ensureDefaultInstallmentPlan,
   getContract,
   getContractCompletionCheck,
-  listInstallments,
-  listReceipts,
+  getContractPaymentFeed,
   patchContract,
   putItems,
   putOpportunities,
@@ -60,12 +60,15 @@ import { searchOrgs, getOrg } from '../../api/organization';
 import { listOpps, getOpp } from '../../api/opportunity';
 import { ApiClientError } from '../../api/client';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { addMonthsToBusinessDate, beijingToday } from '../../lib/beijing-time';
 import { serviceScheduleDisplay as serviceScheduledAt } from '../../lib/service-schedule';
 import { useAuthStore } from '../../stores/auth';
 import ServiceCaseCreateDialog from '../../components/ServiceCaseCreateDialog.vue';
+import EntityTimeline from '../../components/EntityTimeline.vue';
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('contract'));
 const canViewAmount = computed(() => auth.canViewContractField('canViewAmount'));
@@ -243,7 +246,7 @@ function receiptNature(receipt: ReceiptPublic): string {
 }
 
 function todayInShanghai(): string {
-  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return beijingToday();
 }
 
 function productLabelForAsset(asset: AssetPublic): string {
@@ -299,6 +302,7 @@ async function onSaveSerialNumbers() {
       row.serialNo = updated.serialNo ?? '';
       row.initialSerialNo = updated.serialNo ?? '';
     }
+    await invalidateContractViews();
     ElMessage.success('序列号已保存');
   } catch (error) {
     ElMessage.error(formatApiError(error, '保存序列号失败'));
@@ -332,9 +336,10 @@ function syncFromDetail() {
   const firstItem = detail.value.items[0];
   warrantyStart.value = firstItem?.specifiedWarrantyStartDate ?? '';
   if (firstItem?.specifiedWarrantyStartDate && firstItem.warrantyMonths) {
-    const start = new Date(firstItem.specifiedWarrantyStartDate);
-    start.setMonth(start.getMonth() + firstItem.warrantyMonths);
-    warrantyEnd.value = start.toISOString().slice(0, 10);
+    warrantyEnd.value = addMonthsToBusinessDate(
+      firstItem.specifiedWarrantyStartDate,
+      firstItem.warrantyMonths,
+    );
   } else {
     warrantyEnd.value = '';
   }
@@ -368,10 +373,9 @@ async function loadReceipts() {
     receipts.value = [];
     return;
   }
-  const feed = await listInstallments(detail.value.id);
-  installments.value = feed.items;
-  const batches = await Promise.all(feed.items.map((inst) => listReceipts(inst.id)));
-  receipts.value = batches.flatMap((batch) => batch.items.filter((receipt) => !receipt.voidedAt));
+  const feed = await getContractPaymentFeed(detail.value.id);
+  installments.value = feed.installments;
+  receipts.value = feed.receipts.filter((receipt) => !receipt.voidedAt);
 }
 
 async function loadContractServiceCases() {
@@ -426,9 +430,19 @@ async function load() {
 
 onMounted(load);
 
+function invalidateContractViews() {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['contracts'] }),
+    queryClient.invalidateQueries({ queryKey: ['assets'] }),
+    queryClient.invalidateQueries({ queryKey: ['service-cases'] }),
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+  ]);
+}
+
 async function run(action: () => Promise<unknown>, successText: string) {
   try {
     await action();
+    await invalidateContractViews();
     ElMessage.success(successText);
     await load();
   } catch (error) {
@@ -741,6 +755,7 @@ async function onSaveShipments() {
       })),
       detail.value.rowVersion,
     );
+    await invalidateContractViews();
     ElMessage.success('发货信息已保存');
     await load();
   } catch (error) {
@@ -759,6 +774,7 @@ async function onUpdateWarranty() {
       warrantyEnd: warrantyEnd.value || null,
       rowVersion: detail.value.rowVersion,
     });
+    await invalidateContractViews();
     ElMessage.success('质保信息已更新');
     await load();
   } catch (error) {
@@ -802,6 +818,7 @@ async function onRegisterReceipt() {
     receiptDialogOpen.value = false;
     receiptForm.value = { receivedDate: '', amountYuan: '', method: 'bank_transfer' };
     receiptIdempotencyKey.value = '';
+    await invalidateContractViews();
     ElMessage.success('到款已登记');
     await load();
   } catch (error) {
@@ -854,6 +871,7 @@ async function onSign() {
       rowVersion: detail.value.rowVersion,
     });
     signDialogOpen.value = false;
+    await invalidateContractViews();
     ElMessage.success('已签署');
     await load();
   } catch (error) {
@@ -907,6 +925,7 @@ async function confirmCompletion() {
       ...(payment.settled ? {} : { overrideUnmetConditions: true }),
     });
     completionCheckOpen.value = false;
+    await invalidateContractViews();
     ElMessage.success('已完成');
     await load();
   } catch (error) {
@@ -947,6 +966,7 @@ async function onArchive() {
   try {
     detail.value = await archiveContract(detail.value.id, detail.value.rowVersion, reason);
     syncFromDetail();
+    await invalidateContractViews();
     ElMessage.success('已归档');
   } catch (error) {
     ElMessage.error(formatApiError(error, '归档失败'));
@@ -960,6 +980,7 @@ async function onRestore() {
   try {
     detail.value = await restoreContract(detail.value.id, detail.value.rowVersion, reason);
     syncFromDetail();
+    await invalidateContractViews();
     ElMessage.success('已恢复');
   } catch (error) {
     ElMessage.error(formatApiError(error, '恢复失败'));
@@ -1020,6 +1041,7 @@ const canCreateContractService = computed(
 );
 
 async function onContractServiceCreated() {
+  await invalidateContractViews();
   ElMessage.success('售后服务已创建');
   await loadContractServiceCases();
 }
@@ -1730,6 +1752,15 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
               暂无售后记录，可从本合同直接发起服务
             </p>
           </section>
+
+          <EntityTimeline
+            v-if="detail"
+            entity-type="contract"
+            :entity-id="detail.id"
+            title="相关动态"
+            :exclude-event-types="['contract_receipt']"
+            empty-text="暂无审计或状态变更记录"
+          />
         </div>
       </main>
     </template>

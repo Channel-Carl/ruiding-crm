@@ -39,6 +39,9 @@ test-results/
 blob-report/
 playwright/.cache/
 tests/e2e/.persist/
+.context/
+.playwright-cli/
+output/
 
 # Tooling
 .turbo/

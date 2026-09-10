@@ -47,7 +47,7 @@ export async function allocateBusinessNumber(
   }
   const docNo = (results[1]?.results?.[0] as { doc_no?: string } | undefined)?.doc_no;
   if (!docNo) {
-    throw new AppError('INTERNAL_ERROR', '业务编号生成失败');
+    throw new AppError('INTERNAL_ERROR', '合同号或售后单号没生成成功，请稍后重试');
   }
   return docNo;
 }

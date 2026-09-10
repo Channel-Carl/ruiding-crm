@@ -61,6 +61,7 @@ const drizzleTables = {
   asset: schema.asset,
   asset_history: schema.assetHistory,
   service_case: schema.serviceCase,
+  service_case_asset: schema.serviceCaseAsset,
   service_action: schema.serviceAction,
   service_part: schema.servicePart,
   notification: schema.notification,
@@ -90,7 +91,12 @@ describe('slice 1 schema', () => {
       `SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`,
     ).all<IndexListRow>();
     const names = rows.results.map((row) => row.name);
-    for (const indexName of [...SLICE01_INDEXES, ...SLICE02_INDEXES, ...SLICE03_INDEXES, ...SLICE04_INDEXES]) {
+    for (const indexName of [
+      ...SLICE01_INDEXES,
+      ...SLICE02_INDEXES,
+      ...SLICE03_INDEXES,
+      ...SLICE04_INDEXES,
+    ]) {
       expect(names).toContain(indexName);
     }
   });
@@ -108,7 +114,9 @@ describe('slice 1 schema', () => {
       const config = getTableConfig(table as never);
       const drizzleIndexNames = config.indexes.map((index) => index.config.name).filter(Boolean);
       if (drizzleIndexNames.length > 0) {
-        const dbIndexes = await env.DB.prepare(`PRAGMA index_list(${tableName})`).all<IndexListRow>();
+        const dbIndexes = await env.DB.prepare(
+          `PRAGMA index_list(${tableName})`,
+        ).all<IndexListRow>();
         const dbIndexNames = dbIndexes.results.map((row) => row.name);
         for (const indexName of drizzleIndexNames) {
           expect(dbIndexNames, tableName).toContain(indexName);

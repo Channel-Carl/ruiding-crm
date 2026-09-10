@@ -54,5 +54,24 @@ export const useAuthStore = defineStore('auth', () => {
     return account.value.permissions.some((item) => item.module === moduleName && item.canEdit);
   }
 
-  return { account, loaded, isAdmin, mustChangePassword, hydrate, login, logout, canView, canEdit };
+  function canViewContractField(
+    field: keyof AccountPublic['contractFieldPermissions'],
+  ): boolean {
+    return (
+      account.value?.isAdmin === true || account.value?.contractFieldPermissions?.[field] === true
+    );
+  }
+
+  return {
+    account,
+    loaded,
+    isAdmin,
+    mustChangePassword,
+    hydrate,
+    login,
+    logout,
+    canView,
+    canEdit,
+    canViewContractField,
+  };
 });

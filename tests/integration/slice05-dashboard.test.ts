@@ -16,7 +16,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     headers.set('Content-Type', 'application/json');
   }
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://localhost${path}`, { ...init, headers }), env, ctx);
+  const response = await worker.fetch(
+    new Request(`https://localhost${path}`, { ...init, headers }),
+    env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -34,7 +38,11 @@ async function adminCookie(): Promise<string> {
   await call('/api/v1/setup/admin', {
     method: 'POST',
     headers: { 'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token' },
-    body: JSON.stringify({ username: 'dash-root', displayName: '看板管理员', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: 'dash-root',
+      displayName: '看板管理员',
+      password: 'LocalDevPassw0rd!',
+    }),
   });
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
@@ -48,6 +56,12 @@ async function limitedUser(
   cookie: string,
   username: string,
   permissions: Array<{ module: string; canView: boolean; canEdit: boolean; canArchive: boolean }>,
+  contractFieldPermissions?: {
+    canViewAmount: boolean;
+    canViewActualAmount: boolean;
+    canViewBuyer: boolean;
+    canViewPaymentStatus: boolean;
+  },
 ): Promise<string> {
   const created = await call('/api/v1/system/accounts', {
     method: 'POST',
@@ -75,6 +89,7 @@ async function limitedUser(
           canArchive: found?.canArchive ?? false,
         };
       }),
+      ...(contractFieldPermissions ? { contractFieldPermissions } : {}),
     }),
   });
   const login = await call('/api/v1/auth/login', {
@@ -139,11 +154,30 @@ describe('slice-5 dashboard (5A)', () => {
       { module: 'dashboard', canView: true, canEdit: false, canArchive: false },
       { module: 'opportunity', canView: false, canEdit: false, canArchive: false },
     ]);
-    const limitedSummary = await call('/api/v1/dashboard/summary', { headers: { Cookie: limitedCookie } });
-    const limitedBody = (await limitedSummary.json()) as { data: { widgets: Record<string, unknown> } };
+    const limitedSummary = await call('/api/v1/dashboard/summary', {
+      headers: { Cookie: limitedCookie },
+    });
+    const limitedBody = (await limitedSummary.json()) as {
+      data: { widgets: Record<string, unknown> };
+    };
     expect(limitedBody.data.widgets.activeOpportunities).toBeUndefined();
     expect(limitedBody.data.widgets.homeActiveAmount).toBeUndefined();
     expect(limitedBody.data.funnel).toBeUndefined();
+
+    const mapCookie = await limitedUser(cookie, `dash-map-${Date.now()}`, [
+      { module: 'dashboard', canView: true, canEdit: false, canArchive: false },
+      { module: 'customer_map', canView: true, canEdit: false, canArchive: false },
+    ]);
+    const mapSummary = await call('/api/v1/dashboard/summary', {
+      headers: { Cookie: mapCookie },
+    });
+    expect(mapSummary.status).toBe(200);
+    const mapBody = (await mapSummary.json()) as {
+      data: { provinces?: unknown[]; keyOrganizationRanking?: unknown[]; funnel?: unknown[] };
+    };
+    expect(mapBody.data.provinces).toBeDefined();
+    expect(mapBody.data.keyOrganizationRanking).toBeDefined();
+    expect(mapBody.data.funnel).toBeUndefined();
   });
 
   it('5A11: home avg contract value uses contract count denominator', async () => {
@@ -167,6 +201,82 @@ describe('slice-5 dashboard (5A)', () => {
     expect(avg?.value).toBe(Math.round(signed.value / signed.count));
   });
 
+  it('home customer distribution includes key organizations without opportunities', async () => {
+    const cookie = await adminCookie();
+    const stamp = Date.now();
+    const province = `独立分布省-${stamp}`;
+    const eligible = await call('/api/v1/organization-units', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        type: 'research_institute',
+        name: `无商机重点机构-${stamp}`,
+        province,
+        importance: 'key',
+      }),
+    });
+    expect(eligible.status).toBe(201);
+    const eligibleId = ((await eligible.json()) as { data: { id: number } }).data.id;
+
+    for (const input of [
+      {
+        type: 'university',
+        name: `普通机构-${stamp}`,
+        province,
+        importance: 'normal',
+      },
+      {
+        type: 'enterprise',
+        name: `内部重点机构-${stamp}`,
+        province,
+        importance: 'key',
+        isInternal: true,
+      },
+      {
+        type: 'research_institute',
+        name: `未填省份重点机构-${stamp}`,
+        importance: 'key',
+      },
+    ]) {
+      const response = await call('/api/v1/organization-units', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify(input),
+      });
+      expect(response.status).toBe(201);
+    }
+
+    const opportunityCount = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM opportunity WHERE organization_unit_id = ?',
+    )
+      .bind(eligibleId)
+      .first<{ count: number }>();
+    expect(opportunityCount?.count).toBe(0);
+
+    const summary = await call('/api/v1/dashboard/summary', { headers: { Cookie: cookie } });
+    expect(summary.status).toBe(200);
+    const body = (await summary.json()) as {
+      data: {
+        provinces: Array<{
+          province: string;
+          count: number;
+          amountCents: number;
+          drillDown: Record<string, string>;
+        }>;
+        keyOrganizationRanking: Array<{ organizationId: number }>;
+      };
+    };
+    expect(body.data.provinces.find((row) => row.province === province)).toEqual({
+      province,
+      count: 1,
+      amountCents: 0,
+      drillDown: { province, importance: 'key' },
+    });
+    expect(body.data.keyOrganizationRanking.some((row) => row.organizationId === eligibleId)).toBe(
+      true,
+    );
+  });
+
   it('5A12: funnel uses tracking status keys not pipeline stages', async () => {
     const cookie = await adminCookie();
     const summary = await call('/api/v1/dashboard/summary', { headers: { Cookie: cookie } });
@@ -177,25 +287,6 @@ describe('slice-5 dashboard (5A)', () => {
     expect(keys).not.toContain('stage_lead');
   });
 
-  it('5A05: pipeline drill-down count matches opportunity list filter', async () => {
-    const cookie = await adminCookie();
-    const pipeline = await call('/api/v1/dashboard/pipeline', { headers: { Cookie: cookie } });
-    expect(pipeline.status).toBe(200);
-    const pipelineBody = (await pipeline.json()) as {
-      data: { widgets: Record<string, { count?: number; drillDown?: Record<string, string> }> };
-    };
-    const lead = pipelineBody.data.widgets.lead;
-    if (!lead?.drillDown) {
-      return;
-    }
-    const list = await call(`/api/v1/opportunities?${new URLSearchParams(lead.drillDown)}`, {
-      headers: { Cookie: cookie },
-    });
-    expect(list.status).toBe(200);
-    const listBody = (await list.json()) as { data: { total: number } };
-    expect(listBody.data.total).toBe(lead.count ?? 0);
-  });
-
   it('5A10: dashboard endpoints reject users without dashboard view', async () => {
     const cookie = await adminCookie();
     const noDash = await limitedUser(cookie, `no-dash-${Date.now()}`, [
@@ -204,5 +295,41 @@ describe('slice-5 dashboard (5A)', () => {
     ]);
     const response = await call('/api/v1/dashboard/summary', { headers: { Cookie: noDash } });
     expect(response.status).toBe(403);
+  });
+
+  it('does not expose payment preview without contract amount permission', async () => {
+    const cookie = await adminCookie();
+    const limitedCookie = await limitedUser(
+      cookie,
+      `dash-payment-no-amount-${Date.now()}`,
+      [
+        { module: 'dashboard', canView: true, canEdit: false, canArchive: false },
+        { module: 'contract', canView: true, canEdit: false, canArchive: false },
+        { module: 'payment', canView: true, canEdit: false, canArchive: false },
+      ],
+      {
+        canViewAmount: false,
+        canViewActualAmount: false,
+        canViewBuyer: false,
+        canViewPaymentStatus: true,
+      },
+    );
+    const response = await call('/api/v1/dashboard/summary', {
+      headers: { Cookie: limitedCookie },
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: { paymentPreview?: unknown[] } };
+    expect(body.data.paymentPreview).toBeUndefined();
+
+    const financeResponse = await call('/api/v1/dashboard/finance', {
+      headers: { Cookie: limitedCookie },
+    });
+    expect(financeResponse.status).toBe(200);
+    const financeBody = (await financeResponse.json()) as {
+      data: { widgets: Record<string, unknown> };
+    };
+    expect(financeBody.data.widgets.received).toBeDefined();
+    expect(financeBody.data.widgets.receivable).toBeUndefined();
+    expect(financeBody.data.widgets.overdueReceivable).toBeUndefined();
   });
 });

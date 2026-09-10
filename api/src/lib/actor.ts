@@ -19,13 +19,20 @@ export function requireIpPepper(env: IpPepperEnv): string {
   throw new AppError('INTERNAL_ERROR', '服务暂时不可用，请稍后重试');
 }
 
-export async function loadActor(db: D1Database, id: number | undefined): Promise<AccountRow> {
+export async function loadActor(
+  db: D1Database,
+  id: number | undefined,
+  authenticated?: AccountRow,
+): Promise<AccountRow> {
   if (!id) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
+  }
+  if (authenticated?.id === id) {
+    return authenticated;
   }
   const row = await new AccountRepository(db).findById(id);
   if (!row) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
   }
   return row;
 }

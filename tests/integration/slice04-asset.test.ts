@@ -35,7 +35,8 @@ function dbWithBatchHook(
 ): D1Database {
   const real = env.DB;
   return {
-    prepare: ((query: string, ...values: unknown[]) => real.prepare(query, ...values)) as D1Database['prepare'],
+    prepare: ((query: string, ...values: unknown[]) =>
+      real.prepare(query, ...values)) as D1Database['prepare'],
     batch: (async (statements: D1PreparedStatement[]) => {
       await hook(statements);
       return real.batch(statements);
@@ -56,7 +57,11 @@ async function adminCookie(): Promise<string> {
   await call('/api/v1/setup/admin', {
     method: 'POST',
     headers: { 'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token' },
-    body: JSON.stringify({ username: 'asset-root', displayName: '设备管理员', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: 'asset-root',
+      displayName: '设备管理员',
+      password: 'LocalDevPassw0rd!',
+    }),
   });
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
@@ -148,7 +153,12 @@ async function baseFixture(): Promise<Fixture> {
     body: JSON.stringify({
       name: `保管人-${stamp}`,
       confirmDuplicate: true,
-      affiliation: { organizationUnitId: orgId, position: '教授', isPrimary: true, startDate: '2024-01-01' },
+      affiliation: {
+        organizationUnitId: orgId,
+        position: '教授',
+        isPrimary: true,
+        startDate: '2024-01-01',
+      },
     }),
   });
   const contactId = ((await contact.json()) as { data: { id: number } }).data.id;
@@ -176,17 +186,27 @@ async function signedContractFixture(): Promise<ContractFixture> {
   const oppResponse = await call('/api/v1/opportunities', {
     method: 'POST',
     headers: { Cookie: cookie },
-    body: JSON.stringify({ organizationUnitId: data.orgId, title: `设备商机-${stamp}`, source: 'outbound' }),
+    body: JSON.stringify({
+      organizationUnitId: data.orgId,
+      title: `设备商机-${stamp}`,
+      source: 'outbound',
+    }),
   });
   const oppId = ((await oppResponse.json()) as { data: { id: number } }).data.id;
 
   const contractResponse = await call('/api/v1/contracts', {
     method: 'POST',
     headers: { Cookie: cookie },
-    body: JSON.stringify({ title: `设备合同-${stamp}`, amountCents: 300000, opportunityIds: [oppId] }),
+    body: JSON.stringify({
+      title: `设备合同-${stamp}`,
+      amountCents: 300000,
+      opportunityIds: [oppId],
+    }),
   });
   expect(contractResponse.status).toBe(201);
-  const contractBody = (await contractResponse.json()) as { data: { id: number; rowVersion: number } };
+  const contractBody = (await contractResponse.json()) as {
+    data: { id: number; rowVersion: number };
+  };
   const contractId = contractBody.data.id;
   let rowVersion = contractBody.data.rowVersion;
 
@@ -195,7 +215,6 @@ async function signedContractFixture(): Promise<ContractFixture> {
     headers: { Cookie: cookie },
     body: JSON.stringify({
       parties: [
-        { organizationUnitId: data.orgId, role: 'seller', nameSnapshot: '瑞顶虚构' },
         { organizationUnitId: data.orgId, role: 'buyer', nameSnapshot: '买方' },
         { organizationUnitId: data.orgId, role: 'end_user', nameSnapshot: '最终用户' },
       ],
@@ -256,7 +275,8 @@ async function signedContractFixture(): Promise<ContractFixture> {
   expect(sign.status).toBe(200);
 
   const signed = await call(`/api/v1/contracts/${contractId}`, { headers: { Cookie: cookie } });
-  const contractItemId = ((await signed.json()) as { data: { items: Array<{ id: number }> } }).data.items[0]?.id;
+  const contractItemId = ((await signed.json()) as { data: { items: Array<{ id: number }> } }).data
+    .items[0]?.id;
   expect(contractItemId).toBeTruthy();
 
   return { ...data, contractId, contractItemId: contractItemId! };
@@ -283,7 +303,12 @@ describe('slice-4 asset module', () => {
     });
     expect(created.status).toBe(201);
     const asset = (await created.json()) as {
-      data: { id: number; sourceType: string; rowVersion: number; derived: { warrantyView: string } };
+      data: {
+        id: number;
+        sourceType: string;
+        rowVersion: number;
+        derived: { warrantyView: string };
+      };
     };
     expect(asset.data.sourceType).toBe('competitor');
 
@@ -299,7 +324,9 @@ describe('slice-4 asset module', () => {
     });
     expect(patched.status).toBe(200);
 
-    const history = await call(`/api/v1/assets/${asset.data.id}/history`, { headers: { Cookie: cookie } });
+    const history = await call(`/api/v1/assets/${asset.data.id}/history`, {
+      headers: { Cookie: cookie },
+    });
     expect(history.status).toBe(200);
     const historyBody = (await history.json()) as { data: { items: Array<{ eventType: string }> } };
     expect(historyBody.data.items.some((item) => item.eventType === 'created')).toBe(true);
@@ -310,21 +337,54 @@ describe('slice-4 asset module', () => {
     const cookie = await adminCookie();
 
     // Sign already generated per-unit placeholder assets covering the whole line.
-    const seededRows = await env.DB
-      .prepare(
-        "SELECT id, quantity FROM asset WHERE contract_item_id = ? AND archived_at IS NULL AND source_type = 'our_contract'",
-      )
+    const seededRows = await env.DB.prepare(
+      "SELECT id, quantity FROM asset WHERE contract_item_id = ? AND archived_at IS NULL AND source_type = 'our_contract'",
+    )
       .bind(data.contractItemId)
       .all<{ id: number; quantity: number }>();
     expect(seededRows.results.length).toBe(3);
     expect(seededRows.results.reduce((sum, row) => sum + row.quantity, 0)).toBe(3);
 
-    // Manual regeneration beyond the line quantity is rejected.
-    const regenerated = await call(`/api/v1/contract-items/${data.contractItemId}/generate-assets`, {
-      method: 'POST',
+    const byContract = await call(`/api/v1/assets?contractId=${data.contractId}`, {
       headers: { Cookie: cookie },
-      body: JSON.stringify({ quantity: 3, mode: 'batch', confirmEndUserOrganizationId: data.orgId }),
     });
+    expect(byContract.status).toBe(200);
+    const byContractBody = (await byContract.json()) as {
+      data: {
+        total: number;
+        items: Array<{ contractItemId: number | null; serialNo: string | null }>;
+      };
+    };
+    expect(byContractBody.data.total).toBe(3);
+    expect(
+      byContractBody.data.items.every((row) => row.contractItemId === data.contractItemId),
+    ).toBe(true);
+
+    const firstAsset = await env.DB.prepare(
+      'SELECT id, row_version FROM asset WHERE contract_item_id = ? AND archived_at IS NULL ORDER BY id LIMIT 1',
+    )
+      .bind(data.contractItemId)
+      .first<{ id: number; row_version: number }>();
+    const patchedSerial = await call(`/api/v1/assets/${firstAsset!.id}`, {
+      method: 'PATCH',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ serialNo: 'SN-CONTRACT-001', rowVersion: firstAsset!.row_version }),
+    });
+    expect(patchedSerial.status).toBe(200);
+
+    // Manual regeneration beyond the line quantity is rejected.
+    const regenerated = await call(
+      `/api/v1/contract-items/${data.contractItemId}/generate-assets`,
+      {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({
+          quantity: 3,
+          mode: 'batch',
+          confirmEndUserOrganizationId: data.orgId,
+        }),
+      },
+    );
     expect(regenerated.status).toBe(409);
     expect(((await regenerated.json()) as { error: { code: string } }).error.code).toBe(
       'ASSET_CONTRACT_QUANTITY_EXCEEDED',
@@ -359,7 +419,9 @@ describe('slice-4 asset module', () => {
       }),
     });
     expect(split.status).toBe(200);
-    const splitBody = (await split.json()) as { data: { assetIds: number[]; items: Array<{ quantity: number }> } };
+    const splitBody = (await split.json()) as {
+      data: { assetIds: number[]; items: Array<{ quantity: number }> };
+    };
     expect(splitBody.data.assetIds.length).toBe(3);
     expect(splitBody.data.items.reduce((sum, item) => sum + item.quantity, 0)).toBe(3);
   });
@@ -368,10 +430,9 @@ describe('slice-4 asset module', () => {
     const data = await signedContractFixture();
     const cookie = await adminCookie();
 
-    const seededRow = await env.DB
-      .prepare(
-        "SELECT id, row_version, owner_organization_unit_id FROM asset WHERE contract_item_id = ? AND archived_at IS NULL ORDER BY id LIMIT 1",
-      )
+    const seededRow = await env.DB.prepare(
+      'SELECT id, row_version, owner_organization_unit_id FROM asset WHERE contract_item_id = ? AND archived_at IS NULL ORDER BY id LIMIT 1',
+    )
       .bind(data.contractItemId)
       .first<{ id: number; row_version: number; owner_organization_unit_id: number }>();
     expect(seededRow).toBeTruthy();
@@ -387,7 +448,9 @@ describe('slice-4 asset module', () => {
       body: JSON.stringify({ date: '2026-01-15', rowVersion: asset.rowVersion }),
     });
     expect(delivery.status).toBe(200);
-    const afterDelivery = (await delivery.json()) as { data: { rowVersion: number; lifecycleStatus: string } };
+    const afterDelivery = (await delivery.json()) as {
+      data: { rowVersion: number; lifecycleStatus: string };
+    };
     expect(afterDelivery.data.lifecycleStatus).toBe('delivering');
 
     const install = await call(`/api/v1/assets/${asset.id}/record-installation`, {
@@ -414,7 +477,9 @@ describe('slice-4 asset module', () => {
       body: JSON.stringify({ date: '2026-02-15', rowVersion: afterInstall.data.rowVersion }),
     });
     expect(acceptance.status).toBe(200);
-    const afterAccept = (await acceptance.json()) as { data: { lifecycleStatus: string; rowVersion: number } };
+    const afterAccept = (await acceptance.json()) as {
+      data: { lifecycleStatus: string; rowVersion: number };
+    };
     expect(afterAccept.data.lifecycleStatus).toBe('active');
 
     const transfer = await call(`/api/v1/assets/${asset.id}/transfer`, {
@@ -438,7 +503,9 @@ describe('slice-4 asset module', () => {
     expect(transferred.data.ownerOrganizationUnitId).toBe(asset.ownerOrganizationUnitId);
     expect(transferred.data.installedOrganizationUnitId).toBe(data.orgId2);
 
-    const history = await call(`/api/v1/assets/${asset.id}/history`, { headers: { Cookie: cookie } });
+    const history = await call(`/api/v1/assets/${asset.id}/history`, {
+      headers: { Cookie: cookie },
+    });
     const historyBody = (await history.json()) as { data: { items: Array<{ eventType: string }> } };
     expect(historyBody.data.items.map((item) => item.eventType)).toEqual(
       expect.arrayContaining(['delivery', 'installation', 'acceptance', 'transfer']),
@@ -477,7 +544,9 @@ describe('slice-4 asset module', () => {
       }),
     });
     expect(dup.status).toBe(409);
-    expect(((await dup.json()) as { error: { code: string } }).error.code).toBe('ASSET_SERIAL_DUPLICATE');
+    expect(((await dup.json()) as { error: { code: string } }).error.code).toBe(
+      'ASSET_SERIAL_DUPLICATE',
+    );
   });
 
   it('4B08: archive blocked by active service case', async () => {
@@ -515,7 +584,9 @@ describe('slice-4 asset module', () => {
       body: JSON.stringify({ rowVersion: asset.data.rowVersion, reason: '测试归档' }),
     });
     expect(archive.status).toBe(409);
-    expect(((await archive.json()) as { error: { code: string } }).error.code).toBe('ASSET_HAS_ACTIVE_SERVICE_CASES');
+    expect(((await archive.json()) as { error: { code: string } }).error.code).toBe(
+      'ASSET_HAS_ACTIVE_SERVICE_CASES',
+    );
   });
 
   it('4B10: permission enforcement on asset APIs', async () => {
@@ -540,7 +611,9 @@ describe('slice-4 asset module', () => {
     const viewOnly = await limitedUser(cookie, 'asset.view.only', [
       { module: 'asset', canView: true, canEdit: false, canArchive: false },
     ]);
-    expect((await call(`/api/v1/assets/${asset.data.id}`, { headers: { Cookie: viewOnly } })).status).toBe(200);
+    expect(
+      (await call(`/api/v1/assets/${asset.data.id}`, { headers: { Cookie: viewOnly } })).status,
+    ).toBe(200);
     expect(
       (
         await call('/api/v1/assets', {
@@ -589,17 +662,182 @@ describe('slice-4 asset module', () => {
           receivedDate: shanghaiToday(new Date().toISOString()),
           amountCents: item.outstandingCents,
           method: 'bank_transfer',
+          idempotencyKey: crypto.randomUUID(),
         }),
       });
       expect(receipt.status).toBe(201);
     }
   }
 
-  it('4E02: complete blocks unaccepted assets unless admin overrides', async () => {
+  it('completion check lists missing business information and requires contract edit permission', async () => {
+    const cookie = await adminCookie();
+    const created = await call('/api/v1/contracts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ amountCents: 100 }),
+    });
+    expect(created.status).toBe(201);
+    const contract = (await created.json()) as { data: { id: number; rowVersion: number } };
+    const items = await call(`/api/v1/contracts/${contract.data.id}/items`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        rowVersion: contract.data.rowVersion,
+        items: [{ seqNo: 1, quantity: 1, unitPriceCents: 100 }],
+      }),
+    });
+    expect(items.status).toBe(200);
+
+    const checked = await call(`/api/v1/contracts/${contract.data.id}/completion-check`, {
+      headers: { Cookie: cookie },
+    });
+    expect(checked.status).toBe(200);
+    const body = (await checked.json()) as {
+      data: {
+        isComplete: boolean;
+        missingItems: Array<{ key: string }>;
+        payment: { settled: boolean; outstandingCents: number };
+      };
+    };
+    expect(body.data.isComplete).toBe(false);
+    expect(body.data.payment).toMatchObject({ settled: false, outstandingCents: 100 });
+    expect(new Set(body.data.missingItems.map((item) => item.key))).toEqual(
+      new Set([
+        'title',
+        'buyer',
+        'end_user',
+        'opportunity',
+        'item_fields',
+        'shipment',
+        'warranty_start',
+        'warranty_end',
+        'asset_serial_no',
+        'payment_settlement',
+      ]),
+    );
+
+    const viewOnly = await limitedUser(cookie, 'contract.completion.check.view', [
+      { module: 'contract', canView: true, canEdit: false, canArchive: false },
+    ]);
+    expect(
+      (
+        await call(`/api/v1/contracts/${contract.data.id}/completion-check`, {
+          headers: { Cookie: viewOnly },
+        })
+      ).status,
+    ).toBe(403);
+  });
+
+  it('completion check clears when business information is complete and reports partial serial numbers', async () => {
     const data = await signedContractFixture();
     const cookie = await adminCookie();
-    let rowVersion = await startPerforming(cookie, data.contractId);
+    let rowVersion = await contractRowVersion(cookie, data.contractId);
+
+    const shipments = await call(`/api/v1/contracts/${data.contractId}/shipments`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        rowVersion,
+        items: [
+          {
+            trackingNo: 'SF-CHECK-001',
+            shippedAt: '2026-01-15',
+            recipientAddress: '北京市海淀区测试路 1 号',
+            recipientContact: '测试收件人 13800000000',
+          },
+        ],
+      }),
+    });
+    expect(shipments.status).toBe(200);
+    rowVersion = ((await shipments.json()) as { data: { rowVersion: number } }).data.rowVersion;
+
+    const warranty = await call(`/api/v1/contracts/${data.contractId}/warranty`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        rowVersion,
+        warrantyStart: '2026-01-15',
+        warrantyEnd: '2027-01-15',
+      }),
+    });
+    expect(warranty.status).toBe(200);
+
+    const assets = await env.DB.prepare(
+      'SELECT id, row_version FROM asset WHERE contract_item_id = ? AND archived_at IS NULL ORDER BY id',
+    )
+      .bind(data.contractItemId)
+      .all<{ id: number; row_version: number }>();
+    expect(assets.results).toHaveLength(3);
+    for (const [index, asset] of assets.results.entries()) {
+      if (index === assets.results.length - 1) continue;
+      const patched = await call(`/api/v1/assets/${asset.id}`, {
+        method: 'PATCH',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({ serialNo: `SN-CHECK-${index + 1}`, rowVersion: asset.row_version }),
+      });
+      expect(patched.status).toBe(200);
+    }
+
+    const partial = await call(`/api/v1/contracts/${data.contractId}/completion-check`, {
+      headers: { Cookie: cookie },
+    });
+    expect(partial.status).toBe(200);
+    const partialBody = (await partial.json()) as {
+      data: { missingItems: Array<{ key: string; label: string }>; payment: { settled: boolean } };
+    };
+    expect(partialBody.data.missingItems).toContainEqual({
+      key: 'asset_serial_no',
+      label: '设备序列号（1 台未填写）',
+    });
+    expect(partialBody.data.payment.settled).toBe(false);
+
+    const lastAsset = assets.results.at(-1)!;
+    const patchedLast = await call(`/api/v1/assets/${lastAsset.id}`, {
+      method: 'PATCH',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ serialNo: 'SN-CHECK-3', rowVersion: lastAsset.row_version }),
+    });
+    expect(patchedLast.status).toBe(200);
     await settleAllInstallments(cookie, data.contractId);
+
+    const complete = await call(`/api/v1/contracts/${data.contractId}/completion-check`, {
+      headers: { Cookie: cookie },
+    });
+    expect(complete.status).toBe(200);
+    const completeBody = (await complete.json()) as {
+      data: { isComplete: boolean; missingItems: unknown[]; payment: { settled: boolean } };
+    };
+    expect(completeBody.data).toMatchObject({ isComplete: true, payment: { settled: true } });
+    expect(completeBody.data.missingItems).toEqual([]);
+  });
+
+  it('4E02: complete succeeds when payment is settled even if assets are not accepted', async () => {
+    const data = await signedContractFixture();
+    const cookie = await adminCookie();
+    await startPerforming(cookie, data.contractId);
+    await settleAllInstallments(cookie, data.contractId);
+
+    const completed = await call(`/api/v1/contracts/${data.contractId}/complete`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: await contractRowVersion(cookie, data.contractId) }),
+    });
+    expect(completed.status).toBe(200);
+    expect(((await completed.json()) as { data: { status: string } }).data.status).toBe(
+      'completed',
+    );
+    const audit = await env.DB.prepare(
+      "SELECT action FROM audit_log WHERE entity_type='contract' AND entity_id=? AND action LIKE 'contract.complete%' ORDER BY id DESC LIMIT 1",
+    )
+      .bind(data.contractId)
+      .first<{ action: string }>();
+    expect(audit?.action).toBe('contract.complete');
+  });
+
+  it('4E02: complete blocks unsettled payment unless admin overrides', async () => {
+    const data = await signedContractFixture();
+    const cookie = await adminCookie();
+    const rowVersion = await startPerforming(cookie, data.contractId);
 
     const blocked = await call(`/api/v1/contracts/${data.contractId}/complete`, {
       method: 'POST',
@@ -608,7 +846,7 @@ describe('slice-4 asset module', () => {
     });
     expect(blocked.status).toBe(409);
     expect(((await blocked.json()) as { error: { code: string } }).error.code).toBe(
-      'CONTRACT_ACCEPTANCE_INCOMPLETE',
+      'CONTRACT_HAS_EFFECTIVE_RECEIPTS',
     );
 
     const editor = await limitedUser(cookie, 'contract.complete.editor', [
@@ -625,25 +863,25 @@ describe('slice-4 asset module', () => {
     });
     expect(editorBlocked.status).toBe(409);
     expect(((await editorBlocked.json()) as { error: { code: string } }).error.code).toBe(
-      'CONTRACT_ACCEPTANCE_INCOMPLETE',
+      'CONTRACT_HAS_EFFECTIVE_RECEIPTS',
     );
 
-    rowVersion = await contractRowVersion(cookie, data.contractId);
     const overridden = await call(`/api/v1/contracts/${data.contractId}/complete`, {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
-        rowVersion,
-        completionNote: '客户书面确认验收顺延，管理员提前关闭',
+        rowVersion: await contractRowVersion(cookie, data.contractId),
+        completionNote: '客户同意尾款线下结清，管理员提前关闭',
         overrideUnmetConditions: true,
       }),
     });
     expect(overridden.status).toBe(200);
-    expect(((await overridden.json()) as { data: { status: string } }).data.status).toBe('completed');
-    const audit = await env.DB
-      .prepare(
-        "SELECT action FROM audit_log WHERE entity_type='contract' AND entity_id=? AND action LIKE 'contract.complete%' ORDER BY id DESC LIMIT 1",
-      )
+    expect(((await overridden.json()) as { data: { status: string } }).data.status).toBe(
+      'completed',
+    );
+    const audit = await env.DB.prepare(
+      "SELECT action FROM audit_log WHERE entity_type='contract' AND entity_id=? AND action LIKE 'contract.complete%' ORDER BY id DESC LIMIT 1",
+    )
       .bind(data.contractId)
       .first<{ action: string }>();
     expect(audit?.action).toBe('contract.complete_override');
@@ -656,15 +894,13 @@ describe('slice-4 asset module', () => {
     await settleAllInstallments(cookie, data.contractId);
 
     // Sign auto-generated the placeholders; walk each through the lifecycle.
-    const seededRows = await env.DB
-      .prepare(
-        "SELECT id, row_version FROM asset WHERE contract_item_id = ? AND archived_at IS NULL ORDER BY id",
-      )
+    const seededRows = await env.DB.prepare(
+      'SELECT id, row_version FROM asset WHERE contract_item_id = ? AND archived_at IS NULL ORDER BY id',
+    )
       .bind(data.contractItemId)
       .all<{ id: number; row_version: number }>();
     expect(seededRows.results.length).toBe(3);
 
-    let version = seededRows.results[0]!.row_version;
     for (const row of seededRows.results) {
       const delivery = await call(`/api/v1/assets/${row.id}/record-delivery`, {
         method: 'POST',
@@ -684,7 +920,6 @@ describe('slice-4 asset module', () => {
         body: JSON.stringify({ date: '2026-01-17', rowVersion: afterInstall.data.rowVersion }),
       });
       expect(acceptance.status).toBe(200);
-      void version;
     }
 
     const completed = await call(`/api/v1/contracts/${data.contractId}/complete`, {
@@ -693,11 +928,12 @@ describe('slice-4 asset module', () => {
       body: JSON.stringify({ rowVersion: await contractRowVersion(cookie, data.contractId) }),
     });
     expect(completed.status).toBe(200);
-    expect(((await completed.json()) as { data: { status: string } }).data.status).toBe('completed');
-    const audit = await env.DB
-      .prepare(
-        "SELECT action FROM audit_log WHERE entity_type='contract' AND entity_id=? AND action LIKE 'contract.complete%' ORDER BY id DESC LIMIT 1",
-      )
+    expect(((await completed.json()) as { data: { status: string } }).data.status).toBe(
+      'completed',
+    );
+    const audit = await env.DB.prepare(
+      "SELECT action FROM audit_log WHERE entity_type='contract' AND entity_id=? AND action LIKE 'contract.complete%' ORDER BY id DESC LIMIT 1",
+    )
       .bind(data.contractId)
       .first<{ action: string }>();
     expect(audit?.action).toBe('contract.complete');
@@ -738,8 +974,9 @@ describe('slice-4 asset module', () => {
     expect(split.status).toBe(409);
     expect(((await split.json()) as { error: { code: string } }).error.code).toBe('STALE_WRITE');
 
-    const remaining = await env.DB
-      .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(quantity),0) AS qty FROM asset WHERE id = ? AND archived_at IS NULL')
+    const remaining = await env.DB.prepare(
+      'SELECT COUNT(*) AS count, COALESCE(SUM(quantity),0) AS qty FROM asset WHERE id = ? AND archived_at IS NULL',
+    )
       .bind(assetId)
       .first<{ count: number; qty: number }>();
     expect(remaining?.count).toBe(1);
@@ -772,20 +1009,53 @@ describe('slice-4 asset module', () => {
         .bind(contract.data.id)
         .run();
     });
-    const replaced = await callWithDb(hooked, `/api/v1/contracts/${contract.data.id}/payment-installments`, {
-      method: 'PUT',
-      headers: { Cookie: cookie },
-      body: JSON.stringify({
-        items: [{ seqNo: 1, name: '抢写计划', dueDate: '2026-10-31', amountCents: 300000 }],
-        rowVersion: version,
-      }),
-    });
+    const replaced = await callWithDb(
+      hooked,
+      `/api/v1/contracts/${contract.data.id}/payment-installments`,
+      {
+        method: 'PUT',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({
+          items: [{ seqNo: 1, name: '抢写计划', dueDate: '2026-10-31', amountCents: 300000 }],
+          rowVersion: version,
+        }),
+      },
+    );
     expect(replaced.status).toBe(409);
     expect(((await replaced.json()) as { error: { code: string } }).error.code).toBe('STALE_WRITE');
-    const names = await env.DB
-      .prepare('SELECT name FROM payment_installment WHERE contract_id = ? ORDER BY seq_no')
+    const names = await env.DB.prepare(
+      'SELECT name FROM payment_installment WHERE contract_id = ? ORDER BY seq_no',
+    )
       .bind(contract.data.id)
       .all<{ name: string }>();
     expect(names.results.map((row) => row.name)).toEqual(['原计划']);
+  });
+
+  it('returns asset aggregations grouped by contract and device', async () => {
+    const cookie = await adminCookie();
+    const signed = await signedContractFixture();
+
+    const response = await call('/api/v1/assets/aggregations', { headers: { Cookie: cookie } });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: {
+        totalUnits: number;
+        byContract: Array<{ contractId: number | null; unitCount: number }>;
+        byDevice: Array<{ brand: string; model: string; unitCount: number }>;
+      };
+    };
+    expect(body.data.totalUnits).toBeGreaterThanOrEqual(1);
+    expect(body.data.byContract.some((row) => row.contractId === signed.contractId)).toBe(true);
+    expect(body.data.byDevice.length).toBeGreaterThan(0);
+
+    const filtered = await call(`/api/v1/assets/aggregations?contractId=${signed.contractId}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(filtered.status).toBe(200);
+    const filteredBody = (await filtered.json()) as {
+      data: { totalUnits: number; contractCount: number };
+    };
+    expect(filteredBody.data.totalUnits).toBeGreaterThanOrEqual(1);
+    expect(filteredBody.data.contractCount).toBe(1);
   });
 });

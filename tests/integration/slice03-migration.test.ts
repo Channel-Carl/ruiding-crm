@@ -36,19 +36,66 @@ describe('slice-03 migration verification (3A01)', () => {
       )
       .run();
 
-    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(2)); // 0003
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(2, -2)); // 0003–0013
     const legacyOpp = await incr
       .prepare('SELECT row_version FROM opportunity WHERE id = 901')
       .first<{ row_version: number }>();
     expect(legacyOprow(legacyOpp)).toBe(1);
 
-    // Contract machinery usable immediately.
+    // Seed an existing contract before 0014 so the actual amount backfill is verified.
     await incr
       .prepare(
         `INSERT INTO contract (contract_no, title, amount_cents, owner_account_id, created_by_account_id, created_at, updated_at)
          VALUES ('RD260101001', '增量合同', 100, 801, 801, '${NOW}', '${NOW}')`,
       )
       .run();
+    await incr
+      .prepare(
+        `INSERT INTO account_permission (
+          account_id, module, can_view, can_edit, can_archive, updated_at, updated_by_account_id
+        ) VALUES (801, 'contract', 1, 1, 0, '${NOW}', 801)`,
+      )
+      .run();
+    const beforeActualAmount = await incr
+      .prepare('PRAGMA table_info(contract)')
+      .all<{ name: string }>();
+    expect(beforeActualAmount.results.map((column) => column.name)).not.toContain(
+      'actual_amount_cents',
+    );
+
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(-2, -1)); // 0014
+    const migratedContract = await incr
+      .prepare(
+        `SELECT amount_cents, actual_amount_cents FROM contract WHERE contract_no = 'RD260101001'`,
+      )
+      .first<{ amount_cents: number; actual_amount_cents: number }>();
+    expect(migratedContract).toMatchObject({ amount_cents: 100, actual_amount_cents: 100 });
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(-1)); // 0015
+    const migratedPermissions = await incr
+      .prepare(
+        `SELECT module, can_view, can_edit, can_archive,
+                can_view_contract_amount, can_view_actual_contract_amount,
+                can_view_contract_buyer, can_view_payment_status
+         FROM account_permission WHERE account_id = 801 ORDER BY module`,
+      )
+      .all<Record<string, number | string>>();
+    expect(migratedPermissions.results).toEqual([
+      expect.objectContaining({
+        module: 'contract',
+        can_view: 1,
+        can_edit: 1,
+        can_view_contract_amount: 1,
+        can_view_actual_contract_amount: 1,
+        can_view_contract_buyer: 1,
+        can_view_payment_status: 1,
+      }),
+      expect.objectContaining({
+        module: 'payment',
+        can_view: 1,
+        can_edit: 1,
+        can_archive: 0,
+      }),
+    ]);
     expect(await foreignKeyCheck(incr)).toEqual([]);
   });
 });

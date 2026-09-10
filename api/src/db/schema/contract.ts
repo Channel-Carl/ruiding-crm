@@ -42,6 +42,7 @@ export const contract = sqliteTable(
     signDate: text('sign_date'),
     effectiveDate: text('effective_date'),
     amountCents: integer('amount_cents').notNull(),
+    actualAmountCents: integer('actual_amount_cents').notNull().default(0),
     ownerAccountId: integer('owner_account_id')
       .notNull()
       .references(() => account.id, { onDelete: 'restrict' }),
@@ -64,11 +65,7 @@ export const contract = sqliteTable(
   (table) => [
     uniqueIndex('uq_contract_no').on(table.contractNo),
     index('idx_contract_sign_date').on(desc(table.signDate), desc(table.id)),
-    index('idx_contract_owner_status').on(
-      table.ownerAccountId,
-      table.status,
-      desc(table.signDate),
-    ),
+    index('idx_contract_owner_status').on(table.ownerAccountId, table.status, desc(table.signDate)),
     index('idx_contract_active')
       .on(table.status, desc(table.signDate))
       .where(sql`${table.archivedAt} IS NULL AND ${table.status} IN ('signed','performing')`),
@@ -77,6 +74,7 @@ export const contract = sqliteTable(
       sql`${table.status} IN ('draft','signed','performing','completed','cancelled')`,
     ),
     check('contract_amount_non_negative', sql`${table.amountCents} >= 0`),
+    check('contract_actual_amount_non_negative', sql`${table.actualAmountCents} >= 0`),
     check('contract_row_version', sql`${table.rowVersion} >= 1`),
     check(
       'contract_status_fields',
@@ -166,10 +164,7 @@ export const contractItem = sqliteTable(
     check('contract_item_seq_positive', sql`${table.seqNo} > 0`),
     check('contract_item_quantity_positive', sql`${table.quantity} > 0`),
     check('contract_item_price_non_negative', sql`${table.unitPriceCents} >= 0`),
-    check(
-      'contract_item_warranty_months_range',
-      sql`${table.warrantyMonths} BETWEEN 0 AND 240`,
-    ),
+    check('contract_item_warranty_months_range', sql`${table.warrantyMonths} BETWEEN 0 AND 240`),
     check(
       'contract_item_warranty_rule',
       sql`${table.warrantyStartRule} IN ('delivery','installation','acceptance','specified')`,
@@ -231,6 +226,7 @@ export const paymentReceipt = sqliteTable(
     method: text('method').notNull(),
     referenceNo: text('reference_no'),
     remark: text('remark'),
+    idempotencyKey: text('idempotency_key'),
     reversalOfReceiptId: integer('reversal_of_receipt_id').references(
       (): AnySQLiteColumn => paymentReceipt.id,
       { onDelete: 'restrict' },
@@ -250,9 +246,18 @@ export const paymentReceipt = sqliteTable(
     index('idx_receipt_reversal')
       .on(table.reversalOfReceiptId)
       .where(sql`${table.reversalOfReceiptId} IS NOT NULL`),
+    uniqueIndex('uq_receipt_idempotency')
+      .on(table.paymentInstallmentId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    uniqueIndex('uq_receipt_active_reversal')
+      .on(table.reversalOfReceiptId)
+      .where(sql`${table.reversalOfReceiptId} IS NOT NULL AND ${table.voidedAt} IS NULL`),
     check('receipt_amount_positive', sql`${table.amountCents} > 0`),
     check('receipt_method', sql`${table.method} IN ('bank_transfer','cash','other')`),
-    check('receipt_not_self_reversal', sql`${table.reversalOfReceiptId} IS NULL OR ${table.reversalOfReceiptId} != ${table.id}`),
+    check(
+      'receipt_not_self_reversal',
+      sql`${table.reversalOfReceiptId} IS NULL OR ${table.reversalOfReceiptId} != ${table.id}`,
+    ),
     check(
       'receipt_void_group',
       sql`(${table.voidedAt} IS NULL AND ${table.voidedByAccountId} IS NULL AND ${table.voidReason} IS NULL)
@@ -282,7 +287,11 @@ export const contractShipment = sqliteTable(
     }),
   },
   (table) => [
-    index('idx_contract_shipment_contract').on(table.contractId, desc(table.shippedAt), desc(table.id)),
+    index('idx_contract_shipment_contract').on(
+      table.contractId,
+      desc(table.shippedAt),
+      desc(table.id),
+    ),
     check('contract_shipment_row_version', sql`${table.rowVersion} >= 1`),
   ],
 );

@@ -129,6 +129,7 @@ function overviewBlock<T extends { id: number }>(itemSchema: z.ZodType<T>) {
     items: z.array(itemSchema),
     total: z.number().int().nonnegative(),
     forbidden: z.boolean().optional(),
+    paymentStatusVisible: z.boolean().optional(),
   });
 }
 

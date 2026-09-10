@@ -24,6 +24,7 @@ export type ReceiptRow = {
   method: string;
   reference_no: string | null;
   remark: string | null;
+  idempotency_key: string | null;
   reversal_of_receipt_id: number | null;
   voided_at: string | null;
   void_reason: string | null;
@@ -56,6 +57,19 @@ export class PaymentRepository {
       .first<ReceiptRow>();
   }
 
+  findReceiptByIdempotencyKey(
+    installmentId: number,
+    idempotencyKey: string,
+  ): Promise<ReceiptRow | null> {
+    return this.db
+      .prepare(
+        `SELECT * FROM payment_receipt
+         WHERE payment_installment_id = ? AND idempotency_key = ? LIMIT 1`,
+      )
+      .bind(installmentId, idempotencyKey)
+      .first<ReceiptRow>();
+  }
+
   receiptsByInstallment(installmentId: number): Promise<ReceiptRow[]> {
     return this.db
       .prepare(
@@ -81,6 +95,47 @@ export class PaymentRepository {
       .bind(installmentId)
       .first<{ total: number }>();
     return row?.total ?? 0;
+  }
+
+  async effectiveReceivedByInstallmentIds(
+    installmentIds: number[],
+  ): Promise<Map<number, number>> {
+    const totals = new Map<number, number>();
+    if (installmentIds.length === 0) return totals;
+    const placeholders = installmentIds.map(() => '?').join(',');
+    const rows = await this.db
+      .prepare(
+        `SELECT r.payment_installment_id AS installment_id,
+                COALESCE(SUM(r.amount_cents), 0) AS total
+         FROM payment_receipt r
+         WHERE r.payment_installment_id IN (${placeholders})
+           AND r.voided_at IS NULL
+           AND r.reversal_of_receipt_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM payment_receipt rev
+             WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+           )
+         GROUP BY r.payment_installment_id`,
+      )
+      .bind(...installmentIds)
+      .all<{ installment_id: number; total: number }>();
+    for (const row of rows.results) {
+      totals.set(row.installment_id, row.total);
+    }
+    return totals;
+  }
+
+  receiptsByContract(contractId: number): Promise<ReceiptRow[]> {
+    return this.db
+      .prepare(
+        `SELECT r.* FROM payment_receipt r
+         JOIN payment_installment pi ON pi.id = r.payment_installment_id
+         WHERE pi.contract_id = ?
+         ORDER BY r.received_date DESC, r.id DESC`,
+      )
+      .bind(contractId)
+      .all()
+      .then((result) => result.results as ReceiptRow[]);
   }
 
   hasActiveReversal(receiptId: number): Promise<boolean> {
@@ -110,7 +165,14 @@ export class PaymentRepository {
     pageSize: number;
     todayShanghai: string;
   }): Promise<{
-    rows: Array<InstallmentRow & { contract_no: string; contract_title: string; owner_account_id: number; received: number }>;
+    rows: Array<
+      InstallmentRow & {
+        contract_no: string;
+        contract_title: string;
+        owner_account_id: number;
+        received: number;
+      }
+    >;
     total: number;
   }> {
     const where: string[] = [];
@@ -140,7 +202,10 @@ export class PaymentRepository {
     if (input.receivedFrom || input.receivedTo) {
       where.push(
         `EXISTS (SELECT 1 FROM payment_receipt r2 WHERE r2.payment_installment_id = i.id
-           AND r2.voided_at IS NULL AND r2.received_date >= COALESCE(?, '0000-01-01')
+           AND r2.voided_at IS NULL AND r2.reversal_of_receipt_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM payment_receipt rev2
+             WHERE rev2.reversal_of_receipt_id = r2.id AND rev2.voided_at IS NULL)
+           AND r2.received_date >= COALESCE(?, '0000-01-01')
            AND r2.received_date <= COALESCE(?, '9999-12-31'))`,
       );
       params.push(input.receivedFrom ?? null, input.receivedTo ?? null);
@@ -148,22 +213,24 @@ export class PaymentRepository {
     if (input.status) {
       switch (input.status) {
         case 'paid':
-          where.push('(i.cancelled_at IS NOT NULL OR eff.total >= i.amount_cents)');
+          where.push('(i.cancelled_at IS NOT NULL OR COALESCE(eff.total, 0) >= i.amount_cents)');
           break;
         case 'partial':
-          where.push("i.cancelled_at IS NULL AND eff.total > 0 AND eff.total < i.amount_cents");
+          where.push(
+            'i.cancelled_at IS NULL AND COALESCE(eff.total, 0) > 0 AND COALESCE(eff.total, 0) < i.amount_cents',
+          );
           break;
         case 'overdue':
-          where.push("i.cancelled_at IS NULL AND eff.total = 0 AND i.due_date < ?");
+          where.push('i.cancelled_at IS NULL AND COALESCE(eff.total, 0) = 0 AND i.due_date < ?');
           params.push(input.todayShanghai);
           break;
         case 'due':
-          where.push("i.cancelled_at IS NULL AND eff.total = 0 AND i.due_date = ?");
+          where.push('i.cancelled_at IS NULL AND COALESCE(eff.total, 0) = 0 AND i.due_date = ?');
           params.push(input.todayShanghai);
           break;
         default:
           where.push(
-            "i.cancelled_at IS NULL AND COALESCE(eff.total, 0) < i.amount_cents AND i.due_date > ?",
+            'i.cancelled_at IS NULL AND COALESCE(eff.total, 0) < i.amount_cents AND i.due_date > ?',
           );
           params.push(input.todayShanghai);
       }
@@ -173,8 +240,12 @@ export class PaymentRepository {
       .prepare(
         `SELECT COUNT(*) AS count FROM payment_installment i
          JOIN contract c ON c.id = i.contract_id
-         LEFT JOIN (SELECT payment_installment_id, SUM(amount_cents) AS total FROM payment_receipt
-                    WHERE voided_at IS NULL GROUP BY payment_installment_id) eff
+         LEFT JOIN (SELECT r.payment_installment_id, SUM(r.amount_cents) AS total
+                    FROM payment_receipt r
+                    WHERE r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM payment_receipt rev
+                        WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL)
+                    GROUP BY r.payment_installment_id) eff
            ON eff.payment_installment_id = i.id
          ${whereClause}`,
       )
@@ -190,6 +261,13 @@ export class PaymentRepository {
                       WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL)), 0) AS received
          FROM payment_installment i
          JOIN contract c ON c.id = i.contract_id
+         LEFT JOIN (SELECT r.payment_installment_id, SUM(r.amount_cents) AS total
+                    FROM payment_receipt r
+                    WHERE r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM payment_receipt rev
+                        WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL)
+                    GROUP BY r.payment_installment_id) eff
+           ON eff.payment_installment_id = i.id
          ${whereClause}
          ORDER BY i.due_date ASC, i.id ASC
          LIMIT ? OFFSET ?`,

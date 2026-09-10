@@ -61,6 +61,7 @@ function target(task: TaskPublic): string | null {
   if (task.opportunityId) return `/opportunities/${task.opportunityId}`;
   if (task.serviceCaseId) return `/service-cases/${task.serviceCaseId}`;
   if (task.contactId) return `/contacts?contactId=${task.contactId}`;
+  if (task.organizationUnitId) return `/customer-map?id=${task.organizationUnitId}`;
   return null;
 }
 

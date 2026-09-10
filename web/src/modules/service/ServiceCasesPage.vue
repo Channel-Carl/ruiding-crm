@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useQuery } from '@tanstack/vue-query';
 import { Calendar, Clock, Document, List, Refresh, Search } from '@element-plus/icons-vue';
 import type { ServiceCasePublic } from '@ruiding/shared';
 import {
@@ -12,7 +13,8 @@ import {
   serviceCaseMethodLabel,
 } from '@ruiding/shared';
 import { getServiceCaseStats, listServiceCases } from '../../api/service-case';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
+import { beijingBusinessDateRangeToUtcBounds } from '../../lib/beijing-time';
 import { serviceScheduleDisplay as formatScheduled } from '../../lib/service-schedule';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -44,33 +46,97 @@ const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('service'));
 
-const items = ref<ServiceCasePublic[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const statsLoading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
 const editorOpen = ref(false);
 const createInitialAssetId = ref<number | undefined>();
-const stats = ref({
-  all: 0,
-  open: 0,
-  today: 0,
-  week: 0,
-  weekLabel: '',
-});
+const defaultStats = { all: 0, open: 0, today: 0, week: 0, weekLabel: '' };
 
 const q = computed(() => String(route.query.q ?? ''));
 const doneFilter = computed(() => String(route.query.done ?? ''));
 const typeFilter = computed(() => String(route.query.type ?? ''));
 const assetId = computed(() => String(route.query.assetId ?? ''));
-const page = computed(() => Number(route.query.page ?? '1') || 1);
-const pageSize = computed(() => Number(route.query.pageSize ?? '10') || 10);
+const page = computed(() => Math.max(1, Number(route.query.page) || 1));
+const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 10)));
 const scheduledFrom = computed(() => String(route.query.scheduledFrom ?? ''));
 const scheduledTo = computed(() => String(route.query.scheduledTo ?? ''));
 const organizationUnitId = computed(() => String(route.query.organizationUnitId ?? ''));
 const contractIdFilter = computed(() => String(route.query.contractId ?? ''));
 const includeArchived = computed(() => route.query.archived === 'true');
+
+const listFilters = computed(() => ({
+  q: q.value || undefined,
+  done: doneFilter.value === 'true' ? true : doneFilter.value === 'false' ? false : undefined,
+  type: typeFilter.value || undefined,
+  assetId: assetId.value || undefined,
+  installedOrganizationUnitId: organizationUnitId.value || undefined,
+  contractId: contractIdFilter.value || undefined,
+  archived: includeArchived.value || undefined,
+  scheduledFrom: scheduledFrom.value || undefined,
+  scheduledTo: scheduledTo.value || undefined,
+  page: page.value,
+  pageSize: pageSize.value,
+}));
+
+const {
+  data: listResult,
+  isPending: listPending,
+  isError: listIsError,
+  error: listError,
+} = useQuery({
+  queryKey: computed(() => ['service-cases', listFilters.value]),
+  queryFn: ({ signal }) => {
+    const filters = listFilters.value;
+    const scheduledBounds =
+      filters.scheduledFrom
+        ? beijingBusinessDateRangeToUtcBounds(
+            filters.scheduledFrom,
+            filters.scheduledTo || filters.scheduledFrom,
+          )
+        : null;
+    return listServiceCases(
+      {
+        q: filters.q,
+        done: filters.done,
+        type: filters.type,
+        assetId: filters.assetId,
+        installedOrganizationUnitId: filters.installedOrganizationUnitId,
+        contractId: filters.contractId,
+        archived: filters.archived,
+        scheduledFrom: scheduledBounds?.fromUtc,
+        scheduledTo: scheduledBounds?.toUtcExclusive,
+        page: filters.page,
+        pageSize: filters.pageSize,
+      },
+      signal,
+    );
+  },
+});
+
+const items = computed(() => listResult.value?.items ?? []);
+const total = computed(() => listResult.value?.total ?? 0);
+const loading = computed(() => listPending.value);
+const listFailure = computed(() => {
+  if (!listIsError.value || !listError.value) {
+    return { errorMessage: '', forbiddenEmpty: false };
+  }
+  return parseContentLoadFailure(listError.value, '无法加载售后记录');
+});
+const errorMessage = computed(() => listFailure.value.errorMessage);
+const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+watch([listResult, page], () => {
+  const data = listResult.value;
+  if (data && data.items.length === 0 && page.value > 1 && data.total > 0) {
+    setQuery({ page: undefined });
+  }
+});
+
+const { data: statsData, isPending: statsPending } = useQuery({
+  queryKey: ['service-cases', 'stats'],
+  queryFn: ({ signal }) => getServiceCaseStats(signal),
+});
+
+const stats = computed(() => statsData.value ?? defaultStats);
+const statsLoading = computed(() => statsPending.value);
 
 const dateRange = computed(() =>
   scheduledFrom.value || scheduledTo.value ? [scheduledFrom.value, scheduledTo.value] : null,
@@ -161,51 +227,6 @@ const statCards = computed<StatCard[]>(() => [
   },
 ]);
 
-async function loadStats() {
-  statsLoading.value = true;
-  try {
-    stats.value = await getServiceCaseStats();
-  } catch {
-    stats.value = { all: 0, open: 0, today: 0, week: 0, weekLabel: '' };
-  } finally {
-    statsLoading.value = false;
-  }
-}
-
-async function load() {
-  loading.value = true;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    const data = await listServiceCases({
-      q: q.value || undefined,
-      done: doneFilter.value === 'true' ? true : doneFilter.value === 'false' ? false : undefined,
-      type: typeFilter.value || undefined,
-      assetId: assetId.value || undefined,
-      installedOrganizationUnitId: organizationUnitId.value || undefined,
-      contractId: contractIdFilter.value || undefined,
-      archived: includeArchived.value || undefined,
-      scheduledFrom: scheduledFrom.value || undefined,
-      scheduledTo: scheduledTo.value ? `${scheduledTo.value}T23:59:59.999Z` : undefined,
-      page: page.value,
-      pageSize: pageSize.value,
-    });
-    items.value = data.items;
-    total.value = data.total;
-  } catch (error) {
-    const failure = parseContentLoadFailure(error, '无法加载售后记录');
-    errorMessage.value = failure.errorMessage;
-    forbiddenEmpty.value = failure.forbiddenEmpty;
-  } finally {
-    loading.value = false;
-  }
-}
-
-function reload() {
-  void load();
-  void loadStats();
-}
-
 function openCreate() {
   createInitialAssetId.value = undefined;
   editorOpen.value = true;
@@ -232,24 +253,7 @@ onMounted(async () => {
     const { createForAsset: _, ...rest } = route.query;
     void router.replace({ query: rest });
   }
-  reload();
 });
-watch(
-  [
-    q,
-    doneFilter,
-    typeFilter,
-    assetId,
-    scheduledFrom,
-    scheduledTo,
-    organizationUnitId,
-    contractIdFilter,
-    includeArchived,
-    page,
-    pageSize,
-  ],
-  load,
-);
 
 function onCreated(created: ServiceCasePublic) {
   void router.push(`/service-cases/${created.id}`);
@@ -268,7 +272,7 @@ function onCreated(created: ServiceCasePublic) {
 
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
 
-    <el-skeleton v-if="statsLoading && !stats.all" :rows="2" animated />
+    <el-skeleton v-if="statsLoading" :rows="2" animated />
     <section v-else class="stat-cards" aria-label="售后概览">
       <div v-for="card in statCards" :key="card.key" class="stat-card">
         <span class="stat-card__icon" :style="{ color: card.color, background: card.bg }">

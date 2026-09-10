@@ -1,4 +1,10 @@
-import type { ActivityPublic, TaskListItem, TaskPublic, TaskStats } from '@ruiding/shared';
+import type {
+  ActivityPublic,
+  TaskListItem,
+  TaskPublic,
+  TaskStats,
+  TimelineEvent,
+} from '@ruiding/shared';
 import { apiRequest } from './client';
 
 function query(params: Record<string, unknown>): string {
@@ -17,18 +23,19 @@ export interface ListResult<T> {
   total: number;
 }
 
-export async function listActivities(params: Record<string, unknown>) {
-  return apiRequest<ListResult<ActivityPublic>>(`/api/v1/activities${query(params)}`);
+export async function listActivities(params: Record<string, unknown>, signal?: AbortSignal) {
+  return apiRequest<ListResult<ActivityPublic>>(`/api/v1/activities${query(params)}`, { signal });
 }
 
-export async function listTasks(params: Record<string, unknown>) {
+export async function listTasks(params: Record<string, unknown>, signal?: AbortSignal) {
   return apiRequest<{ items: TaskListItem[]; page: number; pageSize: number; total: number }>(
     `/api/v1/tasks${query(params)}`,
+    { signal },
   );
 }
 
-export async function getTaskStats() {
-  return apiRequest<TaskStats>('/api/v1/tasks/stats');
+export async function getTaskStats(signal?: AbortSignal) {
+  return apiRequest<TaskStats>('/api/v1/tasks/stats', { signal });
 }
 
 export async function getTask(id: number) {
@@ -67,17 +74,36 @@ export async function reopenTask(id: number, rowVersion: number) {
   });
 }
 
+export async function archiveTask(id: number, rowVersion: number, reason: string) {
+  return apiRequest<TaskPublic>(`/api/v1/tasks/${id}/archive`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
+export async function restoreTask(id: number, rowVersion: number, reason: string) {
+  return apiRequest<TaskPublic>(`/api/v1/tasks/${id}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
+export async function archiveActivity(id: number, rowVersion: number, reason: string) {
+  return apiRequest<ActivityPublic>(`/api/v1/activities/${id}/archive`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
+export async function restoreActivity(id: number, rowVersion: number, reason: string) {
+  return apiRequest<ActivityPublic>(`/api/v1/activities/${id}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
 export interface TimelineResult {
-  items: Array<{
-    eventId: string;
-    occurredAt: string;
-    eventType: string;
-    category: string;
-    title: string;
-    summary: string | null;
-    actorAccountId: number | null;
-    link: string;
-  }>;
+  items: TimelineEvent[];
   nextCursor: string | null;
 }
 

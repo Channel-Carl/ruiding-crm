@@ -65,12 +65,12 @@ export class ResearchTopicService {
     const displayName = defaultText(input.name, '未命名方向');
     const normalizedName = normalizeName(displayName);
     if (!normalizedName) {
-      throw new AppError('VALIDATION_ERROR', '研究方向规范化后为空', { name: '名称无效' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的研究方向名称', { name: '请填写有效名称' });
     }
     const repo = new ResearchTopicRepository(this.db);
     const existing = await repo.findByNormalizedName(normalizedName);
     if (existing) {
-      throw new AppError('DUPLICATE_TOPIC', `已存在相同研究方向：${existing.name}`, {
+      throw new AppError('DUPLICATE_TOPIC', `已有相同研究方向「${existing.name}」，请换一个名称或打开已有方向`, {
         existingId: String(existing.id),
         existingName: existing.name,
       });
@@ -79,7 +79,7 @@ export class ResearchTopicService {
     if (parentId !== null) {
       const parent = await repo.findById(parentId);
       if (!parent) {
-        throw new AppError('NOT_FOUND', '父节点不存在');
+        throw new AppError('NOT_FOUND', '所选上级研究方向不存在，请重新选择');
       }
     }
     const sortOrder = input.sortOrder ?? 0;
@@ -122,7 +122,7 @@ export class ResearchTopicService {
       const message = error instanceof Error ? error.message : '';
       if (message.toLowerCase().includes('unique')) {
         const dup = await repo.findByNormalizedName(normalizedName);
-        throw new AppError('DUPLICATE_TOPIC', `已存在相同研究方向：${dup?.name ?? displayName}`, {
+        throw new AppError('DUPLICATE_TOPIC', `已有相同研究方向「${dup?.name ?? displayName}」，请换一个名称或打开已有方向`, {
           existingId: dup ? String(dup.id) : '',
           existingName: dup?.name ?? '',
         });
@@ -131,7 +131,7 @@ export class ResearchTopicService {
     }
     const created = await repo.findByNormalizedName(normalizedName);
     if (!created) {
-      throw new AppError('INTERNAL_ERROR', '创建研究方向失败');
+      throw new AppError('INTERNAL_ERROR', '研究方向没有创建成功，请稍后重试');
     }
     await this.db
       .prepare('UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL')
@@ -153,7 +153,7 @@ export class ResearchTopicService {
     const repo = new ResearchTopicRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '研究方向不存在');
+      throw new AppError('NOT_FOUND', '找不到这个研究方向。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -161,11 +161,11 @@ export class ResearchTopicService {
     const name = input.name?.trim() ?? current.name;
     const normalizedName = normalizeName(name);
     if (!normalizedName) {
-      throw new AppError('VALIDATION_ERROR', '研究方向规范化后为空', { name: '名称无效' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的研究方向名称', { name: '请填写有效名称' });
     }
     const clash = await repo.findByNormalizedName(normalizedName);
     if (clash && clash.id !== current.id) {
-      throw new AppError('DUPLICATE_TOPIC', `已存在相同研究方向：${clash.name}`, {
+      throw new AppError('DUPLICATE_TOPIC', `已有相同研究方向「${clash.name}」，请换一个名称或打开已有方向`, {
         existingId: String(clash.id),
         existingName: clash.name,
       });
@@ -224,7 +224,7 @@ export class ResearchTopicService {
     const repo = new ResearchTopicRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '研究方向不存在');
+      throw new AppError('NOT_FOUND', '找不到这个研究方向。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -283,7 +283,7 @@ export class ResearchTopicService {
     const repo = new ResearchTopicRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '研究方向不存在');
+      throw new AppError('NOT_FOUND', '找不到这个研究方向。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -291,14 +291,14 @@ export class ResearchTopicService {
     if (input.parentId !== null) {
       const parent = await repo.findById(input.parentId);
       if (!parent) {
-        throw new AppError('NOT_FOUND', '父节点不存在');
+        throw new AppError('NOT_FOUND', '所选上级研究方向不存在，请重新选择');
       }
     }
     const rows = await repo.listAll();
     const parentOf = new Map(rows.map((row) => [row.id, row.parent_id]));
     const nameOf = new Map(rows.map((row) => [row.id, row.name]));
     if (wouldCreateParentCycle(input.id, input.parentId, parentOf)) {
-      throw new AppError('TREE_CYCLE', '不能将节点移动到自身或后代下面');
+      throw new AppError('TREE_CYCLE', '不能把研究方向挪到自己或下级下面。请换一个上级。');
     }
     const fromPath = ancestorPath(input.id, parentOf, nameOf);
     const toPath =

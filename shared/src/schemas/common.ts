@@ -3,12 +3,12 @@ import { isBusinessDate, isUtcDateTime } from '../enums/sales';
 
 export const businessDateSchema = z
   .string()
-  .refine(isBusinessDate, '日期格式必须为 YYYY-MM-DD');
+  .refine(isBusinessDate, '请选择有效日期');
 export type BusinessDateInput = z.infer<typeof businessDateSchema>;
 
 export const utcDateTimeSchema = z
   .string()
-  .refine(isUtcDateTime, '时间必须为 RFC3339 UTC 格式');
+  .refine(isUtcDateTime, '请选择有效时间');
 export type UtcDateTimeInput = z.infer<typeof utcDateTimeSchema>;
 
 /** Non-negative safe-integer amount in fen (RMB cents). */
@@ -16,14 +16,14 @@ export const nonNegativeCentsSchema = z
   .number()
   .int()
   .nonnegative()
-  .refine(Number.isSafeInteger, '金额超出安全整数范围');
+  .refine(Number.isSafeInteger, '金额太大，系统存不下，请核对后再填');
 
 /** Strictly positive safe-integer amount in fen. */
 export const positiveCentsSchema = z
   .number()
   .int()
   .positive()
-  .refine(Number.isSafeInteger, '金额超出安全整数范围');
+  .refine(Number.isSafeInteger, '金额太大，系统存不下，请核对后再填');
 
 export const rowVersionSchema = z.number().int().positive();
 

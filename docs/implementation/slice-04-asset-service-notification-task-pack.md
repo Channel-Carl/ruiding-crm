@@ -16,6 +16,7 @@
 - 一个有明确序列号的 asset 代表一台设备且 quantity=1；批量占位可 quantity>1，但补序列号时必须拆成单台记录。
 - 售后 resolved 表示技术问题已解决；closed 表示结果、费用和客户确认已补齐。
 - closed 后复发新建 related case，不重开覆盖历史。cancelled 误取消的恢复也采用新事件关联旧事件。
+- 已批准扩展：一条售后可关联 1–50 台跨合同设备；`service_case.asset_id` 保留为兼容主设备，完整关系以 `service_case_asset` 为准。
 - 通知已读和业务解决是两条独立状态；Cron 只能设/清 resolved_at，不能替用户设 read_at。
 
 ## 3. 子任务 4A：数据库迁移、task 重建与共享类型
@@ -120,9 +121,11 @@
 售后编号使用 `SV` + `YYMMDD` + 三位序号，与合同共用 `business_number_counter` 但 document_type=`service_case`，同样 batch 原子、每日重置、上限 999。
 
 - `GET /api/v1/service-cases`
+- `GET /api/v1/service-cases/asset-options`
 - `POST /api/v1/service-cases`
 - `GET /api/v1/service-cases/:id`
 - `PATCH /api/v1/service-cases/:id`
+- `PUT /api/v1/service-cases/:id/assets`
 - `POST /api/v1/service-cases/:id/change-status`
 - `POST /api/v1/service-cases/:id/resolve`
 - `POST /api/v1/service-cases/:id/close`
@@ -136,7 +139,9 @@
 - `GET /api/v1/service-cases/:id/parts`
 - `POST/PATCH/DELETE /api/v1/service-cases/:id/parts[/:partId]`
 
-列表筛选：编号/q、状态、优先级、负责人、设备、安装客户、类型、收费类型、预约区间、报告日期、是否逾期未处理。默认未关闭优先、priority、reported_at。
+列表筛选：编号/q、状态、优先级、负责人、任意关联设备、合同、安装客户、类型、收费类型、预约区间、报告日期、是否逾期未处理。默认未关闭优先、priority、reported_at。
+
+增量迁移 `0013_service_case_asset_links.sql` 创建多设备关联表，并将历史 `asset_id` 全量回填为序号 1；旧字段持续与第一台设备同步。设备调整要求乐观锁，主记录、关联关系和审计在同一 D1 batch 中提交；resolved/closed/cancelled 禁止调整。
 
 ### 5.2 状态机
 
@@ -164,7 +169,8 @@ new → diagnosing → waiting_customer / waiting_part / scheduled
 
 ### 5.4 前端
 
-- 售后中心列表和看板；详情显示设备信息、问题、状态时间轴、处理记录、下一步待办、配件、费用和结案区。
+- 售后中心列表和看板；列表展示合同、甲方/实际使用者、多设备产品及序列号、服务内容/方式；详情按合同分组展示设备、问题、状态时间轴、处理记录、下一步待办、配件、费用和结案区。
+- 合同详情发货信息下方展示本合同最近 5 条售后，支持原页共享弹窗发起，并可跳转带合同筛选的售后中心。
 - 从设备详情新建时自动带入资产、客户、型号、序列号、保修派生状态。
 - action 时间轴明确显示已作废记录但默认折叠内容；不能让它看似从未存在。
 - resolve/close 使用独立确认向导，显示缺失项。
@@ -193,17 +199,17 @@ new → diagnosing → waiting_customer / waiting_part / scheduled
 - `POST /api/v1/notifications/:id/unread`
 - `POST /api/v1/notifications/:id/resolve`：仅 system/admin 或业务动作内部使用；普通用户不可伪造业务解决。
 
-用户只能读写自己的通知。跳转前服务端/前端重新检查目标对象权限；无权限时显示“对象不可访问”，不泄漏标题外的业务详情。
+用户只能读写自己的通知，并且通知内容继续受目标业务模块的查看权限约束：设备保修→`asset`、回款逾期→`payment`、待办到期→`work`、商机提醒→`opportunity`/兼容 `research`、售后预约→`service`。负责人或执行人身份不越过模块权限；无对应查看权限时，列表、分页总数、未读角标和读/未读操作均排除该通知，Cron 也不为其新建通知。历史通知在权限撤销后立即隐藏，权限恢复后重新可见。`system` 类型没有业务对象，仍按明确收件人可见。管理员绕过模块权限。
 
 ### 6.2 调度
 
 Worker `scheduled()` 在 UTC `0 23 * * *`（北京时间 07:00）依次分发独立 job：
 
-1. `warranty_expiry`：今天 ≤ warranty_until ≤ 今天+30 天，接收人为设备售后负责人。
-2. `payment_overdue`：未结清且 due_date < 今天，接收人为合同负责人及具合同管理权限的 active 管理员。
-3. `task_due`：今日到期或已逾期 pending task，接收人为执行人。
-4. `opportunity_stale`：open 商机达到停滞阈值或缺下一步，接收人为负责人。
-5. `service_schedule`：scheduled_at 落在次日北京时间，接收人为售后负责人。
+1. `warranty_expiry`：今天 ≤ warranty_until ≤ 今天+30 天，接收人为具有设备查看权限的设备售后负责人。
+2. `payment_overdue`：合同最近一次未归档发货已满 90 天且累计有效到款低于合同金额；无发货记录不提醒。接收人为合同负责人及具回款查看权限的 active 管理员/账号。由于发货记录不分摊合同金额，多次发货以最近一次发货日作为完整发货节点，每份合同仅生成一条当前 episode 提醒。
+3. `task_due`：今日到期或已逾期 pending task，接收人为具有工作台查看权限的执行人。
+4. `opportunity_stale`：open 商机达到停滞阈值或缺下一步，接收人为具有销售机会查看权限的负责人（兼容旧 `research` 权限）。
+5. `service_schedule`：scheduled_at 落在次日北京时间，接收人为具有售后查看权限的售后负责人。
 6. `maintenance_cleanup`：清过期 session 和超过设计保留期的 login_attempt，不生成业务通知。
 
 ### 6.3 幂等、分页与解决
@@ -226,12 +232,12 @@ Worker `scheduled()` 在 UTC `0 23 * * *`（北京时间 07:00）依次分发独
 
 - 4D01：六个 job 在正确北京时间边界扫描，UTC 转换测试覆盖夏令时无关场景。
 - 4D02：同一 scheduled_for 重复触发只执行一次；并发触发无重复通知。
-- 4D03：五类通知接收人完全符合设计，停用账号不接收。
+- 4D03：五类通知接收人完全符合设计，停用账号或缺少目标模块查看权限的账号不接收；负责人身份不绕过权限。
 - 4D04：持续条件、日期改变、条件解决、再次出现四种 episode 行为准确。
 - 4D05：read_at 与 resolved_at 互不覆盖；用户不能操作他人通知。
 - 4D06：单对象失败不阻断后续对象，job 标 partial 且可诊断。
 - 4D07：扫描每批 ≤200，使用索引，无整表一次性读取。
-- 4D08：目标对象无权限时通知跳转不泄漏业务数据。
+- 4D08：目标对象无权限时，通知列表、总数、未读角标、读写接口和 Cron 均不泄漏业务数据。
 - 4D09：cleanup 只删过期运行支撑数据，不碰 audit 和业务数据。
 - 4D10：生产无公开 Cron 调试入口。
 

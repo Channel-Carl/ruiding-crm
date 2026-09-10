@@ -27,15 +27,22 @@ export class NotificationService {
     return new NotificationRepository(this.db);
   }
 
-  private assertRecipient(row: NotificationRow | null, recipientAccountId: number): NotificationRow {
+  private assertRecipient(
+    row: NotificationRow | null,
+    recipientAccountId: number,
+  ): NotificationRow {
     if (!row || row.recipient_account_id !== recipientAccountId) {
-      throw new AppError('NOTIFICATION_ACCESS_DENIED', '无权访问该通知');
+      throw new AppError(
+        'NOTIFICATION_ACCESS_DENIED',
+        '你没有权限看这条通知。请刷新通知列表后再试。',
+      );
     }
     return row;
   }
 
   async list(input: {
     recipientAccountId: number;
+    recipientIsAdmin: boolean;
     page: number;
     pageSize: number;
     unreadOnly?: boolean;
@@ -51,45 +58,81 @@ export class NotificationService {
     };
   }
 
-  async unreadCount(recipientAccountId: number): Promise<{ count: number }> {
-    const count = await this.repo().countUnread(recipientAccountId);
+  async unreadCount(
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+  ): Promise<{ count: number }> {
+    const count = await this.repo().countUnread(recipientAccountId, recipientIsAdmin);
     return { count };
   }
 
-  async markRead(input: { id: number; recipientAccountId: number; now: string }) {
-    const row = await this.repo().findByIdForRecipient(input.id, input.recipientAccountId);
+  async markRead(input: {
+    id: number;
+    recipientAccountId: number;
+    recipientIsAdmin: boolean;
+    now: string;
+  }) {
+    const row = await this.repo().findByIdForRecipient(
+      input.id,
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+    );
     this.assertRecipient(row, input.recipientAccountId);
-    await this.repo().markRead(input.id, input.recipientAccountId, input.now);
-    const updated = await this.repo().findByIdForRecipient(input.id, input.recipientAccountId);
+    await this.repo().markRead(
+      input.id,
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+      input.now,
+    );
+    const updated = await this.repo().findByIdForRecipient(
+      input.id,
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+    );
     return toPublicNotification(updated!);
   }
 
-  async markUnread(input: { id: number; recipientAccountId: number }) {
-    const row = await this.repo().findByIdForRecipient(input.id, input.recipientAccountId);
+  async markUnread(input: { id: number; recipientAccountId: number; recipientIsAdmin: boolean }) {
+    const row = await this.repo().findByIdForRecipient(
+      input.id,
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+    );
     this.assertRecipient(row, input.recipientAccountId);
-    await this.repo().markUnread(input.id, input.recipientAccountId);
-    const updated = await this.repo().findByIdForRecipient(input.id, input.recipientAccountId);
+    await this.repo().markUnread(input.id, input.recipientAccountId, input.recipientIsAdmin);
+    const updated = await this.repo().findByIdForRecipient(
+      input.id,
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+    );
     return toPublicNotification(updated!);
   }
 
-  async readAll(input: { recipientAccountId: number; now: string }) {
-    const updated = await this.repo().readAll(input.recipientAccountId, input.now);
+  async readAll(input: { recipientAccountId: number; recipientIsAdmin: boolean; now: string }) {
+    const updated = await this.repo().readAll(
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+      input.now,
+    );
     return { updated };
   }
 
   async resolve(input: { id: number; now: string; reason?: string }) {
     const row = await this.repo().findById(input.id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '通知不存在');
+      throw new AppError('NOT_FOUND', '找不到这条通知。请刷新通知列表后再试。');
     }
     if (row.entity_type !== 'system' && row.entity_id === null) {
-      throw new AppError('NOTIFICATION_ENTITY_INVALID', '通知关联对象无效');
+      throw new AppError(
+        'NOTIFICATION_ENTITY_INVALID',
+        '这条通知关联的对象已经不在了，请刷新通知列表',
+      );
     }
     const resolved = await this.repo().resolveById(input.id, input.now);
     if (!resolved) {
       const current = await this.repo().findById(input.id);
       if (!current) {
-        throw new AppError('NOT_FOUND', '通知不存在');
+        throw new AppError('NOT_FOUND', '找不到这条通知。请刷新通知列表后再试。');
       }
       return toPublicNotification(current);
     }

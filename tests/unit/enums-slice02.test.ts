@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import {
   ACTIVITY_TYPES,
   COMPETITOR_STATUSES,
-  DEFAULT_STALE_DAYS_BY_STAGE,
   INFLUENCE_LEVELS,
   isBackwardStageMove,
   isBusinessDate,
@@ -109,19 +108,6 @@ describe('stage probability defaults match the frozen task pack', () => {
       spec_aligned: 75,
       procurement: 85,
       commercial: 95,
-    });
-  });
-
-  it('uses the frozen stale thresholds by stage group', () => {
-    expect(DEFAULT_STALE_DAYS_BY_STAGE).toEqual({
-      lead: 30,
-      need_confirmed: 30,
-      project_formed: 45,
-      budget_confirmed: 45,
-      solution_proposed: 21,
-      spec_aligned: 21,
-      procurement: 21,
-      commercial: 21,
     });
   });
 

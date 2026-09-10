@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import {
   createAccountRequestSchema,
+  deleteAccountRequestSchema,
+  archiveCenterListQuerySchema,
   patchAccountRequestSchema,
   putPermissionsRequestSchema,
   resetPasswordRequestSchema,
@@ -20,6 +22,8 @@ import { AuditService } from './audit.service';
 import { queryInt } from '../../lib/query';
 import { JobRunRepository } from '../../db/repositories/job-run.repository';
 import { dispatchCronJobs, toPublicJobRun } from '../../jobs/cron-dispatcher';
+import { parseQuery } from '../../lib/parse-query';
+import { ArchiveService } from './archive.service';
 
 export const systemRoutes = new Hono<AppBindings>();
 
@@ -30,8 +34,19 @@ systemRoutes.get('/system/accounts', requireAdmin, async (c) => {
   return c.json(success(data, c.get('requestId')));
 });
 
+systemRoutes.get('/system/archive', requireAdmin, async (c) => {
+  const query = parseQuery(archiveCenterListQuerySchema, {
+    type: c.req.query('type') || undefined,
+    q: c.req.query('q') || undefined,
+    page: c.req.query('page'),
+    pageSize: c.req.query('pageSize'),
+  });
+  const data = await new ArchiveService(c.env.DB).list(query);
+  return c.json(success(data, c.get('requestId')));
+});
+
 systemRoutes.post('/system/accounts', requireAdmin, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createAccountRequestSchema);
   const created = await new AccountService(c.env.DB).create({
     actor,
@@ -47,7 +62,7 @@ systemRoutes.post('/system/accounts', requireAdmin, async (c) => {
 });
 
 systemRoutes.patch('/system/accounts/:id', requireAdmin, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchAccountRequestSchema);
   const updated = await new AccountService(c.env.DB).patch({
     actor,
@@ -63,8 +78,22 @@ systemRoutes.patch('/system/accounts/:id', requireAdmin, async (c) => {
   return c.json(success(updated, c.get('requestId')));
 });
 
+systemRoutes.delete('/system/accounts/:id', requireAdmin, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, deleteAccountRequestSchema);
+  await new AccountService(c.env.DB).delete({
+    actor,
+    id: Number(c.req.param('id')),
+    rowVersion: body.rowVersion,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
+  });
+  return c.json(success({ deleted: true }, c.get('requestId')));
+});
+
 systemRoutes.post('/system/accounts/:id/reset-password', requireAdmin, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, resetPasswordRequestSchema);
   const updated = await new AccountService(c.env.DB).resetPassword({
     actor,
@@ -79,13 +108,14 @@ systemRoutes.post('/system/accounts/:id/reset-password', requireAdmin, async (c)
 });
 
 systemRoutes.put('/system/accounts/:id/permissions', requireAdmin, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putPermissionsRequestSchema);
   const updated = await new AccountService(c.env.DB).replacePermissions({
     actor,
     id: Number(c.req.param('id')),
     rowVersion: body.rowVersion,
     permissions: body.permissions,
+    contractFieldPermissions: body.contractFieldPermissions,
     now: nowUtc(),
     requestId: c.get('requestId'),
     ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
@@ -102,7 +132,10 @@ systemRoutes.get('/system/job-runs', requireAdmin, async (c) => {
 /** Local/preview only: run scheduled jobs (E2E and integration tests). */
 systemRoutes.post('/system/trigger-cron', requireAdmin, async (c) => {
   if (c.env.ENVIRONMENT === 'production') {
-    throw new AppError('FORBIDDEN', '生产环境不可手动触发定时任务');
+    throw new AppError(
+      'FORBIDDEN',
+      '正式环境不能手动跑定时任务。请在 Preview 环境操作，或联系系统负责人。',
+    );
   }
   await dispatchCronJobs(c.env, Date.now());
   return c.json(success({ triggered: true }, c.get('requestId')));
@@ -133,13 +166,20 @@ systemRoutes.get('/system/audit-logs', requireAdmin, async (c) => {
   return c.json(success(data, c.get('requestId')));
 });
 
-async function loadActor(db: D1Database, id: number | undefined): Promise<AccountRow> {
+async function loadActor(
+  db: D1Database,
+  id: number | undefined,
+  authenticated?: AccountRow,
+): Promise<AccountRow> {
   if (!id) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
+  }
+  if (authenticated?.id === id) {
+    return authenticated;
   }
   const row = await new AccountRepository(db).findById(id);
   if (!row) {
-    throw new AppError('UNAUTHENTICATED', '请先登录');
+    throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
   }
   return row;
 }

@@ -30,7 +30,7 @@ function decodeCursor(cursor: string): ReturnType<typeof toAnchor> {
   const parts = cursor.split(SEPARATOR);
   const occurredAt = parts[0];
   if (parts.length !== 4 || !occurredAt || !Number.isFinite(Number(parts[3]))) {
-    throw new AppError('VALIDATION_ERROR', '游标格式不正确', { cursor: 'invalid' });
+    throw new AppError('VALIDATION_ERROR', '列表位置失效了，请刷新页面后再继续往下翻', { cursor: 'invalid' });
   }
   return {
     occurredAt,
@@ -95,7 +95,10 @@ export class TimelineService {
       .prepare('SELECT module FROM account_permission WHERE account_id = ? AND can_view = 1')
       .bind(accountId)
       .all<{ module: string }>();
-    return new Set(rows.results.map((row) => row.module));
+    const allowed = new Set(rows.results.map((row) => row.module));
+    // Research is an alternate entry permission for the merged opportunity module.
+    if (allowed.has('research')) allowed.add('opportunity');
+    return allowed;
   }
 
   /** < 0 when event sorts strictly before the anchor (older or lower priority). */

@@ -3,6 +3,7 @@ import type { AccountRow, PermissionRow } from '../../db/repositories/account.re
 
 export function toPublicAccount(account: AccountRow, permissions: PermissionRow[]) {
   const byModule = new Map(permissions.map((row) => [row.module, row]));
+  const contractPermission = byModule.get('contract');
   return {
     id: account.id,
     username: account.username,
@@ -23,5 +24,11 @@ export function toPublicAccount(account: AccountRow, permissions: PermissionRow[
         canArchive: row?.can_archive === 1,
       };
     }),
+    contractFieldPermissions: {
+      canViewAmount: contractPermission?.can_view_contract_amount === 1,
+      canViewActualAmount: contractPermission?.can_view_actual_contract_amount === 1,
+      canViewBuyer: contractPermission?.can_view_contract_buyer === 1,
+      canViewPaymentStatus: contractPermission?.can_view_payment_status === 1,
+    },
   };
 }

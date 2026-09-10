@@ -1,30 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import type { OpportunityListItem, OpportunityStats } from '@ruiding/shared';
+import { useQuery, useQueryClient } from '@tanstack/vue-query';
+import { ElMessage } from 'element-plus';
+import type { OpportunityListItem } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
 import { createOpp, listOpps, oppStats } from '../../api/opportunity';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
 import { getContact } from '../../api/contact';
 import { getOrg, searchOrgs } from '../../api/organization';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { beijingToday } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
 import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 // slice-06 §2.4: legacy `research` permission keeps working for sales opportunities.
 const canEdit = computed(() => auth.canEdit('opportunity') || auth.canEdit('research'));
 
-const items = ref<OpportunityListItem[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
-const stats = ref<OpportunityStats | null>(null);
-const statsError = ref(false);
 const owners = ref<AccountOption[]>([]);
 
 const editorOpen = ref(false);
@@ -98,11 +95,66 @@ const ownerFilter = computed(() => String(route.query.owner ?? ''));
 const fromFilter = computed(() => String(route.query.from ?? ''));
 const toFilter = computed(() => String(route.query.to ?? ''));
 const sort = computed(() => String(route.query.sort ?? 'expectedCloseAsc'));
-const healthFilter = computed(() => String(route.query.health ?? ''));
 const missingNextFilter = computed(() => String(route.query.missingNextAction ?? ''));
 const organizationUnitId = computed(() => String(route.query.organizationUnitId ?? ''));
-const page = computed(() => Number(route.query.page ?? '1') || 1);
-const pageSize = computed(() => Number(route.query.pageSize ?? '20') || 20);
+const page = computed(() => Math.max(1, Number(route.query.page) || 1));
+const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
+
+const listFilters = computed(() => ({
+  q: q.value || undefined,
+  trackingStatus: trackingFilter.value || undefined,
+  status: statusFilter.value || undefined,
+  source: sourceFilter.value || undefined,
+  ownerAccountId: ownerFilter.value || undefined,
+  expectedCloseFrom: fromFilter.value || undefined,
+  expectedCloseTo: toFilter.value || undefined,
+  sort: sort.value || undefined,
+  missingNextAction: missingNextFilter.value || undefined,
+  organizationUnitId: organizationUnitId.value || undefined,
+  page: page.value,
+  pageSize: pageSize.value,
+}));
+
+const {
+  data: listResult,
+  isPending: listPending,
+  isError: listIsError,
+  error: listError,
+} = useQuery({
+  queryKey: computed(() => ['opportunities', listFilters.value]),
+  queryFn: ({ signal }) => listOpps(listFilters.value, signal),
+});
+
+const items = computed(() => listResult.value?.items ?? []);
+const total = computed(() => listResult.value?.total ?? 0);
+const loading = computed(() => listPending.value);
+const listFailure = computed(() => {
+  if (!listIsError.value || !listError.value) {
+    return { errorMessage: '', forbiddenEmpty: false };
+  }
+  return parseContentLoadFailure(listError.value, '无法加载销售机会');
+});
+const errorMessage = computed(() => listFailure.value.errorMessage);
+const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+watch([listResult, page], () => {
+  const data = listResult.value;
+  if (data && data.items.length === 0 && page.value > 1 && data.total > 0) {
+    setQuery({ page: undefined });
+  }
+});
+
+const {
+  data: stats,
+  isError: statsIsError,
+} = useQuery({
+  queryKey: ['opportunities', 'stats'],
+  queryFn: ({ signal }) => oppStats(signal),
+});
+
+function invalidateOpportunities() {
+  return queryClient.invalidateQueries({ queryKey: ['opportunities'] });
+}
 
 function setQuery(next: Record<string, string | number | undefined>) {
   const query = { ...route.query, ...next };
@@ -110,46 +162,6 @@ function setQuery(next: Record<string, string | number | undefined>) {
     if (value === '' || value === undefined) delete query[key];
   }
   void router.replace({ query });
-}
-
-async function load() {
-  loading.value = true;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    const data = await listOpps({
-      q: q.value || undefined,
-      trackingStatus: trackingFilter.value || undefined,
-      status: statusFilter.value || undefined,
-      source: sourceFilter.value || undefined,
-      ownerAccountId: ownerFilter.value || undefined,
-      expectedCloseFrom: fromFilter.value || undefined,
-      expectedCloseTo: toFilter.value || undefined,
-      sort: sort.value || undefined,
-      health: healthFilter.value || undefined,
-      missingNextAction: missingNextFilter.value || undefined,
-      organizationUnitId: organizationUnitId.value || undefined,
-      page: page.value,
-      pageSize: pageSize.value,
-    });
-    items.value = data.items;
-    total.value = data.total;
-  } catch (error) {
-    const failure = parseContentLoadFailure(error, '无法加载销售机会');
-    errorMessage.value = failure.errorMessage;
-    forbiddenEmpty.value = failure.forbiddenEmpty;
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadStats() {
-  statsError.value = false;
-  try {
-    stats.value = await oppStats();
-  } catch {
-    statsError.value = true;
-  }
 }
 
 onMounted(async () => {
@@ -160,7 +172,6 @@ onMounted(async () => {
     .catch(() => {
       owners.value = [];
     });
-  void loadStats();
   if (route.query.create === '1') {
     form.value.organizationUnitId = Number(route.query.organizationUnitId ?? 0) || 0;
     form.value.primaryContactId = String(route.query.primaryContactId ?? '');
@@ -183,25 +194,7 @@ onMounted(async () => {
     }
     if (canEdit.value) editorOpen.value = true;
   }
-  await load();
 });
-watch(
-  [
-    q,
-    trackingFilter,
-    statusFilter,
-    sourceFilter,
-    ownerFilter,
-    fromFilter,
-    toFilter,
-    sort,
-    healthFilter,
-    organizationUnitId,
-    page,
-    pageSize,
-  ],
-  load,
-);
 
 function deltaBps(current: number, previous: number): number | null {
   if (previous <= 0) return null;
@@ -239,21 +232,8 @@ const kpiCards = computed(() => {
       clickable: false,
       active: false,
     },
-    {
-      key: 'stale',
-      label: '停滞商机',
-      value: data.staleCount.toLocaleString('zh-CN'),
-      sub: '超过跟进阈值，点击筛选',
-      delta: null,
-      clickable: true,
-      active: healthFilter.value === 'stale',
-    },
   ];
 });
-
-function toggleStale() {
-  setQuery({ health: healthFilter.value === 'stale' ? '' : 'stale', page: 1 });
-}
 
 const BUCKET_DOT: Record<string, string> = {
   tracking: 'dot-tracking',
@@ -300,10 +280,8 @@ function activityDay(value: string | null): string {
   return new Date(value).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
 }
 
-const todayBeijing = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
-
 function isOverdue(row: OpportunityListItem): boolean {
-  return row.status === 'open' && !!row.expectedCloseDate && row.expectedCloseDate < todayBeijing;
+  return row.status === 'open' && !!row.expectedCloseDate && row.expectedCloseDate < beijingToday();
 }
 
 type TagTone = 'primary' | 'success' | 'warning' | 'info' | 'danger';
@@ -379,11 +357,10 @@ async function onCreate() {
       expectedCloseDate: form.value.expectedCloseDate || null,
     });
     editorOpen.value = false;
-    void loadStats();
+    await invalidateOpportunities();
     void router.push(`/opportunities/${created.id}`);
   } catch (error) {
-    errorMessage.value =
-      formatApiError(error, '创建失败，请重试');
+    ElMessage.error(formatApiError(error, '创建失败，请重试'));
   }
 }
 </script>
@@ -400,14 +377,14 @@ async function onCreate() {
 
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
     <el-alert
-      v-if="statsError"
+      v-if="statsIsError"
       title="商机指标加载失败，列表不受影响"
       type="warning"
       :closable="false"
       show-icon
     />
 
-    <el-skeleton v-if="!stats && !statsError" :rows="3" animated />
+    <el-skeleton v-if="!stats && !statsIsError" :rows="3" animated />
 
     <section v-if="stats" class="kpi-strip" aria-label="商机概览">
       <div
@@ -421,22 +398,13 @@ async function onCreate() {
         <div class="kpi-foot">
           <span class="kpi-sub">{{ card.sub }}</span>
           <span
-            v-if="card.key !== 'stale' && card.delta !== null"
+            v-if="card.delta !== null"
             class="kpi-delta"
             :class="deltaTone(card.delta)"
           >
             环比 {{ formatDelta(card.delta) }}
           </span>
         </div>
-        <button
-          v-if="card.clickable"
-          type="button"
-          class="kpi-toggle"
-          :class="{ active: card.active }"
-          @click="toggleStale"
-        >
-          {{ card.active ? '取消筛选' : '查看名单' }}
-        </button>
       </div>
     </section>
 

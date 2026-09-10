@@ -25,13 +25,14 @@
     "build": "pnpm --filter @ruiding/web build",
     "db:migrate:local": "wrangler d1 migrations apply ruiding-crm-local --local",
     "db:migrate:preview": "wrangler d1 migrations apply ruiding-crm-preview --env preview --remote",
-    "db:migrate:prod": "echo \"Production migration requires explicit authorization\" && exit 1",
+    "db:migrate:prod": "wrangler d1 migrations apply ruiding-crm-prod --env production --remote",
     "db:seed:local": "tsx scripts/seed-local.ts",
     "db:seed:preview": "tsx scripts/seed-preview.ts",
     "deploy:dry-run": "pnpm build && wrangler deploy --dry-run --outdir .wrangler/dry-run --env=\"\"",
     "deploy:preview": "pnpm build && wrangler deploy --env preview",
+    "deploy:prod": "pnpm build && wrangler deploy --env production",
     "ship:preview": "pnpm typecheck && pnpm db:migrate:preview && pnpm deploy:preview",
-    "deploy:prod": "echo \"Production deploy requires explicit authorization\" && exit 1",
+    "ship:prod": "pnpm typecheck && pnpm db:migrate:prod && pnpm deploy:prod",
     "cf-typegen": "wrangler types --env-interface Env api/src/worker-configuration.d.ts"
   },
   "devDependencies": {

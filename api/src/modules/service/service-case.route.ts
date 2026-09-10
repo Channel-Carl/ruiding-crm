@@ -8,15 +8,18 @@ import {
   createServiceCaseRequestSchema,
   followUpServiceCaseRequestSchema,
   patchServiceCaseRequestSchema,
+  putServiceCaseAssetsRequestSchema,
   resolveServiceCaseRequestSchema,
   restoreServiceCaseRequestSchema,
   serviceCaseListQuerySchema,
+  serviceCaseAssetOptionsQuerySchema,
   servicePartInputSchema,
   voidServiceActionRequestSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
+import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { requireAuth, requireModule } from '../../middleware/session';
@@ -28,7 +31,7 @@ const edit = requireModule('service', 'edit');
 const archivePerm = requireModule('service', 'archive');
 
 function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
-  return serviceCaseListQuerySchema.parse({
+  return parseQuery(serviceCaseListQuerySchema, {
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q') || undefined,
@@ -36,6 +39,7 @@ function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
     priority: c.req.query('priority') || undefined,
     ownerAccountId: c.req.query('ownerAccountId'),
     assetId: c.req.query('assetId'),
+    contractId: c.req.query('contractId'),
     installedOrganizationUnitId: c.req.query('installedOrganizationUnitId'),
     type: c.req.query('type') || undefined,
     chargeType: c.req.query('chargeType') || undefined,
@@ -61,8 +65,29 @@ serviceCaseRoutes.get('/service-cases', requireAuth, view, async (c) => {
   return c.json(success(data, c.get('requestId')));
 });
 
+serviceCaseRoutes.get('/service-cases/stats', requireAuth, view, async (c) => {
+  const data = await new ServiceCaseService(c.env.DB).stats(nowUtc());
+  return c.json(success(data, c.get('requestId')));
+});
+
+serviceCaseRoutes.get('/service-cases/asset-options', requireAuth, edit, async (c) => {
+  const query = parseQuery(serviceCaseAssetOptionsQuerySchema, {
+    page: c.req.query('page'),
+    pageSize: c.req.query('pageSize'),
+    q: c.req.query('q') || undefined,
+    contractId: c.req.query('contractId'),
+    assetId: c.req.query('assetId'),
+  });
+  const data = await new ServiceCaseService(c.env.DB).assetOptions({
+    ...query,
+    page: query.page ?? 1,
+    pageSize: query.pageSize ?? 20,
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+
 serviceCaseRoutes.post('/service-cases', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createServiceCaseRequestSchema);
   const created = await new ServiceCaseService(c.env.DB).create({
     actor,
@@ -80,7 +105,7 @@ serviceCaseRoutes.get('/service-cases/:id', requireAuth, view, async (c) => {
 });
 
 serviceCaseRoutes.patch('/service-cases/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchServiceCaseRequestSchema);
   const updated = await new ServiceCaseService(c.env.DB).patch({
     actor,
@@ -93,8 +118,22 @@ serviceCaseRoutes.patch('/service-cases/:id', requireAuth, edit, async (c) => {
   return c.json(success(updated, c.get('requestId')));
 });
 
+serviceCaseRoutes.put('/service-cases/:id/assets', requireAuth, edit, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, putServiceCaseAssetsRequestSchema);
+  const updated = await new ServiceCaseService(c.env.DB).putAssets({
+    actor,
+    id: Number(c.req.param('id')),
+    ...body,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(updated, c.get('requestId')));
+});
+
 serviceCaseRoutes.post('/service-cases/:id/change-status', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, changeServiceStatusRequestSchema);
   const updated = await new ServiceCaseService(c.env.DB).changeStatus({
     actor,
@@ -110,7 +149,7 @@ serviceCaseRoutes.post('/service-cases/:id/change-status', requireAuth, edit, as
 });
 
 serviceCaseRoutes.post('/service-cases/:id/resolve', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, resolveServiceCaseRequestSchema);
   const updated = await new ServiceCaseService(c.env.DB).resolve({
     actor,
@@ -124,7 +163,7 @@ serviceCaseRoutes.post('/service-cases/:id/resolve', requireAuth, edit, async (c
 });
 
 serviceCaseRoutes.post('/service-cases/:id/close', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, closeServiceCaseRequestSchema);
   const updated = await new ServiceCaseService(c.env.DB).close({
     actor,
@@ -139,7 +178,7 @@ serviceCaseRoutes.post('/service-cases/:id/close', requireAuth, edit, async (c) 
 });
 
 serviceCaseRoutes.post('/service-cases/:id/cancel', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, cancelServiceCaseRequestSchema);
   const updated = await new ServiceCaseService(c.env.DB).cancel({
     actor,
@@ -153,7 +192,7 @@ serviceCaseRoutes.post('/service-cases/:id/cancel', requireAuth, edit, async (c)
 });
 
 serviceCaseRoutes.post('/service-cases/:id/create-follow-up', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, followUpServiceCaseRequestSchema);
   const created = await new ServiceCaseService(c.env.DB).createFollowUp({
     actor,
@@ -167,7 +206,7 @@ serviceCaseRoutes.post('/service-cases/:id/create-follow-up', requireAuth, edit,
 });
 
 serviceCaseRoutes.post('/service-cases/:id/archive', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveServiceCaseRequestSchema);
   const updated = await new ServiceCaseService(c.env.DB).archive({
     actor,
@@ -181,7 +220,7 @@ serviceCaseRoutes.post('/service-cases/:id/archive', requireAuth, archivePerm, a
 });
 
 serviceCaseRoutes.post('/service-cases/:id/restore', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, restoreServiceCaseRequestSchema);
   const updated = await new ServiceCaseService(c.env.DB).restore({
     actor,
@@ -200,7 +239,7 @@ serviceCaseRoutes.get('/service-cases/:id/actions', requireAuth, view, async (c)
 });
 
 serviceCaseRoutes.post('/service-cases/:id/actions', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createActionRequestSchema);
   const data = await new ServiceCaseService(c.env.DB).createAction({
     actor,
@@ -214,11 +253,12 @@ serviceCaseRoutes.post('/service-cases/:id/actions', requireAuth, edit, async (c
 });
 
 serviceCaseRoutes.post('/service-actions/:id/void', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, voidServiceActionRequestSchema);
   const data = await new ServiceCaseService(c.env.DB).voidAction({
     actor,
     actionId: Number(c.req.param('id')),
+    rowVersion: body.rowVersion,
     reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
@@ -233,7 +273,7 @@ serviceCaseRoutes.get('/service-cases/:id/parts', requireAuth, view, async (c) =
 });
 
 serviceCaseRoutes.post('/service-cases/:id/parts', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, servicePartInputSchema);
   const data = await new ServiceCaseService(c.env.DB).upsertPart({
     actor,
@@ -247,7 +287,7 @@ serviceCaseRoutes.post('/service-cases/:id/parts', requireAuth, edit, async (c) 
 });
 
 serviceCaseRoutes.patch('/service-cases/:id/parts/:partId', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, servicePartInputSchema);
   const data = await new ServiceCaseService(c.env.DB).upsertPart({
     actor,
@@ -262,7 +302,7 @@ serviceCaseRoutes.patch('/service-cases/:id/parts/:partId', requireAuth, edit, a
 });
 
 serviceCaseRoutes.delete('/service-cases/:id/parts/:partId', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const data = await new ServiceCaseService(c.env.DB).deletePart({
     actor,
     serviceCaseId: Number(c.req.param('id')),

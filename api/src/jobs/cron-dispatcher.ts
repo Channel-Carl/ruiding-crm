@@ -1,28 +1,23 @@
-import type { JobName, JobRunStatus, OpportunityStage } from '@ruiding/shared';
-import { JOB_NAMES, OPPORTUNITY_STAGE_LABELS, labelOf } from '@ruiding/shared';
+import type { JobName, JobRunStatus } from '@ruiding/shared';
+import { JOB_NAMES } from '@ruiding/shared';
 import { JobRunRepository } from '../db/repositories/job-run.repository';
 import { NotificationRepository } from '../db/repositories/notification.repository';
 import { NotificationService } from '../modules/notification/notification.service';
 import { addUtcDays } from '../lib/constants';
-import {
-  computeOpportunityHealth,
-  isMissingNextAction,
-  parseStaleDaysConfig,
-} from '../lib/opportunity-math';
-import { deriveInstallmentStatus, shanghaiToday } from '../lib/payment-status';
+import { isMissingNextAction } from '../lib/opportunity-math';
+import { shanghaiToday } from '../lib/payment-status';
+import { EFFECTIVE_CONTRACT_RECEIVED_SQL } from '../lib/payment-sql';
 
 const BATCH_SIZE = 200;
 const ERROR_SUMMARY_MAX = 2000;
 
-const EFFECTIVE_RECEIVED_SQL = `COALESCE((
-  SELECT SUM(r.amount_cents) FROM payment_receipt r
-  WHERE r.payment_installment_id = i.id AND r.voided_at IS NULL
-    AND r.reversal_of_receipt_id IS NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM payment_receipt rev
-      WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
-    )
-), 0)`;
+const LATEST_CONTRACT_SHIPMENT_SQL = `(SELECT MAX(s.shipped_at)
+  FROM contract_shipment s
+  WHERE s.contract_id = c.id AND s.archived_at IS NULL AND s.shipped_at IS NOT NULL)`;
+
+const ACTIVE_INSTALLMENT_ID_SQL = `(SELECT MIN(active_installment.id)
+  FROM payment_installment active_installment
+  WHERE active_installment.contract_id = c.id AND active_installment.cancelled_at IS NULL)`;
 
 type JobStats = {
   processedCount: number;
@@ -38,7 +33,6 @@ type CronContext = {
   today: string;
   warrantyDays: number;
   taskDueDays: number;
-  staleDaysByStage: Record<OpportunityStage, number>;
   notifications: NotificationService;
   notificationRepo: NotificationRepository;
 };
@@ -107,19 +101,18 @@ function shanghaiTomorrowBounds(nowIso: string): { start: string; end: string } 
   return { start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString() };
 }
 
-async function isActiveAccount(db: D1Database, accountId: number): Promise<boolean> {
-  const row = await db
-    .prepare('SELECT 1 AS ok FROM account WHERE id = ? AND is_active = 1')
-    .bind(accountId)
-    .first();
-  return row !== null;
+async function loadActiveAccountIds(db: D1Database): Promise<Set<number>> {
+  const rows = await db
+    .prepare('SELECT id FROM account WHERE is_active = 1')
+    .all<{ id: number }>();
+  return new Set(rows.results.map((row) => row.id));
 }
 
 async function loadPaymentRecipients(db: D1Database): Promise<Set<number>> {
   const rows = await db
     .prepare(
       `SELECT DISTINCT a.id FROM account a
-       LEFT JOIN account_permission p ON p.account_id = a.id AND p.module = 'contract'
+       LEFT JOIN account_permission p ON p.account_id = a.id AND p.module = 'payment'
        WHERE a.is_active = 1 AND (a.is_admin = 1 OR p.can_view = 1)`,
     )
     .all<{ id: number }>();
@@ -127,10 +120,9 @@ async function loadPaymentRecipients(db: D1Database): Promise<Set<number>> {
 }
 
 async function buildContext(db: D1Database, nowIso: string): Promise<CronContext> {
-  const [warrantyRaw, taskDueRaw, staleRaw] = await Promise.all([
+  const [warrantyRaw, taskDueRaw] = await Promise.all([
     readSetting(db, 'notification.warranty_days'),
     readSetting(db, 'notification.task_due_days'),
-    readSetting(db, 'opportunity.stale_days_by_stage'),
   ]);
   return {
     db,
@@ -138,7 +130,6 @@ async function buildContext(db: D1Database, nowIso: string): Promise<CronContext
     today: shanghaiToday(nowIso),
     warrantyDays: parsePositiveInt(warrantyRaw, 30),
     taskDueDays: parsePositiveInt(taskDueRaw, 0),
-    staleDaysByStage: parseStaleDaysConfig(staleRaw),
     notifications: new NotificationService(db),
     notificationRepo: new NotificationRepository(db),
   };
@@ -146,6 +137,7 @@ async function buildContext(db: D1Database, nowIso: string): Promise<CronContext
 
 async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
+  const activeAccountIds = await loadActiveAccountIds(ctx.db);
   const horizon = addCalendarDays(ctx.today, ctx.warrantyDays);
   let afterId = 0;
 
@@ -181,7 +173,7 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
       stats.processedCount += 1;
       afterId = asset.id;
       try {
-        if (!(await isActiveAccount(ctx.db, asset.service_owner_account_id))) {
+        if (!activeAccountIds.has(asset.service_owner_account_id)) {
           continue;
         }
         const dedupKey = `warranty_expiry:asset:${asset.id}:until:${asset.warranty_until}`;
@@ -248,7 +240,7 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
           asset.warranty_until >= ctx.today &&
           asset.warranty_until <= horizon &&
           asset.service_owner_account_id !== null &&
-          (await isActiveAccount(ctx.db, asset.service_owner_account_id)) &&
+          activeAccountIds.has(asset.service_owner_account_id) &&
           row.dedup_key === expectedKey;
         if (!stillValid) {
           const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
@@ -270,34 +262,41 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
 
 async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
-  const contractManagers = await loadPaymentRecipients(ctx.db);
+  const [contractManagers, activeAccountIds] = await Promise.all([
+    loadPaymentRecipients(ctx.db),
+    loadActiveAccountIds(ctx.db),
+  ]);
+  const shipmentCutoff = addCalendarDays(ctx.today, -90);
   let afterId = 0;
 
   while (true) {
     const rows = await ctx.db
       .prepare(
-        `SELECT i.id, i.due_date, i.name, i.amount_cents, i.cancelled_at,
-                c.contract_no, c.title, c.owner_account_id,
-                ${EFFECTIVE_RECEIVED_SQL} AS received
-         FROM payment_installment i
-         JOIN contract c ON c.id = i.contract_id
-         WHERE i.cancelled_at IS NULL
-           AND c.archived_at IS NULL
-           AND i.due_date < ?
-           AND i.id > ?
-         ORDER BY i.id ASC
+        `SELECT c.id AS contract_id, c.contract_no, c.title, c.amount_cents,
+                c.owner_account_id,
+                ${LATEST_CONTRACT_SHIPMENT_SQL} AS latest_shipped_at,
+                ${ACTIVE_INSTALLMENT_ID_SQL} AS installment_id,
+                ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received
+         FROM contract c
+         WHERE c.archived_at IS NULL
+           AND c.status IN ('signed', 'performing', 'completed')
+           AND c.amount_cents > 0
+           AND c.id > ?
+           AND ${LATEST_CONTRACT_SHIPMENT_SQL} <= ?
+           AND ${ACTIVE_INSTALLMENT_ID_SQL} IS NOT NULL
+           AND ${EFFECTIVE_CONTRACT_RECEIVED_SQL} < c.amount_cents
+         ORDER BY c.id ASC
          LIMIT ?`,
       )
-      .bind(ctx.today, afterId, BATCH_SIZE)
+      .bind(afterId, shipmentCutoff, BATCH_SIZE)
       .all<{
-        id: number;
-        due_date: string;
-        name: string;
-        amount_cents: number;
-        cancelled_at: string | null;
+        contract_id: number;
         contract_no: string;
-        title: string;
+        title: string | null;
+        amount_cents: number;
         owner_account_id: number;
+        latest_shipped_at: string;
+        installment_id: number;
         received: number;
       }>();
 
@@ -307,31 +306,21 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
 
     for (const row of rows.results) {
       stats.processedCount += 1;
-      afterId = row.id;
+      afterId = row.contract_id;
       try {
-        const derived = deriveInstallmentStatus({
-          dueDate: row.due_date,
-          amountCents: row.amount_cents,
-          receivedCents: row.received,
-          cancelled: row.cancelled_at !== null,
-          todayShanghai: ctx.today,
-        });
-        if (derived.status !== 'overdue' && derived.status !== 'partial') {
-          continue;
-        }
         const recipients = new Set<number>(contractManagers);
-        if (await isActiveAccount(ctx.db, row.owner_account_id)) {
+        if (activeAccountIds.has(row.owner_account_id)) {
           recipients.add(row.owner_account_id);
         }
-        const dedupKey = `payment_overdue:installment:${row.id}:due:${row.due_date}`;
+        const dedupKey = `payment_overdue:contract:${row.contract_id}:shipment:${row.latest_shipped_at}`;
         for (const recipientId of recipients) {
           const created = await ctx.notifications.createIfAbsent({
             recipientAccountId: recipientId,
             type: 'payment_overdue',
             title: '回款逾期提醒',
-            message: `合同 ${row.contract_no} 期次「${row.name}」已逾期（到期日 ${row.due_date}）`,
+            message: `合同 ${row.contract_no} 最近一次发货于 ${row.latest_shipped_at}，满 90 天仍未全额回款`,
             entityType: 'payment_installment',
-            entityId: row.id,
+            entityId: row.installment_id,
             dedupKey,
             remindAt: ctx.nowIso,
             now: ctx.nowIso,
@@ -341,7 +330,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
           }
         }
       } catch (error) {
-        recordError(stats, `installment:${row.id}`, error);
+        recordError(stats, `contract:${row.contract_id}`, error);
       }
     }
 
@@ -364,38 +353,39 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
       resolveAfterId = row.id;
       stats.processedCount += 1;
       try {
-        const installment = await ctx.db
+        const contract = await ctx.db
           .prepare(
-            `SELECT i.id, i.due_date, i.amount_cents, i.cancelled_at,
-                    ${EFFECTIVE_RECEIVED_SQL} AS received
-             FROM payment_installment i
-             WHERE i.id = ?`,
+            `SELECT c.id, c.status, c.amount_cents, c.archived_at,
+                    ${LATEST_CONTRACT_SHIPMENT_SQL} AS latest_shipped_at,
+                    ${ACTIVE_INSTALLMENT_ID_SQL} AS installment_id,
+                    ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received
+             FROM payment_installment notification_installment
+             JOIN contract c ON c.id = notification_installment.contract_id
+             WHERE notification_installment.id = ?`,
           )
           .bind(row.entity_id)
           .first<{
             id: number;
-            due_date: string;
+            status: string;
             amount_cents: number;
-            cancelled_at: string | null;
+            archived_at: string | null;
+            latest_shipped_at: string | null;
+            installment_id: number | null;
             received: number;
           }>();
-        const expectedKey = installment
-          ? `payment_overdue:installment:${installment.id}:due:${installment.due_date}`
+        const expectedKey = contract?.latest_shipped_at
+          ? `payment_overdue:contract:${contract.id}:shipment:${contract.latest_shipped_at}`
           : null;
-        const derived =
-          installment && installment.cancelled_at === null
-            ? deriveInstallmentStatus({
-                dueDate: installment.due_date,
-                amountCents: installment.amount_cents,
-                receivedCents: installment.received,
-                cancelled: false,
-                todayShanghai: ctx.today,
-              })
-            : null;
         const stillOverdue =
-          derived !== null &&
-          (derived.status === 'overdue' || derived.status === 'partial') &&
-          installment!.due_date < ctx.today &&
+          row.entity_type === 'payment_installment' &&
+          contract !== null &&
+          contract.archived_at === null &&
+          ['signed', 'performing', 'completed'].includes(contract.status) &&
+          contract.amount_cents > 0 &&
+          contract.latest_shipped_at !== null &&
+          contract.latest_shipped_at <= shipmentCutoff &&
+          contract.installment_id !== null &&
+          contract.received < contract.amount_cents &&
           row.dedup_key === expectedKey;
         if (!stillOverdue) {
           const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
@@ -417,6 +407,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
 
 async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
+  const activeAccountIds = await loadActiveAccountIds(ctx.db);
   const dueThrough = addCalendarDays(ctx.today, ctx.taskDueDays);
   let afterId = 0;
 
@@ -451,7 +442,7 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
         if (dueDate > dueThrough) {
           continue;
         }
-        if (!(await isActiveAccount(ctx.db, task.assignee_account_id))) {
+        if (!activeAccountIds.has(task.assignee_account_id)) {
           continue;
         }
         const dedupKey = `task_due:task:${task.id}:due:${task.due_at}`;
@@ -513,7 +504,7 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
           task.status === 'pending' &&
           dueDate !== null &&
           dueDate <= dueThrough &&
-          (await isActiveAccount(ctx.db, task.assignee_account_id)) &&
+          activeAccountIds.has(task.assignee_account_id) &&
           row.dedup_key === expectedKey;
         if (!stillDue) {
           const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
@@ -533,16 +524,28 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
   return stats;
 }
 
-async function runOpportunityStaleJob(ctx: CronContext): Promise<JobStats> {
+async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
+  const activeAccountIds = await loadActiveAccountIds(ctx.db);
+
+  try {
+    const retiredStale = await ctx.notificationRepo.resolveAllUnresolvedByType(
+      'opportunity_stale',
+      ctx.nowIso,
+    );
+    stats.resolvedCount += retiredStale;
+    stats.processedCount += retiredStale;
+  } catch (error) {
+    recordError(stats, 'opportunity_stale_retire', error);
+  }
+
   let afterId = 0;
 
   while (true) {
     const rows = await ctx.db
       .prepare(
-        `SELECT o.id, o.title, o.stage, o.status, o.owner_account_id, o.current_blocker,
-                o.next_action_summary, o.next_action_due_date,
-                o.last_meaningful_activity_at, o.created_at
+        `SELECT o.id, o.title, o.status, o.owner_account_id,
+                o.next_action_summary, o.next_action_due_date
          FROM opportunity o
          WHERE o.archived_at IS NULL
            AND o.status = 'open'
@@ -554,14 +557,10 @@ async function runOpportunityStaleJob(ctx: CronContext): Promise<JobStats> {
       .all<{
         id: number;
         title: string;
-        stage: string;
         status: string;
         owner_account_id: number;
-        current_blocker: string | null;
         next_action_summary: string | null;
         next_action_due_date: string | null;
-        last_meaningful_activity_at: string | null;
-        created_at: string;
       }>();
 
     if (rows.results.length === 0) {
@@ -572,37 +571,8 @@ async function runOpportunityStaleJob(ctx: CronContext): Promise<JobStats> {
       stats.processedCount += 1;
       afterId = opp.id;
       try {
-        if (!(await isActiveAccount(ctx.db, opp.owner_account_id))) {
+        if (!activeAccountIds.has(opp.owner_account_id)) {
           continue;
-        }
-        const stage = opp.stage as OpportunityStage;
-        const threshold = ctx.staleDaysByStage[stage];
-        const anchor = opp.last_meaningful_activity_at ?? opp.created_at;
-        const { health } = computeOpportunityHealth({
-          currentBlocker: opp.current_blocker,
-          stage,
-          lastMeaningfulActivityAt: opp.last_meaningful_activity_at,
-          createdAt: opp.created_at,
-          now: ctx.nowIso,
-          staleDaysByStage: ctx.staleDaysByStage,
-        });
-
-        if (health === 'stale') {
-          const dedupKey = `opportunity_stale:opportunity:${opp.id}:stage:${stage}:threshold:${threshold}:anchor:${anchor}`;
-          const created = await ctx.notifications.createIfAbsent({
-            recipientAccountId: opp.owner_account_id,
-            type: 'opportunity_stale',
-            title: '商机停滞提醒',
-            message: `商机「${opp.title}」在「${labelOf(OPPORTUNITY_STAGE_LABELS, stage)}」阶段已超过 ${threshold} 天未推进`,
-            entityType: 'opportunity',
-            entityId: opp.id,
-            dedupKey,
-            remindAt: ctx.nowIso,
-            now: ctx.nowIso,
-          });
-          if (created) {
-            stats.createdCount += 1;
-          }
         }
 
         if (isMissingNextAction(opp.next_action_summary, opp.next_action_due_date)) {
@@ -632,82 +602,54 @@ async function runOpportunityStaleJob(ctx: CronContext): Promise<JobStats> {
     }
   }
 
-  for (const type of ['opportunity_stale', 'opportunity_no_next_action'] as const) {
-    let resolveAfterId = 0;
-    while (true) {
-      const pending = await ctx.notificationRepo.listUnresolvedByType({
-        type,
-        afterId: resolveAfterId,
-        limit: BATCH_SIZE,
-      });
-      if (pending.length === 0) {
-        break;
-      }
-      for (const row of pending) {
-        resolveAfterId = row.id;
-        stats.processedCount += 1;
-        try {
-          const opp = await ctx.db
-            .prepare(
-              `SELECT id, title, stage, status, archived_at, owner_account_id, current_blocker,
-                      next_action_summary, next_action_due_date,
-                      last_meaningful_activity_at, created_at
-               FROM opportunity WHERE id = ?`,
-            )
-            .bind(row.entity_id)
-            .first<{
-              id: number;
-              title: string;
-              stage: string;
-              status: string;
-              archived_at: string | null;
-              owner_account_id: number;
-              current_blocker: string | null;
-              next_action_summary: string | null;
-              next_action_due_date: string | null;
-              last_meaningful_activity_at: string | null;
-              created_at: string;
-            }>();
-          let stillValid = false;
-          if (
-            opp &&
-            opp.archived_at === null &&
-            opp.status === 'open' &&
-            (await isActiveAccount(ctx.db, opp.owner_account_id))
-          ) {
-            const stage = opp.stage as OpportunityStage;
-            const threshold = ctx.staleDaysByStage[stage];
-            const anchor = opp.last_meaningful_activity_at ?? opp.created_at;
-            if (type === 'opportunity_stale') {
-              const expectedKey = `opportunity_stale:opportunity:${opp.id}:stage:${stage}:threshold:${threshold}:anchor:${anchor}`;
-              const { health } = computeOpportunityHealth({
-                currentBlocker: opp.current_blocker,
-                stage,
-                lastMeaningfulActivityAt: opp.last_meaningful_activity_at,
-                createdAt: opp.created_at,
-                now: ctx.nowIso,
-                staleDaysByStage: ctx.staleDaysByStage,
-              });
-              stillValid = health === 'stale' && row.dedup_key === expectedKey;
-            } else {
-              stillValid =
-                isMissingNextAction(opp.next_action_summary, opp.next_action_due_date) &&
-                row.dedup_key === `opportunity_no_next_action:opportunity:${opp.id}`;
-            }
+  let resolveAfterId = 0;
+  while (true) {
+    const pending = await ctx.notificationRepo.listUnresolvedByType({
+      type: 'opportunity_no_next_action',
+      afterId: resolveAfterId,
+      limit: BATCH_SIZE,
+    });
+    if (pending.length === 0) {
+      break;
+    }
+    for (const row of pending) {
+      resolveAfterId = row.id;
+      stats.processedCount += 1;
+      try {
+        const opp = await ctx.db
+          .prepare(
+            `SELECT id, status, archived_at, owner_account_id,
+                    next_action_summary, next_action_due_date
+             FROM opportunity WHERE id = ?`,
+          )
+          .bind(row.entity_id)
+          .first<{
+            id: number;
+            status: string;
+            archived_at: string | null;
+            owner_account_id: number;
+            next_action_summary: string | null;
+            next_action_due_date: string | null;
+          }>();
+        const stillValid =
+          opp &&
+          opp.archived_at === null &&
+          opp.status === 'open' &&
+          activeAccountIds.has(opp.owner_account_id) &&
+          isMissingNextAction(opp.next_action_summary, opp.next_action_due_date) &&
+          row.dedup_key === `opportunity_no_next_action:opportunity:${opp.id}`;
+        if (!stillValid) {
+          const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
+          if (resolved) {
+            stats.resolvedCount += 1;
           }
-          if (!stillValid) {
-            const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
-            if (resolved) {
-              stats.resolvedCount += 1;
-            }
-          }
-        } catch (error) {
-          recordError(stats, `${type}_resolve:${row.id}`, error);
         }
+      } catch (error) {
+        recordError(stats, `opportunity_no_next_action_resolve:${row.id}`, error);
       }
-      if (pending.length < BATCH_SIZE) {
-        break;
-      }
+    }
+    if (pending.length < BATCH_SIZE) {
+      break;
     }
   }
 
@@ -716,6 +658,7 @@ async function runOpportunityStaleJob(ctx: CronContext): Promise<JobStats> {
 
 async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
+  const activeAccountIds = await loadActiveAccountIds(ctx.db);
   const tomorrow = shanghaiTomorrowBounds(ctx.nowIso);
   let afterId = 0;
 
@@ -750,7 +693,7 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
       stats.processedCount += 1;
       afterId = row.id;
       try {
-        if (!(await isActiveAccount(ctx.db, row.owner_account_id))) {
+        if (!activeAccountIds.has(row.owner_account_id)) {
           continue;
         }
         const dedupKey = `service_schedule:case:${row.id}:at:${row.scheduled_at}`;
@@ -815,7 +758,7 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
           !['closed', 'cancelled'].includes(serviceCase.status) &&
           serviceCase.scheduled_at >= tomorrow.start &&
           serviceCase.scheduled_at < tomorrow.end &&
-          (await isActiveAccount(ctx.db, serviceCase.owner_account_id)) &&
+          activeAccountIds.has(serviceCase.owner_account_id) &&
           row.dedup_key === expectedKey;
         if (!stillValid) {
           const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
@@ -876,7 +819,7 @@ const JOB_RUNNERS: Record<JobName, (ctx: CronContext) => Promise<JobStats>> = {
   warranty_expiry: runWarrantyExpiryJob,
   payment_overdue: runPaymentOverdueJob,
   task_due: runTaskDueJob,
-  opportunity_stale: runOpportunityStaleJob,
+  opportunity_no_next_action: runOpportunityNoNextActionJob,
   service_schedule: runServiceScheduleJob,
   maintenance_cleanup: runMaintenanceCleanupJob,
 };

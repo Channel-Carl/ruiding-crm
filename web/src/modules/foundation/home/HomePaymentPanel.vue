@@ -2,15 +2,17 @@
 import { useRouter } from 'vue-router';
 import type { DashboardPaymentPreview } from '@ruiding/shared';
 import { formatMoney } from './home-utils';
+import { useAuthStore } from '../../../stores/auth';
 
 defineProps<{
   items: DashboardPaymentPreview[];
 }>();
 
 const router = useRouter();
+const auth = useAuthStore();
 
 function openContract(id: number) {
-  void router.push(`/contracts/${id}`);
+  void router.push(auth.canView('contract') ? `/contracts/${id}` : '/payments');
 }
 </script>
 
@@ -26,7 +28,7 @@ function openContract(id: number) {
         <button type="button" class="row" @click="openContract(item.contractId)">
           <div class="main">
             <strong>{{ item.contractNo }}</strong>
-            <span class="sub">{{ item.organizationName ?? '—' }} · 到期 {{ item.dueDate }}</span>
+            <span class="sub">{{ item.organizationName ?? '未填写' }} · 到期 {{ item.dueDate }}</span>
           </div>
           <div class="tail">
             <span class="amount">{{ formatMoney(item.outstandingCents) }}</span>

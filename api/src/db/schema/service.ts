@@ -4,6 +4,7 @@ import {
   check,
   index,
   integer,
+  primaryKey,
   sqliteTable,
   text,
   uniqueIndex,
@@ -21,8 +22,12 @@ export const serviceCase = sqliteTable(
     assetId: integer('asset_id')
       .notNull()
       .references(() => asset.id, { onDelete: 'restrict' }),
-    relatedCaseId: integer('related_case_id').references((): AnySQLiteColumn => serviceCase.id, { onDelete: 'restrict' }),
-    reportedByContactId: integer('reported_by_contact_id').references(() => contact.id, { onDelete: 'set null' }),
+    relatedCaseId: integer('related_case_id').references((): AnySQLiteColumn => serviceCase.id, {
+      onDelete: 'restrict',
+    }),
+    reportedByContactId: integer('reported_by_contact_id').references(() => contact.id, {
+      onDelete: 'set null',
+    }),
     type: text('type').notNull(),
     priority: text('priority').notNull().default('normal'),
     status: text('status').notNull().default('new'),
@@ -48,7 +53,9 @@ export const serviceCase = sqliteTable(
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
     archivedAt: text('archived_at'),
-    archivedByAccountId: integer('archived_by_account_id').references(() => account.id, { onDelete: 'restrict' }),
+    archivedByAccountId: integer('archived_by_account_id').references(() => account.id, {
+      onDelete: 'restrict',
+    }),
   },
   (table) => [
     uniqueIndex('uq_service_case_no').on(table.caseNo),
@@ -62,7 +69,9 @@ export const serviceCase = sqliteTable(
       .where(sql`${table.archivedAt} IS NULL AND ${table.status} NOT IN ('closed','cancelled')`),
     index('idx_case_schedule')
       .on(table.ownerAccountId, table.scheduledAt)
-      .where(sql`${table.archivedAt} IS NULL AND ${table.scheduledAt} IS NOT NULL AND ${table.status} NOT IN ('closed','cancelled')`),
+      .where(
+        sql`${table.archivedAt} IS NULL AND ${table.scheduledAt} IS NOT NULL AND ${table.status} NOT IN ('closed','cancelled')`,
+      ),
     check(
       'service_case_type',
       sql`${table.type} IN ('repair','maintenance','calibration','consumable','installation','training','inspection','other')`,
@@ -76,10 +85,16 @@ export const serviceCase = sqliteTable(
       'service_case_charge_type',
       sql`${table.chargeType} IN ('warranty','paid','free_service','undecided')`,
     ),
-    check('service_case_fees_nonneg', sql`(${table.estimatedFeeCents} IS NULL OR ${table.estimatedFeeCents} >= 0) AND (${table.actualFeeCents} IS NULL OR ${table.actualFeeCents} >= 0)`),
+    check(
+      'service_case_fees_nonneg',
+      sql`(${table.estimatedFeeCents} IS NULL OR ${table.estimatedFeeCents} >= 0) AND (${table.actualFeeCents} IS NULL OR ${table.actualFeeCents} >= 0)`,
+    ),
     check('service_case_row_version', sql`${table.rowVersion} >= 1`),
     check('service_case_is_online', sql`${table.isOnline} IS NULL OR ${table.isOnline} IN (0, 1)`),
-    check('service_case_related_not_self', sql`${table.relatedCaseId} IS NULL OR ${table.relatedCaseId} != ${table.id}`),
+    check(
+      'service_case_related_not_self',
+      sql`${table.relatedCaseId} IS NULL OR ${table.relatedCaseId} != ${table.id}`,
+    ),
     check(
       'service_case_status_fields',
       sql`CASE ${table.status}
@@ -89,6 +104,26 @@ export const serviceCase = sqliteTable(
         ELSE ${table.closedAt} IS NULL
       END`,
     ),
+  ],
+);
+
+export const serviceCaseAsset = sqliteTable(
+  'service_case_asset',
+  {
+    serviceCaseId: integer('service_case_id')
+      .notNull()
+      .references(() => serviceCase.id, { onDelete: 'restrict' }),
+    assetId: integer('asset_id')
+      .notNull()
+      .references(() => asset.id, { onDelete: 'restrict' }),
+    seqNo: integer('seq_no').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.serviceCaseId, table.assetId] }),
+    uniqueIndex('uq_service_case_asset_seq').on(table.serviceCaseId, table.seqNo),
+    index('idx_service_case_asset_asset').on(table.assetId, table.serviceCaseId),
+    check('service_case_asset_seq_positive', sql`${table.seqNo} > 0`),
   ],
 );
 
@@ -108,7 +143,9 @@ export const serviceAction = sqliteTable(
     result: text('result'),
     nextAction: text('next_action'),
     voidedAt: text('voided_at'),
-    voidedByAccountId: integer('voided_by_account_id').references(() => account.id, { onDelete: 'restrict' }),
+    voidedByAccountId: integer('voided_by_account_id').references(() => account.id, {
+      onDelete: 'restrict',
+    }),
     voidReason: text('void_reason'),
     createdAt: text('created_at').notNull(),
   },
@@ -147,7 +184,10 @@ export const servicePart = sqliteTable(
     check('service_part_quantity_positive', sql`${table.quantity} > 0`),
     check('service_part_unit_price_nonneg', sql`${table.unitPriceCents} >= 0`),
     check('service_part_amount_nonneg', sql`${table.amountCents} >= 0`),
-    check('service_part_amount_math', sql`${table.amountCents} = ${table.quantity} * ${table.unitPriceCents}`),
+    check(
+      'service_part_amount_math',
+      sql`${table.amountCents} = ${table.quantity} * ${table.unitPriceCents}`,
+    ),
   ],
 );
 
@@ -174,7 +214,11 @@ export const notification = sqliteTable(
     index('idx_notification_unread')
       .on(table.recipientAccountId, desc(table.remindAt), desc(table.id))
       .where(sql`${table.readAt} IS NULL AND ${table.resolvedAt} IS NULL`),
-    index('idx_notification_recipient').on(table.recipientAccountId, desc(table.createdAt), desc(table.id)),
+    index('idx_notification_recipient').on(
+      table.recipientAccountId,
+      desc(table.createdAt),
+      desc(table.id),
+    ),
     index('idx_notification_entity').on(table.entityType, table.entityId),
     check(
       'notification_type',

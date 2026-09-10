@@ -16,7 +16,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     headers.set('Content-Type', 'application/json');
   }
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://localhost${path}`, { ...init, headers }), env, ctx);
+  const response = await worker.fetch(
+    new Request(`https://localhost${path}`, { ...init, headers }),
+    env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -31,7 +35,11 @@ async function adminCookie(): Promise<string> {
   await call('/api/v1/setup/admin', {
     method: 'POST',
     headers: { 'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token' },
-    body: JSON.stringify({ username: 'root', displayName: '系统管理员', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: 'root',
+      displayName: '系统管理员',
+      password: 'LocalDevPassw0rd!',
+    }),
   });
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
@@ -41,7 +49,17 @@ async function adminCookie(): Promise<string> {
   return `${SESSION_COOKIE_NAME}=${cookieFrom(login)}`;
 }
 
-async function limitedUser(cookie: string, username: string, permissions: Array<{ module: string; canView: boolean; canEdit: boolean; canArchive: boolean }>) {
+async function limitedUser(
+  cookie: string,
+  username: string,
+  permissions: Array<{ module: string; canView: boolean; canEdit: boolean; canArchive: boolean }>,
+  contractFieldPermissions?: {
+    canViewAmount: boolean;
+    canViewActualAmount: boolean;
+    canViewBuyer: boolean;
+    canViewPaymentStatus: boolean;
+  },
+) {
   const created = await call('/api/v1/system/accounts', {
     method: 'POST',
     headers: { Cookie: cookie },
@@ -68,6 +86,7 @@ async function limitedUser(cookie: string, username: string, permissions: Array<
           canArchive: found?.canArchive ?? false,
         };
       }),
+      ...(contractFieldPermissions ? { contractFieldPermissions } : {}),
     }),
   });
   const login = await call('/api/v1/auth/login', {
@@ -86,9 +105,10 @@ async function limitedUser(cookie: string, username: string, permissions: Array<
 describe('slice 1 permission matrix', () => {
   it('F02: unauthenticated foundation and audit APIs are 401', async () => {
     expect((await call('/api/v1/dashboard/foundation')).status).toBe(401);
-    // 2026-08-26 待补资料模块下线，端点已停用。
-    // expect((await call('/api/v1/data-quality/foundation')).status).toBe(401);
+    // 2026-09-07 待补资料模块永久删除（U-05）：端点不再注册，未认证请求落入 404。
+    expect((await call('/api/v1/data-quality/foundation')).status).toBe(404);
     expect((await call('/api/v1/system/audit-logs')).status).toBe(401);
+    expect((await call('/api/v1/system/archive')).status).toBe(401);
     expect((await call('/api/v1/contacts')).status).toBe(401);
   });
 
@@ -97,15 +117,26 @@ describe('slice 1 permission matrix', () => {
     const userCookie = await limitedUser(cookie, 'dash.only', [
       { module: 'dashboard', canView: true, canEdit: false, canArchive: false },
     ]);
-    const dashboard = await call('/api/v1/dashboard/foundation', { headers: { Cookie: userCookie } });
+    const dashboard = await call('/api/v1/dashboard/foundation', {
+      headers: { Cookie: userCookie },
+    });
     expect(dashboard.status).toBe(200);
-    const dash = (await dashboard.json()) as { data: { canViewCustomerMap: boolean; contactCount: number } };
+    const dash = (await dashboard.json()) as {
+      data: { canViewCustomerMap: boolean; contactCount: number };
+    };
     expect(dash.data.canViewCustomerMap).toBe(false);
     expect(dash.data.contactCount).toBe(0);
-    // 2026-08-26 待补资料模块下线，端点已停用。
-    // expect((await call('/api/v1/data-quality/foundation', { headers: { Cookie: userCookie } })).status).toBe(403);
+    // 2026-09-07 待补资料模块永久删除（U-05）：端点不再注册，已认证请求落入 404。
+    expect((await call('/api/v1/data-quality/foundation', { headers: { Cookie: userCookie } })).status).toBe(
+      404,
+    );
     expect((await call('/api/v1/contacts', { headers: { Cookie: userCookie } })).status).toBe(403);
-    expect((await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status).toBe(403);
+    expect(
+      (await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status,
+    ).toBe(403);
+    expect((await call('/api/v1/system/archive', { headers: { Cookie: userCookie } })).status).toBe(
+      403,
+    );
   });
 
   it('F02: system:view without admin cannot read accounts, audit logs or job errors', async () => {
@@ -114,9 +145,18 @@ describe('slice 1 permission matrix', () => {
       { module: 'system', canView: true, canEdit: false, canArchive: false },
       { module: 'dashboard', canView: true, canEdit: false, canArchive: false },
     ]);
-    expect((await call('/api/v1/system/accounts', { headers: { Cookie: userCookie } })).status).toBe(403);
-    expect((await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status).toBe(403);
-    expect((await call('/api/v1/system/job-runs', { headers: { Cookie: userCookie } })).status).toBe(403);
+    expect(
+      (await call('/api/v1/system/accounts', { headers: { Cookie: userCookie } })).status,
+    ).toBe(403);
+    expect(
+      (await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status,
+    ).toBe(403);
+    expect((await call('/api/v1/system/archive', { headers: { Cookie: userCookie } })).status).toBe(
+      403,
+    );
+    expect(
+      (await call('/api/v1/system/job-runs', { headers: { Cookie: userCookie } })).status,
+    ).toBe(403);
   });
 
   it('F02: customer_map view cannot write or archive', async () => {
@@ -130,7 +170,9 @@ describe('slice 1 permission matrix', () => {
     const userCookie = await limitedUser(cookie, 'map.view.only', [
       { module: 'customer_map', canView: true, canEdit: false, canArchive: false },
     ]);
-    expect((await call('/api/v1/organization-units/roots', { headers: { Cookie: userCookie } })).status).toBe(200);
+    expect(
+      (await call('/api/v1/organization-units/roots', { headers: { Cookie: userCookie } })).status,
+    ).toBe(200);
     expect(
       (
         await call('/api/v1/organization-units', {
@@ -154,9 +196,185 @@ describe('slice 1 permission matrix', () => {
         await call('/api/v1/contacts', {
           method: 'POST',
           headers: { Cookie: userCookie },
-          body: JSON.stringify({ name: '越权联系人', affiliation: { organizationUnitId: orgId.id } }),
+          body: JSON.stringify({
+            name: '越权联系人',
+            affiliation: { organizationUnitId: orgId.id },
+          }),
         })
       ).status,
     ).toBe(403);
+  });
+
+  it('splits contract/payment access and redacts disabled contract fields server-side', async () => {
+    const cookie = await adminCookie();
+    const created = await call('/api/v1/contracts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        title: '字段权限合同',
+        amountCents: 123_400,
+        actualAmountCents: 120_000,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const contract = (await created.json()) as { data: { id: number; rowVersion: number } };
+    const org = await call('/api/v1/organization-units', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ type: 'enterprise', name: `字段权限甲方-${Date.now()}` }),
+    });
+    const orgBody = (await org.json()) as { data: { id: number } };
+    const parties = await call(`/api/v1/contracts/${contract.data.id}/parties`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        parties: [
+          {
+            organizationUnitId: orgBody.data.id,
+            role: 'buyer',
+            nameSnapshot: '保密甲方',
+          },
+        ],
+        rowVersion: contract.data.rowVersion,
+      }),
+    });
+    expect(parties.status).toBe(200);
+    const partiesBody = (await parties.json()) as { data: { rowVersion: number } };
+    const signed = await call(`/api/v1/contracts/${contract.data.id}/sign`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ signDate: '2026-09-07', rowVersion: partiesBody.data.rowVersion }),
+    });
+    expect(signed.status).toBe(200);
+
+    const contractOnly = await limitedUser(
+      cookie,
+      `contract-fields-${Date.now()}`,
+      [{ module: 'contract', canView: true, canEdit: true, canArchive: false }],
+      {
+        canViewAmount: false,
+        canViewActualAmount: false,
+        canViewBuyer: false,
+        canViewPaymentStatus: false,
+      },
+    );
+    const detail = await call(`/api/v1/contracts/${contract.data.id}`, {
+      headers: { Cookie: contractOnly },
+    });
+    expect(detail.status).toBe(200);
+    const detailBody = (await detail.json()) as {
+      data: {
+        amountCents: number;
+        actualAmountCents: number;
+        parties: Array<{ role: string }>;
+        derived: { receivedTotalCents: number; receivedPct?: number };
+      };
+    };
+    expect(detailBody.data.amountCents).toBe(0);
+    expect(detailBody.data.actualAmountCents).toBe(0);
+    expect(detailBody.data.parties.some((party) => party.role === 'buyer')).toBe(false);
+    expect(detailBody.data.derived.receivedTotalCents).toBe(0);
+    const stats = await call('/api/v1/contracts/stats', { headers: { Cookie: contractOnly } });
+    expect(stats.status).toBe(200);
+    const statsBody = (await stats.json()) as { data: { yearSignedActualCents: number } };
+    expect(statsBody.data.yearSignedActualCents).toBe(0);
+    expect(
+      (
+        await call(`/api/v1/contracts/${contract.data.id}`, {
+          method: 'PATCH',
+          headers: { Cookie: contractOnly },
+          body: JSON.stringify({ amountCents: 1, rowVersion: contract.data.rowVersion }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await call('/api/v1/contracts/receivables', { headers: { Cookie: contractOnly } })).status,
+    ).toBe(403);
+
+    const paymentOnly = await limitedUser(cookie, `payment-only-${Date.now()}`, [
+      { module: 'payment', canView: true, canEdit: false, canArchive: false },
+    ]);
+    expect((await call('/api/v1/contracts', { headers: { Cookie: paymentOnly } })).status).toBe(403);
+    const receivables = await call('/api/v1/contracts/receivables', {
+      headers: { Cookie: paymentOnly },
+    });
+    expect(receivables.status).toBe(200);
+    const receivablesBody = (await receivables.json()) as {
+      data: {
+        total: number;
+        items: Array<{
+          id: number;
+          buyerName: string | null;
+          amountCents: number;
+          outstandingCents: number;
+          receivedTotalCents: number;
+        }>;
+      };
+    };
+    expect(receivablesBody.data.items).toContainEqual(
+      expect.objectContaining({
+        id: contract.data.id,
+        buyerName: null,
+        amountCents: 0,
+        outstandingCents: 0,
+        receivedTotalCents: 0,
+      }),
+    );
+    const outstandingQuery = await call('/api/v1/contracts/receivables?outstandingOnly=true', {
+      headers: { Cookie: paymentOnly },
+    });
+    const outstandingQueryBody = (await outstandingQuery.json()) as { data: { total: number } };
+    expect(outstandingQuery.status).toBe(200);
+    expect(outstandingQueryBody.data.total).toBe(receivablesBody.data.total);
+    const summary = await call('/api/v1/contracts/receivables/summary', {
+      headers: { Cookie: paymentOnly },
+    });
+    expect(summary.status).toBe(200);
+    const summaryBody = (await summary.json()) as {
+      data: {
+        paidContractCount: number;
+        partialContractCount: number;
+        outstandingContractCount: number;
+        contractTotalCents: number;
+        outstandingTotalCents: number;
+      };
+    };
+    expect(summaryBody.data.paidContractCount).toBe(0);
+    expect(summaryBody.data.partialContractCount).toBe(0);
+    expect(summaryBody.data.outstandingContractCount).toBe(0);
+    expect(summaryBody.data.contractTotalCents).toBe(0);
+    expect(summaryBody.data.outstandingTotalCents).toBe(0);
+    const buyerSearch = await call(
+      '/api/v1/contracts/receivables?q=%E4%BF%9D%E5%AF%86%E7%94%B2%E6%96%B9',
+      { headers: { Cookie: paymentOnly } },
+    );
+    const buyerSearchBody = (await buyerSearch.json()) as { data: { total: number } };
+    expect(buyerSearch.status).toBe(200);
+    expect(buyerSearchBody.data.total).toBe(0);
+
+    const mixedFields = await limitedUser(
+      cookie,
+      `contract-mixed-fields-${Date.now()}`,
+      [
+        { module: 'contract', canView: true, canEdit: false, canArchive: false },
+        { module: 'payment', canView: true, canEdit: false, canArchive: false },
+      ],
+      {
+        canViewAmount: true,
+        canViewActualAmount: false,
+        canViewBuyer: true,
+        canViewPaymentStatus: true,
+      },
+    );
+    const mixedReceivables = await call('/api/v1/contracts/receivables', {
+      headers: { Cookie: mixedFields },
+    });
+    const mixedBody = (await mixedReceivables.json()) as {
+      data: { items: Array<{ id: number; amountCents: number; actualAmountCents: number }> };
+    };
+    const mixedRow = mixedBody.data.items.find((item) => item.id === contract.data.id);
+    expect(mixedReceivables.status).toBe(200);
+    expect(mixedRow?.amountCents).toBe(123_400);
+    expect(mixedRow?.actualAmountCents).toBe(0);
   });
 });

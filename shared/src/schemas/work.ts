@@ -82,6 +82,7 @@ export const restoreActivityRequestSchema = z.object({
 });
 
 export const activityListQuerySchema = z.object({
+  id: z.coerce.number().int().positive().optional(),
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
   organizationUnitId: z.coerce.number().int().positive().optional(),
@@ -208,6 +209,7 @@ export const restoreTaskRequestSchema = z.object({
 });
 
 export const taskListQuerySchema = z.object({
+  id: z.coerce.number().int().positive().optional(),
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
   q: z.string().max(100).optional(),

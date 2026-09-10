@@ -15,9 +15,11 @@
 
 ### 2.1 API
 
+> **2026-09-07 勘误（U-05 / U-06 / U-07）：** `GET /api/v1/dashboard/pipeline`、`GET /api/v1/dashboard/forecast` 与切片 5C 数据质量模块已永久删除；下列清单中仍列出的端点仅作历史记录，实施与验收以 `docs/implementation/2026-09-07-upgrade-backlog.md` 为准。
+
 - `GET /api/v1/dashboard/summary?asOf=YYYY-MM-DD`
-- `GET /api/v1/dashboard/pipeline`
-- `GET /api/v1/dashboard/forecast?months=6`
+- ~~`GET /api/v1/dashboard/pipeline`~~（已删除，U-06）
+- ~~`GET /api/v1/dashboard/forecast?months=6`~~（已删除，U-07）
 - `GET /api/v1/dashboard/coverage`
 - `GET /api/v1/dashboard/distribution?dimension=product|researchTopic`
 - `GET /api/v1/dashboard/finance`
@@ -115,6 +117,8 @@
 
 ## 4. 子任务 5C：数据质量工作台
 
+> **2026-09-07 勘误（U-05）：** 待补资料 / 数据质量模块已永久删除；本章 API 与验收项仅作历史记录，不再实施。
+
 ### 4.1 目标
 
 数据质量提示必须可行动、可解释、可跳转，不自动篡改业务数据。本切片不新增 issue 表，问题按查询实时计算。
@@ -130,6 +134,8 @@
 - 售后：高优先级长期未处理、scheduled 已过、resolved 未 close、费用信息不完整、closed 仍有 pending task。
 
 ### 4.3 API 与页面
+
+> **2026-09-07 勘误（U-05）：待补资料模块永久删除。** 下列端点已下线，代码与测试已清理；本节其余内容仅为历史记录。
 
 - `GET /api/v1/data-quality/summary`
 - `GET /api/v1/data-quality/issues?category=&severity=&page=&pageSize=`

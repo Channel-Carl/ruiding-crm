@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
 import { RouterView, useRoute, useRouter } from 'vue-router';
 import { Bell, Expand, Fold, Menu as MenuIcon, Search } from '@element-plus/icons-vue';
 import { getUnreadNotificationCount } from '../api/notification';
 import { globalSearch } from '../api/search';
 import type { SearchHit } from '@ruiding/shared';
-import { canIdlePrefetch, prefetchRoute, prefetchWhenIdle } from '../lib/prefetch';
+import { ASIDE_COLLAPSED_PX, ASIDE_EXPANDED_PX, gsap, motionDuration } from '../lib/motion';
 import { useAuthStore } from '../stores/auth';
 import AppNavMenu from './AppNavMenu.vue';
 
@@ -27,14 +27,125 @@ function readCollapsed(): boolean {
 }
 
 const collapsed = ref(readCollapsed());
+const railNarrowBoot = ref(collapsed.value);
+const layoutEl = ref<HTMLElement | null>(null);
+const asideEl = ref<HTMLElement | null>(null);
+let motionCtx: ReturnType<typeof gsap.context> | undefined;
+let collapseTl: gsap.core.Timeline | undefined;
+let asidePx = collapsed.value ? ASIDE_COLLAPSED_PX : ASIDE_EXPANDED_PX;
 
-function toggleCollapse() {
-  collapsed.value = !collapsed.value;
+function persistCollapsed() {
   try {
     localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed.value ? '1' : '0');
   } catch {
     // ignore storage failures
   }
+}
+
+function asideWidth(nextCollapsed: boolean): string {
+  return `${nextCollapsed ? ASIDE_COLLAPSED_PX : ASIDE_EXPANDED_PX}px`;
+}
+
+function labelTargets(): { items: HTMLElement[]; groups: HTMLElement[] } {
+  const root = asideEl.value;
+  if (!root) return { items: [], groups: [] };
+  return {
+    items: [...root.querySelectorAll<HTMLElement>('.aside-label, .aside-collapse-label')],
+    groups: [...root.querySelectorAll<HTMLElement>('.el-menu-item-group__title')],
+  };
+}
+
+function readAsidePx(root: HTMLElement): number {
+  const parsed = Number.parseFloat(getComputedStyle(root).getPropertyValue('--rd-aside-width'));
+  return Number.isFinite(parsed) ? parsed : asidePx;
+}
+
+function applyCollapsedVisuals(nextCollapsed: boolean, instant: boolean) {
+  const root = layoutEl.value;
+  const aside = asideEl.value;
+  if (!root || !aside) return;
+
+  collapseTl?.kill();
+  const duration = instant ? 0 : motionDuration(0.42);
+  const fadeDur = instant ? 0 : motionDuration(0.2);
+  const target = nextCollapsed ? ASIDE_COLLAPSED_PX : ASIDE_EXPANDED_PX;
+  const { items, groups } = labelTargets();
+  const proxy = { w: readAsidePx(root) };
+
+  motionCtx ??= gsap.context(() => undefined, root);
+
+  const finishWidth = () => {
+    asidePx = target;
+    root.style.setProperty('--rd-aside-width', asideWidth(nextCollapsed));
+    aside.style.willChange = '';
+  };
+
+  if (!duration) {
+    finishWidth();
+    if (items.length) gsap.set(items, { autoAlpha: nextCollapsed ? 0 : 1, x: 0 });
+    if (groups.length) {
+      gsap.set(
+        groups,
+        nextCollapsed
+          ? { autoAlpha: 0, height: 0, paddingTop: 0, paddingBottom: 0 }
+          : { autoAlpha: 1, height: 'auto', paddingTop: 13, paddingBottom: 5 },
+      );
+    }
+    return;
+  }
+
+  if (nextCollapsed && groups.length) {
+    gsap.set(groups, { height: (_i, el) => (el as HTMLElement).offsetHeight });
+  }
+
+  aside.style.willChange = 'width';
+  motionCtx.add(() => {
+    collapseTl = gsap.timeline({
+      defaults: { ease: 'power3.inOut', overwrite: 'auto' },
+      onComplete: finishWidth,
+    });
+
+    collapseTl.to(
+      proxy,
+      {
+        w: target,
+        duration,
+        onUpdate() {
+          asidePx = proxy.w;
+          root.style.setProperty('--rd-aside-width', `${proxy.w}px`);
+        },
+      },
+      0,
+    );
+
+    if (items.length) {
+      collapseTl.to(
+        items,
+        {
+          autoAlpha: nextCollapsed ? 0 : 1,
+          duration: fadeDur,
+          stagger: nextCollapsed ? 0.006 : 0.01,
+        },
+        nextCollapsed ? 0 : 0.1,
+      );
+    }
+
+    if (groups.length) {
+      collapseTl.to(
+        groups,
+        nextCollapsed
+          ? { autoAlpha: 0, height: 0, paddingTop: 0, paddingBottom: 0, duration: fadeDur }
+          : { autoAlpha: 1, height: 'auto', paddingTop: 13, paddingBottom: 5, duration: fadeDur },
+        nextCollapsed ? 0 : 0.1,
+      );
+    }
+  });
+}
+
+function toggleCollapse() {
+  collapsed.value = !collapsed.value;
+  persistCollapsed();
+  applyCollapsedVisuals(collapsed.value, false);
 }
 
 const PAGE_TITLES: Array<readonly [string, string]> = [
@@ -105,6 +216,8 @@ const TYPE_LABELS: Record<string, string> = {
   opportunity: '销售机会',
   contract: '合同',
   asset: '设备',
+  service_case: '售后工单',
+  task: '待办',
 };
 
 const MENU_PREFIXES = [
@@ -148,27 +261,17 @@ watch(
 );
 
 onMounted(() => {
-  prefetchWhenIdle(() => {
-    if (!canIdlePrefetch()) {
-      return;
-    }
-    const paths: string[] = [];
-    if (auth.canView('customer_map')) {
-      paths.push('/contacts', '/customer-map');
-    }
-    if (auth.canView('opportunity') || auth.canView('research')) {
-      paths.push('/opportunities');
-    }
-    if (auth.canView('work')) {
-      paths.push('/workbench');
-    }
-    if (auth.canView('contract')) {
-      paths.push('/contracts');
-    }
-    paths.forEach((path, index) => {
-      window.setTimeout(() => prefetchRoute(router, path), index * 80);
-    });
-  });
+  if (layoutEl.value) {
+    layoutEl.value.style.setProperty('--rd-aside-width', asideWidth(collapsed.value));
+    motionCtx = gsap.context(() => undefined, layoutEl.value);
+  }
+  railNarrowBoot.value = false;
+  void nextTick(() => applyCollapsedVisuals(collapsed.value, true));
+});
+
+onUnmounted(() => {
+  collapseTl?.kill();
+  motionCtx?.revert();
 });
 
 async function onLogout() {
@@ -184,22 +287,24 @@ function onUserCommand(command: string) {
 </script>
 
 <template>
-  <el-container
+  <div
+    ref="layoutEl"
     class="layout"
-    :class="{ 'layout--collapsed': collapsed }"
-    :style="{ '--rd-aside-width': collapsed ? '68px' : '208px' }"
+    :class="{
+      'layout--collapsed': collapsed,
+      'layout--rail-narrow': railNarrowBoot,
+    }"
   >
-    <el-aside :width="collapsed ? '68px' : '208px'" class="aside" :class="{ 'aside--collapsed': collapsed }">
-      <div class="brand" :class="{ 'brand--collapsed': collapsed }">
-        <span class="brand-mark">瑞</span>
-        <span v-show="!collapsed" class="brand-name">瑞顶科研仪器 <b>CRM</b></span>
+    <aside ref="asideEl" class="aside" :class="{ 'aside--collapsed': collapsed }">
+      <div class="brand">
+        <img
+          class="brand-logo"
+          src="/brand/reading-enviro-logo.png"
+          alt="瑞顶环境 READING ENVIRO"
+        />
       </div>
       <div class="aside-nav">
-        <AppNavMenu
-          :active-menu="activeMenu"
-          :unread-count="unreadCount?.count"
-          :collapsed="collapsed"
-        />
+        <AppNavMenu :active-menu="activeMenu" :unread-count="unreadCount?.count" />
       </div>
       <button
         class="aside-collapse"
@@ -210,15 +315,15 @@ function onUserCommand(command: string) {
         @click="toggleCollapse"
       >
         <el-icon :size="16"><Expand v-if="collapsed" /><Fold v-else /></el-icon>
-        <span v-if="!collapsed">收起菜单</span>
+        <span class="aside-collapse-label">收起菜单</span>
       </button>
-    </el-aside>
+    </aside>
     <el-container class="stage">
       <el-header class="header">
         <button class="nav-toggle" type="button" aria-label="打开菜单" @click="drawerOpen = true">
           <el-icon :size="22"><MenuIcon /></el-icon>
         </button>
-        <span class="header-brand">瑞顶</span>
+        <img class="header-brand-logo" src="/brand/reading-enviro-mark.png" alt="瑞顶环境" />
         <h1 class="page-title">{{ pageTitle }}</h1>
         <div class="header-search">
           <el-input
@@ -229,7 +334,9 @@ function onUserCommand(command: string) {
             @keyup.enter="onSearchEnter"
             @focus="searchHits.length && (searchOpen = true)"
           >
-            <template #prefix><el-icon><Search /></el-icon></template>
+            <template #prefix
+              ><el-icon><Search /></el-icon
+            ></template>
           </el-input>
           <div v-if="searchOpen && searchHits.length" class="search-dropdown">
             <button
@@ -244,7 +351,10 @@ function onUserCommand(command: string) {
               <span v-if="hit.subtitle" class="hit-sub">{{ hit.subtitle }}</span>
             </button>
           </div>
-          <div v-else-if="searchOpen && searchQuery.trim() && !searchHits.length" class="search-dropdown">
+          <div
+            v-else-if="searchOpen && searchQuery.trim() && !searchHits.length"
+            class="search-dropdown"
+          >
             <p class="search-empty">没有匹配</p>
           </div>
         </div>
@@ -282,19 +392,19 @@ function onUserCommand(command: string) {
           </el-dropdown>
         </div>
       </el-header>
-      <el-main>
+      <el-main class="stage-main">
         <RouterView />
       </el-main>
     </el-container>
-  </el-container>
-  <el-drawer
-    v-model="drawerOpen"
-    direction="ltr"
-    size="268px"
-    title="瑞顶科研仪器 CRM"
-    append-to-body
-    class="nav-drawer"
-  >
+  </div>
+  <el-drawer v-model="drawerOpen" direction="ltr" size="268px" append-to-body class="nav-drawer">
+    <template #header>
+      <img
+        class="drawer-brand-logo"
+        src="/brand/reading-enviro-logo.png"
+        alt="瑞顶环境 READING ENVIRO"
+      />
+    </template>
     <AppNavMenu
       :active-menu="activeMenu"
       :unread-count="unreadCount?.count"
@@ -310,6 +420,10 @@ function onUserCommand(command: string) {
   overflow: hidden;
 }
 
+.layout--rail-narrow {
+  --rd-aside-width: 68px;
+}
+
 .aside {
   position: fixed;
   top: 0;
@@ -317,6 +431,7 @@ function onUserCommand(command: string) {
   bottom: 0;
   z-index: 20;
   display: flex;
+  box-sizing: border-box;
   width: var(--rd-aside-width);
   flex-direction: column;
   overflow: hidden;
@@ -339,11 +454,12 @@ function onUserCommand(command: string) {
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 8px;
   width: calc(100% - 20px);
   margin: 8px 10px 12px;
   padding: 8px 10px;
+  overflow: hidden;
   border: 1px solid transparent;
   border-radius: var(--rd-radius);
   background: transparent;
@@ -351,6 +467,7 @@ function onUserCommand(command: string) {
   cursor: pointer;
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .aside-collapse:hover {
@@ -368,46 +485,21 @@ function onUserCommand(command: string) {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 11px;
-  min-height: 64px;
-  padding: 0 17px;
+  min-height: 62px;
+  padding: 0 16px;
+  overflow: hidden;
   border-bottom: 1px solid var(--rd-rail-line);
+  background: var(--rd-rail);
 }
 
-.brand--collapsed {
-  justify-content: center;
-  padding: 0;
-}
-
-.brand-mark {
-  display: grid;
-  flex: 0 0 30px;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 7px;
-  background: var(--rd-accent);
-  color: #fff;
-  box-shadow: 0 1px 2px rgb(23 105 224 / 0.18);
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.brand-name {
-  min-width: 0;
-  color: var(--rd-ink);
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.brand-name b {
-  margin-left: 2px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+.brand-logo {
+  display: block;
+  flex: none;
+  width: auto;
+  max-width: none;
+  height: 36px;
+  object-fit: contain;
+  object-position: left center;
 }
 
 .stage {
@@ -417,6 +509,13 @@ function onUserCommand(command: string) {
   min-width: 0;
   margin-left: var(--rd-aside-width);
   overflow: hidden;
+}
+
+.stage-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .stage :deep(.el-main) {
@@ -430,10 +529,11 @@ function onUserCommand(command: string) {
   display: flex;
   align-items: center;
   gap: 16px;
-  height: 60px;
-  padding: 0 24px;
+  height: 62px;
+  padding: 0 26px;
   border-bottom: 1px solid var(--rd-line);
   background: var(--rd-paper-raised);
+  box-shadow: 0 1px 8px rgb(19 32 53 / 0.025);
 }
 
 .page-title {
@@ -449,12 +549,12 @@ function onUserCommand(command: string) {
 .header-search {
   position: relative;
   flex: 1;
-  max-width: 640px;
-  margin: 0 auto;
+  max-width: 720px;
+  margin: 0;
 }
 
 .nav-toggle,
-.header-brand {
+.header-brand-logo {
   display: none;
 }
 
@@ -475,22 +575,24 @@ function onUserCommand(command: string) {
   transform: scale(0.98);
 }
 
-.header-brand {
-  font-size: 16px;
-  font-weight: 600;
+.header-brand-logo {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
 }
 
 .header-search :deep(.el-input__wrapper) {
-  min-height: 36px;
-  border-radius: 6px;
-  background: #f3f5f8;
+  min-height: 38px;
+  border-radius: 8px;
+  background: var(--rd-paper);
   box-shadow: 0 0 0 1px transparent inset;
 }
 
 .header-search :deep(.el-input__wrapper:hover),
 .header-search :deep(.el-input__wrapper.is-focus) {
   background: var(--rd-paper-raised);
-  box-shadow: 0 0 0 1px var(--rd-line-strong) inset;
+  box-shadow: 0 0 0 1px var(--rd-accent) inset;
 }
 
 .search-dropdown {
@@ -506,6 +608,18 @@ function onUserCommand(command: string) {
   border-radius: 8px;
   background: var(--rd-paper-raised);
   box-shadow: var(--rd-shadow-lg);
+  animation: rd-rise 180ms ease;
+}
+
+@keyframes rd-rise {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .search-hit {
@@ -561,6 +675,7 @@ function onUserCommand(command: string) {
   flex: none;
   align-items: center;
   gap: 14px;
+  margin-left: auto;
   color: var(--rd-ink-soft);
   font-size: 13px;
 }
@@ -580,10 +695,13 @@ function onUserCommand(command: string) {
   height: 34px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   color: var(--rd-ink-soft);
   cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
 }
 
 .bell-btn:hover {
@@ -603,11 +721,16 @@ function onUserCommand(command: string) {
   gap: 9px;
   padding: 3px 4px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.user-trigger:hover {
+  background: var(--rd-void);
 }
 
 .user-trigger:focus-visible {
@@ -644,10 +767,10 @@ function onUserCommand(command: string) {
   width: 34px;
   height: 34px;
   place-items: center;
-  border: 1px solid #cfe0fb;
-  border-radius: 8px;
-  background: var(--rd-accent-soft);
-  color: var(--rd-accent-strong);
+  border: 1px solid var(--rd-accent);
+  border-radius: 6px;
+  background: var(--rd-accent);
+  color: #fff;
   font-size: 14px;
   font-weight: 600;
 }
@@ -677,8 +800,8 @@ function onUserCommand(command: string) {
   }
 
   .nav-toggle,
-  .header-brand {
-    display: flex;
+  .header-brand-logo {
+    display: block;
   }
 
   .header-search {
@@ -697,10 +820,29 @@ function onUserCommand(command: string) {
   }
 }
 
+.nav-drawer :deep(.el-drawer__header) {
+  margin-bottom: 0;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid var(--rd-line);
+}
+
+.drawer-brand-logo {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: 34px;
+  object-fit: contain;
+  object-position: left center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .aside,
   .stage {
     transition: none;
+  }
+
+  .search-dropdown {
+    animation: none;
   }
 
   .nav-toggle:active {

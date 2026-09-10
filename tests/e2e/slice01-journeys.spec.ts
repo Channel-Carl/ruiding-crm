@@ -5,7 +5,6 @@ import {
   EDITOR,
   VIEWER,
   confirmDialog,
-  fillPrompt,
   fillTestId,
   login,
   logout,
@@ -43,7 +42,7 @@ test('F01-1: empty setup, login, create account and grant permissions', async ({
   await expect(page.getByRole('button', { name: '登录' })).toBeVisible();
 
   await login(page, ADMIN.username, ADMIN.password);
-  await expect(page.getByText(ADMIN.displayName)).toBeVisible();
+  await expect(page.getByRole('button', { name: `${ADMIN.displayName} 管理员` })).toBeVisible();
 
   await page.getByRole('menuitem', { name: '账号管理' }).click();
   await page.getByRole('button', { name: '新建账号' }).click();
@@ -53,7 +52,10 @@ test('F01-1: empty setup, login, create account and grant permissions', async ({
   await page.getByTestId('account-save').click();
   await expect(page.getByText(EDITOR.username)).toBeVisible();
 
-  await page.getByRole('row', { name: new RegExp(EDITOR.username) }).getByRole('button', { name: '权限' }).click();
+  await page
+    .getByRole('row', { name: new RegExp(EDITOR.username) })
+    .getByRole('button', { name: '权限' })
+    .click();
   await page.getByTestId('perm-customer_map-view').click({ force: true });
   await page.getByTestId('perm-customer_map-edit').click({ force: true });
   await page.getByTestId('perm-dashboard-view').click({ force: true });
@@ -61,7 +63,9 @@ test('F01-1: empty setup, login, create account and grant permissions', async ({
   await expect(page.getByRole('dialog', { name: '权限设置' })).toBeHidden();
 });
 
-test('F01-2: first login forces password change then customer map is reachable', async ({ page }) => {
+test('F01-2: first login forces password change then customer map is reachable', async ({
+  page,
+}) => {
   await login(page, EDITOR.username, EDITOR.tempPassword);
   await expect(page.getByText('修改临时密码')).toBeVisible();
   await fillTestId(page, 'change-current', EDITOR.tempPassword);
@@ -97,7 +101,9 @@ test('F01-3: create university, college, group and a research topic', async ({ p
   await expect(page.getByTestId('org-topics')).toContainText('E2E通量观测');
 });
 
-test('F01-4: create contact from organization, add affiliation and switch primary', async ({ page }) => {
+test('F01-4: create contact from organization retains its primary affiliation', async ({
+  page,
+}) => {
   await login(page, ADMIN.username, ADMIN.password);
   await page.getByRole('menuitem', { name: '客户地图' }).click();
   await openOrgBySearch(page, 'E2E课题组');
@@ -108,13 +114,9 @@ test('F01-4: create contact from organization, add affiliation and switch primar
   await dialog.getByTestId('contact-save').click();
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('contact-table').getByText('E2E老师')).toBeVisible();
-  await page.getByTestId('contact-table').getByText('E2E老师').click();
   await expect(page.getByTestId('contact-detail')).toBeVisible();
-  await page.getByTestId('contact-add-affiliation').click();
-  await fillPrompt(page, '1');
-  await fillPrompt(page, '2024-01-01');
-  await expect(page.getByTestId('contact-detail').getByText('是')).toBeVisible();
-  await expect(page.getByTestId('contact-detail').getByText('否')).toBeVisible();
+  await expect(page.getByTestId('contact-detail').getByText('主要')).toBeVisible();
+  await expect(page.getByTestId('contact-detail').getByText('E2E课题组')).toBeVisible();
 });
 
 test('F01-5: view-only account can see but not create organizations', async ({ page }) => {
@@ -126,7 +128,10 @@ test('F01-5: view-only account can see but not create organizations', async ({ p
   await fillTestId(page, 'account-temp-password', VIEWER.tempPassword);
   await page.getByTestId('account-save').click();
   await expect(page.getByText(VIEWER.username)).toBeVisible();
-  await page.getByRole('row', { name: new RegExp(VIEWER.username) }).getByRole('button', { name: '权限' }).click();
+  await page
+    .getByRole('row', { name: new RegExp(VIEWER.username) })
+    .getByRole('button', { name: '权限' })
+    .click();
   await page.getByTestId('perm-customer_map-view').click({ force: true });
   await page.getByTestId('permission-save').click();
   await expect(page.getByRole('dialog', { name: '权限设置' })).toBeHidden();
@@ -154,11 +159,16 @@ test('F01-6: two browser contexts produce a stale write', async ({ browser }) =>
   await pageA.getByText('E2E锁冲突机构').first().click();
   await pageB.getByRole('menuitem', { name: '客户地图' }).click();
   await pageB.getByText('E2E锁冲突机构').first().click();
-  await expect(pageA.getByRole('button', { name: '归档机构' })).toBeVisible();
-  await expect(pageB.getByRole('button', { name: '归档机构' })).toBeVisible();
-  await pageA.getByRole('button', { name: '归档机构' }).click();
-  await expect(pageA.getByRole('button', { name: '恢复机构' })).toBeVisible();
-  await pageB.getByRole('button', { name: '归档机构' }).click();
+  await pageA.getByTestId('org-open-360').click();
+  await pageB.getByTestId('org-open-360').click();
+  await pageA.getByRole('button', { name: '更多操作' }).click();
+  await expect(pageA.getByRole('menuitem', { name: '归档机构' })).toBeVisible();
+  await pageB.getByRole('button', { name: '更多操作' }).click();
+  await expect(pageB.getByRole('menuitem', { name: '归档机构' })).toBeVisible();
+  await pageA.getByRole('menuitem', { name: '归档机构' }).click();
+  await pageA.getByRole('button', { name: '更多操作' }).click();
+  await expect(pageA.getByRole('menuitem', { name: '恢复机构' })).toBeVisible();
+  await pageB.getByRole('menuitem', { name: '归档机构' }).click();
   await expect(pageB.getByText('数据已被其他人更新')).toBeVisible();
   await first.close();
   await second.close();
@@ -168,10 +178,18 @@ test('F01-7: admin previews and merges duplicate organizations', async ({ page }
   await login(page, ADMIN.username, ADMIN.password);
   await page.getByRole('menuitem', { name: '客户地图' }).click();
   await createOrg(page, 'E2E合并来源', 'university');
-  await page.getByRole('button', { name: '合并机构' }).click();
-  await fillPrompt(page, '1');
+  await page.getByTestId('org-open-360').click();
+  await page.getByRole('button', { name: '更多操作' }).click();
+  await page.getByRole('menuitem', { name: '合并机构' }).click();
+  const mergeDialog = page.getByRole('dialog', { name: '合并机构' });
+  await mergeDialog.getByPlaceholder('搜索要并入的机构').fill('E2E生态大学');
+  await mergeDialog.getByRole('button', { name: '确定' }).click();
   await confirmDialog(page);
-  await expect(page.getByRole('heading', { name: 'E2E生态大学' }).or(page.locator('.el-card__header').filter({ hasText: 'E2E生态大学' }))).toBeVisible();
+  await expect(
+    page
+      .getByRole('heading', { name: 'E2E生态大学' })
+      .or(page.locator('.el-card__header').filter({ hasText: 'E2E生态大学' })),
+  ).toBeVisible();
 });
 
 test('F01-8: admin can read matching audit logs', async ({ page }) => {

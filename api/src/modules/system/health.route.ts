@@ -16,7 +16,7 @@ healthRoutes.get('/health', async (c) => {
   });
 
   if (!reachable) {
-    throw new AppError('DATABASE_UNAVAILABLE', '数据库暂时不可用');
+    throw new AppError('DATABASE_UNAVAILABLE', '数据库暂时连不上，请稍后刷新再试');
   }
 
   return c.json(success(payload, c.get('requestId')));

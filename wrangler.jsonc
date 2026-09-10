@@ -13,7 +13,7 @@
     "directory": "./web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": true
   },
   "d1_databases": [
     {
@@ -61,11 +61,11 @@
       "vars": {
         "ENVIRONMENT": "production",
         "APP_VERSION": "0.1.0",
-        "APP_ORIGIN": "https://crm.reading.trade"
+        "APP_ORIGIN": "https://reading.trade"
       },
       "routes": [
         {
-          "pattern": "crm.reading.trade",
+          "pattern": "reading.trade",
           "custom_domain": true
         }
       ],

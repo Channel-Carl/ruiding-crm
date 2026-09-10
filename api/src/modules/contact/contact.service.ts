@@ -90,6 +90,16 @@ export class ContactService {
     const pageMode = input.page !== undefined;
     const pageSize = pageMode ? (input.pageSize ?? 20) : input.limit;
     const offset = pageMode ? ((input.page ?? 1) - 1) * pageSize : undefined;
+    const totalPromise = pageMode
+      ? repo.count({
+          q: input.q,
+          organizationIds,
+          title: input.title,
+          topicId: input.topicId,
+          ownerAccountId: input.ownerAccountId,
+          includeArchived: input.includeArchived,
+        })
+      : Promise.resolve(undefined);
     const rows = await repo.list({
       ...input,
       organizationIds,
@@ -98,31 +108,36 @@ export class ContactService {
     });
     const hasMore = rows.length > pageSize;
     const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
-    const { parentOf, nameOf } = await this.orgMaps();
-    const items = [];
-    for (const row of pageRows) {
-      const affiliations = await repo.affiliations(row.id);
-      const primary = affiliations.find((item) => item.is_primary === 1 && !item.end_date);
-      items.push(
-        this.toPublic(row, {
-          primaryOrganizationPath: primary
-            ? ancestorPath(primary.organization_unit_id, parentOf, nameOf)
-            : [],
-          topicIds: await repo.topicIds(row.id),
-        }),
-      );
+    const contactIds = pageRows.map((row) => row.id);
+    const [{ parentOf, nameOf }, affiliations, topicRows, total] = await Promise.all([
+      this.orgMaps(),
+      repo.affiliationsForContacts(contactIds),
+      repo.topicIdsForContacts(contactIds),
+      totalPromise,
+    ]);
+    const affiliationsByContact = new Map<number, AffiliationRow[]>();
+    for (const affiliation of affiliations) {
+      const list = affiliationsByContact.get(affiliation.contact_id) ?? [];
+      list.push(affiliation);
+      affiliationsByContact.set(affiliation.contact_id, list);
     }
+    const topicIdsByContact = new Map<number, number[]>();
+    for (const topic of topicRows) {
+      const list = topicIdsByContact.get(topic.contact_id) ?? [];
+      list.push(topic.research_topic_id);
+      topicIdsByContact.set(topic.contact_id, list);
+    }
+    const items = pageRows.map((row) => {
+      const contactAffiliations = affiliationsByContact.get(row.id) ?? [];
+      const primary = contactAffiliations.find((item) => item.is_primary === 1 && !item.end_date);
+      return this.toPublic(row, {
+        primaryOrganizationPath: primary
+          ? ancestorPath(primary.organization_unit_id, parentOf, nameOf)
+          : [],
+        topicIds: topicIdsByContact.get(row.id) ?? [],
+      });
+    });
     const last = pageRows.at(-1);
-    const total = pageMode
-      ? await repo.count({
-          q: input.q,
-          organizationIds,
-          title: input.title,
-          topicId: input.topicId,
-          ownerAccountId: input.ownerAccountId,
-          includeArchived: input.includeArchived,
-        })
-      : undefined;
     return {
       items,
       page: {
@@ -168,7 +183,7 @@ export class ContactService {
     const repo = new ContactRepository(this.db);
     const row = await repo.findById(id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '联系人不存在');
+      throw new AppError('NOT_FOUND', '找不到这个联系人。请返回列表刷新后再打开。');
     }
     const affiliations = await repo.affiliations(id);
     return {
@@ -228,10 +243,10 @@ export class ContactService {
         input.affiliation.organizationUnitId,
       );
       if (!org) {
-        throw new AppError('NOT_FOUND', '任职机构不存在');
+        throw new AppError('NOT_FOUND', '所选任职机构不存在，请重新选择。');
       }
       if (input.affiliation.endDate) {
-        throw new AppError('VALIDATION_ERROR', '新建联系人必须包含一条当前任职', {
+        throw new AppError('VALIDATION_ERROR', '新建联系人请填写一条还在职的任职（结束日期留空）', {
           affiliation: 'endDate 必须为空',
         });
       }
@@ -338,7 +353,7 @@ export class ContactService {
     const repo = new ContactRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '联系人不存在');
+      throw new AppError('NOT_FOUND', '找不到这个联系人。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -429,7 +444,7 @@ export class ContactService {
   }) {
     const current = await new ContactRepository(this.db).findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '联系人不存在');
+      throw new AppError('NOT_FOUND', '找不到这个联系人。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -493,11 +508,11 @@ export class ContactService {
   }) {
     const contact = await new ContactRepository(this.db).findById(input.contactId);
     if (!contact) {
-      throw new AppError('NOT_FOUND', '联系人不存在');
+      throw new AppError('NOT_FOUND', '找不到这个联系人。请返回列表刷新后再打开。');
     }
     const org = await new OrganizationRepository(this.db).findById(input.organizationUnitId);
     if (!org) {
-      throw new AppError('NOT_FOUND', '任职机构不存在');
+      throw new AppError('NOT_FOUND', '所选任职机构不存在，请重新选择。');
     }
     assertDateOrder(input.startDate, input.endDate);
     const isPrimary = input.isPrimary !== false && !input.endDate ? 1 : input.isPrimary ? 1 : 0;
@@ -535,7 +550,7 @@ export class ContactService {
     } catch (error) {
       const message = error instanceof Error ? error.message.toLowerCase() : '';
       if (message.includes('unique') || message.includes('constraint')) {
-        throw new AppError('PRIMARY_AFFILIATION_CONFLICT', '当前主要任职冲突或任职区间重复');
+        throw new AppError('PRIMARY_AFFILIATION_CONFLICT', '主要任职冲突，或任职时间段重叠。请改成一段时间内只有一个主要任职');
       }
       throw error;
     }
@@ -585,7 +600,7 @@ export class ContactService {
       input.affiliationId,
     );
     if (!current) {
-      throw new AppError('NOT_FOUND', '任职不存在');
+      throw new AppError('NOT_FOUND', '找不到这条任职记录。请刷新联系人后再试。');
     }
     const startDate = input.startDate === undefined ? current.start_date : input.startDate;
     const endDate = input.endDate === undefined ? current.end_date : input.endDate;
@@ -626,7 +641,7 @@ export class ContactService {
         message.includes('constraint') ||
         message.includes('check')
       ) {
-        throw new AppError('VALIDATION_ERROR', '任职日期或主要任职不被允许');
+        throw new AppError('VALIDATION_ERROR', '任职日期冲突，或主要任职设置不被允许。请检查开始/结束日期和主要任职后再保存');
       }
       throw error;
     }
@@ -686,7 +701,7 @@ export class ContactService {
   }) {
     const current = await new ContactRepository(this.db).findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '联系人不存在');
+      throw new AppError('NOT_FOUND', '找不到这个联系人。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -741,7 +756,7 @@ export class ContactService {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     if ((results[versionUpdateIndex]?.meta.changes ?? 0) === 0) {
-      throw new AppError('INTERNAL_ERROR', '联系人研究方向更新未能生效');
+      throw new AppError('INTERNAL_ERROR', '研究方向没有保存成功，请刷新后再试');
     }
     return this.get(input.id);
   }
@@ -760,10 +775,10 @@ export class ContactService {
     const source = await repo.findById(sourceId);
     const target = await repo.findById(targetId);
     if (!source || !target) {
-      throw new AppError('NOT_FOUND', '联系人不存在');
+      throw new AppError('NOT_FOUND', '找不到这个联系人。请返回列表刷新后再打开。');
     }
     if (sourceId === targetId) {
-      throw new AppError('VALIDATION_ERROR', '不能与自身合并');
+      throw new AppError('VALIDATION_ERROR', '不能和自己合并，请选择另一个联系人');
     }
     const [affiliationCount, topicCount] = await Promise.all([
       this.db
@@ -906,7 +921,7 @@ export class ContactService {
       (results[sourceArchiveIndex]?.meta.changes ?? 0) === 0 ||
       (results[targetBumpIndex]?.meta.changes ?? 0) === 0
     ) {
-      throw new AppError('INTERNAL_ERROR', '联系人合并未能生效');
+      throw new AppError('INTERNAL_ERROR', '合并没有完成，请刷新后再试');
     }
     return this.get(input.targetId);
   }

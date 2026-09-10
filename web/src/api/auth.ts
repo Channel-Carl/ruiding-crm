@@ -1,4 +1,4 @@
-import type { AccountPublic, ModulePermission } from '@ruiding/shared';
+import type { AccountPublic, ContractFieldPermissions, ModulePermission } from '@ruiding/shared';
 import { apiRequest } from './client';
 
 export async function getSetupStatus(): Promise<{ needsSetup: boolean }> {
@@ -80,6 +80,13 @@ export async function patchAccount(
   });
 }
 
+export async function deleteAccount(id: number, rowVersion: number): Promise<void> {
+  await apiRequest(`/api/v1/system/accounts/${id}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ rowVersion }),
+  });
+}
+
 export async function resetAccountPassword(
   id: number,
   temporaryPassword: string,
@@ -95,10 +102,11 @@ export async function putAccountPermissions(
   id: number,
   rowVersion: number,
   permissions: ModulePermission[],
+  contractFieldPermissions: ContractFieldPermissions,
 ): Promise<AccountPublic> {
   return apiRequest(`/api/v1/system/accounts/${id}/permissions`, {
     method: 'PUT',
-    body: JSON.stringify({ rowVersion, permissions }),
+    body: JSON.stringify({ rowVersion, permissions, contractFieldPermissions }),
   });
 }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
 import {
   Close,
@@ -34,6 +35,7 @@ import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('contract'));
 const canViewAmount = computed(() => auth.canViewContractField('canViewAmount'));
@@ -59,12 +61,6 @@ type EquipmentRow = {
   unitPriceYuan: string;
 };
 
-const items = ref<ContractListItem[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
-const stats = ref<Awaited<ReturnType<typeof getContractStats>> | null>(null);
 const ownerOptions = ref<AccountOption[]>([]);
 const orgFilterLabel = ref('');
 const editorOpen = ref(false);
@@ -109,6 +105,75 @@ const progressSort = computed(() => route.query.sort === 'statusProgress');
 const page = computed(() => Math.max(1, Number(route.query.page) || 1));
 const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
 
+const listFilters = computed(() => ({
+  q: q.value || undefined,
+  status: statusFilter.value || undefined,
+  organizationUnitId: organizationUnitId.value || undefined,
+  opportunityId: opportunityId.value || undefined,
+  ownerAccountId: ownerAccountId.value || undefined,
+  signDateFrom: signDateFrom.value || undefined,
+  signDateTo: signDateTo.value || undefined,
+  archived: includeArchived.value ? true : undefined,
+  sort: progressSort.value ? 'statusProgress' : undefined,
+  page: page.value,
+  pageSize: pageSize.value,
+}));
+
+const {
+  data: listResult,
+  isPending: listPending,
+  isFetching: listFetching,
+  isPlaceholderData,
+  isError: listIsError,
+  error: listError,
+} = useQuery({
+  queryKey: computed(() => ['contracts', listFilters.value]),
+  queryFn: ({ signal }) => listContracts(listFilters.value, signal),
+  placeholderData: keepPreviousData,
+});
+
+const lastTotal = ref(0);
+watch(
+  () => listResult.value?.total,
+  (val) => {
+    if (typeof val === 'number') lastTotal.value = val;
+  },
+  { immediate: true },
+);
+
+const items = computed(() => listResult.value?.items ?? []);
+const total = computed(() => listResult.value?.total ?? lastTotal.value);
+const loading = computed(() => listPending.value);
+const listFailure = computed(() => {
+  if (!listIsError.value || !listError.value) {
+    return { errorMessage: '', forbiddenEmpty: false };
+  }
+  return parseContentLoadFailure(listError.value, '无法加载合同');
+});
+const errorMessage = computed(() => listFailure.value.errorMessage);
+const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+watch([listResult, page], () => {
+  if (isPlaceholderData.value) return;
+  const data = listResult.value;
+  if (data && data.items.length === 0 && page.value > 1 && data.total > 0) {
+    setQuery({ page: undefined });
+  }
+});
+
+const { data: stats } = useQuery({
+  queryKey: ['contracts', 'stats'],
+  queryFn: ({ signal }) => getContractStats(signal),
+});
+
+function invalidateContracts() {
+  return queryClient.invalidateQueries({ queryKey: ['contracts'] });
+}
+
+function reload() {
+  void invalidateContracts();
+}
+
 const signDateRange = computed({
   get: () => (signDateFrom.value || signDateTo.value ? [signDateFrom.value, signDateTo.value] : ''),
   set: (value: [string, string] | string | null) => {
@@ -128,49 +193,14 @@ function setQuery(next: Record<string, string | number | undefined>) {
   void router.replace({ query: merged });
 }
 
-async function load() {
-  loading.value = true;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    const data = await listContracts({
-      q: q.value || undefined,
-      status: statusFilter.value || undefined,
-      organizationUnitId: organizationUnitId.value || undefined,
-      opportunityId: opportunityId.value || undefined,
-      ownerAccountId: ownerAccountId.value || undefined,
-      signDateFrom: signDateFrom.value || undefined,
-      signDateTo: signDateTo.value || undefined,
-      archived: includeArchived.value ? true : undefined,
-      sort: progressSort.value ? 'statusProgress' : undefined,
-      page: page.value,
-      pageSize: pageSize.value,
-    });
-    items.value = data.items;
-    total.value = data.total;
-    if (data.items.length === 0 && page.value > 1 && total.value > 0) {
-      setQuery({ page: undefined });
-    }
-  } catch (error) {
-    const failure = parseContentLoadFailure(error, '无法加载合同');
-    errorMessage.value = failure.errorMessage;
-    forbiddenEmpty.value = failure.forbiddenEmpty;
-  } finally {
-    loading.value = false;
-  }
+function onPageChange(newPage: number) {
+  if (newPage === page.value) return;
+  setQuery({ page: newPage > 1 ? newPage : undefined });
 }
 
-async function loadStats() {
-  try {
-    stats.value = await getContractStats();
-  } catch {
-    stats.value = null;
-  }
-}
-
-function reload() {
-  void load();
-  void loadStats();
+function onSizeChange(newSize: number) {
+  if (newSize === pageSize.value) return;
+  setQuery({ pageSize: newSize, page: undefined });
 }
 
 onMounted(async () => {
@@ -181,7 +211,7 @@ onMounted(async () => {
     .catch(() => {
       ownerOptions.value = [];
     });
-  await Promise.all([load(), loadStats(), accountOptions]);
+  await accountOptions;
   if (route.query.create === '1' && canEdit.value) {
     if (opportunityId.value) {
       try {
@@ -210,23 +240,6 @@ onMounted(async () => {
     editorOpen.value = true;
   }
 });
-watch(
-  [
-    q,
-    statusFilter,
-    organizationUnitId,
-    opportunityId,
-    ownerAccountId,
-    signDateFrom,
-    signDateTo,
-    includeArchived,
-    progressSort,
-    page,
-    pageSize,
-  ],
-  load,
-);
-
 function yuan(cents: number): string {
   return (cents / 100).toLocaleString();
 }
@@ -463,7 +476,7 @@ async function onQuickCreateProduct() {
     quickProduct.value = { brand: '', model: '', name: '' };
     ElMessage.success('产品已加入产品库');
   } catch (error) {
-    errorMessage.value = formatApiError(error, '创建产品失败');
+    ElMessage.error(formatApiError(error, '创建产品失败'));
   }
 }
 
@@ -585,9 +598,10 @@ async function onCreate() {
     }
 
     editorOpen.value = false;
+    await invalidateContracts();
     void router.push(`/contracts/${created.id}`);
   } catch (error) {
-    errorMessage.value = formatApiError(error, '创建失败');
+    ElMessage.error(formatApiError(error, '创建失败'));
   }
 }
 
@@ -831,102 +845,104 @@ function openDetail(row: ContractPublic) {
           v-else-if="items.length === 0"
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的合同')"
         />
-        <el-table
-          v-else
-          :data="items"
-          data-testid="contract-table"
-          class="table-card__table"
-          @row-click="openDetail"
-        >
-          <el-table-column prop="contractNo" label="合同号" width="130" />
-          <el-table-column prop="title" label="标题" min-width="170" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.title || '未填写' }}</template>
-          </el-table-column>
-          <el-table-column v-if="canViewBuyer" label="合同甲方" min-width="150" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
-          </el-table-column>
-          <el-table-column label="实际使用者" min-width="150" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span>{{ row.endUserName || '未填写' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="关联商机" min-width="150" show-overflow-tooltip>
-            <template #default="{ row }">{{ opportunityCell(row) }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="110">
-            <template #default="{ row }">
-              <span class="status-cell">
-                <el-tag
-                  size="small"
-                  :type="(STATUS_TAG_TYPES[row.status as string] ?? 'info') as 'info'"
-                >
-                  {{ STATUS_LABELS[row.status as string] ?? row.status }}
-                </el-tag>
-                <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="canViewAmount" label="合同金额（元）" width="130" align="right">
-            <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
-          </el-table-column>
-          <el-table-column v-if="canViewActualAmount" label="实际合同额（元）" width="140" align="right">
-            <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
-          </el-table-column>
-          <el-table-column label="签约日期" width="110">
-            <template #default="{ row }">{{ row.signDate ?? '未签署' }}</template>
-          </el-table-column>
-          <el-table-column label="质保截止" width="110">
-            <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
-          </el-table-column>
-          <el-table-column v-if="canViewPaymentStatus" label="回款进度" width="130">
-            <template #default="{ row }">
-              <span class="pay-cell">
-                <el-progress
-                  class="pay-cell__bar"
-                  :percentage="row.receivedPct"
-                  :stroke-width="6"
-                  :show-text="false"
+        <template v-else>
+          <el-table
+            :data="items"
+            v-loading="listFetching"
+            data-testid="contract-table"
+            class="table-card__table"
+            @row-click="openDetail"
+          >
+            <el-table-column prop="contractNo" label="合同号" width="130" />
+            <el-table-column prop="title" label="标题" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.title || '未填写' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canViewBuyer" label="合同甲方" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
+            </el-table-column>
+            <el-table-column label="实际使用者" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span>{{ row.endUserName || '未填写' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="关联商机" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ opportunityCell(row) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <span class="status-cell">
+                  <el-tag
+                    size="small"
+                    :type="(STATUS_TAG_TYPES[row.status as string] ?? 'info') as 'info'"
+                  >
+                    {{ STATUS_LABELS[row.status as string] ?? row.status }}
+                  </el-tag>
+                  <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canViewAmount" label="合同金额（元）" width="130" align="right">
+              <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canViewActualAmount" label="实际合同额（元）" width="140" align="right">
+              <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
+            </el-table-column>
+            <el-table-column label="签约日期" width="110">
+              <template #default="{ row }">{{ row.signDate ?? '未签署' }}</template>
+            </el-table-column>
+            <el-table-column label="质保截止" width="110">
+              <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canViewPaymentStatus" label="回款进度" width="130">
+              <template #default="{ row }">
+                <span class="pay-cell">
+                  <el-progress
+                    class="pay-cell__bar"
+                    :percentage="row.receivedPct"
+                    :stroke-width="6"
+                    :show-text="false"
+                  />
+                  <span class="pay-cell__text">{{ row.receivedPct }}%</span>
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="负责人" width="110">
+              <template #default="{ row }">
+                <span class="cell-owner">
+                  <span class="avatar" :style="{ background: avatarColor(row.ownerName) }">{{
+                    row.ownerName.charAt(0)
+                  }}</span>
+                  {{ row.ownerName }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link :icon="View" title="查看" @click.stop="openDetail(row)" />
+                <el-button
+                  v-if="canEdit"
+                  link
+                  :icon="Edit"
+                  title="编辑"
+                  @click.stop="openDetail(row)"
                 />
-                <span class="pay-cell__text">{{ row.receivedPct }}%</span>
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column label="负责人" width="110">
-            <template #default="{ row }">
-              <span class="cell-owner">
-                <span class="avatar" :style="{ background: avatarColor(row.ownerName) }">{{
-                  row.ownerName.charAt(0)
-                }}</span>
-                {{ row.ownerName }}
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="90" fixed="right">
-            <template #default="{ row }">
-              <el-button link :icon="View" title="查看" @click.stop="openDetail(row)" />
-              <el-button
-                v-if="canEdit"
-                link
-                :icon="Edit"
-                title="编辑"
-                @click.stop="openDetail(row)"
-              />
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="table-card__foot">
-          <span class="table-card__total">共 {{ total }} 条</span>
-          <el-pagination
-            :current-page="page"
-            :page-size="pageSize"
-            :page-sizes="[10, 20, 50]"
-            :total="total"
-            background
-            layout="sizes, prev, pager, next, jumper"
-            @current-change="setQuery({ page: $event > 1 ? $event : undefined })"
-            @size-change="setQuery({ pageSize: $event, page: undefined })"
-          />
-        </div>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="table-card__foot">
+            <span class="table-card__total">共 {{ total }} 条</span>
+            <el-pagination
+              :current-page="page"
+              :page-size="pageSize"
+              :page-sizes="[10, 20, 50]"
+              :total="total"
+              background
+              layout="sizes, prev, pager, next, jumper"
+              @current-change="onPageChange"
+              @size-change="onSizeChange"
+            />
+          </div>
+        </template>
       </MotionReveal>
     </section>
 

@@ -30,7 +30,7 @@
 ## 跨角色
 
 - 看板 widget drill-down 与列表筛选一致
-- `/data-quality` 可跳转修复
+- ~~`/data-quality` 可跳转修复~~（2026-09-07 已废弃，U-05：待补资料模块永久删除）
 - 只读/无权限边界正确
 
 Preview 全流程 UAT：**外部待办**（需授权）。Local E2E 已覆盖核心旅程。

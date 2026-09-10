@@ -19,9 +19,9 @@ describe('API error contract', () => {
   });
 
   it('builds a JSON error envelope', () => {
-    const body = errorEnvelope('req_test', 'NOT_FOUND', '接口不存在');
+    const body = errorEnvelope('req_test', 'NOT_FOUND', '找不到这个页面，请返回首页或刷新后再试');
     expect(body).toEqual({
-      error: { code: 'NOT_FOUND', message: '接口不存在' },
+      error: { code: 'NOT_FOUND', message: '找不到这个页面，请返回首页或刷新后再试' },
       requestId: 'req_test',
     });
   });

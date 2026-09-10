@@ -151,24 +151,6 @@ export const STAGE_DEFAULT_PROBABILITY: Record<OpportunityStage, number> = {
   commercial: 95,
 };
 
-export const OPPORTUNITY_HEALTH_VALUES = ['healthy', 'attention', 'stale', 'blocked'] as const;
-export type OpportunityHealth = (typeof OPPORTUNITY_HEALTH_VALUES)[number];
-
-/**
- * Default stale thresholds in calendar days by stage. Administrators may override
- * via system_setting `opportunity.stale_days_by_stage`; these are frozen fallbacks.
- */
-export const DEFAULT_STALE_DAYS_BY_STAGE: Record<OpportunityStage, number> = {
-  lead: 30,
-  need_confirmed: 30,
-  project_formed: 45,
-  budget_confirmed: 45,
-  solution_proposed: 21,
-  spec_aligned: 21,
-  procurement: 21,
-  commercial: 21,
-};
-
 export function stageIndex(stage: OpportunityStage): number {
   return OPPORTUNITY_STAGES.indexOf(stage);
 }

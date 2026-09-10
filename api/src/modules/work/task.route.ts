@@ -1,3 +1,4 @@
+import { beijingDayBoundsFromUtc } from '@ruiding/shared';
 import { Hono } from 'hono';
 import {
   archiveTaskRequestSchema,
@@ -12,6 +13,7 @@ import {
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
+import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { requireAuth, requireModule } from '../../middleware/session';
@@ -22,18 +24,9 @@ const view = requireModule('work', 'view');
 const edit = requireModule('work', 'edit');
 const archivePerm = requireModule('work', 'archive');
 
-function shanghaiDayBounds(nowIso: string): { startUtc: string; endUtc: string } {
-  const OFFSET = 8 * 60 * 60 * 1000;
-  const localDay = Math.floor((Date.parse(nowIso) + OFFSET) / 86_400_000);
-  const startMs = localDay * 86_400_000 - OFFSET;
-  return {
-    startUtc: new Date(startMs).toISOString(),
-    endUtc: new Date(startMs + 86_400_000).toISOString(),
-  };
-}
-
 function baseInput(c: { req: { query: (key: string) => string | undefined } }) {
   return {
+    id: c.req.query('id'),
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q'),
@@ -61,9 +54,9 @@ taskRoutes.get('/tasks/stats', requireAuth, view, async (c) => {
 });
 
 taskRoutes.get('/tasks', requireAuth, view, async (c) => {
-  const query = taskListQuerySchema.parse(baseInput(c));
+  const query = parseQuery(taskListQuerySchema, baseInput(c));
   const nowIso = nowUtc();
-  const bounds = shanghaiDayBounds(nowIso);
+  const bounds = beijingDayBoundsFromUtc(nowIso);
   const data = await new TaskService(c.env.DB).listTasks({
     ...query,
     page: query.page ?? 1,
@@ -78,7 +71,7 @@ taskRoutes.get('/tasks', requireAuth, view, async (c) => {
 });
 
 taskRoutes.post('/tasks', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createTaskRequestSchema);
   const created = await new TaskService(c.env.DB).createTask({
     actor,
@@ -96,7 +89,7 @@ taskRoutes.get('/tasks/:id', requireAuth, view, async (c) => {
 });
 
 taskRoutes.patch('/tasks/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchTaskRequestSchema);
   const updated = await new TaskService(c.env.DB).patchTask({
     actor,
@@ -110,7 +103,7 @@ taskRoutes.patch('/tasks/:id', requireAuth, edit, async (c) => {
 });
 
 taskRoutes.post('/tasks/:id/complete', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, completeTaskRequestSchema);
   const updated = await new TaskService(c.env.DB).complete({
     actor,
@@ -124,7 +117,7 @@ taskRoutes.post('/tasks/:id/complete', requireAuth, edit, async (c) => {
 });
 
 taskRoutes.post('/tasks/:id/cancel', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, cancelTaskRequestSchema);
   const updated = await new TaskService(c.env.DB).cancel({
     actor,
@@ -139,7 +132,7 @@ taskRoutes.post('/tasks/:id/cancel', requireAuth, edit, async (c) => {
 });
 
 taskRoutes.post('/tasks/:id/reopen', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, reopenTaskRequestSchema);
   const updated = await new TaskService(c.env.DB).reopen({
     actor,
@@ -154,7 +147,7 @@ taskRoutes.post('/tasks/:id/reopen', requireAuth, edit, async (c) => {
 });
 
 taskRoutes.post('/tasks/:id/archive', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveTaskRequestSchema);
   const updated = await new TaskService(c.env.DB).archive({
     actor,
@@ -170,7 +163,7 @@ taskRoutes.post('/tasks/:id/archive', requireAuth, archivePerm, async (c) => {
 });
 
 taskRoutes.post('/tasks/:id/restore', requireAuth, archivePerm, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, restoreTaskRequestSchema);
   const updated = await new TaskService(c.env.DB).archive({
     actor,

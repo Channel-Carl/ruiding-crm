@@ -6,7 +6,7 @@ interface __BaseEnv_Env {
 	ASSETS: Fetcher;
 	ENVIRONMENT: "preview" | "production" | "local";
 	APP_VERSION: "0.1.0";
-	APP_ORIGIN: "https://preview.crm.reading.trade" | "https://crm.reading.trade" | "http://localhost:8787";
+	APP_ORIGIN: "https://preview.crm.reading.trade" | "https://reading.trade" | "http://localhost:8787";
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -24,7 +24,7 @@ declare namespace Cloudflare {
 		ASSETS: Fetcher;
 		ENVIRONMENT: "production";
 		APP_VERSION: "0.1.0";
-		APP_ORIGIN: "https://crm.reading.trade";
+		APP_ORIGIN: "https://reading.trade";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

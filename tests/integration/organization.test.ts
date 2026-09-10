@@ -86,6 +86,14 @@ describe('organization map', () => {
     expect(children.data[0]?.topicCount).toBeTypeOf('number');
     expect(children.data[0]?.contactCount).toBeTypeOf('number');
 
+    const groupDetail = (await (
+      await call(`/api/v1/organization-units/${group.id}`, { headers: { Cookie: cookie } })
+    ).json()) as {
+      data: { ancestors: Array<{ id: number; hasChildren: boolean }> };
+    };
+    expect(groupDetail.data.ancestors.map((item) => item.id)).toEqual([university.id, lab.id]);
+    expect(groupDetail.data.ancestors.every((item) => item.hasChildren)).toBe(true);
+
     const warning = await call('/api/v1/organization-units', {
       method: 'POST',
       headers: { Cookie: cookie },

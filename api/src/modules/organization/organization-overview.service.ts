@@ -1,19 +1,9 @@
 import type { OrganizationOverview } from '@ruiding/shared';
 import type { AccountRow } from '../../db/repositories/account.repository';
+import { loadContractFieldAccess } from '../../middleware/session';
+import { EFFECTIVE_RECEIPT_SUM } from '../../lib/payment-sql';
 
 const PER_BLOCK_LIMIT = 10;
-
-const EFFECTIVE_RECEIPT_SUM = `(
-  SELECT COALESCE(SUM(r.amount_cents), 0)
-  FROM payment_receipt r
-  JOIN payment_installment i ON i.id = r.payment_installment_id
-  WHERE i.contract_id = c.id
-    AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM payment_receipt rev
-      WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
-    )
-)`;
 
 /**
  * slice-06 6D: one call returning the five customer-map 360 blocks.
@@ -33,18 +23,18 @@ export class OrganizationOverviewService {
   }
 
   async overview(actor: AccountRow, organizationUnitId: number): Promise<OrganizationOverview> {
+    const ids = await this.orgScopeIds(organizationUnitId);
     const [contacts, opportunities, contracts, assets, serviceCases] = await Promise.all([
-      this.contactsBlock(organizationUnitId),
-      this.opportunitiesBlock(actor, organizationUnitId),
-      this.contractsBlock(actor, organizationUnitId),
-      this.assetsBlock(actor, organizationUnitId),
-      this.serviceCasesBlock(actor, organizationUnitId),
+      this.contactsBlock(ids),
+      this.opportunitiesBlock(actor, ids),
+      this.contractsBlock(actor, ids),
+      this.assetsBlock(actor, ids),
+      this.serviceCasesBlock(actor, ids),
     ]);
     return { contacts, opportunities, contracts, assets, serviceCases };
   }
 
-  private async contactsBlock(orgId: number) {
-    const ids = await this.orgScopeIds(orgId);
+  private async contactsBlock(ids: number[]) {
     if (ids.length === 0) {
       return { items: [] as Array<{ id: number; name: string }>, total: 0 };
     }
@@ -88,15 +78,19 @@ export class OrganizationOverviewService {
     return rows.results.map((row) => row.id);
   }
 
-  private async opportunitiesBlock(actor: AccountRow, orgId: number) {
+  private async opportunitiesBlock(actor: AccountRow, ids: number[]) {
     // 2026-08-26 安全审计 M-1：商机区块与其他区块一致按模块权限过滤。
     if (!(await this.canView(actor, 'opportunity')) && !(await this.canView(actor, 'research'))) {
       return { items: [], total: 0, forbidden: true as const };
     }
-    const ids = await this.orgScopeIds(orgId);
     if (ids.length === 0) {
       return {
-        items: [] as Array<{ id: number; title: string; trackingStatus: string | null; amountCents: number }>,
+        items: [] as Array<{
+          id: number;
+          title: string;
+          trackingStatus: string | null;
+          amountCents: number;
+        }>,
         total: 0,
       };
     }
@@ -127,11 +121,15 @@ export class OrganizationOverviewService {
     };
   }
 
-  private async contractsBlock(actor: AccountRow, orgId: number) {
+  private async contractsBlock(actor: AccountRow, ids: number[]) {
     if (!(await this.canView(actor, 'contract'))) {
       return { items: [], total: 0, forbidden: true as const };
     }
-    const ids = await this.orgScopeIds(orgId);
+    const access = await loadContractFieldAccess(this.db, {
+      id: actor.id,
+      isAdmin: actor.is_admin,
+    });
+    const paymentStatusVisible = access.amount && access.paymentStatus;
     if (ids.length === 0) {
       return { items: [], total: 0 };
     }
@@ -141,9 +139,10 @@ export class OrganizationOverviewService {
         `SELECT COUNT(DISTINCT c.id) AS total FROM contract c
          JOIN contract_party p ON p.contract_id = c.id
          WHERE c.archived_at IS NULL AND c.status IN ('signed','performing','completed')
-           AND p.organization_unit_id IN (${placeholders})`,
+           AND p.organization_unit_id IN (${placeholders})
+           AND (? = 1 OR p.role <> 'buyer')`,
       )
-      .bind(...ids)
+      .bind(...ids, access.buyer ? 1 : 0)
       .first<{ total: number }>();
     const rows = await this.db
       .prepare(
@@ -153,28 +152,29 @@ export class OrganizationOverviewService {
          JOIN contract_party p ON p.contract_id = c.id
          WHERE c.archived_at IS NULL AND c.status IN ('signed','performing','completed')
            AND p.organization_unit_id IN (${placeholders})
+           AND (? = 1 OR p.role <> 'buyer')
          GROUP BY c.id, c.contract_no, c.title
          ORDER BY outstanding_cents DESC, c.id DESC LIMIT ?`,
       )
-      .bind(...ids, PER_BLOCK_LIMIT)
+      .bind(...ids, access.buyer ? 1 : 0, PER_BLOCK_LIMIT)
       .all<{ id: number; contract_no: string; title: string | null; outstanding_cents: number }>();
     return {
       items: rows.results.map((row) => ({
         id: row.id,
         contractNo: row.contract_no,
         title: row.title,
-        outstandingCents: Math.max(0, row.outstanding_cents ?? 0),
+        outstandingCents: paymentStatusVisible ? Math.max(0, row.outstanding_cents ?? 0) : 0,
       })),
       total: countRow?.total ?? 0,
+      paymentStatusVisible,
     };
   }
 
-  private async assetsBlock(actor: AccountRow, orgId: number) {
+  private async assetsBlock(actor: AccountRow, ids: number[]) {
     // 2026-08-26 安全审计 M-1：设备序列号/保修属资产模块数据，需 asset 权限。
     if (!(await this.canView(actor, 'asset'))) {
       return { items: [], total: 0, forbidden: true as const };
     }
-    const ids = await this.orgScopeIds(orgId);
     if (ids.length === 0) {
       return {
         items: [] as Array<{
@@ -206,7 +206,13 @@ export class OrganizationOverviewService {
          ORDER BY a.warranty_until ASC, a.id DESC LIMIT ?`,
       )
       .bind(...ids, ...ids, PER_BLOCK_LIMIT)
-      .all<{ id: number; brand: string; model: string; serial_no: string | null; warranty_until: string | null }>();
+      .all<{
+        id: number;
+        brand: string;
+        model: string;
+        serial_no: string | null;
+        warranty_until: string | null;
+      }>();
     return {
       items: rows.results.map((row) => ({
         id: row.id,
@@ -219,20 +225,28 @@ export class OrganizationOverviewService {
     };
   }
 
-  private async serviceCasesBlock(actor: AccountRow, orgId: number) {
-    // Service block follows asset visibility: no asset permission -> empty block.
-    if (!(await this.canView(actor, 'asset'))) {
+  private async serviceCasesBlock(actor: AccountRow, ids: number[]) {
+    // Service block follows service visibility; asset permission is not required to list cases.
+    if (!(await this.canView(actor, 'service'))) {
       return { items: [], total: 0, forbidden: true as const };
     }
-    const ids = await this.orgScopeIds(orgId);
     if (ids.length === 0) {
-      return { items: [] as Array<{ id: number; caseNo: string; subject: string; scheduledAt: string | null }>, total: 0 };
+      return {
+        items: [] as Array<{
+          id: number;
+          caseNo: string;
+          subject: string;
+          scheduledAt: string | null;
+        }>,
+        total: 0,
+      };
     }
     const placeholders = ids.map(() => '?').join(',');
     const countRow = await this.db
       .prepare(
-        `SELECT COUNT(*) AS total FROM service_case sc
-         JOIN asset a ON a.id = sc.asset_id
+        `SELECT COUNT(DISTINCT sc.id) AS total FROM service_case sc
+         JOIN service_case_asset sca ON sca.service_case_id = sc.id
+         JOIN asset a ON a.id = sca.asset_id
          WHERE sc.archived_at IS NULL AND a.archived_at IS NULL
            AND sc.status NOT IN ('closed', 'cancelled')
            AND (a.owner_organization_unit_id IN (${placeholders})
@@ -242,8 +256,9 @@ export class OrganizationOverviewService {
       .first<{ total: number }>();
     const rows = await this.db
       .prepare(
-        `SELECT sc.id, sc.case_no, sc.subject, sc.scheduled_at FROM service_case sc
-         JOIN asset a ON a.id = sc.asset_id
+        `SELECT DISTINCT sc.id, sc.case_no, sc.subject, sc.scheduled_at FROM service_case sc
+         JOIN service_case_asset sca ON sca.service_case_id = sc.id
+         JOIN asset a ON a.id = sca.asset_id
          WHERE sc.archived_at IS NULL AND a.archived_at IS NULL
            AND sc.status NOT IN ('closed', 'cancelled')
            AND (a.owner_organization_unit_id IN (${placeholders})

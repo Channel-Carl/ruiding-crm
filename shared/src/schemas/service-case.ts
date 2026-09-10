@@ -13,6 +13,24 @@ export const serviceCaseStatusSchema = z.enum(SERVICE_CASE_STATUSES);
 export const chargeTypeSchema = z.enum(CHARGE_TYPES);
 export const serviceActionTypeSchema = z.enum(SERVICE_ACTION_TYPES);
 
+export const serviceCaseAssetPublicSchema = z.object({
+  assetId: z.number().int().positive(),
+  brand: z.string(),
+  model: z.string(),
+  serialNo: z.string().nullable(),
+  contractId: z.number().int().positive().nullable(),
+  contractNo: z.string().nullable(),
+});
+export type ServiceCaseAssetPublic = z.infer<typeof serviceCaseAssetPublicSchema>;
+
+export const serviceCaseContractPublicSchema = z.object({
+  contractId: z.number().int().positive(),
+  contractNo: z.string(),
+  buyerName: z.string().nullable(),
+  endUserName: z.string().nullable(),
+});
+export type ServiceCaseContractPublic = z.infer<typeof serviceCaseContractPublicSchema>;
+
 export const serviceCasePublicSchema = z.object({
   id: z.number().int().positive(),
   caseNo: z.string(),
@@ -44,11 +62,23 @@ export const serviceCasePublicSchema = z.object({
   city: z.string().nullable().optional(),
   address: z.string().nullable().optional(),
   isOnline: z.boolean().nullable().optional(),
+  assets: z.array(serviceCaseAssetPublicSchema),
+  contracts: z.array(serviceCaseContractPublicSchema),
 });
 export type ServiceCasePublic = z.infer<typeof serviceCasePublicSchema>;
 
+export const serviceCaseStatsSchema = z.object({
+  all: z.number().int().nonnegative(),
+  open: z.number().int().nonnegative(),
+  today: z.number().int().nonnegative(),
+  week: z.number().int().nonnegative(),
+  weekLabel: z.string(),
+});
+export type ServiceCaseStats = z.infer<typeof serviceCaseStatsSchema>;
+
 const createFields = {
   assetId: z.number().int().positive().optional(),
+  assetIds: z.array(z.number().int().positive()).min(1).max(50).optional(),
   relatedCaseId: z.number().int().positive().nullable().optional(),
   reportedByContactId: z.number().int().positive().nullable().optional(),
   type: serviceCaseTypeSchema.optional(),
@@ -63,8 +93,48 @@ const createFields = {
   isOnline: z.boolean().nullable().optional(),
 };
 
-export const createServiceCaseRequestSchema = z.object(createFields);
+export const createServiceCaseRequestSchema = z
+  .object(createFields)
+  .superRefine((value, context) => {
+    if (!value.assetId && !value.assetIds?.length) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '请至少选择一台服务设备',
+        path: ['assetIds'],
+      });
+    }
+    if (value.assetIds && new Set(value.assetIds).size !== value.assetIds.length) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '关联设备不能重复',
+        path: ['assetIds'],
+      });
+    }
+  });
 export type CreateServiceCaseRequest = z.infer<typeof createServiceCaseRequestSchema>;
+
+export const putServiceCaseAssetsRequestSchema = z
+  .object({
+    assetIds: z.array(z.number().int().positive()).min(1).max(50),
+    rowVersion: rowVersionSchema,
+  })
+  .superRefine((value, context) => {
+    if (new Set(value.assetIds).size !== value.assetIds.length) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '关联设备不能重复',
+        path: ['assetIds'],
+      });
+    }
+  });
+
+export const serviceCaseAssetOptionsQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  q: z.string().max(200).optional(),
+  contractId: z.coerce.number().int().positive().optional(),
+  assetId: z.coerce.number().int().positive().optional(),
+});
 
 const patchFields = {
   type: serviceCaseTypeSchema,
@@ -132,6 +202,7 @@ export const serviceActionPublicSchema = z.object({
 export type ServiceActionPublic = z.infer<typeof serviceActionPublicSchema>;
 
 export const createActionRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
   actionAt: utcDateTimeSchema,
   actionType: serviceActionTypeSchema,
   description: z.string().min(1).max(10000),
@@ -149,6 +220,7 @@ export const createActionRequestSchema = z.object({
 export type CreateServiceActionRequest = z.infer<typeof createActionRequestSchema>;
 
 export const voidServiceActionRequestSchema = z.object({
+  rowVersion: rowVersionSchema,
   reason: z.string().min(1).max(500),
 });
 
@@ -168,6 +240,7 @@ export const serviceCaseListQuerySchema = z.object({
   priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
   ownerAccountId: z.coerce.number().int().positive().optional(),
   assetId: z.coerce.number().int().positive().optional(),
+  contractId: z.coerce.number().int().positive().optional(),
   installedOrganizationUnitId: z.coerce.number().int().positive().optional(),
   type: serviceCaseTypeSchema.optional(),
   chargeType: chargeTypeSchema.optional(),

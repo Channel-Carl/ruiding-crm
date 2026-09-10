@@ -6,7 +6,29 @@ export interface ListResult<T> {
   page: number;
   pageSize: number;
   total: number;
+  totalUnits?: number;
 }
+
+export type AssetAggregations = {
+  totalUnits: number;
+  recordCount: number;
+  contractCount: number;
+  deviceTypeCount: number;
+  byContract: Array<{
+    contractId: number | null;
+    contractNo: string | null;
+    unitCount: number;
+    label: string;
+  }>;
+  byDevice: Array<{
+    brand: string;
+    model: string;
+    brandNormalized: string;
+    modelNormalized: string;
+    unitCount: number;
+    label: string;
+  }>;
+};
 
 export interface AssetHistoryItem {
   id: number;
@@ -34,8 +56,12 @@ function query(params: Record<string, unknown>): string {
   return text ? `?${text}` : '';
 }
 
-export async function listAssets(params: Record<string, unknown>) {
-  return apiRequest<ListResult<AssetPublic>>(`/api/v1/assets${query(params)}`);
+export async function listAssets(params: Record<string, unknown>, signal?: AbortSignal) {
+  return apiRequest<ListResult<AssetPublic>>(`/api/v1/assets${query(params)}`, { signal });
+}
+
+export async function getAssetAggregations(params: Record<string, unknown>, signal?: AbortSignal) {
+  return apiRequest<AssetAggregations>(`/api/v1/assets/aggregations${query(params)}`, { signal });
 }
 
 export async function getAsset(id: number) {

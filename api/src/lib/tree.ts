@@ -42,3 +42,23 @@ export function ancestorPath(
   }
   return parts;
 }
+
+export function assembleLeafPaths(
+  rows: Array<{ leafId: number; name: string; depth: number }>,
+): Map<number, string[]> {
+  const buckets = new Map<number, Array<{ name: string; depth: number }>>();
+  for (const row of rows) {
+    const list = buckets.get(row.leafId) ?? [];
+    list.push(row);
+    buckets.set(row.leafId, list);
+  }
+  const paths = new Map<number, string[]>();
+  for (const [leafId, items] of buckets) {
+    items.sort((a, b) => b.depth - a.depth);
+    paths.set(
+      leafId,
+      items.map((item) => item.name),
+    );
+  }
+  return paths;
+}

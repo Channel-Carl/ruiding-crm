@@ -64,6 +64,8 @@ components:
 
 Operate surface for a four-person instrument agency. Visual world is a light control plane: Feishu familiarity, Cloudflare density, Attio split cleanliness. Presentation may change only when it makes finding a person or taking the next action faster. The homepage follows the same shell, metric-strip, continuous-work-surface and restrained-color rules; its business information structure stays intact. Element Plus and the phone nav drawer stay.
 
+Redesign mode is targeted evolution. Current calibration is `DESIGN_VARIANCE: 5`, `MOTION_INTENSITY: 4`, `VISUAL_DENSITY: 7`: offset enough to avoid a generic admin template, restrained motion for hierarchy and state changes, and dense enough for daily sales scanning. The visual system uses the existing Element Plus foundation rather than introducing a second component library.
+
 ## Colors
 
 Cool gray canvas `{colors.paper}`, white work surface `{colors.raised}`, near-black ink. Cobalt `{colors.accent}` is reserved for the current nav item and primary buttons. Semantic red/orange/green are for state only. Do not reintroduce terracotta, graphite dark rails, or purple neon.

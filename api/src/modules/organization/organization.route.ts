@@ -36,7 +36,9 @@ function parseCursor(raw: string | undefined): { cursorName?: string; cursorId?:
 }
 
 organizationRoutes.get('/organization-units/roots', requireAuth, view, async (c) => {
-  const data = await new OrganizationService(c.env.DB).roots(queryFlag(c.req.query('includeArchived')));
+  const data = await new OrganizationService(c.env.DB).roots(
+    queryFlag(c.req.query('includeArchived')),
+  );
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -48,7 +50,9 @@ organizationRoutes.get('/organization-units/search', requireAuth, view, async (c
     city: c.req.query('city') || undefined,
     importance: c.req.query('importance') || undefined,
     topicId: c.req.query('topicId') ? Number(c.req.query('topicId')) : undefined,
-    ownerAccountId: c.req.query('ownerAccountId') ? Number(c.req.query('ownerAccountId')) : undefined,
+    ownerAccountId: c.req.query('ownerAccountId')
+      ? Number(c.req.query('ownerAccountId'))
+      : undefined,
     includeArchived: queryFlag(c.req.query('includeArchived')),
     includeInternal: queryFlag(c.req.query('includeInternal')),
     ...parseCursor(c.req.query('cursor')),
@@ -65,11 +69,19 @@ organizationRoutes.get('/organization-units/:id/children', requireAuth, view, as
   return c.json(success(data, c.get('requestId')));
 });
 
-organizationRoutes.get('/organization-units/:id/merge-preview', requireAuth, requireAdmin, async (c) => {
-  const targetId = Number(c.req.query('targetId'));
-  const data = await new OrganizationService(c.env.DB).mergePreview(Number(c.req.param('id')), targetId);
-  return c.json(success(data, c.get('requestId')));
-});
+organizationRoutes.get(
+  '/organization-units/:id/merge-preview',
+  requireAuth,
+  requireAdmin,
+  async (c) => {
+    const targetId = Number(c.req.query('targetId'));
+    const data = await new OrganizationService(c.env.DB).mergePreview(
+      Number(c.req.param('id')),
+      targetId,
+    );
+    return c.json(success(data, c.get('requestId')));
+  },
+);
 
 organizationRoutes.get('/organization-units/:id', requireAuth, view, async (c) => {
   const data = await new OrganizationService(c.env.DB).get(Number(c.req.param('id')));
@@ -78,7 +90,7 @@ organizationRoutes.get('/organization-units/:id', requireAuth, view, async (c) =
 
 // slice-06 6D: customer map 360 overview (contacts/opportunities/contracts/assets/service).
 organizationRoutes.get('/organization-units/:id/overview', requireAuth, view, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const data = await new OrganizationOverviewService(c.env.DB).overview(
     actor,
     Number(c.req.param('id')),
@@ -87,7 +99,7 @@ organizationRoutes.get('/organization-units/:id/overview', requireAuth, view, as
 });
 
 organizationRoutes.post('/organization-units', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createOrganizationRequestSchema);
   const created = await new OrganizationService(c.env.DB).create({
     actor,
@@ -100,7 +112,7 @@ organizationRoutes.post('/organization-units', requireAuth, edit, async (c) => {
 });
 
 organizationRoutes.patch('/organization-units/:id', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, patchOrganizationRequestSchema);
   const updated = await new OrganizationService(c.env.DB).patch({
     actor,
@@ -114,7 +126,7 @@ organizationRoutes.patch('/organization-units/:id', requireAuth, edit, async (c)
 });
 
 organizationRoutes.post('/organization-units/:id/move', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, moveOrganizationRequestSchema);
   const updated = await new OrganizationService(c.env.DB).move({
     actor,
@@ -129,7 +141,7 @@ organizationRoutes.post('/organization-units/:id/move', requireAuth, edit, async
 });
 
 organizationRoutes.post('/organization-units/:id/archive', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveOrganizationRequestSchema);
   const updated = await new OrganizationService(c.env.DB).archive({
     actor,
@@ -145,7 +157,7 @@ organizationRoutes.post('/organization-units/:id/archive', requireAuth, archive,
 });
 
 organizationRoutes.post('/organization-units/:id/restore', requireAuth, archive, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, archiveOrganizationRequestSchema);
   const updated = await new OrganizationService(c.env.DB).archive({
     actor,
@@ -160,7 +172,7 @@ organizationRoutes.post('/organization-units/:id/restore', requireAuth, archive,
 });
 
 organizationRoutes.post('/organization-units/:id/aliases', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createAliasRequestSchema);
   const updated = await new OrganizationService(c.env.DB).addAlias({
     actor,
@@ -173,21 +185,26 @@ organizationRoutes.post('/organization-units/:id/aliases', requireAuth, edit, as
   return c.json(success(updated, c.get('requestId')), 201);
 });
 
-organizationRoutes.delete('/organization-units/:id/aliases/:aliasId', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
-  const updated = await new OrganizationService(c.env.DB).removeAlias({
-    actor,
-    id: Number(c.req.param('id')),
-    aliasId: Number(c.req.param('aliasId')),
-    now: nowUtc(),
-    requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env),
-  });
-  return c.json(success(updated, c.get('requestId')));
-});
+organizationRoutes.delete(
+  '/organization-units/:id/aliases/:aliasId',
+  requireAuth,
+  edit,
+  async (c) => {
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const updated = await new OrganizationService(c.env.DB).removeAlias({
+      actor,
+      id: Number(c.req.param('id')),
+      aliasId: Number(c.req.param('aliasId')),
+      now: nowUtc(),
+      requestId: c.get('requestId'),
+      ipHash: await requestIpHash(c.req.raw, c.env),
+    });
+    return c.json(success(updated, c.get('requestId')));
+  },
+);
 
 organizationRoutes.put('/organization-units/:id/topics', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, putOrganizationTopicsRequestSchema);
   const updated = await new OrganizationService(c.env.DB).replaceTopics({
     actor,
@@ -202,7 +219,7 @@ organizationRoutes.put('/organization-units/:id/topics', requireAuth, edit, asyn
 });
 
 organizationRoutes.post('/organization-units/:id/merge', requireAuth, requireAdmin, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, mergeOrganizationRequestSchema);
   const updated = await new OrganizationService(c.env.DB).merge({
     actor,

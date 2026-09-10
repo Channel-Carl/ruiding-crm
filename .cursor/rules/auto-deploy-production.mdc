@@ -1,0 +1,17 @@
+---
+description: 代码改完后自动部署生产 reading.trade；Preview 仅手动
+alwaysApply: true
+---
+
+# 生产自动部署
+
+完成有代码或 migration 的实质性工作后，发送最终答复前必须：
+
+1. `pnpm typecheck`
+2. 有新 migration 时：`pnpm db:migrate:prod`
+3. `pnpm deploy:prod`（或 `pnpm ship:prod`）
+4. 在交付报告中写清 Worker 版本 ID 与 https://reading.trade
+
+不部署：纯问答/只读、用户说先别部署。
+
+Preview（https://preview.crm.reading.trade）仅用户明确要求或需要沙盒验收时手动执行 `pnpm ship:preview`，不作为默认自动部署目标。

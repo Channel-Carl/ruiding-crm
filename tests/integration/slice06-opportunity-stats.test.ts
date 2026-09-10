@@ -117,7 +117,8 @@ async function fixture(): Promise<Fixture> {
     source: 'website',
     amountCents: 5000,
   });
-  // D: deal won inside the current month.
+  // D: already won deal. Its historical win date must not exclude it from the
+  // current-status tracking distribution.
   const d = await createOpp({
     title: '统计D-成交',
     source: 'exhibition',
@@ -140,6 +141,7 @@ async function fixture(): Promise<Fixture> {
     body: JSON.stringify({ rowVersion: dRowVersion, wonDate: new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10) }),
   });
   expect(winResponse.status).toBe(200);
+  await env.DB.prepare('UPDATE opportunity SET won_date = ? WHERE id = ?').bind('2026-06-11', d).run();
 
   fixtureData = { orgName, ids: { a, b, c, d } };
   return fixtureData;
@@ -166,8 +168,6 @@ describe('slice-06 opportunity stats and list enrichment', () => {
     // This month forecast = A only (B next month, D already won).
     expect(stats.monthExpectedCents).toBe(10000);
     expect(stats.monthExpectedCentsPrev).toBe(0);
-    // C has no blocker and no activity for ~60 days (> lead threshold of 30).
-    expect(stats.staleCount).toBe(1);
 
     const byLabel = new Map(stats.tracking.map((bucket) => [bucket.label, bucket]));
     expect(byLabel.get('跟进中')).toMatchObject({ count: 1, amountCents: 10000, kind: 'tracking' });

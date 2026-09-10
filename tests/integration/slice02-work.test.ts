@@ -428,13 +428,11 @@ describe('slice-2 work module (2D)', () => {
       body: JSON.stringify({ username: target.username, password: 'LocalDevPassw0rd!x' }),
     });
     const limitedCookie = `${SESSION_COOKIE_NAME}=${cookieFrom(limitedLogin)}`;
-    const trimmed = (await (
-      await call(`/api/v1/timeline?entityType=opportunity&entityId=${fx.opp.data.id}&limit=50`, {
-        headers: { Cookie: limitedCookie },
-      })
-    ).json()) as { data: { items: Array<{ eventId: string }> } };
-    // Opportunity-module events are filtered out entirely.
-    expect(trimmed.data.items.every((item) => !item.eventId.startsWith('opportunity_'))).toBe(true);
+    const forbiddenTimeline = await call(
+      `/api/v1/timeline?entityType=opportunity&entityId=${fx.opp.data.id}&limit=50`,
+      { headers: { Cookie: limitedCookie } },
+    );
+    expect(forbiddenTimeline.status).toBe(403);
   });
 
   it('2D09/2D10: work permission coverage and audit presence', async () => {

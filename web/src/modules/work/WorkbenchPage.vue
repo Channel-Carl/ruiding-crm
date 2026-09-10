@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   AlarmClock,
@@ -11,7 +12,7 @@ import {
   Search,
   Timer,
 } from '@element-plus/icons-vue';
-import type { TaskListItem, TaskPublic, TaskStats } from '@ruiding/shared';
+import type { ActivityPublic, TaskListItem, TaskPublic } from '@ruiding/shared';
 import {
   ACTIVITY_TYPE_LABELS,
   TASK_PRIORITY_LABELS,
@@ -34,6 +35,7 @@ import {
   restoreTask,
 } from '../../api/work';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { beijingCalendarDate, beijingDateTimeInput } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import { gsap, motionDuration } from '../../lib/motion';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -54,6 +56,7 @@ const STATUS_TAG_TYPES: Record<string, string> = {
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('work'));
 const canArchive = computed(
@@ -62,7 +65,11 @@ const canArchive = computed(
     auth.account?.permissions.some((item) => item.module === 'work' && item.canArchive),
 );
 
-const tab = computed(() => String(route.query.tab ?? 'tasks'));
+const tab = computed(() => {
+  if (route.query.tab) return String(route.query.tab);
+  if (route.query.activityId) return 'activities';
+  return 'tasks';
+});
 const overdueFilter = computed(() => route.query.overdue === 'true');
 const mineFilter = computed(() => route.query.mine === 'true');
 const qFilter = computed(() => String(route.query.q ?? ''));
@@ -72,15 +79,124 @@ const includeArchived = computed(() => route.query.archived === 'true');
 const sortDir = computed(() => (route.query.sortDir === 'ASC' ? 'ASC' : 'DESC'));
 const page = computed(() => Math.max(1, Number(route.query.page) || 1));
 const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
+const highlightTaskId = computed(() => Number(route.query.taskId || 0) || null);
+const highlightActivityId = computed(() => Number(route.query.activityId || 0) || null);
 
-const tasks = ref<TaskListItem[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
-const stats = ref<TaskStats | null>(null);
-const activities = ref<Awaited<ReturnType<typeof listActivities>>['items']>([]);
-const activityTotal = ref(0);
+const taskFilters = computed(() =>
+  highlightTaskId.value
+    ? { id: highlightTaskId.value, archived: true, page: 1, pageSize: 1 }
+    : {
+        q: qFilter.value || undefined,
+        mine: mineFilter.value ? true : undefined,
+        overdue: overdueFilter.value || undefined,
+        priority: priorityFilter.value || undefined,
+        status: statusFilter.value || undefined,
+        sortDir: sortDir.value,
+        rootsOnly: true,
+        archived: includeArchived.value || undefined,
+        page: page.value,
+        pageSize: pageSize.value,
+      },
+);
+
+const activityFilters = computed(() =>
+  highlightActivityId.value
+    ? { id: highlightActivityId.value, archived: true, page: 1, pageSize: 1 }
+    : {
+        archived: includeArchived.value || undefined,
+        page: page.value,
+        pageSize: pageSize.value,
+      },
+);
+
+const {
+  data: taskListResult,
+  isPending: tasksPending,
+  isFetching: tasksFetching,
+  isPlaceholderData: tasksPlaceholderData,
+  isError: tasksIsError,
+  error: tasksError,
+} = useQuery({
+  queryKey: computed(() => ['work', 'tasks', taskFilters.value]),
+  queryFn: ({ signal }) => listTasks(taskFilters.value, signal),
+  placeholderData: keepPreviousData,
+  enabled: computed(() => tab.value === 'tasks'),
+});
+
+const {
+  data: activityListResult,
+  isPending: activitiesPending,
+  isFetching: activitiesFetching,
+  isPlaceholderData: activitiesPlaceholderData,
+  isError: activitiesIsError,
+  error: activitiesError,
+} = useQuery({
+  queryKey: computed(() => ['work', 'activities', activityFilters.value]),
+  queryFn: ({ signal }) => listActivities(activityFilters.value, signal),
+  placeholderData: keepPreviousData,
+  enabled: computed(() => tab.value !== 'tasks'),
+});
+
+const { data: stats } = useQuery({
+  queryKey: ['work', 'tasks', 'stats'],
+  queryFn: ({ signal }) => getTaskStats(signal),
+});
+
+const lastTasksTotal = ref(0);
+watch(
+  () => taskListResult.value?.total,
+  (val) => {
+    if (typeof val === 'number') lastTasksTotal.value = val;
+  },
+  { immediate: true },
+);
+
+const lastActivitiesTotal = ref(0);
+watch(
+  () => activityListResult.value?.total,
+  (val) => {
+    if (typeof val === 'number') lastActivitiesTotal.value = val;
+  },
+  { immediate: true },
+);
+
+const tasks = computed(() => (taskListResult.value?.items ?? []) as TaskListItem[]);
+const total = computed(() => taskListResult.value?.total ?? lastTasksTotal.value);
+const activities = computed(() => activityListResult.value?.items ?? []);
+const activityTotal = computed(() => activityListResult.value?.total ?? lastActivitiesTotal.value);
+const loading = computed(() =>
+  tab.value === 'tasks' ? tasksPending.value : activitiesPending.value,
+);
+const listFailure = computed(() => {
+  const isError = tab.value === 'tasks' ? tasksIsError.value : activitiesIsError.value;
+  const error = tab.value === 'tasks' ? tasksError.value : activitiesError.value;
+  if (!isError || !error) {
+    return { errorMessage: '', forbiddenEmpty: false };
+  }
+  return parseContentLoadFailure(error, '无法加载工作台');
+});
+const errorMessage = computed(() => listFailure.value.errorMessage);
+const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+watch([taskListResult, page], () => {
+  if (tab.value !== 'tasks' || tasksPlaceholderData.value) return;
+  const data = taskListResult.value;
+  if (data && data.items.length === 0 && page.value > 1 && data.total > 0) {
+    setQuery({ page: undefined });
+  }
+});
+
+watch([activityListResult, page], () => {
+  if (tab.value === 'tasks' || activitiesPlaceholderData.value) return;
+  const data = activityListResult.value;
+  if (data && data.items.length === 0 && page.value > 1 && data.total > 0) {
+    setQuery({ page: undefined });
+  }
+});
+
+function invalidateWorkbench() {
+  return queryClient.invalidateQueries({ queryKey: ['work'] });
+}
 
 const createOpen = ref(false);
 const panelMounted = ref(false);
@@ -113,10 +229,18 @@ function setQuery(next: Record<string, string | number | undefined>) {
   void router.replace({ query });
 }
 
+function onPageChange(newPage: number) {
+  if (newPage === page.value) return;
+  setQuery({ page: newPage > 1 ? newPage : undefined });
+}
+
+function onSizeChange(newSize: number) {
+  if (newSize === pageSize.value) return;
+  setQuery({ pageSize: newSize, page: undefined });
+}
+
 function defaultDueInput(days = 7): string {
-  const date = new Date(Date.now() + days * 86_400_000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00`;
+  return beijingDateTimeInput(new Date(Date.now() + days * 86_400_000).toISOString());
 }
 
 function parseDueInput(value: string): string {
@@ -133,13 +257,8 @@ function isOverdue(task: TaskPublic): boolean {
 
 function isDueToday(task: TaskPublic): boolean {
   if (task.status !== 'pending') return false;
-  const due = new Date(task.dueAt);
-  const now = new Date();
-  return (
-    due.getFullYear() === now.getFullYear() &&
-    due.getMonth() === now.getMonth() &&
-    due.getDate() === now.getDate()
-  );
+  const nowIso = new Date().toISOString();
+  return beijingCalendarDate(task.dueAt) === beijingCalendarDate(nowIso);
 }
 
 function dotTone(task: TaskPublic): string {
@@ -186,78 +305,9 @@ function onPickOpportunity(item: { id: number; value: string }) {
   createForm.value.opportunityLabel = item.value;
 }
 
-async function load() {
-  loading.value = true;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    if (tab.value === 'tasks') {
-      const data = await listTasks({
-        q: qFilter.value || undefined,
-        mine: mineFilter.value ? true : undefined,
-        overdue: overdueFilter.value || undefined,
-        priority: priorityFilter.value || undefined,
-        status: statusFilter.value || undefined,
-        sortDir: sortDir.value,
-        rootsOnly: true,
-        archived: includeArchived.value || undefined,
-        page: page.value,
-        pageSize: pageSize.value,
-      });
-      tasks.value = data.items as TaskListItem[];
-      total.value = data.total;
-    } else {
-      const data = await listActivities({
-        archived: includeArchived.value || undefined,
-        page: page.value,
-        pageSize: pageSize.value,
-      });
-      activities.value = data.items;
-      activityTotal.value = data.total;
-    }
-  } catch (error) {
-    const failure = parseContentLoadFailure(error, '无法加载工作台');
-    errorMessage.value = failure.errorMessage;
-    forbiddenEmpty.value = failure.forbiddenEmpty;
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadStats() {
-  try {
-    stats.value = await getTaskStats();
-  } catch {
-    stats.value = null;
-  }
-}
-
 function reload() {
-  void load();
-  void loadStats();
+  void invalidateWorkbench();
 }
-
-onMounted(() => {
-  void load();
-  void loadStats();
-});
-watch(
-  [
-    tab,
-    overdueFilter,
-    mineFilter,
-    qFilter,
-    priorityFilter,
-    statusFilter,
-    includeArchived,
-    sortDir,
-    page,
-    pageSize,
-  ],
-  () => {
-    void load();
-  },
-);
 
 function applyCreatePanel(open: boolean) {
   const root = workBodyEl.value;
@@ -436,7 +486,7 @@ async function onRestoreTask(task: TaskPublic) {
   }
 }
 
-async function onArchiveActivity(activity: (typeof activities.value)[number]) {
+async function onArchiveActivity(activity: ActivityPublic) {
   try {
     const { value: reason } = await ElMessageBox.prompt('归档原因：', '归档跟进记录', {
       confirmButtonText: '归档',
@@ -454,7 +504,7 @@ async function onArchiveActivity(activity: (typeof activities.value)[number]) {
   }
 }
 
-async function onRestoreActivity(activity: (typeof activities.value)[number]) {
+async function onRestoreActivity(activity: ActivityPublic) {
   try {
     const { value: reason } = await ElMessageBox.prompt('恢复原因：', '恢复跟进记录', {
       confirmButtonText: '恢复',
@@ -525,6 +575,7 @@ function taskTarget(task: TaskPublic): string | null {
   if (task.opportunityId) return `/opportunities/${task.opportunityId}`;
   if (task.serviceCaseId) return `/service-cases/${task.serviceCaseId}`;
   if (task.contactId) return `/contacts?contactId=${task.contactId}`;
+  if (task.organizationUnitId) return `/customer-map?id=${task.organizationUnitId}`;
   return null;
 }
 
@@ -536,6 +587,10 @@ function openTask(task: TaskPublic) {
 
 function isRootTask(row: TaskPublic): boolean {
   return !row.parentTaskId;
+}
+
+function taskRowClassName({ row }: { row: TaskTreeRow }): string {
+  return highlightTaskId.value === row.id ? 'row-highlight' : '';
 }
 
 function onSortChange({ order }: { order: 'ascending' | 'descending' | null }) {
@@ -588,6 +643,32 @@ const statCards = computed<StatCardView[]>(() => {
     build('overdue', '逾期待办', s?.overdue, Timer, '#f53f3f', '#ffece8'),
   ];
 });
+
+watch(
+  [taskListResult, highlightTaskId],
+  () => {
+    if (highlightTaskId.value) {
+      void nextTick(() => {
+        const el = document.querySelector('.el-table__row.row-highlight');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+  },
+  { flush: 'post' },
+);
+
+watch(
+  [activityListResult, highlightActivityId],
+  () => {
+    if (highlightActivityId.value) {
+      void nextTick(() => {
+        const el = document.querySelector('.feed .row-highlight');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+  },
+  { flush: 'post' },
+);
 </script>
 
 <template>
@@ -705,145 +786,148 @@ const statCards = computed<StatCardView[]>(() => {
                 v-else-if="tasks.length === 0"
                 :description="contentEmptyDescription(forbiddenEmpty, '没有待办')"
               />
-              <el-table
-                v-else
-                :data="taskTree"
-                row-key="id"
-                default-expand-all
-                size="small"
-                class="table-card__table"
-                :default-sort="{ prop: 'dueAt', order: 'descending' }"
-                :tree-props="{ children: 'children' }"
-                @sort-change="onSortChange"
-                @row-click="(row: TaskTreeRow) => openTask(row)"
-              >
-                <el-table-column label="标题" min-width="240">
-                  <template #default="{ row }">
-                    <span class="cell-title">
-                      <span class="dot" :class="`dot--${dotTone(row)}`"></span>
+              <template v-else>
+                <el-table
+                  :data="taskTree"
+                  v-loading="tasksFetching"
+                  row-key="id"
+                  default-expand-all
+                  size="small"
+                  class="table-card__table"
+                  :row-class-name="taskRowClassName"
+                  :default-sort="{ prop: 'dueAt', order: 'descending' }"
+                  :tree-props="{ children: 'children' }"
+                  @sort-change="onSortChange"
+                  @row-click="(row: TaskTreeRow) => openTask(row)"
+                >
+                  <el-table-column label="标题" min-width="240">
+                    <template #default="{ row }">
+                      <span class="cell-title">
+                        <span class="dot" :class="`dot--${dotTone(row)}`"></span>
+                        <el-button
+                          v-if="taskTarget(row)"
+                          link
+                          type="primary"
+                          @click.stop="openTask(row)"
+                        >
+                          <template v-if="!isRootTask(row)">子待办：</template>{{ row.title }}
+                        </el-button>
+                        <span v-else>
+                          <template v-if="!isRootTask(row)">子待办：</template>{{ row.title }}
+                        </span>
+                        <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+                      </span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="关联对象" min-width="170">
+                    <template #default="{ row }">
+                      <span class="cell-related">
+                        <span class="cell-related__main">{{ relatedPrimary(row) }}</span>
+                        <span v-if="relatedSecondary(row)" class="cell-related__sub">{{
+                          relatedSecondary(row)
+                        }}</span>
+                      </span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="dueAt" label="截止时间" width="150" sortable="custom">
+                    <template #default="{ row }">
+                      <span :class="{ 'cell-due--overdue': isOverdue(row) }">{{
+                        formatDue(row.dueAt)
+                      }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="优先级" width="90">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="PRIORITY_TAG_TYPES[row.priority] ?? 'info'">
+                        {{ labelOf(TASK_PRIORITY_LABELS, row.priority) }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="状态" width="90">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="STATUS_TAG_TYPES[row.status] ?? 'info'">
+                        {{ labelOf(TASK_STATUS_LABELS, row.status) }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column v-if="canEdit || canArchive" label="操作" width="280">
+                    <template #default="{ row }">
                       <el-button
                         v-if="taskTarget(row)"
+                        size="small"
                         link
                         type="primary"
                         @click.stop="openTask(row)"
+                        >打开</el-button
                       >
-                        <template v-if="!isRootTask(row)">子待办：</template>{{ row.title }}
+                      <el-button
+                        v-if="
+                          canEdit && !row.archivedAt && isRootTask(row) && row.status === 'pending'
+                        "
+                        size="small"
+                        link
+                        type="primary"
+                        @click.stop="openSubtask(row)"
+                      >
+                        子待办
                       </el-button>
-                      <span v-else>
-                        <template v-if="!isRootTask(row)">子待办：</template>{{ row.title }}
-                      </span>
-                      <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
-                    </span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="关联对象" min-width="170">
-                  <template #default="{ row }">
-                    <span class="cell-related">
-                      <span class="cell-related__main">{{ relatedPrimary(row) }}</span>
-                      <span v-if="relatedSecondary(row)" class="cell-related__sub">{{
-                        relatedSecondary(row)
-                      }}</span>
-                    </span>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="dueAt" label="截止时间" width="150" sortable="custom">
-                  <template #default="{ row }">
-                    <span :class="{ 'cell-due--overdue': isOverdue(row) }">{{
-                      formatDue(row.dueAt)
-                    }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="优先级" width="90">
-                  <template #default="{ row }">
-                    <el-tag size="small" :type="PRIORITY_TAG_TYPES[row.priority] ?? 'info'">
-                      {{ labelOf(TASK_PRIORITY_LABELS, row.priority) }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column label="状态" width="90">
-                  <template #default="{ row }">
-                    <el-tag size="small" :type="STATUS_TAG_TYPES[row.status] ?? 'info'">
-                      {{ labelOf(TASK_STATUS_LABELS, row.status) }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column v-if="canEdit || canArchive" label="操作" width="280">
-                  <template #default="{ row }">
-                    <el-button
-                      v-if="taskTarget(row)"
-                      size="small"
-                      link
-                      type="primary"
-                      @click.stop="openTask(row)"
-                      >打开</el-button
-                    >
-                    <el-button
-                      v-if="
-                        canEdit && !row.archivedAt && isRootTask(row) && row.status === 'pending'
-                      "
-                      size="small"
-                      link
-                      type="primary"
-                      @click.stop="openSubtask(row)"
-                    >
-                      子待办
-                    </el-button>
-                    <el-button
-                      v-if="canEdit && !row.archivedAt && row.status === 'pending'"
-                      size="small"
-                      type="success"
-                      link
-                      @click.stop="onComplete(row)"
-                      >完成</el-button
-                    >
-                    <el-button
-                      v-if="canEdit && !row.archivedAt && row.status === 'pending'"
-                      size="small"
-                      type="warning"
-                      link
-                      @click.stop="onCancel(row)"
-                      >取消</el-button
-                    >
-                    <el-button
-                      v-if="canEdit && !row.archivedAt && row.status !== 'pending'"
-                      size="small"
-                      link
-                      @click.stop="onReopen(row)"
-                      >重新打开</el-button
-                    >
-                    <el-button
-                      v-if="canArchive && !row.archivedAt"
-                      size="small"
-                      type="danger"
-                      link
-                      @click.stop="onArchiveTask(row)"
-                    >
-                      归档
-                    </el-button>
-                    <el-button
-                      v-else-if="canArchive"
-                      size="small"
-                      link
-                      @click.stop="onRestoreTask(row)"
-                    >
-                      恢复
-                    </el-button>
-                  </template>
-                </el-table-column>
-              </el-table>
-              <div class="table-card__foot">
-                <span class="table-card__total">共 {{ total }} 条记录</span>
-                <el-pagination
-                  :current-page="page"
-                  :page-size="pageSize"
-                  :page-sizes="[10, 20, 50]"
-                  :total="total"
-                  background
-                  layout="prev, pager, next, sizes"
-                  @current-change="setQuery({ page: $event > 1 ? $event : undefined })"
-                  @size-change="setQuery({ pageSize: $event, page: undefined })"
-                />
-              </div>
+                      <el-button
+                        v-if="canEdit && !row.archivedAt && row.status === 'pending'"
+                        size="small"
+                        type="success"
+                        link
+                        @click.stop="onComplete(row)"
+                        >完成</el-button
+                      >
+                      <el-button
+                        v-if="canEdit && !row.archivedAt && row.status === 'pending'"
+                        size="small"
+                        type="warning"
+                        link
+                        @click.stop="onCancel(row)"
+                        >取消</el-button
+                      >
+                      <el-button
+                        v-if="canEdit && !row.archivedAt && row.status !== 'pending'"
+                        size="small"
+                        link
+                        @click.stop="onReopen(row)"
+                        >重新打开</el-button
+                      >
+                      <el-button
+                        v-if="canArchive && !row.archivedAt"
+                        size="small"
+                        type="danger"
+                        link
+                        @click.stop="onArchiveTask(row)"
+                      >
+                        归档
+                      </el-button>
+                      <el-button
+                        v-else-if="canArchive"
+                        size="small"
+                        link
+                        @click.stop="onRestoreTask(row)"
+                      >
+                        恢复
+                      </el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <div class="table-card__foot">
+                  <span class="table-card__total">共 {{ total }} 条记录</span>
+                  <el-pagination
+                    :current-page="page"
+                    :page-size="pageSize"
+                    :page-sizes="[10, 20, 50]"
+                    :total="total"
+                    background
+                    layout="prev, pager, next, sizes"
+                    @current-change="onPageChange"
+                    @size-change="onSizeChange"
+                  />
+                </div>
+              </template>
             </MotionReveal>
           </el-tab-pane>
 
@@ -898,52 +982,55 @@ const statCards = computed<StatCardView[]>(() => {
                 v-else-if="activities.length === 0"
                 :description="contentEmptyDescription(forbiddenEmpty, '没有跟进记录')"
               />
-              <el-timeline v-else class="feed">
-                <el-timeline-item
-                  v-for="item in activities"
-                  :key="item.id"
-                  :timestamp="item.occurredAt"
-                  :type="item.isMeaningfulProgress ? 'primary' : undefined"
-                >
-                  <div class="feed__head">
-                    <div>
-                      <strong>{{ item.subject }}</strong>
-                      <span class="muted"
-                        >（{{ labelOf(ACTIVITY_TYPE_LABELS, item.type)
-                        }}{{ item.isMeaningfulProgress ? '·有效推进' : '' }}）</span
-                      >
-                      <el-tag v-if="item.archivedAt" size="small" type="info">已归档</el-tag>
+              <template v-else>
+                <el-timeline v-loading="activitiesFetching" class="feed">
+                  <el-timeline-item
+                    v-for="item in activities"
+                    :key="item.id"
+                    :timestamp="item.occurredAt"
+                    :type="item.isMeaningfulProgress ? 'primary' : undefined"
+                    :class="{ 'row-highlight': highlightActivityId === item.id }"
+                  >
+                    <div class="feed__head">
+                      <div>
+                        <strong>{{ item.subject }}</strong>
+                        <span class="muted"
+                          >（{{ labelOf(ACTIVITY_TYPE_LABELS, item.type)
+                          }}{{ item.isMeaningfulProgress ? '·有效推进' : '' }}）</span
+                        >
+                        <el-tag v-if="item.archivedAt" size="small" type="info">已归档</el-tag>
+                      </div>
+                      <span v-if="canArchive" class="feed__actions">
+                        <el-button
+                          v-if="!item.archivedAt"
+                          size="small"
+                          type="danger"
+                          link
+                          @click="onArchiveActivity(item)"
+                          >归档</el-button
+                        >
+                        <el-button v-else size="small" link @click="onRestoreActivity(item)"
+                          >恢复</el-button
+                        >
+                      </span>
                     </div>
-                    <span v-if="canArchive" class="feed__actions">
-                      <el-button
-                        v-if="!item.archivedAt"
-                        size="small"
-                        type="danger"
-                        link
-                        @click="onArchiveActivity(item)"
-                        >归档</el-button
-                      >
-                      <el-button v-else size="small" link @click="onRestoreActivity(item)"
-                        >恢复</el-button
-                      >
-                    </span>
-                  </div>
-                  <p class="muted">{{ item.content }}</p>
-                </el-timeline-item>
-              </el-timeline>
-              <div class="table-card__foot">
-                <span class="table-card__total">共 {{ activityTotal }} 条记录</span>
-                <el-pagination
-                  :current-page="page"
-                  :page-size="pageSize"
-                  :page-sizes="[10, 20, 50]"
-                  :total="activityTotal"
-                  background
-                  layout="prev, pager, next, sizes"
-                  @current-change="setQuery({ page: $event > 1 ? $event : undefined })"
-                  @size-change="setQuery({ pageSize: $event, page: undefined })"
-                />
-              </div>
+                    <p class="muted">{{ item.content }}</p>
+                  </el-timeline-item>
+                </el-timeline>
+                <div class="table-card__foot">
+                  <span class="table-card__total">共 {{ activityTotal }} 条记录</span>
+                  <el-pagination
+                    :current-page="page"
+                    :page-size="pageSize"
+                    :page-sizes="[10, 20, 50]"
+                    :total="activityTotal"
+                    background
+                    layout="prev, pager, next, sizes"
+                    @current-change="onPageChange"
+                    @size-change="onSizeChange"
+                  />
+                </div>
+              </template>
             </MotionReveal>
           </el-tab-pane>
         </el-tabs>
@@ -968,10 +1055,10 @@ const statCards = computed<StatCardView[]>(() => {
           </div>
 
           <div class="create-panel__field">
-            <label>标题 <em>*</em></label>
+            <label>标题</label>
             <el-input
               v-model="createForm.title"
-              placeholder="如：确认投标资质材料"
+              placeholder="留空则为「未命名待办」"
               maxlength="100"
               show-word-count
             />
@@ -989,11 +1076,11 @@ const statCards = computed<StatCardView[]>(() => {
           </div>
 
           <div class="create-panel__field">
-            <label>截止时间 <em>*</em></label>
+            <label>截止时间</label>
             <el-date-picker
               v-model="createForm.dueAt"
               type="datetime"
-              placeholder="选择日期时间"
+              placeholder="留空则默认为当前时间"
               format="YYYY-MM-DD HH:mm"
               value-format="YYYY-MM-DDTHH:mm:ss"
               style="width: 100%"
@@ -1001,7 +1088,7 @@ const statCards = computed<StatCardView[]>(() => {
           </div>
 
           <div class="create-panel__field">
-            <label>优先级 <em>*</em></label>
+            <label>优先级（默认普通）</label>
             <div class="seg">
               <button
                 v-for="(label, key) in TASK_PRIORITY_LABELS"
@@ -1478,6 +1565,16 @@ const statCards = computed<StatCardView[]>(() => {
   border-top: 1px solid var(--rd-line);
 }
 
+:deep(.row-highlight) {
+  background: rgba(22, 93, 255, 0.08) !important;
+}
+
+:deep(.row-highlight.el-timeline-item) {
+  background: rgba(22, 93, 255, 0.06);
+  border-radius: var(--rd-radius-md);
+  padding: 4px 8px;
+}
+
 @media (max-width: 1100px) {
   .work-body {
     grid-template-columns: minmax(0, 1fr);
@@ -1520,5 +1617,15 @@ const statCards = computed<StatCardView[]>(() => {
   .toolbar__select {
     width: 100%;
   }
+}
+
+:deep(.el-table__row.row-highlight td) {
+  background-color: var(--el-color-primary-light-9) !important;
+}
+
+.feed :deep(.el-timeline-item.row-highlight) {
+  background-color: var(--el-color-primary-light-9);
+  border-radius: 6px;
+  padding: 8px 12px;
 }
 </style>

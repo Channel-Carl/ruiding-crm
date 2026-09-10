@@ -31,5 +31,5 @@ export const handleError: ErrorHandler<AppBindings> = (error, c) => {
 
 export const handleNotFound: NotFoundHandler<AppBindings> = (c) => {
   const requestId = requestIdFrom(c);
-  return c.json(errorEnvelope(requestId, 'NOT_FOUND', '接口不存在'), 404);
+  return c.json(errorEnvelope(requestId, 'NOT_FOUND', '找不到这个页面，请返回首页或刷新后再试'), 404);
 };

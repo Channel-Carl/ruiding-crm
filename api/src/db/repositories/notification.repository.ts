@@ -1,4 +1,34 @@
-import type { NotificationEntityType, NotificationType } from '@ruiding/shared';
+import type { NotificationEntityType, NotificationType, PermissionModule } from '@ruiding/shared';
+
+const NOTIFICATION_VIEW_MODULES: Record<NotificationType, readonly PermissionModule[]> = {
+  warranty_expiry: ['asset'],
+  payment_overdue: ['payment'],
+  task_due: ['work'],
+  opportunity_stale: ['opportunity', 'research'],
+  opportunity_no_next_action: ['opportunity', 'research'],
+  service_schedule: ['service'],
+  system: [],
+};
+
+const VISIBLE_TO_RECIPIENT_SQL = `(
+  ? = 1
+  OR notification.type = 'system'
+  OR EXISTS (
+    SELECT 1 FROM account_permission notification_permission
+    WHERE notification_permission.account_id = ?
+      AND notification_permission.can_view = 1
+      AND (
+        (notification.type = 'warranty_expiry' AND notification_permission.module = 'asset')
+        OR (notification.type = 'payment_overdue' AND notification_permission.module = 'payment')
+        OR (notification.type = 'task_due' AND notification_permission.module = 'work')
+        OR (
+          notification.type IN ('opportunity_stale', 'opportunity_no_next_action')
+          AND notification_permission.module IN ('opportunity', 'research')
+        )
+        OR (notification.type = 'service_schedule' AND notification_permission.module = 'service')
+      )
+  )
+)`;
 
 export type NotificationRow = {
   id: number;
@@ -37,10 +67,17 @@ export class NotificationRepository {
       .first<NotificationRow>();
   }
 
-  findByIdForRecipient(id: number, recipientAccountId: number): Promise<NotificationRow | null> {
+  findByIdForRecipient(
+    id: number,
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+  ): Promise<NotificationRow | null> {
     return this.db
-      .prepare('SELECT * FROM notification WHERE id = ? AND recipient_account_id = ?')
-      .bind(id, recipientAccountId)
+      .prepare(
+        `SELECT * FROM notification
+         WHERE id = ? AND recipient_account_id = ? AND ${VISIBLE_TO_RECIPIENT_SQL}`,
+      )
+      .bind(id, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
       .first<NotificationRow>();
   }
 
@@ -51,9 +88,14 @@ export class NotificationRepository {
     unreadOnly?: boolean;
     resolvedOnly?: boolean;
     type?: NotificationType;
+    recipientIsAdmin: boolean;
   }): Promise<{ rows: NotificationRow[]; total: number }> {
-    const where: string[] = ['recipient_account_id = ?'];
-    const params: unknown[] = [input.recipientAccountId];
+    const where: string[] = ['recipient_account_id = ?', VISIBLE_TO_RECIPIENT_SQL];
+    const params: unknown[] = [
+      input.recipientAccountId,
+      input.recipientIsAdmin ? 1 : 0,
+      input.recipientAccountId,
+    ];
     if (input.unreadOnly) {
       where.push('read_at IS NULL');
     }
@@ -82,58 +124,92 @@ export class NotificationRepository {
     return { rows: rows.results, total: countRow?.count ?? 0 };
   }
 
-  countUnread(recipientAccountId: number): Promise<number> {
+  countUnread(recipientAccountId: number, recipientIsAdmin: boolean): Promise<number> {
     return this.db
       .prepare(
         `SELECT COUNT(*) AS count FROM notification
-         WHERE recipient_account_id = ? AND read_at IS NULL AND resolved_at IS NULL`,
+         WHERE recipient_account_id = ?
+           AND read_at IS NULL
+           AND resolved_at IS NULL
+           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
       )
-      .bind(recipientAccountId)
+      .bind(recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
       .first<{ count: number }>()
       .then((row) => row?.count ?? 0);
   }
 
-  async markRead(id: number, recipientAccountId: number, readAt: string): Promise<boolean> {
+  async markRead(
+    id: number,
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+    readAt: string,
+  ): Promise<boolean> {
     const result = await this.db
       .prepare(
         `UPDATE notification SET read_at = ?
-         WHERE id = ? AND recipient_account_id = ? AND read_at IS NULL`,
+         WHERE id = ? AND recipient_account_id = ? AND read_at IS NULL
+           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
       )
-      .bind(readAt, id, recipientAccountId)
+      .bind(readAt, id, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
       .run();
     return (result.meta?.changes ?? 0) > 0;
   }
 
-  async markUnread(id: number, recipientAccountId: number): Promise<boolean> {
+  async markUnread(
+    id: number,
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+  ): Promise<boolean> {
     const result = await this.db
       .prepare(
         `UPDATE notification SET read_at = NULL
-         WHERE id = ? AND recipient_account_id = ?`,
+         WHERE id = ? AND recipient_account_id = ?
+           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
       )
-      .bind(id, recipientAccountId)
+      .bind(id, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
       .run();
     return (result.meta?.changes ?? 0) > 0;
   }
 
-  async readAll(recipientAccountId: number, readAt: string): Promise<number> {
+  async readAll(
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+    readAt: string,
+  ): Promise<number> {
     const result = await this.db
       .prepare(
         `UPDATE notification SET read_at = ?
-         WHERE recipient_account_id = ? AND read_at IS NULL`,
+         WHERE recipient_account_id = ? AND read_at IS NULL
+           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
       )
-      .bind(readAt, recipientAccountId)
+      .bind(readAt, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
       .run();
     return result.meta?.changes ?? 0;
   }
 
   /** INSERT with dedup via uq_notification_dedup; returns true when a new row was created. */
   async create(input: CreateNotificationInput): Promise<boolean> {
+    const requiredModules = NOTIFICATION_VIEW_MODULES[input.type];
+    const permissionSql =
+      requiredModules.length === 0
+        ? '1 = 1'
+        : `a.is_admin = 1 OR EXISTS (
+            SELECT 1 FROM account_permission notification_permission
+            WHERE notification_permission.account_id = a.id
+              AND notification_permission.can_view = 1
+              AND notification_permission.module IN (${requiredModules.map(() => '?').join(', ')})
+          )`;
     const result = await this.db
       .prepare(
         `INSERT OR IGNORE INTO notification (
           recipient_account_id, type, title, message, entity_type, entity_id,
           dedup_key, remind_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM account a
+          WHERE a.id = ? AND a.is_active = 1 AND (${permissionSql})
+        )`,
       )
       .bind(
         input.recipientAccountId,
@@ -145,6 +221,8 @@ export class NotificationRepository {
         input.dedupKey,
         input.remindAt,
         input.createdAt,
+        input.recipientAccountId,
+        ...requiredModules,
       )
       .run();
     return (result.meta?.changes ?? 0) > 0;
@@ -152,9 +230,7 @@ export class NotificationRepository {
 
   async resolveById(id: number, resolvedAt: string): Promise<boolean> {
     const result = await this.db
-      .prepare(
-        `UPDATE notification SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`,
-      )
+      .prepare(`UPDATE notification SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`)
       .bind(resolvedAt, id)
       .run();
     return (result.meta?.changes ?? 0) > 0;
@@ -173,6 +249,14 @@ export class NotificationRepository {
       .bind(resolvedAt, recipientAccountId, dedupKey)
       .run();
     return (result.meta?.changes ?? 0) > 0;
+  }
+
+  async resolveAllUnresolvedByType(type: string, resolvedAt: string): Promise<number> {
+    const result = await this.db
+      .prepare(`UPDATE notification SET resolved_at = ? WHERE type = ? AND resolved_at IS NULL`)
+      .bind(resolvedAt, type)
+      .run();
+    return result.meta?.changes ?? 0;
   }
 
   async listUnresolvedByType(input: {

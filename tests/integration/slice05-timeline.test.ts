@@ -28,7 +28,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     headers.set('Content-Type', 'application/json');
   }
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://localhost${path}`, { ...init, headers }), env, ctx);
+  const response = await worker.fetch(
+    new Request(`https://localhost${path}`, { ...init, headers }),
+    env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -46,7 +50,11 @@ async function adminCookie(): Promise<string> {
   await call('/api/v1/setup/admin', {
     method: 'POST',
     headers: { 'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token' },
-    body: JSON.stringify({ username: 'tl-root', displayName: '时间轴管理员', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: 'tl-root',
+      displayName: '时间轴管理员',
+      password: 'LocalDevPassw0rd!',
+    }),
   });
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
@@ -167,7 +175,9 @@ async function baseFixture() {
     headers: { Cookie: cookie },
     body: JSON.stringify({
       rowVersion: oppBody.data.rowVersion,
-      items: [{ contactId, roles: ['decision_maker'], influenceLevel: 'high', attitude: 'supportive' }],
+      items: [
+        { contactId, roles: ['decision_maker'], influenceLevel: 'high', attitude: 'supportive' },
+      ],
     }),
   });
 
@@ -201,7 +211,11 @@ async function baseFixture() {
   const contract = await call('/api/v1/contracts', {
     method: 'POST',
     headers: { Cookie: cookie },
-    body: JSON.stringify({ title: `时间轴合同-${stamp}`, amountCents: 100000, opportunityIds: [oppId] }),
+    body: JSON.stringify({
+      title: `时间轴合同-${stamp}`,
+      amountCents: 100000,
+      opportunityIds: [oppId],
+    }),
   });
   const contractBody = (await contract.json()) as { data: { id: number; rowVersion: number } };
   const contractId = contractBody.data.id;
@@ -211,7 +225,6 @@ async function baseFixture() {
     headers: { Cookie: cookie },
     body: JSON.stringify({
       parties: [
-        { organizationUnitId: parentOrgId, role: 'seller', nameSnapshot: '卖方' },
         { organizationUnitId: parentOrgId, role: 'buyer', nameSnapshot: '买方' },
         { organizationUnitId: parentOrgId, role: 'end_user', nameSnapshot: '用户' },
       ],
@@ -244,8 +257,11 @@ describe('slice-5B unified timeline', () => {
 
   it('5B01: contact root returns stakeholder-linked opportunity events', async () => {
     const fx = await baseFixture();
-    const refreshed = await call(`/api/v1/opportunities/${fx.oppId}`, { headers: { Cookie: fx.cookie } });
-    const rowVersion = ((await refreshed.json()) as { data: { rowVersion: number } }).data.rowVersion;
+    const refreshed = await call(`/api/v1/opportunities/${fx.oppId}`, {
+      headers: { Cookie: fx.cookie },
+    });
+    const rowVersion = ((await refreshed.json()) as { data: { rowVersion: number } }).data
+      .rowVersion;
     await call(`/api/v1/opportunities/${fx.oppId}/change-stage`, {
       method: 'POST',
       headers: { Cookie: fx.cookie },
@@ -284,7 +300,9 @@ describe('slice-5B unified timeline', () => {
   it('5B02: duplicate contract party rows dedupe to one contract_created event', async () => {
     const fx = await baseFixture();
     const data = await timeline(fx.cookie, 'organization_unit', fx.parentOrgId);
-    const created = data.items.filter((event) => event.eventType === 'contract_created' && event.sourceEntity.id === fx.contractId);
+    const created = data.items.filter(
+      (event) => event.eventType === 'contract_created' && event.sourceEntity.id === fx.contractId,
+    );
     expect(created.length).toBe(1);
     const ids = data.items.map((event) => event.eventId);
     expect(new Set(ids).size).toBe(ids.length);
@@ -292,7 +310,11 @@ describe('slice-5B unified timeline', () => {
 
   it('5B03: cursor pagination returns stable pages without duplicates', async () => {
     const fx = await baseFixture();
-    for (const occurredAt of ['2026-08-21T01:00:00.000Z', '2026-08-22T01:00:00.000Z', '2026-08-23T01:00:00.000Z']) {
+    for (const occurredAt of [
+      '2026-08-21T01:00:00.000Z',
+      '2026-08-22T01:00:00.000Z',
+      '2026-08-23T01:00:00.000Z',
+    ]) {
       await call('/api/v1/activities', {
         method: 'POST',
         headers: { Cookie: fx.cookie },
@@ -315,18 +337,67 @@ describe('slice-5B unified timeline', () => {
       fx.oppId,
       `&limit=50&cursor=${encodeURIComponent(page1.nextCursor ?? '')}`,
     );
-    const seen = new Set([...page1.items.map((item) => item.eventId), ...page2.items.map((item) => item.eventId)]);
+    const seen = new Set([
+      ...page1.items.map((item) => item.eventId),
+      ...page2.items.map((item) => item.eventId),
+    ]);
     expect(seen.size).toBe(page1.items.length + page2.items.length);
   });
 
-  it('5B04: module permission filter hides opportunity events', async () => {
+  it('5B04: timeline route rejects opportunity root without opportunity permission', async () => {
     const fx = await baseFixture();
     const limitedCookie = await limitedUser(fx.cookie, `tl-limited-${Date.now()}`, [
       { module: 'work', canView: true, canEdit: false, canArchive: false },
       { module: 'opportunity', canView: false, canEdit: false, canArchive: false },
     ]);
-    const data = await timeline(limitedCookie, 'opportunity', fx.oppId, '&limit=50');
-    expect(data.items.every((event) => !event.eventId.startsWith('opportunity_'))).toBe(true);
+    const response = await call(
+      `/api/v1/timeline?entityType=opportunity&entityId=${fx.oppId}&limit=50`,
+      { headers: { Cookie: limitedCookie } },
+    );
+    expect(response.status).toBe(403);
+  });
+
+  it('U-18: org timeline works without work module permission', async () => {
+    const fx = await baseFixture();
+    const limitedCookie = await limitedUser(fx.cookie, `tl-org-${Date.now()}`, [
+      { module: 'customer_map', canView: true, canEdit: false, canArchive: false },
+      { module: 'work', canView: false, canEdit: false, canArchive: false },
+    ]);
+    const response = await call(
+      `/api/v1/timeline?entityType=organization_unit&entityId=${fx.parentOrgId}&limit=10`,
+      { headers: { Cookie: limitedCookie } },
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: { items: unknown[] } };
+    expect(Array.isArray(body.data.items)).toBe(true);
+  });
+
+  it('U-18: contact timeline uses customer_map permission', async () => {
+    const fx = await baseFixture();
+    const limitedCookie = await limitedUser(fx.cookie, `tl-contact-${Date.now()}`, [
+      { module: 'customer_map', canView: true, canEdit: false, canArchive: false },
+    ]);
+    const response = await call(
+      `/api/v1/timeline?entityType=contact&entityId=${fx.contactId}&limit=10`,
+      { headers: { Cookie: limitedCookie } },
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it('U-18: research permission includes merged opportunity events', async () => {
+    const fx = await baseFixture();
+    const limitedCookie = await limitedUser(fx.cookie, `tl-research-${Date.now()}`, [
+      { module: 'research', canView: true, canEdit: false, canArchive: false },
+    ]);
+    const response = await call(
+      `/api/v1/timeline?entityType=opportunity&entityId=${fx.oppId}&limit=10`,
+      { headers: { Cookie: limitedCookie } },
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { items: Array<{ eventType: string }> };
+    };
+    expect(body.data.items.some((item) => item.eventType === 'opportunity_created')).toBe(true);
   });
 
   it('5B05: includeSubtree aggregates child org activities by default', async () => {
@@ -361,9 +432,15 @@ describe('slice-5B unified timeline', () => {
       headers: { Cookie: fx.cookie },
       body: JSON.stringify({
         toStatus: 'diagnosing',
-        rowVersion: ((await (await call(`/api/v1/service-cases/${fx.serviceCaseId}`, { headers: { Cookie: fx.cookie } })).json()) as {
-          data: { rowVersion: number };
-        }).data.rowVersion,
+        rowVersion: (
+          (await (
+            await call(`/api/v1/service-cases/${fx.serviceCaseId}`, {
+              headers: { Cookie: fx.cookie },
+            })
+          ).json()) as {
+            data: { rowVersion: number };
+          }
+        ).data.rowVersion,
       }),
     });
     expect(diagnosing.status).toBe(200);
@@ -376,35 +453,50 @@ describe('slice-5B unified timeline', () => {
       }),
     });
     expect(inProgress.status).toBe(200);
+    const inProgressRowVersion = (
+      (await inProgress.json()) as { data: { rowVersion: number } }
+    ).data.rowVersion;
 
     const action = await call(`/api/v1/service-cases/${fx.serviceCaseId}/actions`, {
       method: 'POST',
       headers: { Cookie: fx.cookie },
       body: JSON.stringify({
+        rowVersion: inProgressRowVersion,
         actionAt: '2026-08-24T11:00:00.000Z',
         actionType: 'remote',
         description: '远程排查',
       }),
     });
     expect(action.status).toBe(201);
-    const actionId = ((await action.json()) as { data: { items: Array<{ id: number }> } }).data.items[0]?.id;
+    const actionId = ((await action.json()) as { data: { items: Array<{ id: number }> } }).data
+      .items[0]?.id;
     expect(actionId).toBeTruthy();
+    const afterAction = await call(`/api/v1/service-cases/${fx.serviceCaseId}`, {
+      headers: { Cookie: fx.cookie },
+    });
+    const actionRowVersion = (
+      (await afterAction.json()) as { data: { rowVersion: number } }
+    ).data.rowVersion;
 
     const voided = await call(`/api/v1/service-actions/${actionId}/void`, {
       method: 'POST',
       headers: { Cookie: fx.cookie },
-      body: JSON.stringify({ reason: '重复录入' }),
+      body: JSON.stringify({ rowVersion: actionRowVersion, reason: '重复录入' }),
     });
     expect(voided.status).toBe(200);
 
     const data = await timeline(fx.cookie, 'service_case', fx.serviceCaseId, '&limit=50');
-    const voidedEvent = data.items.find((event) => event.eventType === 'service_action' && event.sourceEntity.id === actionId);
+    const voidedEvent = data.items.find(
+      (event) => event.eventType === 'service_action' && event.sourceEntity.id === actionId,
+    );
     expect(voidedEvent?.isVoided).toBe(true);
   });
 
   it('5B06: voided payment receipt is marked isVoided', async () => {
     const fx = await baseFixture();
-    const detail = await call(`/api/v1/contracts/${fx.contractId}`, { headers: { Cookie: fx.cookie } });
+    const detail = await call(`/api/v1/contracts/${fx.contractId}`, {
+      headers: { Cookie: fx.cookie },
+    });
     let rowVersion = ((await detail.json()) as { data: { rowVersion: number } }).data.rowVersion;
 
     const parties = await call(`/api/v1/contracts/${fx.contractId}/parties`, {
@@ -412,7 +504,6 @@ describe('slice-5B unified timeline', () => {
       headers: { Cookie: fx.cookie },
       body: JSON.stringify({
         parties: [
-          { organizationUnitId: fx.parentOrgId, role: 'seller', nameSnapshot: '卖方' },
           { organizationUnitId: fx.parentOrgId, role: 'buyer', nameSnapshot: '买方' },
           { organizationUnitId: fx.parentOrgId, role: 'end_user', nameSnapshot: '用户' },
         ],
@@ -454,7 +545,9 @@ describe('slice-5B unified timeline', () => {
     const installments = await call(`/api/v1/contracts/${fx.contractId}/payment-installments`, {
       headers: { Cookie: fx.cookie },
     });
-    const installmentId = ((await installments.json()) as { data: { items: Array<{ id: number }> } }).data.items[0]?.id;
+    const installmentId = (
+      (await installments.json()) as { data: { items: Array<{ id: number }> } }
+    ).data.items[0]?.id;
     expect(installmentId).toBeTruthy();
 
     const receipt = await call(`/api/v1/payment-installments/${installmentId}/receipts`, {
@@ -464,6 +557,7 @@ describe('slice-5B unified timeline', () => {
         receivedDate: '2026-08-20',
         amountCents: 50000,
         method: 'bank_transfer',
+        idempotencyKey: crypto.randomUUID(),
       }),
     });
     expect(receipt.status).toBe(201);

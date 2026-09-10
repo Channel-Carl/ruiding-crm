@@ -1,6 +1,7 @@
 import type { SearchHit, SearchHitType } from '@ruiding/shared';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import { escapeLike } from '../../lib/query';
+import { normalizeSerial } from '../../lib/asset-normalize';
 
 const PER_TYPE_LIMIT = 5;
 const TOTAL_LIMIT = 20;
@@ -8,25 +9,39 @@ const TOTAL_LIMIT = 20;
 export class GlobalSearchService {
   constructor(private readonly db: D1Database) {}
 
-  private async canView(actor: AccountRow, module: string): Promise<boolean> {
-    if (actor.is_admin === 1) return true;
-    const row = await this.db
-      .prepare('SELECT can_view FROM account_permission WHERE account_id = ? AND module = ?')
-      .bind(actor.id, module)
-      .first<{ can_view: number }>();
-    return row?.can_view === 1;
-  }
-
-  /** slice-06 §2.4: opportunity hits accept the legacy research permission too. */
-  private async canViewOpportunity(actor: AccountRow): Promise<boolean> {
-    if (actor.is_admin === 1) return true;
+  private async loadPermissions(actor: AccountRow): Promise<{
+    customerMap: boolean;
+    opportunity: boolean;
+    contract: boolean;
+    asset: boolean;
+    service: boolean;
+    work: boolean;
+  }> {
+    if (actor.is_admin === 1) {
+      return {
+        customerMap: true,
+        opportunity: true,
+        contract: true,
+        asset: true,
+        service: true,
+        work: true,
+      };
+    }
     const rows = await this.db
       .prepare(
-        "SELECT module FROM account_permission WHERE account_id = ? AND can_view = 1 AND module IN ('opportunity','research')",
+        "SELECT module, can_view FROM account_permission WHERE account_id = ? AND can_view = 1 AND module IN ('customer_map', 'opportunity', 'research', 'contract', 'asset', 'service', 'work')",
       )
       .bind(actor.id)
-      .all<{ module: string }>();
-    return rows.results.length > 0;
+      .all<{ module: string; can_view: number }>();
+    const viewSet = new Set(rows.results.map((r) => r.module));
+    return {
+      customerMap: viewSet.has('customer_map'),
+      opportunity: viewSet.has('opportunity') || viewSet.has('research'),
+      contract: viewSet.has('contract'),
+      asset: viewSet.has('asset'),
+      service: viewSet.has('service'),
+      work: viewSet.has('work'),
+    };
   }
 
   async search(
@@ -39,20 +54,23 @@ export class GlobalSearchService {
     }
     const like = `%${escapeLike(q)}%`;
 
+    const perms = await this.loadPermissions(actor);
     const [
       organizations,
       contacts,
       opportunities,
       contracts,
       assets,
+      serviceCases,
+      tasks,
     ] = await Promise.all([
-      (await this.canView(actor, 'customer_map'))
-        ? this.searchOrganizations(like)
-        : Promise.resolve<SearchHit[]>([]),
-      (await this.canView(actor, 'customer_map')) ? this.searchContacts(like) : Promise.resolve<SearchHit[]>([]),
-      (await this.canViewOpportunity(actor)) ? this.searchOpportunities(like) : Promise.resolve<SearchHit[]>([]),
-      (await this.canView(actor, 'contract')) ? this.searchContracts(like) : Promise.resolve<SearchHit[]>([]),
-      (await this.canView(actor, 'asset')) ? this.searchAssets(like) : Promise.resolve<SearchHit[]>([]),
+      perms.customerMap ? this.searchOrganizations(like) : Promise.resolve<SearchHit[]>([]),
+      perms.customerMap ? this.searchContacts(like) : Promise.resolve<SearchHit[]>([]),
+      perms.opportunity ? this.searchOpportunities(like) : Promise.resolve<SearchHit[]>([]),
+      perms.contract ? this.searchContracts(like) : Promise.resolve<SearchHit[]>([]),
+      perms.asset ? this.searchAssets(q, like) : Promise.resolve<SearchHit[]>([]),
+      perms.service ? this.searchServiceCases(like) : Promise.resolve<SearchHit[]>([]),
+      perms.work ? this.searchTasks(like) : Promise.resolve<SearchHit[]>([]),
     ]);
 
     // Interleave by type so one noisy type cannot crowd out the others, then cap.
@@ -62,6 +80,8 @@ export class GlobalSearchService {
       opportunities as SearchHit[],
       contracts as SearchHit[],
       assets as SearchHit[],
+      serviceCases as SearchHit[],
+      tasks as SearchHit[],
     ];
     const items: SearchHit[] = [];
     let index = 0;
@@ -166,17 +186,19 @@ export class GlobalSearchService {
     }));
   }
 
-  private async searchAssets(like: string): Promise<SearchHit[]> {
+  private async searchAssets(q: string, like: string): Promise<SearchHit[]> {
+    const serialNorm = normalizeSerial(q);
     const rows = await this.db
       .prepare(
         `SELECT id, serial_no, brand, model FROM asset
          WHERE archived_at IS NULL
-           AND (IFNULL(serial_no,'') LIKE ? ESCAPE '\\'
+           AND (serial_no_normalized = ?
+                OR IFNULL(serial_no,'') LIKE ? ESCAPE '\\'
                 OR brand LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\'
                 OR (brand || ' ' || model) LIKE ? ESCAPE '\\')
-         ORDER BY updated_at DESC LIMIT ?`,
+         ORDER BY (CASE WHEN serial_no_normalized = ? THEN 0 ELSE 1 END), updated_at DESC LIMIT ?`,
       )
-      .bind(like, like, like, like, PER_TYPE_LIMIT)
+      .bind(serialNorm, like, like, like, like, serialNorm, PER_TYPE_LIMIT)
       .all<{ id: number; serial_no: string | null; brand: string; model: string }>();
     return rows.results.map((row) => ({
       type: 'asset' as SearchHitType,
@@ -184,6 +206,43 @@ export class GlobalSearchService {
       title: row.serial_no ?? `${row.brand} ${row.model}`,
       subtitle: row.serial_no ? `${row.brand} ${row.model}` : null,
       href: `/assets/${row.id}`,
+    }));
+  }
+
+  private async searchServiceCases(like: string): Promise<SearchHit[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT id, case_no, subject FROM service_case
+         WHERE archived_at IS NULL
+           AND (case_no LIKE ? ESCAPE '\\' OR subject LIKE ? ESCAPE '\\')
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .bind(like, like, PER_TYPE_LIMIT)
+      .all<{ id: number; case_no: string; subject: string }>();
+    return rows.results.map((row) => ({
+      type: 'service_case' as SearchHitType,
+      id: row.id,
+      title: row.case_no,
+      subtitle: row.subject,
+      href: `/service-cases/${row.id}`,
+    }));
+  }
+
+  private async searchTasks(like: string): Promise<SearchHit[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT id, title, due_at FROM task
+         WHERE archived_at IS NULL AND title LIKE ? ESCAPE '\\'
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .bind(like, PER_TYPE_LIMIT)
+      .all<{ id: number; title: string; due_at: string }>();
+    return rows.results.map((row) => ({
+      type: 'task' as SearchHitType,
+      id: row.id,
+      title: row.title,
+      subtitle: row.due_at,
+      href: `/workbench?tab=tasks&taskId=${row.id}`,
     }));
   }
 }

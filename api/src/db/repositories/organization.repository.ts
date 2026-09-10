@@ -1,3 +1,4 @@
+import { assembleLeafPaths } from '../../lib/tree';
 import { escapeLike } from '../../lib/query';
 
 export type OrganizationUnitRow = {
@@ -50,47 +51,142 @@ export class OrganizationRepository {
       .then((result) => result.results);
   }
 
+  async pathsFor(ids: number[]): Promise<Map<number, string[]>> {
+    const unique = [...new Set(ids.filter((id) => Number.isFinite(id) && id > 0))];
+    if (unique.length === 0) {
+      return new Map();
+    }
+    const paths = new Map<number, string[]>();
+    const chunkSize = 80;
+    for (let offset = 0; offset < unique.length; offset += chunkSize) {
+      const chunk = unique.slice(offset, offset + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const result = await this.db
+        .prepare(
+          `WITH RECURSIVE chain AS (
+             SELECT id, parent_id, name, id AS leaf_id, 0 AS depth
+             FROM organization_unit
+             WHERE id IN (${placeholders})
+             UNION ALL
+             SELECT u.id, u.parent_id, u.name, chain.leaf_id, chain.depth + 1
+             FROM organization_unit u
+             INNER JOIN chain ON u.id = chain.parent_id
+             WHERE chain.depth < 32
+           )
+           SELECT leaf_id, name, depth FROM chain`,
+        )
+        .bind(...chunk)
+        .all<{ leaf_id: number; name: string; depth: number }>();
+      for (const [leafId, path] of assembleLeafPaths(
+        result.results.map((row) => ({ leafId: row.leaf_id, name: row.name, depth: row.depth })),
+      )) {
+        paths.set(leafId, path);
+      }
+    }
+    return paths;
+  }
+
+  async ancestors(id: number): Promise<OrganizationUnitRow[]> {
+    const result = await this.db
+      .prepare(
+        `WITH RECURSIVE chain AS (
+           SELECT id, parent_id, 0 AS depth
+           FROM organization_unit
+           WHERE id = ?
+           UNION ALL
+           SELECT u.id, u.parent_id, chain.depth + 1
+           FROM organization_unit u
+           INNER JOIN chain ON u.id = chain.parent_id
+           WHERE chain.depth < 32
+         )
+         SELECT u.*,
+                EXISTS(
+                  SELECT 1 FROM organization_unit child
+                  WHERE child.parent_id = u.id AND child.archived_at IS NULL
+                ) AS has_children
+         FROM chain
+         JOIN organization_unit u ON u.id = chain.id
+         WHERE chain.depth > 0
+         ORDER BY chain.depth DESC`,
+      )
+      .bind(id)
+      .all<OrganizationUnitRow>();
+    return result.results;
+  }
+
+  private treeSelectSql(whereClause: string): string {
+    return `SELECT u.*,
+              EXISTS(
+                SELECT 1 FROM organization_unit c
+                WHERE c.parent_id = u.id AND c.archived_at IS NULL
+              ) AS has_children
+       FROM organization_unit u
+       WHERE ${whereClause}
+       ORDER BY u.name ASC, u.id ASC`;
+  }
+
+  private async attachTreeStats(rows: OrganizationUnitRow[]): Promise<OrganizationUnitRow[]> {
+    if (rows.length === 0) {
+      return rows;
+    }
+    const topicById = new Map<number, number>();
+    const contactById = new Map<number, number>();
+    const chunkSize = 80;
+    for (let offset = 0; offset < rows.length; offset += chunkSize) {
+      const chunk = rows.slice(offset, offset + chunkSize);
+      const ids = chunk.map((row) => row.id);
+      const placeholders = ids.map(() => '?').join(', ');
+      const [topics, contacts] = await Promise.all([
+        this.db
+          .prepare(
+            `SELECT organization_unit_id AS id, COUNT(*) AS n
+             FROM organization_topic
+             WHERE organization_unit_id IN (${placeholders})
+             GROUP BY organization_unit_id`,
+          )
+          .bind(...ids)
+          .all<{ id: number; n: number }>(),
+        this.db
+          .prepare(
+            `SELECT a.organization_unit_id AS id, COUNT(*) AS n
+             FROM contact_affiliation a
+             JOIN contact c ON c.id = a.contact_id
+             WHERE a.end_date IS NULL AND c.archived_at IS NULL
+               AND a.organization_unit_id IN (${placeholders})
+             GROUP BY a.organization_unit_id`,
+          )
+          .bind(...ids)
+          .all<{ id: number; n: number }>(),
+      ]);
+      for (const row of topics.results) {
+        topicById.set(row.id, row.n);
+      }
+      for (const row of contacts.results) {
+        contactById.set(row.id, row.n);
+      }
+    }
+    for (const row of rows) {
+      row.topic_count = topicById.get(row.id) ?? 0;
+      row.contact_count = contactById.get(row.id) ?? 0;
+    }
+    return rows;
+  }
+
   async roots(includeArchived: boolean): Promise<OrganizationUnitRow[]> {
     const archived = includeArchived ? '' : 'AND archived_at IS NULL';
     const result = await this.db
-      .prepare(
-        `SELECT u.*,
-                EXISTS(
-                  SELECT 1 FROM organization_unit c
-                  WHERE c.parent_id = u.id AND c.archived_at IS NULL
-                ) AS has_children,
-                (SELECT COUNT(*) FROM organization_topic t WHERE t.organization_unit_id = u.id) AS topic_count,
-                (SELECT COUNT(*) FROM contact_affiliation a
-                 JOIN contact c ON c.id = a.contact_id
-                 WHERE a.organization_unit_id = u.id AND a.end_date IS NULL AND c.archived_at IS NULL) AS contact_count
-         FROM organization_unit u
-         WHERE u.parent_id IS NULL ${archived}
-         ORDER BY u.name ASC, u.id ASC`,
-      )
+      .prepare(this.treeSelectSql(`u.parent_id IS NULL ${archived}`))
       .all<OrganizationUnitRow>();
-    return result.results;
+    return this.attachTreeStats(result.results);
   }
 
   async children(parentId: number, includeArchived: boolean): Promise<OrganizationUnitRow[]> {
     const archived = includeArchived ? '' : 'AND u.archived_at IS NULL';
     const result = await this.db
-      .prepare(
-        `SELECT u.*,
-                EXISTS(
-                  SELECT 1 FROM organization_unit c
-                  WHERE c.parent_id = u.id AND c.archived_at IS NULL
-                ) AS has_children,
-                (SELECT COUNT(*) FROM organization_topic t WHERE t.organization_unit_id = u.id) AS topic_count,
-                (SELECT COUNT(*) FROM contact_affiliation a
-                 JOIN contact c ON c.id = a.contact_id
-                 WHERE a.organization_unit_id = u.id AND a.end_date IS NULL AND c.archived_at IS NULL) AS contact_count
-         FROM organization_unit u
-         WHERE u.parent_id = ? ${archived}
-         ORDER BY u.name ASC, u.id ASC`,
-      )
+      .prepare(this.treeSelectSql(`u.parent_id = ? ${archived}`))
       .bind(parentId)
       .all<OrganizationUnitRow>();
-    return result.results;
+    return this.attachTreeStats(result.results);
   }
 
   countUnarchivedChildren(id: number): Promise<number> {

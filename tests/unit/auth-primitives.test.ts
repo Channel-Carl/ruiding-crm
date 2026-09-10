@@ -29,4 +29,25 @@ describe('auth primitives', () => {
       ),
     ).not.toThrow();
   });
+
+  it('allows Origin that matches the request URL even if APP_ORIGIN differs', () => {
+    expect(() =>
+      assertOrigin(
+        new Request('http://reading.trade/api/v1/auth/login', {
+          method: 'POST',
+          headers: { Origin: 'http://reading.trade' },
+        }),
+        'https://reading.trade',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertOrigin(
+        new Request('https://reading.trade/api/v1/auth/login', {
+          method: 'POST',
+          headers: { Origin: 'https://evil.example' },
+        }),
+        'https://reading.trade',
+      ),
+    ).toThrow(AppError);
+  });
 });

@@ -23,6 +23,10 @@ export type PermissionRow = {
   can_view: number;
   can_edit: number;
   can_archive: number;
+  can_view_contract_amount: number;
+  can_view_actual_contract_amount: number;
+  can_view_contract_buyer: number;
+  can_view_payment_status: number;
 };
 
 export type SessionRow = {
@@ -32,6 +36,12 @@ export type SessionRow = {
   expires_at: string;
   absolute_expires_at: string;
   revoked_at: string | null;
+  last_seen_at: string;
+};
+
+export type AuthenticatedSessionRow = AccountRow & {
+  session_id: number;
+  session_last_seen_at: string;
 };
 
 export class AccountRepository {
@@ -58,7 +68,9 @@ export class AccountRepository {
   list(limit: number, offset: number): Promise<AccountRow[]> {
     return this.db
       .prepare(
-        `SELECT * FROM account ORDER BY id ASC LIMIT ? OFFSET ?`,
+        `SELECT * FROM account
+         WHERE instr(username_normalized, '__deleted_account_') <> 1
+         ORDER BY id ASC LIMIT ? OFFSET ?`,
       )
       .bind(limit, offset)
       .all<AccountRow>()
@@ -77,7 +89,9 @@ export class AccountRepository {
   permissions(accountId: number): Promise<PermissionRow[]> {
     return this.db
       .prepare(
-        `SELECT account_id, module, can_view, can_edit, can_archive
+        `SELECT account_id, module, can_view, can_edit, can_archive,
+                can_view_contract_amount, can_view_actual_contract_amount,
+                can_view_contract_buyer, can_view_payment_status
          FROM account_permission WHERE account_id = ? ORDER BY module`,
       )
       .bind(accountId)
@@ -91,6 +105,18 @@ export class AccountRepository {
       .first<{ count: number }>()
       .then((row) => row?.count ?? 0);
   }
+
+  superAdminId(): Promise<number | null> {
+    return this.db
+      .prepare(
+        `SELECT a.id
+         FROM system_setting setting
+         JOIN account a ON a.id = CAST(setting.value_json AS INTEGER)
+         WHERE setting.key = 'security.super_admin_account_id'`,
+      )
+      .first<{ id: number }>()
+      .then((row) => row?.id ?? null);
+  }
 }
 
 export class SessionRepository {
@@ -99,7 +125,7 @@ export class SessionRepository {
   findActiveByTokenHash(tokenHash: string, now: string): Promise<SessionRow | null> {
     return this.db
       .prepare(
-        `SELECT id, account_id, token_hash, expires_at, absolute_expires_at, revoked_at
+        `SELECT id, account_id, token_hash, expires_at, absolute_expires_at, revoked_at, last_seen_at
          FROM session
          WHERE token_hash = ?
            AND revoked_at IS NULL
@@ -108,6 +134,25 @@ export class SessionRepository {
       )
       .bind(tokenHash, now, now)
       .first<SessionRow>();
+  }
+
+  findActiveAccountByTokenHash(
+    tokenHash: string,
+    now: string,
+  ): Promise<AuthenticatedSessionRow | null> {
+    return this.db
+      .prepare(
+        `SELECT s.id AS session_id, s.last_seen_at AS session_last_seen_at, a.*
+         FROM session s
+         JOIN account a ON a.id = s.account_id
+         WHERE s.token_hash = ?
+           AND s.revoked_at IS NULL
+           AND s.expires_at > ?
+           AND s.absolute_expires_at > ?
+           AND a.is_active = 1`,
+      )
+      .bind(tokenHash, now, now)
+      .first<AuthenticatedSessionRow>();
   }
 }
 

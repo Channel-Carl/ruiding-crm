@@ -5,8 +5,8 @@ import { describe, expect, it } from 'vitest';
 describe('wrangler foundation config', () => {
   const source = readFileSync(path.join(process.cwd(), 'wrangler.jsonc'), 'utf8');
 
-  it('uses Worker-first routing only for /api/* and SPA fallback elsewhere', () => {
-    expect(source).toContain('"run_worker_first": ["/api/*"]');
+  it('uses Worker-first routing so HTTP can be upgraded, then SPA fallback elsewhere', () => {
+    expect(source).toContain('"run_worker_first": true');
     expect(source).toContain('"not_found_handling": "single-page-application"');
     expect(source).toContain('"directory": "./web/dist"');
     expect(source).toContain('"binding": "ASSETS"');
@@ -27,8 +27,8 @@ describe('wrangler foundation config', () => {
     expect(source).toContain('"database_id": "11111111-1111-4111-8111-111111111111"');
     expect(source).toContain('"database_id": "22222222-2222-4222-8222-222222222222"');
     expect(source).toContain('"APP_ORIGIN": "https://preview.crm.reading.trade"');
-    expect(source).toContain('"APP_ORIGIN": "https://crm.reading.trade"');
+    expect(source).toContain('"APP_ORIGIN": "https://reading.trade"');
     expect(source).toContain('"pattern": "preview.crm.reading.trade"');
-    expect(source).toContain('"pattern": "crm.reading.trade"');
+    expect(source).toContain('"pattern": "reading.trade"');
   });
 });

@@ -4,6 +4,7 @@ export const PERMISSION_MODULES = [
   'opportunity',
   'work',
   'contract',
+  'payment',
   'asset',
   'service',
   'dashboard',

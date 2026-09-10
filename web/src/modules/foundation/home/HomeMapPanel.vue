@@ -54,8 +54,10 @@ function shortName(province: string): string {
   return province.replace(/(省|市|自治区|特别行政区|壮族|回族|维吾尔|蒙古)/g, '');
 }
 
-const maxAmount = computed(() => Math.max(1, ...props.provinces.map((row) => row.amountCents)));
-const maxRankCount = computed(() => Math.max(1, ...props.ranking.map((row) => row.count)));
+const maxCount = computed(() => Math.max(1, ...props.provinces.map((row) => row.count)));
+const totalOrganizations = computed(() =>
+  props.provinces.reduce((total, row) => total + row.count, 0),
+);
 
 function provinceById(id: string): DashboardProvinceRow | undefined {
   return props.provinces.find((row) => PROVINCE_IDS[shortName(row.province)] === id);
@@ -70,28 +72,17 @@ function paint() {
     const path = node as SVGPathElement;
     const row = provinceById(path.id);
     if (row) {
-      const ratio = row.amountCents / maxAmount.value;
+      const ratio = row.count / maxCount.value;
       const strength = Math.round((0.3 + ratio * 0.7) * 100);
       path.style.fill = `color-mix(in srgb, var(--rd-accent) ${strength}%, #d9e6f7)`;
-      path.style.cursor = 'pointer';
-      path.setAttribute('title', `${row.province} ${row.count} 单`);
+      path.style.cursor = 'default';
+      path.setAttribute('title', `${row.province} ${row.count} 家重点机构`);
     } else {
       path.style.fill = '#e8edf5';
       path.style.cursor = 'default';
       path.removeAttribute('title');
     }
   });
-}
-
-function onMapClick(event: MouseEvent) {
-  const target = event.target as SVGPathElement | null;
-  if (!target?.id) {
-    return;
-  }
-  const row = provinceById(target.id);
-  if (row) {
-    openProvince(row);
-  }
 }
 
 onMounted(async () => {
@@ -103,19 +94,11 @@ onMounted(async () => {
 });
 
 watch(
-  () => [props.provinces, maxAmount.value],
+  () => [props.provinces, maxCount.value],
   () => {
     void nextTick(paint);
   },
 );
-
-function barWidth(count: number): string {
-  return `${Math.max(6, Math.round((count / maxRankCount.value) * 100))}%`;
-}
-
-function openProvince(row: DashboardProvinceRow) {
-  void router.push(`/opportunities?status=open&q=${encodeURIComponent(row.province)}`);
-}
 
 function openOrg(row: DashboardOrgRankRow) {
   void router.push(`/customer-map?id=${row.organizationId}`);
@@ -126,23 +109,26 @@ function openOrg(row: DashboardOrgRankRow) {
   <section class="panel">
     <header class="panel-head">
       <h2>重点高校 / 研究所分布</h2>
+      <span v-if="totalOrganizations" class="panel-head__meta">共 {{ totalOrganizations }} 家</span>
     </header>
     <el-empty v-if="!provinces.length && !ranking.length" description="暂无分布数据" />
     <div v-else class="map-layout">
-      <!-- eslint-disable-next-line vue/no-v-html -- 内置静态地图资源，非用户输入 -->
-      <div ref="mapEl" class="china-map" role="img" aria-label="按省活跃商机金额分布" @click="onMapClick" v-html="chinaSvg" />
+      <!-- eslint-disable vue/no-v-html -- 内置静态地图资源，非用户输入 -->
+      <div
+        ref="mapEl"
+        class="china-map"
+        role="img"
+        aria-label="按省重点机构数量分布"
+        v-html="chinaSvg"
+      />
+      <!-- eslint-enable vue/no-v-html -->
       <div class="rank-side">
-        <el-empty v-if="!ranking.length" description="暂无重点机构商机" />
+        <el-empty v-if="!ranking.length" description="暂无重点机构" />
         <ol v-else class="rank-list">
           <li v-for="(row, index) in ranking" :key="row.organizationId">
             <button type="button" class="rank-row" @click="openOrg(row)">
               <span class="rank-index">{{ index + 1 }}. {{ row.name }}</span>
-              <span class="rank-bar-wrap">
-                <span class="rank-bar-track" aria-hidden="true">
-                  <span class="rank-bar" :style="{ width: barWidth(row.count) }" />
-                </span>
-                <span class="rank-count">{{ row.count }}</span>
-              </span>
+              <span class="rank-province">{{ row.province }}</span>
             </button>
           </li>
         </ol>
@@ -174,6 +160,12 @@ function openOrg(row: DashboardOrgRankRow) {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+}
+
+.panel-head__meta,
+.rank-province {
+  color: var(--rd-muted);
+  font-size: 12px;
 }
 
 .map-layout {
@@ -236,33 +228,7 @@ function openOrg(row: DashboardOrgRankRow) {
   font-size: 13px;
 }
 
-.rank-bar-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.rank-bar-track {
-  flex: 1;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--rd-void);
-  overflow: hidden;
-}
-
-.rank-bar {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #4d93ff, #165dff);
-}
-
-.rank-count {
-  flex: none;
-  min-width: 18px;
-  color: var(--rd-ink-soft);
-  font-size: 12px;
-  font-family: var(--rd-mono);
+.rank-province {
   text-align: right;
 }
 

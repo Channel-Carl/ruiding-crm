@@ -53,7 +53,7 @@ export class ProductService {
   async get(id: number) {
     const row = await new ProductRepository(this.db).findById(id);
     if (!row) {
-      throw new AppError('NOT_FOUND', '产品不存在');
+      throw new AppError('NOT_FOUND', '找不到这个产品。请返回列表刷新后再打开。');
     }
     return toPublicProduct(row);
   }
@@ -76,12 +76,12 @@ export class ProductService {
     const brandNormalized = normalizeProductPart(brand);
     const modelNormalized = normalizeProductPart(model);
     if (!brandNormalized || !modelNormalized) {
-      throw new AppError('VALIDATION_ERROR', '品牌或型号规范化后为空');
+      throw new AppError('VALIDATION_ERROR', '请填写有效的品牌和型号');
     }
     const repo = new ProductRepository(this.db);
     const existing = await repo.findByNormalized(brandNormalized, modelNormalized);
     if (existing) {
-      throw new AppError('DUPLICATE_PRODUCT', `已存在相同品牌和型号：${existing.brand} ${existing.model}`, {
+      throw new AppError('DUPLICATE_PRODUCT', `已有相同品牌和型号「${existing.brand} ${existing.model}」，请换一个或直接打开已有产品`, {
         existingId: String(existing.id),
         existingName: existing.name,
         brand: existing.brand,
@@ -148,7 +148,7 @@ export class ProductService {
       const message = error instanceof Error ? error.message : '';
       if (message.toLowerCase().includes('unique')) {
         const dup = await repo.findByNormalized(brandNormalized, modelNormalized);
-        throw new AppError('DUPLICATE_PRODUCT', `已存在相同品牌和型号：${dup?.brand ?? input.brand} ${dup?.model ?? input.model}`, {
+        throw new AppError('DUPLICATE_PRODUCT', `已有相同品牌和型号「${dup?.brand ?? input.brand} ${dup?.model ?? input.model}」，请换一个或直接打开已有产品`, {
           existingId: dup ? String(dup.id) : '',
           existingName: dup?.name ?? '',
         });
@@ -157,7 +157,7 @@ export class ProductService {
     }
     const created = await repo.findByNormalized(brandNormalized, modelNormalized);
     if (!created) {
-      throw new AppError('INTERNAL_ERROR', '创建产品失败');
+      throw new AppError('INTERNAL_ERROR', '产品没有创建成功，请稍后重试');
     }
     await this.db
       .prepare('UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL')
@@ -182,7 +182,7 @@ export class ProductService {
     const repo = new ProductRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '产品不存在');
+      throw new AppError('NOT_FOUND', '找不到这个产品。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -192,11 +192,11 @@ export class ProductService {
     const brandNormalized = normalizeProductPart(brand);
     const modelNormalized = normalizeProductPart(model);
     if (!brandNormalized || !modelNormalized) {
-      throw new AppError('VALIDATION_ERROR', '品牌或型号规范化后为空');
+      throw new AppError('VALIDATION_ERROR', '请填写有效的品牌和型号');
     }
     const clash = await repo.findByNormalized(brandNormalized, modelNormalized);
     if (clash && clash.id !== current.id) {
-      throw new AppError('DUPLICATE_PRODUCT', `已存在相同品牌和型号：${clash.brand} ${clash.model}`, {
+      throw new AppError('DUPLICATE_PRODUCT', `已有相同品牌和型号「${clash.brand} ${clash.model}」，请换一个或直接打开已有产品`, {
         existingId: String(clash.id),
         existingName: clash.name,
         brand: clash.brand,
@@ -273,7 +273,7 @@ export class ProductService {
     const repo = new ProductRepository(this.db);
     const current = await repo.findById(input.id);
     if (!current) {
-      throw new AppError('NOT_FOUND', '产品不存在');
+      throw new AppError('NOT_FOUND', '找不到这个产品。请返回列表刷新后再打开。');
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');

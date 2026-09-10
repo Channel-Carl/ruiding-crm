@@ -1,4 +1,5 @@
 import type { ContractStatus } from '@ruiding/shared';
+import { EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL } from '../../lib/payment-sql';
 
 export type ContractRow = {
   id: number;
@@ -8,6 +9,7 @@ export type ContractRow = {
   sign_date: string | null;
   effective_date: string | null;
   amount_cents: number;
+  actual_amount_cents: number;
   owner_account_id: number;
   payment_terms: string | null;
   delivery_requirement: string | null;
@@ -78,17 +80,44 @@ export type ContractShipmentRow = {
   archived_by_account_id: number | null;
 };
 
+export type ContractCompletionAssetRow = {
+  id: number;
+  brand: string;
+  model: string;
+  serial_no: string | null;
+};
+
 export type ContractReceivableRow = ContractRow & { received_cents: number };
 
+export type ContractReceivableSummaryRow = {
+  contract_count: number;
+  paid_contract_count: number;
+  partial_contract_count: number;
+  outstanding_contract_count: number;
+  contract_total_cents: number;
+  received_total_cents: number;
+};
+
+export type ContractReceivableCollectionPeriodRow = {
+  due_cents: number;
+  due_count: number;
+  received_cents: number;
+  received_count: number;
+};
+
 const SORT_COLUMNS: Record<string, string> = {
-  signDate: 'c.sign_date',
-  createdAt: 'c.created_at',
-  amountCents: 'c.amount_cents',
-  title: 'c.title',
+  signDate: '(c.sign_date IS NULL) ASC, c.sign_date DESC',
+  createdAt: 'c.created_at DESC',
+  amountCents: 'c.amount_cents DESC',
+  title: 'c.title DESC',
+  statusProgress: `CASE c.status
+    WHEN 'draft' THEN 0 WHEN 'signed' THEN 1 WHEN 'performing' THEN 2
+    WHEN 'completed' THEN 3 WHEN 'cancelled' THEN 4 ELSE 5 END ASC,
+    COALESCE(c.sign_date, substr(c.created_at, 1, 10)) DESC`,
 };
 
 export function contractSortColumn(sortKey: string | undefined): string {
-  return SORT_COLUMNS[sortKey ?? ''] ?? 'c.sign_date';
+  return SORT_COLUMNS[sortKey ?? ''] ?? SORT_COLUMNS.signDate!;
 }
 
 export class ContractRepository {
@@ -115,6 +144,7 @@ export class ContractRepository {
     signDateFrom?: string;
     signDateTo?: string;
     archived?: boolean;
+    includeBuyer?: boolean;
     sortColumn: string;
     page: number;
     pageSize: number;
@@ -127,17 +157,21 @@ export class ContractRepository {
         `(c.title LIKE ? ESCAPE '\\' OR c.contract_no LIKE ? ESCAPE '\\'
           OR EXISTS (
             SELECT 1 FROM contract_party qp
-            WHERE qp.contract_id = c.id AND qp.name_snapshot LIKE ? ESCAPE '\\'
+            WHERE qp.contract_id = c.id
+              AND (? = 1 OR qp.role <> 'buyer')
+              AND qp.name_snapshot LIKE ? ESCAPE '\\'
           ))`,
       );
       const like = `%${input.q}%`;
-      params.push(like, like, like);
+      params.push(like, like, input.includeBuyer ? 1 : 0, like);
     }
     if (input.organizationUnitId) {
       where.push(
-        'EXISTS (SELECT 1 FROM contract_party p WHERE p.contract_id = c.id AND p.organization_unit_id = ?)',
+        `EXISTS (SELECT 1 FROM contract_party p
+          WHERE p.contract_id = c.id AND p.organization_unit_id = ?
+            AND (? = 1 OR p.role <> 'buyer'))`,
       );
-      params.push(input.organizationUnitId);
+      params.push(input.organizationUnitId, input.includeBuyer ? 1 : 0);
     }
     if (input.opportunityId) {
       where.push(
@@ -175,7 +209,7 @@ export class ContractRepository {
     const rows = await this.db
       .prepare(
         `SELECT c.* FROM contract c ${whereClause}
-         ORDER BY (c.sign_date IS NULL) ASC, ${input.sortColumn} DESC, c.id DESC
+         ORDER BY ${input.sortColumn}, c.id DESC
          LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
@@ -229,9 +263,26 @@ export class ContractRepository {
       .then((result) => result.results as never);
   }
 
+  /** Active assets generated from this contract's product lines, for completion checks. */
+  completionAssets(contractId: number): Promise<ContractCompletionAssetRow[]> {
+    return this.db
+      .prepare(
+        `SELECT a.id, a.brand, a.model, a.serial_no
+         FROM asset a
+         JOIN contract_item ci ON ci.id = a.contract_item_id
+         WHERE ci.contract_id = ? AND a.archived_at IS NULL
+         ORDER BY ci.seq_no, a.id`,
+      )
+      .bind(contractId)
+      .all<ContractCompletionAssetRow>()
+      .then((result) => result.results);
+  }
+
   async listReceivables(input: {
     q?: string;
     outstandingOnly?: boolean;
+    orderByOutstanding?: boolean;
+    includeBuyer?: boolean;
     page: number;
     pageSize: number;
   }): Promise<{ rows: ContractReceivableRow[]; total: number }> {
@@ -241,26 +292,23 @@ export class ContractRepository {
     ];
     const params: unknown[] = [];
     if (input.q) {
-      where.push(`(c.title LIKE ? ESCAPE '\\' OR c.contract_no LIKE ? ESCAPE '\\')`);
+      where.push(`(c.title LIKE ? ESCAPE '\\' OR c.contract_no LIKE ? ESCAPE '\\'
+        OR (? = 1 AND EXISTS (
+          SELECT 1 FROM contract_party qp
+          WHERE qp.contract_id = c.id AND qp.role = 'buyer'
+            AND qp.name_snapshot LIKE ? ESCAPE '\\'
+        )))`);
       const like = `%${input.q}%`;
-      params.push(like, like);
+      params.push(like, like, input.includeBuyer ? 1 : 0, like);
     }
-    const receivedSubquery = `(
-      SELECT i.contract_id, COALESCE(SUM(r.amount_cents), 0) AS received_cents
-      FROM payment_receipt r
-      JOIN payment_installment i ON i.id = r.payment_installment_id
-      WHERE r.voided_at IS NULL
-        AND r.reversal_of_receipt_id IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM payment_receipt rev
-          WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
-        )
-      GROUP BY i.contract_id
-    )`;
+    const receivedSubquery = EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL;
     if (input.outstandingOnly) {
       where.push(`c.amount_cents > COALESCE(rec.received_cents, 0)`);
     }
     const whereClause = `WHERE ${where.join(' AND ')}`;
+    const orderBy = input.orderByOutstanding
+      ? '(c.amount_cents - COALESCE(rec.received_cents, 0)) DESC, c.sign_date DESC, c.id DESC'
+      : 'c.sign_date DESC, c.id DESC';
     const countRow = await this.db
       .prepare(
         `SELECT COUNT(*) AS count FROM contract c
@@ -275,12 +323,138 @@ export class ContractRepository {
          FROM contract c
          LEFT JOIN ${receivedSubquery} rec ON rec.contract_id = c.id
          ${whereClause}
-         ORDER BY (c.amount_cents - COALESCE(rec.received_cents, 0)) DESC, c.sign_date DESC, c.id DESC
+         ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
       .all<ContractReceivableRow>();
     return { rows: rows.results, total: countRow?.count ?? 0 };
+  }
+
+  /** Aggregate the receivables dashboard without exposing payment facts to the client. */
+  async receivableSummary(input: { monthStart: string; monthEndExclusive: string }): Promise<{
+    totals: ContractReceivableSummaryRow;
+    signedByMonth: Array<{ month: string; signed_cents: number }>;
+    receivedBySignedMonth: Array<{ month: string; received_cents: number }>;
+    receivedByActualMonth: Array<{ month: string; received_cents: number }>;
+  }> {
+    const activeContracts = `c.archived_at IS NULL AND c.status IN ('signed', 'performing', 'completed')`;
+    const receivedSubquery = EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL;
+    const [totalsResult, signedResult, receivedBySignedResult, receivedByActualResult] =
+      await Promise.all([
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS contract_count,
+               COALESCE(SUM(CASE WHEN c.amount_cents <= COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS paid_contract_count,
+               COALESCE(SUM(CASE WHEN COALESCE(rec.received_cents, 0) > 0 AND c.amount_cents > COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS partial_contract_count,
+               COALESCE(SUM(CASE WHEN c.amount_cents > COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS outstanding_contract_count,
+               COALESCE(SUM(c.amount_cents), 0) AS contract_total_cents,
+               COALESCE(SUM(COALESCE(rec.received_cents, 0)), 0) AS received_total_cents
+             FROM contract c
+             LEFT JOIN ${receivedSubquery} rec ON rec.contract_id = c.id
+             WHERE ${activeContracts}`,
+          )
+          .first<ContractReceivableSummaryRow>(),
+        this.db
+          .prepare(
+            `SELECT substr(c.sign_date, 1, 7) AS month, COALESCE(SUM(c.amount_cents), 0) AS signed_cents
+             FROM contract c
+             WHERE ${activeContracts} AND c.sign_date >= ? AND c.sign_date < ?
+             GROUP BY substr(c.sign_date, 1, 7)`,
+          )
+          .bind(input.monthStart, input.monthEndExclusive)
+          .all<{ month: string; signed_cents: number }>(),
+        this.db
+          .prepare(
+            `SELECT substr(c.sign_date, 1, 7) AS month, COALESCE(SUM(r.amount_cents), 0) AS received_cents
+             FROM payment_receipt r
+             JOIN payment_installment i ON i.id = r.payment_installment_id
+             JOIN contract c ON c.id = i.contract_id
+             WHERE ${activeContracts}
+               AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM payment_receipt rev
+                 WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+               )
+               AND c.sign_date >= ? AND c.sign_date < ?
+             GROUP BY substr(c.sign_date, 1, 7)`,
+          )
+          .bind(input.monthStart, input.monthEndExclusive)
+          .all<{ month: string; received_cents: number }>(),
+        this.db
+          .prepare(
+            `SELECT substr(r.received_date, 1, 7) AS month, COALESCE(SUM(r.amount_cents), 0) AS received_cents
+             FROM payment_receipt r
+             JOIN payment_installment i ON i.id = r.payment_installment_id
+             JOIN contract c ON c.id = i.contract_id
+             WHERE ${activeContracts}
+               AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM payment_receipt rev
+                 WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+               )
+               AND r.received_date >= ? AND r.received_date < ?
+             GROUP BY substr(r.received_date, 1, 7)`,
+          )
+          .bind(input.monthStart, input.monthEndExclusive)
+          .all<{ month: string; received_cents: number }>(),
+      ]);
+    return {
+      totals: totalsResult ?? {
+        contract_count: 0,
+        paid_contract_count: 0,
+        partial_contract_count: 0,
+        outstanding_contract_count: 0,
+        contract_total_cents: 0,
+        received_total_cents: 0,
+      },
+      signedByMonth: signedResult.results,
+      receivedBySignedMonth: receivedBySignedResult.results,
+      receivedByActualMonth: receivedByActualResult.results,
+    };
+  }
+
+  /** Collection progress for a calendar period, based on due installments and effective receipts. */
+  async receivableCollectionPeriod(input: {
+    start: string;
+    endExclusive: string;
+  }): Promise<ContractReceivableCollectionPeriodRow> {
+    const activeContracts = `c.archived_at IS NULL AND c.status IN ('signed', 'performing', 'completed')`;
+    const [due, received] = await Promise.all([
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(i.amount_cents), 0) AS due_cents, COUNT(*) AS due_count
+           FROM payment_installment i
+           JOIN contract c ON c.id = i.contract_id
+           WHERE ${activeContracts}
+             AND i.cancelled_at IS NULL
+             AND i.due_date >= ? AND i.due_date < ?`,
+        )
+        .bind(input.start, input.endExclusive)
+        .first<{ due_cents: number; due_count: number }>(),
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(r.amount_cents), 0) AS received_cents, COUNT(*) AS received_count
+           FROM payment_receipt r
+           JOIN payment_installment i ON i.id = r.payment_installment_id
+           JOIN contract c ON c.id = i.contract_id
+           WHERE ${activeContracts}
+             AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM payment_receipt rev
+               WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+             )
+             AND r.received_date >= ? AND r.received_date < ?`,
+        )
+        .bind(input.start, input.endExclusive)
+        .first<{ received_cents: number; received_count: number }>(),
+    ]);
+    return {
+      due_cents: due?.due_cents ?? 0,
+      due_count: due?.due_count ?? 0,
+      received_cents: received?.received_cents ?? 0,
+      received_count: received?.received_count ?? 0,
+    };
   }
 
   /** Effective received total for a contract: non-void originals without valid reversal. */
@@ -360,6 +534,8 @@ export class ContractRepository {
     monthStart: string;
     monthEnd: string;
     prevStart: string;
+    yearStart: string;
+    yearEndExclusive: string;
   }): Promise<{
     totalNow: number;
     totalPrev: number;
@@ -367,50 +543,66 @@ export class ContractRepository {
     performingPrev: number;
     monthSignedCents: number;
     monthSignedCentsPrev: number;
+    yearSignedActualCents: number;
   }> {
-    const [totalNow, totalPrev, performingNow, performingPrev, monthSigned, monthSignedPrev] =
-      await Promise.all([
-        this.db
-          .prepare('SELECT COUNT(*) AS count FROM contract WHERE archived_at IS NULL')
-          .first<{ count: number }>(),
-        this.db
-          .prepare(
-            `SELECT COUNT(*) AS count FROM contract
+    const [
+      totalNow,
+      totalPrev,
+      performingNow,
+      performingPrev,
+      monthSigned,
+      monthSignedPrev,
+      yearSignedActual,
+    ] = await Promise.all([
+      this.db
+        .prepare('SELECT COUNT(*) AS count FROM contract WHERE archived_at IS NULL')
+        .first<{ count: number }>(),
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM contract
              WHERE archived_at IS NULL AND substr(created_at, 1, 10) <= ?`,
-          )
-          .bind(input.prevEnd)
-          .first<{ count: number }>(),
-        this.db
-          .prepare(
-            `SELECT COUNT(*) AS count FROM contract
+        )
+        .bind(input.prevEnd)
+        .first<{ count: number }>(),
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM contract
              WHERE archived_at IS NULL AND status = 'performing'`,
-          )
-          .first<{ count: number }>(),
-        this.db
-          .prepare(
-            `SELECT COUNT(*) AS count FROM contract
+        )
+        .first<{ count: number }>(),
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM contract
              WHERE archived_at IS NULL AND status = 'performing'
                AND substr(created_at, 1, 10) <= ?`,
-          )
-          .bind(input.prevEnd)
-          .first<{ count: number }>(),
-        this.db
-          .prepare(
-            `SELECT COALESCE(SUM(amount_cents), 0) AS amount FROM contract
+        )
+        .bind(input.prevEnd)
+        .first<{ count: number }>(),
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(amount_cents), 0) AS amount FROM contract
              WHERE archived_at IS NULL AND status IN ('signed', 'performing', 'completed')
                AND sign_date >= ? AND sign_date <= ?`,
-          )
-          .bind(input.monthStart, input.monthEnd)
-          .first<{ amount: number }>(),
-        this.db
-          .prepare(
-            `SELECT COALESCE(SUM(amount_cents), 0) AS amount FROM contract
+        )
+        .bind(input.monthStart, input.monthEnd)
+        .first<{ amount: number }>(),
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(amount_cents), 0) AS amount FROM contract
              WHERE archived_at IS NULL AND status IN ('signed', 'performing', 'completed')
                AND sign_date >= ? AND sign_date <= ?`,
-          )
-          .bind(input.prevStart, input.prevEnd)
-          .first<{ amount: number }>(),
-      ]);
+        )
+        .bind(input.prevStart, input.prevEnd)
+        .first<{ amount: number }>(),
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(actual_amount_cents), 0) AS amount FROM contract
+             WHERE archived_at IS NULL AND status IN ('signed', 'performing', 'completed')
+               AND sign_date >= ? AND sign_date < ?`,
+        )
+        .bind(input.yearStart, input.yearEndExclusive)
+        .first<{ amount: number }>(),
+    ]);
     return {
       totalNow: totalNow?.count ?? 0,
       totalPrev: totalPrev?.count ?? 0,
@@ -418,6 +610,7 @@ export class ContractRepository {
       performingPrev: performingPrev?.count ?? 0,
       monthSignedCents: monthSigned?.amount ?? 0,
       monthSignedCentsPrev: monthSignedPrev?.amount ?? 0,
+      yearSignedActualCents: yearSignedActual?.amount ?? 0,
     };
   }
 
@@ -435,26 +628,46 @@ export class ContractRepository {
     return row?.count ?? 0;
   }
 
-  /** Batched buyer name snapshots for a page of contracts. */
-  async buyerNames(contractIds: number[]): Promise<Map<number, string>> {
-    const map = new Map<number, string>();
-    if (contractIds.length === 0) return map;
+  /** Batched customer-side party snapshots for a page of contracts. */
+  async partyNames(contractIds: number[]): Promise<{
+    buyerNames: Map<number, string>;
+    endUserNames: Map<number, string>;
+    endUserOrganizationIds: Map<number, number>;
+  }> {
+    const buyerNames = new Map<number, string>();
+    const endUserNames = new Map<number, string>();
+    const endUserOrganizationIds = new Map<number, number>();
+    if (contractIds.length === 0) return { buyerNames, endUserNames, endUserOrganizationIds };
     const placeholders = contractIds.map(() => '?').join(',');
     const result = await this.db
       .prepare(
-        `SELECT contract_id, name_snapshot FROM contract_party
-         WHERE role = 'buyer' AND contract_id IN (${placeholders}) ORDER BY id`,
+        `SELECT contract_id, organization_unit_id, role, name_snapshot FROM contract_party
+         WHERE role IN ('buyer', 'end_user') AND contract_id IN (${placeholders})
+         ORDER BY contract_id, CASE role WHEN 'buyer' THEN 0 ELSE 1 END, id`,
       )
       .bind(...contractIds)
-      .all<{ contract_id: number; name_snapshot: string }>();
+      .all<{
+        contract_id: number;
+        organization_unit_id: number;
+        role: string;
+        name_snapshot: string;
+      }>();
     for (const row of result.results) {
-      if (!map.has(row.contract_id)) map.set(row.contract_id, row.name_snapshot);
+      if (row.role === 'buyer' && !buyerNames.has(row.contract_id)) {
+        buyerNames.set(row.contract_id, row.name_snapshot);
+      }
+      if (row.role === 'end_user' && !endUserNames.has(row.contract_id)) {
+        endUserNames.set(row.contract_id, row.name_snapshot);
+        endUserOrganizationIds.set(row.contract_id, row.organization_unit_id);
+      }
     }
-    return map;
+    return { buyerNames, endUserNames, endUserOrganizationIds };
   }
 
   /** Batched linked opportunity titles (first title + extra count) per contract. */
-  async opportunityTitles(contractIds: number[]): Promise<Map<number, { title: string; extra: number }>> {
+  async opportunityTitles(
+    contractIds: number[],
+  ): Promise<Map<number, { title: string; extra: number }>> {
     const map = new Map<number, { title: string; extra: number }>();
     if (contractIds.length === 0) return map;
     const placeholders = contractIds.map(() => '?').join(',');
@@ -501,9 +714,14 @@ export class ContractRepository {
   }
 
   /** Batched contract items for warranty-end derivation. */
-  async itemWarrantyRows(
-    contractIds: number[],
-  ): Promise<Array<{ contract_id: number; warranty_start_rule: string; specified_warranty_start_date: string | null; warranty_months: number }>> {
+  async itemWarrantyRows(contractIds: number[]): Promise<
+    Array<{
+      contract_id: number;
+      warranty_start_rule: string;
+      specified_warranty_start_date: string | null;
+      warranty_months: number;
+    }>
+  > {
     if (contractIds.length === 0) return [];
     const placeholders = contractIds.map(() => '?').join(',');
     const result = await this.db

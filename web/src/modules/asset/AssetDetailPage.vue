@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   archiveAsset,
@@ -10,18 +11,23 @@ import {
   recordAssetDelivery,
   recordAssetInstallation,
   restoreAsset,
+  transferAsset,
 } from '../../api/asset';
-import { getOrg } from '../../api/organization';
+import { getOrg, searchOrgs } from '../../api/organization';
+import { listContacts } from '../../api/contact';
 import { ASSET_HISTORY_EVENT_LABELS, ASSET_LIFECYCLE_LABELS, labelOf } from '@ruiding/shared';
 import { ApiClientError } from '../../api/client';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { beijingToday } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('asset'));
+const canViewCustomerMap = computed(() => auth.canView('customer_map'));
 const canArchive = computed(
   () =>
     auth.isAdmin ||
@@ -58,6 +64,16 @@ const recordDateOpen = ref(false);
 const recordDateSaving = ref(false);
 const recordDateAction = ref<'delivery' | 'installation' | 'acceptance'>('delivery');
 const recordDate = ref('');
+const transferOpen = ref(false);
+const transferSaving = ref(false);
+const transferDate = ref('');
+const transferOrgId = ref(0);
+const transferOrgLabel = ref('');
+const transferSelectedOrgLabel = ref('');
+const transferCustodianContactId = ref(0);
+const transferCustodianLabel = ref('');
+const transferSelectedCustodianLabel = ref('');
+const transferNote = ref('');
 const recordDateTitle = computed(() => {
   const labels = { delivery: '记录交付', installation: '记录安装', acceptance: '记录验收' };
   return labels[recordDateAction.value];
@@ -65,7 +81,7 @@ const recordDateTitle = computed(() => {
 const isArchived = computed(() => Boolean(detail.value?.archivedAt));
 
 function todayInShanghai(): string {
-  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return beijingToday();
 }
 
 async function loadOrgLabel(id: number): Promise<string> {
@@ -108,9 +124,17 @@ async function load() {
 
 onMounted(load);
 
+function invalidateAssetViews() {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['assets'] }),
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+  ]);
+}
+
 async function run(action: () => Promise<unknown>, successText: string) {
   try {
     await action();
+    await invalidateAssetViews();
     ElMessage.success(successText);
     await load();
   } catch (error) {
@@ -140,6 +164,7 @@ async function confirmRecordDate() {
       await recordAssetAcceptance(detail.value.id, input);
     }
     recordDateOpen.value = false;
+    await invalidateAssetViews();
     ElMessage.success(`已${recordDateTitle.value}`);
     await load();
   } catch (error) {
@@ -186,6 +211,7 @@ async function onArchive() {
       inputErrorMessage: '必须填写归档原因',
     });
     detail.value = await archiveAsset(detail.value.id, detail.value.rowVersion, reason);
+    await invalidateAssetViews();
     ElMessage.success('已归档');
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
@@ -204,6 +230,7 @@ async function onRestore() {
       inputErrorMessage: '必须填写恢复原因',
     });
     detail.value = await restoreAsset(detail.value.id, detail.value.rowVersion, reason);
+    await invalidateAssetViews();
     ElMessage.success('已恢复');
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
@@ -215,6 +242,129 @@ async function onRestore() {
 function goCreateServiceCase() {
   if (!detail.value) return;
   void router.push({ path: '/service-cases', query: { createForAsset: String(detail.value.id) } });
+}
+
+function openTransfer() {
+  transferDate.value = todayInShanghai();
+  transferOrgId.value = 0;
+  transferOrgLabel.value = '';
+  transferSelectedOrgLabel.value = '';
+  transferCustodianContactId.value = 0;
+  transferCustodianLabel.value = '';
+  transferSelectedCustodianLabel.value = '';
+  transferNote.value = '';
+  transferOpen.value = true;
+}
+
+async function searchTransferOrg(
+  query: string,
+  cb: (items: Array<{ value: string; id: number }>) => void,
+) {
+  if (!query.trim()) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await searchOrgs({ q: query, limit: '10' });
+    cb(data.items.map((item) => ({ value: item.path.join(' / ') || item.name, id: item.id })));
+  } catch {
+    cb([]);
+  }
+}
+
+function onPickTransferOrg(item: { id: number; value: string }) {
+  transferOrgId.value = item.id;
+  transferOrgLabel.value = item.value;
+  transferSelectedOrgLabel.value = item.value;
+  transferCustodianContactId.value = 0;
+  transferCustodianLabel.value = '';
+  transferSelectedCustodianLabel.value = '';
+}
+
+function onTransferOrgInput(value: string) {
+  transferOrgLabel.value = value;
+  if (value !== transferSelectedOrgLabel.value) {
+    transferOrgId.value = 0;
+    transferSelectedOrgLabel.value = '';
+    transferCustodianContactId.value = 0;
+    transferCustodianLabel.value = '';
+    transferSelectedCustodianLabel.value = '';
+  }
+}
+
+async function searchTransferCustodian(
+  query: string,
+  cb: (items: Array<{ value: string; id: number }>) => void,
+) {
+  if (!query.trim() || !transferOrgId.value) {
+    cb([]);
+    return;
+  }
+  try {
+    const data = await listContacts({
+      q: query,
+      organizationUnitId: String(transferOrgId.value),
+      limit: '10',
+    });
+    cb(
+      data.items.map((item) => ({
+        value: [item.name, item.title].filter(Boolean).join(' · '),
+        id: item.id,
+      })),
+    );
+  } catch {
+    cb([]);
+  }
+}
+
+function onPickTransferCustodian(item: { id: number; value: string }) {
+  transferCustodianContactId.value = item.id;
+  transferCustodianLabel.value = item.value;
+  transferSelectedCustodianLabel.value = item.value;
+}
+
+function onTransferCustodianInput(value: string) {
+  transferCustodianLabel.value = value;
+  if (value !== transferSelectedCustodianLabel.value) {
+    transferCustodianContactId.value = 0;
+    transferSelectedCustodianLabel.value = '';
+  }
+}
+
+async function confirmTransfer() {
+  if (!detail.value || !transferOrgId.value || !transferDate.value) {
+    ElMessage.warning('请选择目标机构和调拨日期');
+    return;
+  }
+  transferSaving.value = true;
+  try {
+    detail.value = await transferAsset(detail.value.id, {
+      toOrganizationUnitId: transferOrgId.value,
+      ...(transferCustodianContactId.value
+        ? { custodianContactId: transferCustodianContactId.value }
+        : {}),
+      date: transferDate.value,
+      note: transferNote.value.trim() || undefined,
+      rowVersion: detail.value.rowVersion,
+    });
+    transferOpen.value = false;
+    await invalidateAssetViews();
+    ownerOrgLabel.value = '';
+    installedOrgLabel.value = '';
+    const ownerId = detail.value.ownerOrganizationUnitId;
+    const installedId = detail.value.installedOrganizationUnitId;
+    const [owner, installed] = await Promise.all([
+      ownerId ? loadOrgLabel(ownerId) : Promise.resolve(''),
+      installedId && installedId !== ownerId ? loadOrgLabel(installedId) : Promise.resolve(''),
+    ]);
+    ownerOrgLabel.value = owner;
+    installedOrgLabel.value = installedId === ownerId ? owner : installed;
+    ElMessage.success('设备已调拨');
+  } catch (error) {
+    ElMessage.error(formatApiError(error, '调拨失败'));
+  } finally {
+    transferSaving.value = false;
+  }
 }
 </script>
 
@@ -251,6 +401,7 @@ function goCreateServiceCase() {
                     >记录安装</el-button
                   >
                   <el-button size="small" @click="openRecordDate('acceptance')">记录验收</el-button>
+                  <el-button size="small" @click="openTransfer">调拨</el-button>
                   <el-button size="small" @click="onChangeStatus">变更状态</el-button>
                   <el-button size="small" type="primary" @click="goCreateServiceCase"
                     >新建售后</el-button
@@ -380,6 +531,50 @@ function goCreateServiceCase() {
         <el-button type="primary" :loading="recordDateSaving" @click="confirmRecordDate">
           确定
         </el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="transferOpen" title="设备调拨" width="480px" append-to-body>
+      <el-form label-position="top">
+        <el-form-item label="目标安装机构">
+          <el-autocomplete
+            :model-value="transferOrgLabel"
+            :fetch-suggestions="searchTransferOrg"
+            placeholder="搜索机构"
+            style="width: 100%"
+            @update:model-value="onTransferOrgInput"
+            @select="onPickTransferOrg"
+          />
+        </el-form-item>
+        <el-form-item v-if="canViewCustomerMap" label="新保管人（可选）">
+          <el-autocomplete
+            :model-value="transferCustodianLabel"
+            :fetch-suggestions="searchTransferCustodian"
+            :disabled="!transferOrgId"
+            clearable
+            placeholder="先选择目标机构，再搜索联系人"
+            style="width: 100%"
+            @update:model-value="onTransferCustodianInput"
+            @select="onPickTransferCustodian"
+          />
+        </el-form-item>
+        <el-form-item label="调拨日期">
+          <el-date-picker
+            v-model="transferDate"
+            type="date"
+            format="YYYY/MM/DD"
+            value-format="YYYY-MM-DD"
+            placeholder="选择日期"
+            popper-class="rd-date-popper"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="transferNote" maxlength="500" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="transferOpen = false">取消</el-button>
+        <el-button type="primary" :loading="transferSaving" @click="confirmTransfer">确认调拨</el-button>
       </template>
     </el-dialog>
   </div>

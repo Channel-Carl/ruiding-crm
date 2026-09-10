@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-export const usernameSchema = z.string().min(1).max(64);
-export const displayNameSchema = z.string().min(1).max(100);
+export const usernameSchema = z.string().min(1, '请填写用户名').max(64, '用户名太长，请缩短后再试');
+export const displayNameSchema = z.string().min(1, '请填写姓名').max(100, '姓名太长，请缩短后再试');
 
 const COMMON_PASSWORDS = new Set([
   'password1234',
@@ -26,7 +26,11 @@ function rejectWeakPassword(value: string, ctx: z.RefinementCtx) {
   }
 }
 
-export const passwordSchema = z.string().min(12).max(128).superRefine(rejectWeakPassword);
+export const passwordSchema = z
+  .string()
+  .min(12, '密码至少 12 位')
+  .max(128, '密码不能超过 128 位')
+  .superRefine(rejectWeakPassword);
 
 export const setupAdminRequestSchema = z.object({
   username: usernameSchema,
@@ -46,7 +50,7 @@ export const loginRequestSchema = z.object({
 });
 
 export const changePasswordRequestSchema = z.object({
-  currentPassword: passwordSchema,
+  currentPassword: z.string().min(1, '请输入当前密码').max(128),
   newPassword: passwordSchema,
 });
 
@@ -57,6 +61,7 @@ export const modulePermissionSchema = z.object({
     'opportunity',
     'work',
     'contract',
+    'payment',
     'asset',
     'service',
     'dashboard',
@@ -66,6 +71,15 @@ export const modulePermissionSchema = z.object({
   canEdit: z.boolean(),
   canArchive: z.boolean(),
 });
+
+export const contractFieldPermissionsSchema = z.object({
+  canViewAmount: z.boolean(),
+  canViewActualAmount: z.boolean(),
+  canViewBuyer: z.boolean(),
+  canViewPaymentStatus: z.boolean(),
+});
+
+export type ContractFieldPermissions = z.infer<typeof contractFieldPermissionsSchema>;
 
 export const accountPublicSchema = z.object({
   id: z.number().int().positive(),
@@ -79,6 +93,7 @@ export const accountPublicSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   permissions: z.array(modulePermissionSchema),
+  contractFieldPermissions: contractFieldPermissionsSchema,
 });
 
 export const meResponseSchema = accountPublicSchema;
@@ -117,9 +132,14 @@ export const resetPasswordRequestSchema = z.object({
   rowVersion: z.number().int().positive(),
 });
 
+export const deleteAccountRequestSchema = z.object({
+  rowVersion: z.number().int().positive(),
+});
+
 export const putPermissionsRequestSchema = z.object({
   rowVersion: z.number().int().positive(),
-  permissions: z.array(modulePermissionSchema).length(9),
+  permissions: z.array(modulePermissionSchema).min(9).max(10),
+  contractFieldPermissions: contractFieldPermissionsSchema.optional(),
 });
 
 export const accountOptionSchema = z.object({

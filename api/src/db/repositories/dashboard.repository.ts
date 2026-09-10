@@ -1,25 +1,8 @@
-import { OPPORTUNITY_STAGES, type OpportunityStage } from '@ruiding/shared';
-import { DEFAULT_STALE_DAYS_BY_STAGE } from '@ruiding/shared';
 import { shanghaiToday } from '../../lib/payment-status';
 
 export type DashboardContext = {
   asOf: string;
   nowIso: string;
-  staleDaysByStage: Record<OpportunityStage, number>;
-};
-
-export type PipelineStageMetrics = {
-  stage: OpportunityStage;
-  count: number;
-  amountCents: number;
-  amountTimesProbability: number;
-};
-
-export type ForecastMonthMetrics = {
-  month: string;
-  count: number;
-  amountCents: number;
-  amountTimesProbability: number;
 };
 
 export type DistributionRow = {
@@ -104,17 +87,6 @@ export type PaymentPreviewRow = {
   status: 'overdue' | 'due_soon';
 };
 
-/** Last day of the month that is `months` natural months after `asOf`'s month. */
-export function forecastHorizonEnd(asOf: string, months: number): string {
-  const parts = asOf.split('-').map(Number);
-  const year = parts[0] ?? 0;
-  const month = parts[1] ?? 1;
-  const targetMonth = month + months;
-  const targetYear = year + Math.floor((targetMonth - 1) / 12);
-  const normalizedMonth = ((targetMonth - 1) % 12) + 1;
-  return monthEnd(targetYear, normalizedMonth);
-}
-
 /** Start of the calendar month 11 months before `asOf`'s month (12-month window incl. current). */
 export function twelveMonthActivityStart(asOf: string): string {
   const parts = asOf.split('-').map(Number);
@@ -127,17 +99,14 @@ export function twelveMonthActivityStart(asOf: string): string {
   return `${startYear}-${String(startMonth).padStart(2, '0')}-01T00:00:00.000Z`;
 }
 
-function staleCaseExpression(config: Record<OpportunityStage, number>): string {
-  const parts = Object.entries(config).map(
-    ([stage, days]) => `WHEN o.stage = '${stage}' THEN ${Number(days)}`,
-  );
-  return `CASE ${parts.join(' ')} ELSE ${DEFAULT_STALE_DAYS_BY_STAGE.lead} END`;
-}
-
 export class DashboardRepository {
   constructor(private readonly db: D1Database) {}
 
-  async activeOpportunities(): Promise<{ count: number; amountCents: number; amountTimesProbability: number }> {
+  async activeOpportunities(): Promise<{
+    count: number;
+    amountCents: number;
+    amountTimesProbability: number;
+  }> {
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS count,
@@ -168,21 +137,6 @@ export class DashboardRepository {
     return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
   }
 
-  async staleOpportunities(ctx: DashboardContext): Promise<number> {
-    const anchor = 'IFNULL(o.last_meaningful_activity_at, o.created_at)';
-    const days = `(CAST((julianday(?) - julianday(${anchor})) AS INTEGER))`;
-    const row = await this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM opportunity o
-         WHERE o.archived_at IS NULL AND o.status = 'open'
-           AND (o.current_blocker IS NULL OR o.current_blocker = '')
-           AND ${days} > ${staleCaseExpression(ctx.staleDaysByStage)}`,
-      )
-      .bind(ctx.nowIso)
-      .first<{ count: number }>();
-    return row?.count ?? 0;
-  }
-
   async missingNextActionCount(): Promise<number> {
     const row = await this.db
       .prepare(
@@ -205,74 +159,6 @@ export class DashboardRepository {
       .bind(asOf)
       .first<{ count: number }>();
     return row?.count ?? 0;
-  }
-
-  async pipelineStages(): Promise<PipelineStageMetrics[]> {
-    const rows = await this.db
-      .prepare(
-        `SELECT stage,
-                COUNT(*) AS count,
-                COALESCE(SUM(amount_cents), 0) AS amount,
-                COALESCE(SUM(amount_cents * win_probability), 0) AS weighted
-         FROM opportunity
-         WHERE archived_at IS NULL AND status = 'open'
-         GROUP BY stage`,
-      )
-      .all<{ stage: string; count: number; amount: number; weighted: number }>();
-    const byStage = new Map(rows.results.map((row) => [row.stage, row]));
-    return OPPORTUNITY_STAGES.map((stage) => {
-      const row = byStage.get(stage);
-      return {
-        stage,
-        count: row?.count ?? 0,
-        amountCents: row?.amount ?? 0,
-        amountTimesProbability: row?.weighted ?? 0,
-      };
-    });
-  }
-
-  async forecast(ctx: DashboardContext, months: number): Promise<{
-    months: ForecastMonthMetrics[];
-    unknown: { count: number; amountCents: number; amountTimesProbability: number };
-  }> {
-    const horizonEnd = forecastHorizonEnd(ctx.asOf, months);
-    const rows = await this.db
-      .prepare(
-        `SELECT substr(expected_close_date, 1, 7) AS month,
-                COUNT(*) AS count,
-                COALESCE(SUM(amount_cents), 0) AS amount,
-                COALESCE(SUM(amount_cents * win_probability), 0) AS weighted
-         FROM opportunity
-         WHERE archived_at IS NULL AND status = 'open'
-           AND expected_close_date IS NOT NULL
-           AND expected_close_date >= ? AND expected_close_date <= ?
-         GROUP BY month
-         ORDER BY month ASC`,
-      )
-      .bind(ctx.asOf, horizonEnd)
-      .all<{ month: string; count: number; amount: number; weighted: number }>();
-    const unknown = await this.db
-      .prepare(
-        `SELECT COUNT(*) AS count,
-                COALESCE(SUM(amount_cents), 0) AS amount,
-                COALESCE(SUM(amount_cents * win_probability), 0) AS weighted
-         FROM opportunity
-         WHERE archived_at IS NULL AND status = 'open' AND expected_close_date IS NULL`,
-      )
-      .first<{ count: number; amount: number; weighted: number }>();
-    return {
-      months: rows.results.map((row) => ({
-        month: row.month,
-        count: row.count,
-        amountCents: row.amount,
-        amountTimesProbability: row.weighted,
-      })),
-      unknown: {
-        count: unknown?.count ?? 0,
-        amountCents: unknown?.amount ?? 0,
-        amountTimesProbability: unknown?.weighted ?? 0,
-      },
-    };
   }
 
   async keyOrganizationCoverage(asOf: string): Promise<{ total: number; related: number }> {
@@ -396,7 +282,13 @@ export class DashboardRepository {
          ORDER BY count DESC, t.name ASC
          LIMIT 50`,
       )
-      .all<{ dimension_id: number; label: string; attribution: string; count: number; amount: number }>();
+      .all<{
+        dimension_id: number;
+        label: string;
+        attribution: string;
+        count: number;
+        amount: number;
+      }>();
     return result.results.map((row) => ({
       dimensionId: row.dimension_id,
       label: row.label,
@@ -647,21 +539,20 @@ export class DashboardRepository {
     return stages;
   }
 
-  async activeOpportunitiesByProvince(): Promise<ProvinceMetricsRow[]> {
+  async keyOrganizationsByProvince(): Promise<ProvinceMetricsRow[]> {
     const rows = await this.db
       .prepare(
-        `SELECT
-           CASE
-             WHEN ou.province IS NULL OR TRIM(ou.province) = '' THEN '未填写'
-             ELSE TRIM(ou.province)
-           END AS province,
+        `SELECT TRIM(province) AS province,
            COUNT(*) AS count,
-           COALESCE(SUM(o.amount_cents), 0) AS amount
-         FROM opportunity o
-         JOIN organization_unit ou ON ou.id = o.organization_unit_id
-         WHERE o.archived_at IS NULL AND o.status IN ('open', 'on_hold')
+           0 AS amount
+         FROM organization_unit
+         WHERE archived_at IS NULL
+           AND is_internal = 0
+           AND importance = 'key'
+           AND province IS NOT NULL
+           AND TRIM(province) != ''
          GROUP BY province
-         ORDER BY amount DESC, count DESC, province ASC`,
+         ORDER BY count DESC, province ASC`,
       )
       .all<{ province: string; count: number; amount: number }>();
     return rows.results.map((row) => ({
@@ -674,21 +565,28 @@ export class DashboardRepository {
   async keyOrganizationRanking(limit = 5): Promise<KeyOrgRankRow[]> {
     const rows = await this.db
       .prepare(
-        `SELECT ou.id AS organization_id,
-                ou.name,
-                ou.province,
-                COUNT(*) AS count,
-                COALESCE(SUM(o.amount_cents), 0) AS amount
-         FROM opportunity o
-         JOIN organization_unit ou ON ou.id = o.organization_unit_id
-         WHERE o.archived_at IS NULL AND o.status IN ('open', 'on_hold')
-           AND ou.archived_at IS NULL AND ou.importance = 'key'
-         GROUP BY ou.id, ou.name, ou.province
-         ORDER BY amount DESC, count DESC, ou.name ASC
+        `SELECT id AS organization_id,
+                name,
+                TRIM(province) AS province,
+                1 AS count,
+                0 AS amount
+         FROM organization_unit
+         WHERE archived_at IS NULL
+           AND is_internal = 0
+           AND importance = 'key'
+           AND province IS NOT NULL
+           AND TRIM(province) != ''
+         ORDER BY updated_at DESC, id DESC
          LIMIT ?`,
       )
       .bind(limit)
-      .all<{ organization_id: number; name: string; province: string | null; count: number; amount: number }>();
+      .all<{
+        organization_id: number;
+        name: string;
+        province: string | null;
+        count: number;
+        amount: number;
+      }>();
     return rows.results.map((row) => ({
       organizationId: row.organization_id,
       name: row.name,

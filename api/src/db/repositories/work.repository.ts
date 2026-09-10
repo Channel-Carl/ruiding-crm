@@ -78,6 +78,7 @@ export class WorkRepository {
   }
 
   async listActivities(input: {
+    id?: number;
     organizationUnitId?: number;
     contactId?: number;
     opportunityId?: number;
@@ -93,6 +94,10 @@ export class WorkRepository {
   }): Promise<{ rows: ActivityRow[]; total: number }> {
     const where: string[] = [];
     const params: unknown[] = [];
+    if (input.id) {
+      where.push('a.id = ?');
+      params.push(input.id);
+    }
     if (!input.archived) {
       where.push('a.archived_at IS NULL');
     }
@@ -142,6 +147,7 @@ export class WorkRepository {
   }
 
   async listTasks(input: {
+    id?: number;
     q?: string;
     assigneeAccountId?: number;
     status?: TaskStatus;
@@ -167,6 +173,10 @@ export class WorkRepository {
   }): Promise<{ rows: TaskRow[]; total: number }> {
     const where: string[] = [];
     const params: unknown[] = [];
+    if (input.id) {
+      where.push('t.id = ?');
+      params.push(input.id);
+    }
     if (!input.archived) {
       where.push('t.archived_at IS NULL');
     }

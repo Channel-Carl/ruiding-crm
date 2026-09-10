@@ -98,16 +98,20 @@ archived_by_account_id  INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
 | 列 | 类型/约束 |
 |---|---|
 | account_id | INTEGER NOT NULL FK account RESTRICT |
-| module | TEXT NOT NULL CHECK IN (`customer_map`,`research`,`opportunity`,`work`,`contract`,`asset`,`service`,`dashboard`,`system`) |
+| module | TEXT NOT NULL CHECK IN (`customer_map`,`research`,`opportunity`,`work`,`contract`,`payment`,`asset`,`service`,`dashboard`,`system`) |
 | can_view | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
 | can_edit | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
 | can_archive | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| can_view_contract_amount | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| can_view_actual_contract_amount | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| can_view_contract_buyer | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
+| can_view_payment_status | INTEGER NOT NULL DEFAULT 0 CHECK 0/1 |
 | updated_at | TEXT NOT NULL |
 | updated_by_account_id | INTEGER NOT NULL FK account RESTRICT |
 
 主键：`PRIMARY KEY(account_id, module)`。
 
-业务约束：`can_edit=1` 或 `can_archive=1` 时必须同时 `can_view=1`；由 DB CHECK 和 service 双重保证。
+业务约束：`can_edit=1` 或 `can_archive=1` 时必须同时 `can_view=1`；四个合同字段开关只能出现在 `module='contract' AND can_view=1` 的行；均由 DB CHECK 和 service 双重保证。`payment` 独立控制回款计划、到款记录和应收台账。
 
 ### 3.3 session
 
@@ -161,6 +165,7 @@ archived_by_account_id  INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
 - `notification.warranty_days`
 - `notification.task_due_days`
 - `security.session_days`
+- `security.super_admin_account_id`
 - `company.internal_organization_unit_id`
 
 ### 3.6 job_run
@@ -629,6 +634,7 @@ CHECK：
 | sign_date | TEXT NULL |
 | effective_date | TEXT NULL |
 | amount_cents | INTEGER NOT NULL CHECK >= 0 |
+| actual_amount_cents | INTEGER NOT NULL CHECK >= 0；默认由服务层取 `amount_cents`，可独立编辑 |
 | owner_account_id | INTEGER NOT NULL FK account RESTRICT |
 | payment_terms | TEXT NULL |
 | delivery_requirement | TEXT NULL |
@@ -682,7 +688,7 @@ CHECK：
 - `idx_contract_party_contract_role(contract_id, role)`。
 - `idx_contract_party_org(organization_unit_id, role, contract_id)`。
 
-销售方、购买方和最终用户至少各一条由签署 service 强校验。
+合同方均可选；仅当合同已有产品明细时，签署 service 强校验至少一条最终用户，以便生成设备台账。销售方固定为瑞顶，不在每份合同中重复维护；`seller` 仅保留用于读取历史快照，新写入不再接受该角色。
 
 ### 8.5 contract_item
 
@@ -863,6 +869,8 @@ CHECK：
 | row_version、created_at、updated_at | 通用列 |
 | archived_at、archived_by_account_id | 归档列 |
 
+`asset_id` 保留为兼容主设备，并必须始终等于 `service_case_asset.seq_no=1` 的设备。售后的完整设备集合以 `service_case_asset` 为准。
+
 状态 CHECK：
 
 - resolved：`resolved_at` 和 `resolution` 必填，`closed_at` 为空。
@@ -877,7 +885,18 @@ CHECK：
 - Partial `idx_case_open_owner(owner_account_id, status, priority, reported_at) WHERE archived_at IS NULL AND status NOT IN ('closed','cancelled')`。
 - Partial `idx_case_schedule(owner_account_id, scheduled_at) WHERE archived_at IS NULL AND scheduled_at IS NOT NULL AND status NOT IN ('closed','cancelled')`。
 
-### 9.4 service_action
+### 9.4 service_case_asset
+
+| 列 | 类型/约束 |
+|---|---|
+| service_case_id | INTEGER NOT NULL FK service_case RESTRICT |
+| asset_id | INTEGER NOT NULL FK asset RESTRICT |
+| seq_no | INTEGER NOT NULL CHECK > 0 |
+| created_at | TEXT NOT NULL |
+
+主键：`(service_case_id, asset_id)`；唯一索引：`uq_service_case_asset_seq(service_case_id, seq_no)`；反向索引：`idx_service_case_asset_asset(asset_id, service_case_id)`。一条售后关联 1–50 台设备，可跨合同；合同关系由设备的合同明细反向推导。迁移 `0013_service_case_asset_links.sql` 将历史 `service_case.asset_id` 回填为每单第 1 台设备。
+
+### 9.5 service_action
 
 | 列 | 类型/约束 |
 |---|---|---|
@@ -898,7 +917,7 @@ CHECK：void 三字段要么全部为空，要么全部非空。
 
 索引：`idx_service_action_case(service_case_id, action_at DESC, id DESC)`。
 
-### 9.5 service_part
+### 9.6 service_part
 
 | 列 | 类型/约束 |
 |---|---|---|
@@ -944,6 +963,10 @@ CHECK：`amount_cents = quantity * unit_price_cents`。
 - `idx_notification_entity(entity_type, entity_id)`。
 
 弱引用由 type + id 表达；创建和跳转时 service 必须验证对象。`entity_type='system'` 时 `entity_id` 可空，其余必填。
+
+通知查询和生成必须按 `type` 映射到目标模块的 `can_view` 权限：`warranty_expiry→asset`、`payment_overdue→payment`、`task_due→work`、商机两类→`opportunity/research`、`service_schedule→service`。负责人/执行人不绕过模块权限；权限撤销后历史通知动态隐藏并从未读计数排除，恢复后可重新显示。管理员绕过；`system` 通知按明确收件人可见。
+
+`payment_overdue` 按合同聚合判断：取未归档 `contract_shipment` 的最大 `shipped_at`，满 90 天且合同累计有效回款低于 `contract.amount_cents` 时成立。通知继续弱引用该合同的一条有效回款期次以兼容现有 `entity_type` 冻结枚举，`dedup_key` 使用合同 ID 与最近发货日；最近发货日改变、合同结清、归档或退出有效状态后解决旧 episode。
 
 ### 10.2 audit_log
 

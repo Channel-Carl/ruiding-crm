@@ -1,8 +1,9 @@
-import type {
-  AssetLifecycleStatus,
-  AssetSourceType,
-  WarrantyStartRule,
-  WarrantyViewStatus,
+import {
+  beijingCalendarDate,
+  type AssetLifecycleStatus,
+  type AssetSourceType,
+  type WarrantyStartRule,
+  type WarrantyViewStatus,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
@@ -21,7 +22,8 @@ import {
   type AssetRow,
   assetSortColumn,
 } from '../../db/repositories/asset.repository';
-import type { ContractItemRow, ContractRow } from '../../db/repositories/contract.repository';
+import { ContractRepository, type ContractItemRow, type ContractRow } from '../../db/repositories/contract.repository';
+import { OrganizationRepository } from '../../db/repositories/organization.repository';
 
 export interface ServiceBase {
   actor: AccountRow;
@@ -67,6 +69,8 @@ export function toPublicAsset(row: AssetRow, nowIso: string) {
     archivedAt: row.archived_at,
     contractId: row.source_contract_id ?? null,
     contractNo: row.contract_no ?? null,
+    endUserName: null as string | null,
+    endUserOrganizationLabel: null as string | null,
     derived: { warrantyView },
   };
 }
@@ -117,7 +121,7 @@ export class AssetService {
   private async loadMutable(id: number, rowVersion: number): Promise<AssetRow> {
     const row = await this.repo().findById(id);
     if (!row || row.archived_at) {
-      throw new AppError('NOT_FOUND', '设备不存在');
+      throw new AppError('NOT_FOUND', '找不到这台设备。请返回列表刷新后再打开。');
     }
     if (row.row_version !== rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -130,16 +134,16 @@ export class AssetService {
     contractItemId?: number | null;
   }) {
     if (input.sourceType === 'our_contract' && !input.contractItemId) {
-      throw new AppError('ASSET_SOURCE_CONTRACT_REQUIRED', '我方合同设备必须关联合同明细');
+      throw new AppError('ASSET_SOURCE_CONTRACT_REQUIRED', '我方合同设备必须选对应的合同产品行，请补上后再保存');
     }
     if (input.sourceType !== 'our_contract' && input.contractItemId) {
-      throw new AppError('VALIDATION_ERROR', '非合同来源设备不能关联合同明细');
+      throw new AppError('VALIDATION_ERROR', '竞品或其他来源的设备不要关联我方合同明细。请清空合同明细后再保存');
     }
   }
 
   private validateSerialQuantity(serialNo: string | null | undefined, quantity: number) {
     if (serialNo && quantity !== 1) {
-      throw new AppError('VALIDATION_ERROR', '填写序列号时数量必须为 1');
+      throw new AppError('VALIDATION_ERROR', '填了序列号时，数量只能是 1。请改成 1 台，或去掉序列号');
     }
   }
 
@@ -157,7 +161,7 @@ export class AssetService {
       .bind(brandNorm, serialNorm, excludeId)
       .first<{ id: number }>();
     if (dup) {
-      throw new AppError('ASSET_SERIAL_DUPLICATE', '序列号与现有未归档设备重复');
+      throw new AppError('ASSET_SERIAL_DUPLICATE', '这个序列号已经在用，请核对后换一个');
     }
   }
 
@@ -169,13 +173,88 @@ export class AssetService {
   }) {
     const { deliveryDate: d, installDate: i, acceptanceDate: a } = input;
     if (d && i && i < d) {
-      throw new AppError('ASSET_DATE_SEQUENCE_INVALID', '安装日期不能早于交付日期');
+      throw new AppError('ASSET_DATE_SEQUENCE_INVALID', '安装日期不能早于交付日期。请改成交付当天或之后。');
     }
     if (i && a && a < i) {
-      throw new AppError('ASSET_DATE_SEQUENCE_INVALID', '验收日期不能早于安装日期');
+      throw new AppError('ASSET_DATE_SEQUENCE_INVALID', '验收日期不能早于安装日期。请改成安装当天或之后。');
     }
     if (d && a && a < d && input.strict) {
-      throw new AppError('ASSET_DATE_SEQUENCE_INVALID', '验收日期不能早于交付日期');
+      throw new AppError('ASSET_DATE_SEQUENCE_INVALID', '验收日期不能早于交付日期。请改成交付当天或之后。');
+    }
+  }
+
+  private async contactNameMap(contactIds: number[]): Promise<Map<number, string>> {
+    const map = new Map<number, string>();
+    if (contactIds.length === 0) return map;
+    const placeholders = contactIds.map(() => '?').join(',');
+    const result = await this.db
+      .prepare(`SELECT id, name FROM contact WHERE id IN (${placeholders})`)
+      .bind(...contactIds)
+      .all<{ id: number; name: string }>();
+    for (const row of result.results) {
+      map.set(row.id, row.name);
+    }
+    return map;
+  }
+
+  private async enrichListUserDisplay(items: ReturnType<typeof toPublicAsset>[], rows: AssetRow[]) {
+    type MutableListItem = ReturnType<typeof toPublicAsset> & {
+      endUserName: string | null;
+      endUserOrganizationLabel: string | null;
+    };
+    const contractIds = [
+      ...new Set(
+        rows
+          .map((row) => row.source_contract_id)
+          .filter((id): id is number => typeof id === 'number' && id > 0),
+      ),
+    ];
+    const contactIds = [
+      ...new Set(
+        rows
+          .filter((row) => !row.source_contract_id && row.custodian_contact_id)
+          .map((row) => row.custodian_contact_id as number),
+      ),
+    ];
+    const orgIds = new Set<number>();
+    for (const row of rows) {
+      if (!row.source_contract_id) {
+        orgIds.add(row.installed_organization_unit_id);
+      }
+    }
+
+    const contractRepo = new ContractRepository(this.db);
+    const [partyNames, contactNames] = await Promise.all([
+      contractRepo.partyNames(contractIds),
+      this.contactNameMap(contactIds),
+    ]);
+    for (const orgId of partyNames.endUserOrganizationIds.values()) {
+      orgIds.add(orgId);
+    }
+
+    const orgPaths = await new OrganizationRepository(this.db).pathsFor([...orgIds]);
+    const formatOrg = (orgId: number | undefined) => {
+      if (!orgId) return null;
+      const path = orgPaths.get(orgId);
+      return path && path.length > 0 ? path.join(' / ') : null;
+    };
+
+    for (let i = 0; i < items.length; i += 1) {
+      const row = rows[i];
+      const item = items[i] as MutableListItem;
+      if (!row || !item) continue;
+      const contractId = row.source_contract_id;
+      if (contractId) {
+        item.endUserName = partyNames.endUserNames.get(contractId) ?? null;
+        item.endUserOrganizationLabel = formatOrg(
+          partyNames.endUserOrganizationIds.get(contractId),
+        );
+      } else {
+        item.endUserName = row.custodian_contact_id
+          ? contactNames.get(row.custodian_contact_id) ?? null
+          : null;
+        item.endUserOrganizationLabel = formatOrg(row.installed_organization_unit_id);
+      }
     }
   }
 
@@ -184,6 +263,7 @@ export class AssetService {
     brand?: string;
     model?: string;
     productId?: number;
+    contractId?: number;
     ownerOrganizationUnitId?: number;
     installedOrganizationUnitId?: number;
     custodianContactId?: number;
@@ -204,24 +284,61 @@ export class AssetService {
     pageSize: number;
     nowIso: string;
   }) {
-    const { rows, total } = await this.repo().list({
+    const { rows, total, totalUnits } = await this.repo().list({
       ...input,
       q: input.q ? escapeLike(input.q.trim()) : undefined,
       brand: input.brand ? normalizeBrand(input.brand) : undefined,
       model: input.model ? normalizeModel(input.model) : undefined,
       sortColumn: assetSortColumn(input.sort),
     });
+    const items = rows.map((row) => toPublicAsset(row, input.nowIso));
+    await this.enrichListUserDisplay(items, rows);
     return {
-      items: rows.map((row) => toPublicAsset(row, input.nowIso)),
+      items,
       page: input.page,
       pageSize: input.pageSize,
       total,
+      totalUnits,
+    };
+  }
+
+  async aggregations(
+    input: Omit<Parameters<AssetService['list']>[0], 'page' | 'pageSize' | 'sort'> & {
+      groupLimit?: number;
+    },
+  ) {
+    const result = await this.repo().aggregations({
+      ...input,
+      q: input.q ? escapeLike(input.q.trim()) : undefined,
+      brand: input.brand ? normalizeBrand(input.brand) : undefined,
+      model: input.model ? normalizeModel(input.model) : undefined,
+      groupLimit: input.groupLimit ?? 12,
+    });
+    return {
+      totalUnits: result.totalUnits,
+      recordCount: result.recordCount,
+      contractCount: result.contractCount,
+      deviceTypeCount: result.deviceTypeCount,
+      byContract: result.byContract.map((row) => ({
+        contractId: row.contract_id,
+        contractNo: row.contract_no,
+        unitCount: row.unit_count,
+        label: row.contract_no ?? '无合同',
+      })),
+      byDevice: result.byDevice.map((row) => ({
+        brand: row.brand,
+        model: row.model,
+        brandNormalized: row.brand_normalized,
+        modelNormalized: row.model_normalized,
+        unitCount: row.unit_count,
+        label: `${row.brand} ${row.model}`,
+      })),
     };
   }
 
   async get(id: number, nowIso: string) {
     const row = await this.repo().findById(id);
-    if (!row) throw new AppError('NOT_FOUND', '设备不存在');
+    if (!row) throw new AppError('NOT_FOUND', '找不到这台设备。请返回列表刷新后再打开。');
     const history = await this.repo().history(id);
     return {
       ...toPublicAsset(row, nowIso),
@@ -318,7 +435,7 @@ export class AssetService {
            asset_id, event_type, event_date, description, created_by_account_id, created_at
          ) VALUES (?, 'created', ?, ?, ?, ?)`,
       )
-      .bind(id, input.purchaseDate ?? input.now.slice(0, 10), '创建设备台账', input.actor.id, input.now)
+      .bind(id, input.purchaseDate ?? beijingCalendarDate(input.now), '创建设备台账', input.actor.id, input.now)
       .run();
     const createAudit = this.audit({ ...input, action: 'asset.create', entityId: id, after: { id } });
     await this.db.prepare(createAudit.sql).bind(...createAudit.params).run();
@@ -436,7 +553,7 @@ export class AssetService {
   async archive(input: ServiceBase & { id: number; rowVersion: number; reason: string }) {
     const _current = await this.loadMutable(input.id, input.rowVersion);
     if (await this.repo().hasActiveServiceCases(input.id)) {
-      throw new AppError('ASSET_HAS_ACTIVE_SERVICE_CASES', '设备存在未关闭的售后事件，不能归档');
+      throw new AppError('ASSET_HAS_ACTIVE_SERVICE_CASES', '这台设备还有未关闭的售后，请先结案或取消后再归档');
     }
     const result = await this.db
       .prepare(
@@ -460,7 +577,7 @@ export class AssetService {
 
   async restore(input: ServiceBase & { id: number; rowVersion: number; reason: string }) {
     const row = await this.repo().findById(input.id);
-    if (!row || !row.archived_at) throw new AppError('NOT_FOUND', '设备不存在或未归档');
+    if (!row || !row.archived_at) throw new AppError('NOT_FOUND', '找不到这台已归档设备。请确认它已归档后再恢复。');
     if (row.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
@@ -472,7 +589,7 @@ export class AssetService {
         .bind(row.brand_normalized, row.serial_no_normalized, input.id)
         .first<{ id: number }>();
       if (dup) {
-        throw new AppError('ASSET_SERIAL_DUPLICATE', '恢复后与现有未归档设备序列号冲突');
+        throw new AppError('ASSET_SERIAL_DUPLICATE', '恢复后会和现有设备序列号冲突。请先处理重复序列号，再恢复');
       }
     }
     await this.db
@@ -498,23 +615,24 @@ export class AssetService {
       quantity: number;
       mode: 'per_unit' | 'batch';
       confirmEndUserOrganizationId: number;
+      skipItems?: boolean;
     },
   ) {
     if (input.quantity <= 0) {
-      throw new AppError('VALIDATION_ERROR', '生成数量必须大于 0');
+      throw new AppError('VALIDATION_ERROR', '生成数量必须大于 0。请填写要生成的台数。');
     }
     const item = await this.db
       .prepare('SELECT * FROM contract_item WHERE id = ?')
       .bind(input.contractItemId)
       .first<ContractItemRow>();
-    if (!item) throw new AppError('NOT_FOUND', '合同明细不存在');
+    if (!item) throw new AppError('NOT_FOUND', '找不到对应的合同产品行。请刷新合同后再试。');
     const contract = await this.db
       .prepare('SELECT * FROM contract WHERE id = ?')
       .bind(item.contract_id)
       .first<ContractRow>();
-    if (!contract) throw new AppError('NOT_FOUND', '合同不存在');
+    if (!contract) throw new AppError('NOT_FOUND', '找不到这份合同。请返回列表刷新后再打开。');
     if (!['signed', 'performing', 'completed'].includes(contract.status)) {
-      throw new AppError('CONTRACT_STATUS_TRANSITION_INVALID', '只有已签署/履约中/已完成的合同可生成设备');
+      throw new AppError('CONTRACT_STATUS_TRANSITION_INVALID', '只有已签署、执行中或已完成的合同才能生成设备。请先签署合同');
     }
     const endUser = await this.db
       .prepare(
@@ -523,31 +641,29 @@ export class AssetService {
       .bind(contract.id)
       .first<{ organization_unit_id: number }>();
     if (!endUser) {
-      throw new AppError('CONTRACT_PARTY_REQUIRED', '合同缺少最终用户，不能生成设备');
+      throw new AppError('CONTRACT_PARTY_REQUIRED', '合同还没有最终用户，无法生成设备。请先指定最终用户');
     }
     if (endUser.organization_unit_id !== input.confirmEndUserOrganizationId) {
-      throw new AppError('VALIDATION_ERROR', '最终用户确认与合同不一致');
+      throw new AppError('VALIDATION_ERROR', '最终用户和合同上的不一致，请按合同选择后再生成');
     }
 
     const existing = await this.repo().generatedQuantityForItem(input.contractItemId);
     if (existing + input.quantity > item.quantity) {
-      throw new AppError('ASSET_CONTRACT_QUANTITY_EXCEEDED', '生成数量超过合同明细剩余可生成数量');
+      throw new AppError('ASSET_CONTRACT_QUANTITY_EXCEEDED', '生成数量超过这行合同还能生成的台数。请改小数量后再试');
     }
 
-    const createdIds: number[] = [];
     const inserts = input.mode === 'per_unit' ? input.quantity : 1;
     const eachQty = input.mode === 'per_unit' ? 1 : input.quantity;
-
+    const assetStatements: D1PreparedStatement[] = [];
     for (let i = 0; i < inserts; i += 1) {
-      const insert = await this.db
-        .prepare(
+      assetStatements.push(
+        this.db.prepare(
           `INSERT INTO asset (
              source_type, contract_item_id, product_id, brand, brand_normalized, model, model_normalized,
              owner_organization_unit_id, installed_organization_unit_id, quantity, lifecycle_status,
              created_at, updated_at
            ) VALUES ('our_contract', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?)`,
-        )
-        .bind(
+        ).bind(
           input.contractItemId,
           item.product_id,
           item.brand_snapshot,
@@ -559,18 +675,18 @@ export class AssetService {
           eachQty,
           input.now,
           input.now,
-        )
-        .run();
-      const assetId = Number(insert.meta.last_row_id);
-      createdIds.push(assetId);
-      await this.db
-        .prepare(
+        ),
+      );
+    }
+    const insertResults = await this.db.batch(assetStatements);
+    const createdIds = insertResults.map((result) => Number(result.meta.last_row_id));
+    const historyStatements = createdIds.map((assetId) =>
+      this.db.prepare(
           `INSERT INTO asset_history (asset_id, event_type, event_date, description, created_by_account_id, created_at)
            VALUES (?, 'created', ?, ?, ?, ?)`,
         )
-        .bind(assetId, input.now.slice(0, 10), '由合同明细生成设备占位', input.actor.id, input.now)
-        .run();
-    }
+        .bind(assetId, beijingCalendarDate(input.now), '由合同明细生成设备占位', input.actor.id, input.now),
+    );
 
     const audit = this.audit({
       ...input,
@@ -578,11 +694,14 @@ export class AssetService {
       entityId: createdIds[0] ?? 0,
       after: { contractItemId: input.contractItemId, createdIds, quantity: input.quantity },
     });
-    await this.db.prepare(audit.sql).bind(...audit.params).run();
+    historyStatements.push(this.db.prepare(audit.sql).bind(...audit.params));
+    await this.db.batch(historyStatements);
 
     return {
       createdIds,
-      items: await Promise.all(createdIds.map((id) => this.get(id, input.now))),
+      items: input.skipItems
+        ? []
+        : await Promise.all(createdIds.map((id) => this.get(id, input.now))),
     };
   }
 
@@ -592,13 +711,13 @@ export class AssetService {
     const current = await this.loadMutable(input.id, input.rowVersion);
     const sum = input.quantities.reduce((a, b) => a + b, 0);
     if (sum !== current.quantity) {
-      throw new AppError('ASSET_SPLIT_INVALID', '拆分数量之和必须等于原数量');
+      throw new AppError('ASSET_SPLIT_INVALID', '拆分后的数量加起来必须等于原来的数量。请核对后再拆');
     }
     if (current.serial_no_normalized) {
-      throw new AppError('ASSET_SPLIT_INVALID', '已有序列号的单台设备不能拆分');
+      throw new AppError('ASSET_SPLIT_INVALID', '已经有序列号的单台设备不能再拆。如需调整，请直接改这台设备的信息。');
     }
     if (input.quantities.length < 2) {
-      throw new AppError('ASSET_SPLIT_INVALID', '至少拆成两条记录');
+      throw new AppError('ASSET_SPLIT_INVALID', '拆分至少要拆成两条。请增加一条拆分数量后再试。');
     }
 
     const newIds: number[] = [];
@@ -653,15 +772,15 @@ export class AssetService {
       newIds.push(Number(results[i]?.meta.last_row_id ?? 0));
     }
 
-    for (const assetId of newIds) {
-      await this.db
-        .prepare(
+    await this.db.batch(
+      newIds.map((assetId) =>
+        this.db.prepare(
           `INSERT INTO asset_history (asset_id, event_type, event_date, description, created_by_account_id, created_at)
            VALUES (?, 'correction', ?, ?, ?, ?)`,
         )
-        .bind(assetId, input.now.slice(0, 10), `拆分：${input.reason}`, input.actor.id, input.now)
-        .run();
-    }
+          .bind(assetId, beijingCalendarDate(input.now), `拆分：${input.reason}`, input.actor.id, input.now),
+      ),
+    );
     return { assetIds: newIds, items: await Promise.all(newIds.map((id) => this.get(id, input.now))) };
   }
 
@@ -696,9 +815,10 @@ export class AssetService {
     if (input.eventType === 'transfer') {
       fromOrg = current.installed_organization_unit_id;
       toOrg = input.toOrganizationUnitId ?? null;
-      if (!toOrg) throw new AppError('VALIDATION_ERROR', '调拨目标单位必填');
+      if (!toOrg) throw new AppError('VALIDATION_ERROR', '请选择调拨到哪个单位');
       installedOrg = toOrg;
-      custodian = input.custodianContactId ?? custodian;
+      custodian =
+        input.custodianContactId === undefined ? custodian : input.custodianContactId;
     }
 
     let lifecycle = current.lifecycle_status as AssetLifecycleStatus;
@@ -832,7 +952,7 @@ export class AssetService {
       return this.lifecycleEvent({
         ...input,
         eventType: 'retirement',
-        date: input.now.slice(0, 10),
+        date: beijingCalendarDate(input.now),
         newLifecycleStatus: 'retired',
         reason: input.reason,
       });
@@ -840,7 +960,7 @@ export class AssetService {
     return this.lifecycleEvent({
       ...input,
       eventType: 'status_change',
-      date: input.now.slice(0, 10),
+      date: beijingCalendarDate(input.now),
       newLifecycleStatus: input.lifecycleStatus,
       reason: input.reason,
     });
@@ -848,7 +968,7 @@ export class AssetService {
 
   async history(id: number) {
     const row = await this.repo().findById(id);
-    if (!row) throw new AppError('NOT_FOUND', '设备不存在');
+    if (!row) throw new AppError('NOT_FOUND', '找不到这台设备。请返回列表刷新后再打开。');
     const history = await this.repo().history(id);
     return { items: history.map(toPublicHistory) };
   }

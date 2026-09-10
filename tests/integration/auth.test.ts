@@ -7,10 +7,7 @@ import { PERMISSION_MODULES } from '@ruiding/shared';
 
 const origin = env.APP_ORIGIN;
 
-async function call(
-  path: string,
-  init: RequestInit = {},
-): Promise<Response> {
+async function call(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (!headers.has('Origin') && init.method && init.method !== 'GET') {
     headers.set('Origin', origin);
@@ -19,7 +16,11 @@ async function call(
     headers.set('Content-Type', 'application/json');
   }
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://localhost${path}`, { ...init, headers }), env, ctx);
+  const response = await worker.fetch(
+    new Request(`https://localhost${path}`, { ...init, headers }),
+    env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -34,20 +35,36 @@ describe('setup and auth', () => {
   it('B01: missing or wrong bootstrap token cannot create admin', async () => {
     const missing = await call('/api/v1/setup/admin', {
       method: 'POST',
-      body: JSON.stringify({ username: 'admin', displayName: '管理员', password: 'LocalDevPassw0rd!' }),
+      body: JSON.stringify({
+        username: 'admin',
+        displayName: '管理员',
+        password: 'LocalDevPassw0rd!',
+      }),
     });
     expect(missing.status).toBe(403);
 
     const wrong = await call('/api/v1/setup/admin', {
       method: 'POST',
-      headers: { 'X-Bootstrap-Token': 'wrong-token', Origin: origin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', displayName: '管理员', password: 'LocalDevPassw0rd!' }),
+      headers: {
+        'X-Bootstrap-Token': 'wrong-token',
+        Origin: origin,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        username: 'admin',
+        displayName: '管理员',
+        password: 'LocalDevPassw0rd!',
+      }),
     });
     expect(wrong.status).toBe(403);
   });
 
   it('B02: concurrent setup allows at most one success', async () => {
-    const body = JSON.stringify({ username: 'root', displayName: '系统管理员', password: 'LocalDevPassw0rd!' });
+    const body = JSON.stringify({
+      username: 'root',
+      displayName: '系统管理员',
+      password: 'LocalDevPassw0rd!',
+    });
     const headers = {
       'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token',
       Origin: origin,
@@ -55,7 +72,15 @@ describe('setup and auth', () => {
     };
     const [first, second] = await Promise.all([
       call('/api/v1/setup/admin', { method: 'POST', headers, body }),
-      call('/api/v1/setup/admin', { method: 'POST', headers, body: JSON.stringify({ username: 'other', displayName: '另一人', password: 'LocalDevPassw0rd!' }) }),
+      call('/api/v1/setup/admin', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          username: 'other',
+          displayName: '另一人',
+          password: 'LocalDevPassw0rd!',
+        }),
+      }),
     ]);
     const statuses = [first.status, second.status].sort();
     expect(statuses).toContain(201);
@@ -78,10 +103,38 @@ describe('setup and auth', () => {
     expect(setCookie).not.toContain('Domain=');
     const token = cookieFrom(login);
     expect(token.length).toBeGreaterThan(20);
-    const stored = await env.DB.prepare('SELECT token_hash FROM session').all<{ token_hash: string }>();
+    const newestSession = await env.DB.prepare(
+      'SELECT id, last_seen_at FROM session ORDER BY id DESC LIMIT 1',
+    ).first<{ id: number; last_seen_at: string }>();
+    const immediateMe = await call('/api/v1/auth/me', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${token}` },
+    });
+    expect(immediateMe.status).toBe(200);
+    const sessionAfterImmediateRequest = await env.DB.prepare(
+      'SELECT last_seen_at FROM session WHERE id = ?',
+    )
+      .bind(newestSession?.id)
+      .first<{ last_seen_at: string }>();
+    expect(sessionAfterImmediateRequest?.last_seen_at).toBe(newestSession?.last_seen_at);
+    const stored = await env.DB.prepare('SELECT token_hash FROM session').all<{
+      token_hash: string;
+    }>();
     expect(stored.results.some((row) => row.token_hash === token)).toBe(false);
     const loginBody = JSON.stringify(await login.json());
     expect(loginBody).not.toMatch(/password_hash|password_salt|token_hash|passwordHash/i);
+
+    const superAdminSetting = await env.DB.prepare(
+      `SELECT value_json
+       FROM system_setting
+       WHERE key = 'security.super_admin_account_id'`,
+    ).first<{ value_json: string }>();
+    const root = await env.DB.prepare(
+      `SELECT id, is_admin, is_active
+       FROM account
+       WHERE username_normalized = 'root'`,
+    ).first<{ id: number; is_admin: number; is_active: number }>();
+    expect(Number(superAdminSetting?.value_json)).toBe(root?.id);
+    expect(root).toMatchObject({ is_admin: 1, is_active: 1 });
 
     const wrongOrigin = await call('/api/v1/auth/login', {
       method: 'POST',
@@ -191,10 +244,14 @@ describe('setup and auth', () => {
     const meBeforeChange = await call('/api/v1/auth/me', { headers: { Cookie: userCookie } });
     expect(meBeforeChange.status).toBe(200);
     const meBeforeBody = (await meBeforeChange.json()) as { data: { rowVersion: number } };
-    const forbiddenAccounts = await call('/api/v1/system/accounts', { headers: { Cookie: userCookie } });
+    const forbiddenAccounts = await call('/api/v1/system/accounts', {
+      headers: { Cookie: userCookie },
+    });
     expect(forbiddenAccounts.status).toBe(403);
 
-    const adminMe = (await (await call('/api/v1/auth/me', { headers: { Cookie: adminCookie } })).json()) as {
+    const adminMe = (await (
+      await call('/api/v1/auth/me', { headers: { Cookie: adminCookie } })
+    ).json()) as {
       data: { id: number; rowVersion: number };
     };
     const deactivate = await call(`/api/v1/system/accounts/${createdBody.data.id}`, {
@@ -225,7 +282,10 @@ describe('setup and auth', () => {
     const reset = await call(`/api/v1/system/accounts/${createdBody.data.id}/reset-password`, {
       method: 'POST',
       headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ temporaryPassword: 'NewestTemp1234', rowVersion: liveBody.data.rowVersion }),
+      body: JSON.stringify({
+        temporaryPassword: 'NewestTemp1234',
+        rowVersion: liveBody.data.rowVersion,
+      }),
     });
     expect(reset.status).toBe(200);
     const revokedAfterReset = await call('/api/v1/auth/me', { headers: { Cookie: liveCookie } });
@@ -251,14 +311,19 @@ describe('setup and auth', () => {
       body: JSON.stringify({ currentPassword: 'NewestTemp1234', newPassword: 'ChangedPass1234' }),
     });
     expect(change.status).toBe(200);
-    const stillForbidden = await call('/api/v1/system/accounts', { headers: { Cookie: newUserCookie } });
+    const stillForbidden = await call('/api/v1/system/accounts', {
+      headers: { Cookie: newUserCookie },
+    });
     expect(stillForbidden.status).toBe(403);
 
-    const accountsAfter = await call('/api/v1/system/accounts', { headers: { Cookie: adminCookie } });
+    const accountsAfter = await call('/api/v1/system/accounts', {
+      headers: { Cookie: adminCookie },
+    });
     expect(accountsAfter.status).toBe(200);
     const accountsBody = (await accountsAfter.json()) as {
       data: Array<{ id: number; rowVersion: number }>;
     };
+    expect(accountsBody.data.some((row) => row.id === adminMe.data.id)).toBe(false);
     const salesRow = accountsBody.data.find((row) => row.id === createdBody.data.id);
     expect(salesRow).toBeDefined();
 
@@ -277,41 +342,193 @@ describe('setup and auth', () => {
     });
     expect(illegal.status).toBe(422);
 
-    const legalPermissions = await call(`/api/v1/system/accounts/${createdBody.data.id}/permissions`, {
-      method: 'PUT',
+    const legalPermissions = await call(
+      `/api/v1/system/accounts/${createdBody.data.id}/permissions`,
+      {
+        method: 'PUT',
+        headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rowVersion: salesRow!.rowVersion,
+          permissions: PERMISSION_MODULES.map((moduleName) => ({
+            module: moduleName,
+            canView: moduleName === 'dashboard',
+            canEdit: false,
+            canArchive: false,
+          })),
+        }),
+      },
+    );
+    expect(legalPermissions.status).toBe(200);
+    const legalPermissionsBody = (await legalPermissions.json()) as {
+      data: { rowVersion: number };
+    };
+
+    const forbiddenDelete = await call(`/api/v1/system/accounts/${createdBody.data.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: newUserCookie, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rowVersion: legalPermissionsBody.data.rowVersion }),
+    });
+    expect(forbiddenDelete.status).toBe(403);
+
+    const selfDelete = await call(`/api/v1/system/accounts/${adminMe.data.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rowVersion: adminMe.data.rowVersion }),
+    });
+    expect(selfDelete.status).toBe(403);
+
+    const resetSuperAdmin = await call(
+      `/api/v1/system/accounts/${adminMe.data.id}/reset-password`,
+      {
+        method: 'POST',
+        headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          temporaryPassword: 'ShouldNeverApply12',
+          rowVersion: adminMe.data.rowVersion,
+        }),
+      },
+    );
+    expect(resetSuperAdmin.status).toBe(403);
+
+    const replaceSuperAdminPermissions = await call(
+      `/api/v1/system/accounts/${adminMe.data.id}/permissions`,
+      {
+        method: 'PUT',
+        headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rowVersion: adminMe.data.rowVersion,
+          permissions: PERMISSION_MODULES.map((moduleName) => ({
+            module: moduleName,
+            canView: true,
+            canEdit: true,
+            canArchive: true,
+          })),
+        }),
+      },
+    );
+    expect(replaceSuperAdminPermissions.status).toBe(403);
+
+    const now = '2026-08-29T00:00:00.000Z';
+    const retainedTask = await env.DB.prepare(
+      `INSERT INTO task (
+         title, assignee_account_id, due_at, priority, status, created_by_account_id,
+         row_version, created_at, updated_at
+       ) VALUES (?, ?, ?, 'normal', 'pending', ?, 1, ?, ?)`,
+    )
+      .bind(
+        '删除账号后保留',
+        createdBody.data.id,
+        '2026-08-30T00:00:00.000Z',
+        createdBody.data.id,
+        now,
+        now,
+      )
+      .run();
+    const retainedTaskId = Number(retainedTask.meta.last_row_id);
+
+    const staleDelete = await call(`/api/v1/system/accounts/${createdBody.data.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rowVersion: 1 }),
+    });
+    expect(staleDelete.status).toBe(409);
+    expect(((await staleDelete.json()) as { error: { code: string } }).error.code).toBe(
+      'STALE_WRITE',
+    );
+
+    const deleted = await call(`/api/v1/system/accounts/${createdBody.data.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rowVersion: legalPermissionsBody.data.rowVersion }),
+    });
+    expect(deleted.status).toBe(200);
+
+    const revokedAfterDelete = await call('/api/v1/auth/me', {
+      headers: { Cookie: newUserCookie },
+    });
+    expect(revokedAfterDelete.status).toBe(401);
+    const deletedLogin = await call('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'sales.one', password: 'ChangedPass1234' }),
+    });
+    expect(deletedLogin.status).toBe(401);
+
+    const accountsAfterDelete = await call('/api/v1/system/accounts', {
+      headers: { Cookie: adminCookie },
+    });
+    const accountsAfterDeleteBody = (await accountsAfterDelete.json()) as {
+      data: Array<{ id: number }>;
+    };
+    expect(accountsAfterDeleteBody.data.some((row) => row.id === createdBody.data.id)).toBe(false);
+
+    const reactivateDeleted = await call(`/api/v1/system/accounts/${createdBody.data.id}`, {
+      method: 'PATCH',
       headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        rowVersion: salesRow!.rowVersion,
-        permissions: PERMISSION_MODULES.map((moduleName) => ({
-          module: moduleName,
-          canView: moduleName === 'dashboard',
-          canEdit: false,
-          canArchive: false,
-        })),
+        isActive: true,
+        rowVersion: legalPermissionsBody.data.rowVersion + 1,
       }),
     });
-    expect(legalPermissions.status).toBe(200);
+    expect(reactivateDeleted.status).toBe(404);
 
-    const lastAdmin = await call(`/api/v1/system/accounts/${adminMe.data.id}`, {
+    const deletedAccountRow = await env.DB.prepare(
+      `SELECT username_normalized, display_name, is_admin, is_active
+       FROM account WHERE id = ?`,
+    )
+      .bind(createdBody.data.id)
+      .first<{
+        username_normalized: string;
+        display_name: string;
+        is_admin: number;
+        is_active: number;
+      }>();
+    expect(deletedAccountRow?.username_normalized).toMatch(/^__deleted_account_/);
+    expect(deletedAccountRow?.display_name).toBe('销售一');
+    expect(deletedAccountRow?.is_admin).toBe(0);
+    expect(deletedAccountRow?.is_active).toBe(0);
+    const taskAfterDelete = await env.DB.prepare(
+      'SELECT assignee_account_id, created_by_account_id FROM task WHERE id = ?',
+    )
+      .bind(retainedTaskId)
+      .first<{ assignee_account_id: number; created_by_account_id: number }>();
+    expect(taskAfterDelete).toEqual({
+      assignee_account_id: createdBody.data.id,
+      created_by_account_id: createdBody.data.id,
+    });
+
+    const recreated = await call('/api/v1/system/accounts', {
+      method: 'POST',
+      headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'sales.one',
+        displayName: '新销售一',
+        temporaryPassword: 'ReplacementPass12',
+        isAdmin: false,
+      }),
+    });
+    expect(recreated.status).toBe(201);
+
+    const demoteSuperAdmin = await call(`/api/v1/system/accounts/${adminMe.data.id}`, {
       method: 'PATCH',
       headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
       body: JSON.stringify({ isAdmin: false, rowVersion: adminMe.data.rowVersion }),
     });
-    expect(lastAdmin.status).toBe(422);
-    const lastAdminDeactivate = await call(`/api/v1/system/accounts/${adminMe.data.id}`, {
+    expect(demoteSuperAdmin.status).toBe(403);
+    const deactivateSuperAdmin = await call(`/api/v1/system/accounts/${adminMe.data.id}`, {
       method: 'PATCH',
       headers: { Cookie: adminCookie, Origin: origin, 'Content-Type': 'application/json' },
       body: JSON.stringify({ isActive: false, rowVersion: adminMe.data.rowVersion }),
     });
-    expect(lastAdminDeactivate.status).toBe(422);
+    expect(deactivateSuperAdmin.status).toBe(403);
 
     const audits = await env.DB.prepare(
       `SELECT action, before_json, after_json FROM audit_log
-       WHERE action IN ('account.update','account.reset_password','account.permissions','account.create')`,
+       WHERE action IN ('account.update','account.reset_password','account.permissions','account.create','account.delete')`,
     ).all<{ action: string; before_json: string | null; after_json: string | null }>();
     expect(audits.results.some((row) => row.action === 'account.update')).toBe(true);
     expect(audits.results.some((row) => row.action === 'account.reset_password')).toBe(true);
     expect(audits.results.some((row) => row.action === 'account.permissions')).toBe(true);
+    expect(audits.results.filter((row) => row.action === 'account.delete')).toHaveLength(1);
     expect(JSON.stringify(audits.results)).not.toMatch(
       /password_hash|password_salt|token_hash|NewestTemp1234|ChangedPass1234|TempPassword12/i,
     );
