@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { ArrowLeft, MoreFilled } from '@element-plus/icons-vue';
 import {
   archiveAsset,
   changeAssetStatus,
@@ -369,8 +370,11 @@ async function confirmTransfer() {
 </script>
 
 <template>
-  <div>
-    <el-button link @click="router.push('/assets')">← 返回列表</el-button>
+  <div class="asset-detail-page">
+    <button type="button" class="back-link" @click="router.push('/assets')">
+      <el-icon><ArrowLeft /></el-icon>
+      返回设备台账
+    </button>
     <el-alert
       v-if="notFound"
       title="找不到这台设备，可能已归档或链接失效。请返回设备列表。"
@@ -389,36 +393,79 @@ async function confirmTransfer() {
     <MotionReveal :content-key="loading ? 'loading' : (detail?.id ?? 'empty')">
       <el-skeleton v-if="loading" :rows="8" animated />
       <template v-else-if="detail">
-        <el-card>
-          <template #header>
-            <div class="header-row">
-              <span>{{ detail.brand }} {{ detail.model }}</span>
-              <div v-if="canEdit || canArchive" class="actions">
-                <el-tag v-if="isArchived" size="small" type="info">已归档</el-tag>
-                <template v-if="canEdit && !isArchived">
-                  <el-button size="small" @click="openRecordDate('delivery')">记录交付</el-button>
-                  <el-button size="small" @click="openRecordDate('installation')"
-                    >记录安装</el-button
-                  >
-                  <el-button size="small" @click="openRecordDate('acceptance')">记录验收</el-button>
-                  <el-button size="small" @click="openTransfer">调拨</el-button>
-                  <el-button size="small" @click="onChangeStatus">变更状态</el-button>
-                  <el-button size="small" type="primary" @click="goCreateServiceCase"
-                    >新建售后</el-button
-                  >
-                </template>
-                <el-button
-                  v-if="canArchive && !isArchived"
-                  size="small"
-                  type="danger"
-                  plain
-                  @click="onArchive"
-                  >归档</el-button
-                >
-                <el-button v-else-if="canArchive" size="small" @click="onRestore">恢复</el-button>
-              </div>
+        <header class="asset-hero">
+          <div class="asset-hero__identity">
+            <span class="eyebrow">设备详情</span>
+            <div class="asset-hero__title-row">
+              <h1>{{ detail.brand }} {{ detail.model }}</h1>
+              <el-tag
+                :type="
+                  detail.lifecycleStatus === 'active'
+                    ? 'success'
+                    : detail.lifecycleStatus === 'repairing'
+                      ? 'danger'
+                      : detail.lifecycleStatus === 'delivering' || detail.lifecycleStatus === 'installing'
+                        ? 'warning'
+                        : 'info'
+                "
+                effect="light"
+              >
+                {{ STATUS_LABELS[detail.lifecycleStatus] ?? detail.lifecycleStatus }}
+              </el-tag>
+              <el-tag v-if="isArchived" type="info" effect="plain">已归档</el-tag>
             </div>
-          </template>
+            <p class="asset-hero__sub">
+              序列号：<span class="mono-num">{{ detail.serialNo || '未填写' }}</span> · 数量：{{ detail.quantity }} 台
+            </p>
+          </div>
+
+          <div v-if="canEdit || canArchive" class="header-actions">
+            <template v-if="canEdit && !isArchived">
+              <el-button type="primary" @click="goCreateServiceCase">新建售后</el-button>
+              <el-button @click="openTransfer">调拨</el-button>
+              <el-button @click="onChangeStatus">变更状态</el-button>
+              <el-dropdown trigger="click">
+                <el-button :icon="MoreFilled" title="更多操作" />
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item @click="openRecordDate('delivery')">记录交付</el-dropdown-item>
+                    <el-dropdown-item @click="openRecordDate('installation')">记录安装</el-dropdown-item>
+                    <el-dropdown-item @click="openRecordDate('acceptance')">记录验收</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </template>
+            <el-button
+              v-if="canArchive && !isArchived"
+              type="danger"
+              plain
+              @click="onArchive"
+              >归档</el-button
+            >
+            <el-button v-else-if="canArchive" @click="onRestore">恢复</el-button>
+          </div>
+        </header>
+
+        <section class="summary-strip" aria-label="设备关键指标">
+          <div class="summary-card">
+            <span class="summary-card__label">序列号</span>
+            <strong class="summary-card__value mono-num">{{ detail.serialNo || '未填写' }}</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card__label">设备状态</span>
+            <strong class="summary-card__value">{{ STATUS_LABELS[detail.lifecycleStatus] ?? detail.lifecycleStatus }}</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card__label">产权单位</span>
+            <strong class="summary-card__value text-truncate">{{ ownerOrgLabel || '未关联' }}</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card__label">保修期至</span>
+            <strong class="summary-card__value mono-num">{{ detail.warrantyUntil || '未填写' }}</strong>
+          </div>
+        </section>
+
+        <el-card class="detail-card">
           <el-tabs v-model="activeTab">
             <el-tab-pane label="基本信息" name="info">
               <el-descriptions :column="2" border>
@@ -581,16 +628,152 @@ async function confirmTransfer() {
 </template>
 
 <style scoped>
-.header-row {
+.asset-detail-page {
   display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rd-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.back-link:hover {
+  color: var(--rd-accent);
+}
+
+.asset-hero {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 20px 24px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
+}
+
+.asset-hero__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eyebrow {
+  color: var(--rd-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.asset-hero__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.asset-hero__title-row h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--rd-ink);
+}
+
+.asset-hero__sub {
+  margin: 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.header-actions {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
-.actions {
+
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
+}
+
+.summary-card {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 18px;
+  border-right: 1px solid var(--rd-line);
+}
+
+.summary-card:last-child {
+  border-right: 0;
+}
+
+.summary-card:first-child {
+  box-shadow: inset 3px 0 0 var(--rd-accent);
+}
+
+.summary-card__label {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.summary-card__value {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--rd-ink);
+}
+
+.mono-num {
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-card {
+  --el-card-border-color: var(--rd-line);
+  --el-card-border-radius: var(--rd-radius-lg);
+  --el-card-padding: 20px 24px;
+}
+
+@media (max-width: 768px) {
+  .summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .summary-card:nth-child(2) {
+    border-right: 0;
+  }
+
+  .summary-card:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--rd-line);
+  }
 }
 </style>

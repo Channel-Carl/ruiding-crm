@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
+import { Plus } from '@element-plus/icons-vue';
 import type { AssetPublic } from '@ruiding/shared';
 import {
   createAsset,
@@ -121,51 +122,66 @@ const STATUS_LABELS: Record<string, string> = {
   retired: '已退役',
 };
 
-const displayItems = computed<DisplayAsset[]>(() =>
-  items.value.flatMap((item) =>
-    Array.from({ length: item.quantity }, (_, index) => ({
-      ...item,
-      rowKey: `${item.id}-${index + 1}`,
-    })),
-  ),
-);
-
 const contractFilterLabel = computed(() => {
   if (!contractId.value) return '';
   const hit = aggregations.value?.byContract.find(
-    (row) => row.contractId === Number(contractId.value),
+    (c) => String(c.contractId) === contractId.value,
   );
-  return hit?.label ?? contractId.value;
+  return hit ? hit.contractNo || hit.label : `合同 #${contractId.value}`;
 });
 
-const deviceFilterLabel = computed(() =>
-  brandFilter.value && modelFilter.value ? `${brandFilter.value} ${modelFilter.value}` : '',
-);
+const deviceFilterLabel = computed(() => {
+  if (!brandFilter.value && !modelFilter.value) return '';
+  return [brandFilter.value, modelFilter.value].filter(Boolean).join(' ');
+});
 
-const hasScopedFilter = computed(() =>
-  Boolean(contractId.value || (brandFilter.value && modelFilter.value)),
-);
-
-function setQuery(next: Record<string, string | number | undefined>) {
-  const merged = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(merged)) {
-    if (value === '' || value === undefined) delete merged[key];
-  }
-  void router.replace({ query: merged });
-}
+const hasScopedFilter = computed(() => Boolean(contractId.value || brandFilter.value || modelFilter.value));
 
 function clearScopedFilters() {
   setQuery({ contractId: undefined, brand: undefined, model: undefined, page: 1 });
 }
 
+const displayItems = computed<DisplayAsset[]>(() => {
+  const result: DisplayAsset[] = [];
+  for (const item of items.value) {
+    const qty = item.quantity > 0 ? item.quantity : 1;
+    for (let index = 0; index < qty; index += 1) {
+      result.push({
+        ...item,
+        rowKey: `${item.id}-${index}`,
+      });
+    }
+  }
+  return result;
+});
+
+function setQuery(next: Record<string, string | number | undefined>) {
+  const query = { ...route.query, ...next };
+  for (const [key, value] of Object.entries(query)) {
+    if (value === '' || value === undefined) {
+      delete query[key];
+    }
+  }
+  void router.replace({ query });
+}
+
 onMounted(async () => {
-  if (route.query.create !== '1' || !canEdit.value) return;
-  const organizationId = Number(organizationUnitId.value);
-  if (organizationId > 0) {
-    form.value.ownerOrganizationUnitId = organizationId;
-    form.value.installedOrganizationUnitId = organizationId;
+  if (route.query.create !== '1') {
+    return;
+  }
+  form.value = {
+    sourceType: 'competitor',
+    brand: '',
+    model: '',
+    serialNo: '',
+    ownerOrganizationUnitId: Number(route.query.ownerOrganizationUnitId || 0) || 0,
+    ownerOrganizationLabel: '',
+    installedOrganizationUnitId: Number(route.query.ownerOrganizationUnitId || 0) || 0,
+    installedOrganizationLabel: '',
+  };
+  if (form.value.ownerOrganizationUnitId) {
     try {
-      const org = await getOrg(organizationId);
+      const org = await getOrg(form.value.ownerOrganizationUnitId);
       const label = org.path.join(' / ');
       form.value.ownerOrganizationLabel = label;
       form.value.installedOrganizationLabel = label;
@@ -234,26 +250,29 @@ async function searchOrganization(
 </script>
 
 <template>
-  <el-card>
-    <template #header>
-      <div class="header-row">
-        <span>设备台账</span>
-        <el-button v-if="canEdit" type="primary" @click="editorOpen = true">新建设备</el-button>
+  <div class="assets-page">
+    <header class="page-head">
+      <div>
+        <h1>设备台账</h1>
+        <p class="hint">统一管理设备生命周期、保修期与序列号追溯</p>
       </div>
-    </template>
+      <el-button v-if="canEdit" type="primary" @click="editorOpen = true">
+        <el-icon class="btn-icon"><Plus /></el-icon>新建设备
+      </el-button>
+    </header>
 
     <section v-if="aggregations" class="aggregate-panel" aria-label="设备聚合">
       <div class="aggregate-toolbar">
         <div class="aggregate-summary">
-          <span class="aggregate-summary__item"
-            ><strong>{{ aggregations.totalUnits }}</strong> 台设备</span
-          >
-          <span class="aggregate-summary__item"
-            ><strong>{{ aggregations.contractCount }}</strong> 份合同</span
-          >
-          <span class="aggregate-summary__item"
-            ><strong>{{ aggregations.deviceTypeCount }}</strong> 种型号</span
-          >
+          <span class="aggregate-summary__item">
+            <strong>{{ aggregations.totalUnits }}</strong> 台设备
+          </span>
+          <span class="aggregate-summary__item">
+            <strong>{{ aggregations.contractCount }}</strong> 份合同
+          </span>
+          <span class="aggregate-summary__item">
+            <strong>{{ aggregations.deviceTypeCount }}</strong> 种型号
+          </span>
         </div>
         <el-button
           text
@@ -312,7 +331,7 @@ async function searchOrganization(
             </template>
           </el-table-column>
           <el-table-column label="台数" width="80" align="right">
-            <template #default="{ row }">{{ row.unitCount }}</template>
+            <template #default="{ row }"><span class="mono-num">{{ row.unitCount }}</span></template>
           </el-table-column>
         </el-table>
         <el-table
@@ -327,7 +346,7 @@ async function searchOrganization(
           <el-table-column label="品牌" width="120" prop="brand" />
           <el-table-column label="型号" min-width="140" prop="model" />
           <el-table-column label="台数" width="80" align="right">
-            <template #default="{ row }">{{ row.unitCount }}</template>
+            <template #default="{ row }"><span class="mono-num">{{ row.unitCount }}</span></template>
           </el-table-column>
         </el-table>
         <p
@@ -345,128 +364,153 @@ async function searchOrganization(
       </div>
     </section>
 
-    <div class="filters">
-      <el-input
-        :model-value="q"
-        placeholder="搜索品牌/型号/序列号"
-        @update:model-value="setQuery({ q: $event, page: 1 })"
-      />
-      <el-select
-        :model-value="statusFilter"
-        placeholder="设备状态"
-        clearable
-        @update:model-value="setQuery({ lifecycleStatus: $event ?? '', page: 1 })"
-      >
-        <el-option v-for="(label, key) in STATUS_LABELS" :key="key" :label="label" :value="key" />
-      </el-select>
-      <el-checkbox
-        :model-value="warrantyExpiring"
-        @update:model-value="setQuery({ warrantyExpiring: $event ? 'true' : '', page: 1 })"
-      >
-        即将过保
-      </el-checkbox>
-      <el-checkbox
-        :model-value="competitor"
-        @update:model-value="setQuery({ competitor: $event ? 'true' : '', page: 1 })"
-      >
-        竞品
-      </el-checkbox>
-      <el-checkbox
-        :model-value="includeArchived"
-        @update:model-value="setQuery({ archived: $event ? 'true' : '', page: 1 })"
-      >
-        含已归档
-      </el-checkbox>
-      <el-button v-if="hasScopedFilter" link type="primary" @click="clearScopedFilters"
-        >清除聚合筛选</el-button
-      >
-    </div>
-    <div v-if="hasScopedFilter" class="active-filters">
-      <el-tag v-if="contractId" closable @close="setQuery({ contractId: undefined, page: 1 })">
-        合同：{{ contractFilterLabel }}
-      </el-tag>
-      <el-tag
-        v-if="deviceFilterLabel"
-        closable
-        @close="setQuery({ brand: undefined, model: undefined, page: 1 })"
-      >
-        设备：{{ deviceFilterLabel }}
-      </el-tag>
-    </div>
-
-    <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <MotionReveal :content-key="loading ? 'loading' : `${page}-${totalUnits}`">
-      <el-skeleton v-if="loading" :rows="5" animated />
-      <el-empty
-        v-else-if="displayItems.length === 0"
-        :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的设备')"
-      />
-      <el-table
-        v-else
-        :data="displayItems"
-        row-key="rowKey"
-        @row-click="(row: DisplayAsset) => router.push(`/assets/${row.id}`)"
-      >
-        <el-table-column prop="brand" label="品牌" width="120" />
-        <el-table-column prop="model" label="型号" min-width="140" />
-        <el-table-column label="归档" width="82">
-          <template #default="{ row }">
-            <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
-            <span v-else>—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="序列号" width="140">
-          <template #default="{ row }">{{ row.serialNo ?? '未填写' }}</template>
-        </el-table-column>
-        <el-table-column label="合同号" width="130">
-          <template #default="{ row }">
-            <el-button
-              v-if="row.contractId && row.contractNo"
-              link
-              type="primary"
-              @click.stop="router.push(`/contracts/${row.contractId}`)"
-            >
-              {{ row.contractNo }}
-            </el-button>
-            <span v-else>—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="使用者" min-width="160" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div class="user-cell">
-              <div>{{ row.endUserName || '未填写' }}</div>
-              <div v-if="row.endUserOrganizationLabel" class="user-cell__org">
-                {{ row.endUserOrganizationLabel }}
-              </div>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            {{ STATUS_LABELS[row.lifecycleStatus] ?? row.lifecycleStatus }}
-          </template>
-        </el-table-column>
-        <el-table-column prop="warrantyUntil" label="保修至" width="120">
-          <template #default="{ row }">{{ row.warrantyUntil ?? '未填写' }}</template>
-        </el-table-column>
-      </el-table>
-      <div v-if="displayItems.length > 0" class="table-foot">
-        <span class="table-foot__total">共 {{ totalUnits }} 台设备</span>
-        <el-pagination
-          v-if="total > 20"
-          layout="prev, pager, next"
-          :total="total"
-          :page-size="20"
-          :current-page="page"
-          @current-change="setQuery({ page: $event })"
+    <el-card class="list-card">
+      <div class="filters">
+        <el-input
+          :model-value="q"
+          placeholder="搜索品牌/型号/序列号"
+          clearable
+          class="filter-search"
+          @update:model-value="setQuery({ q: $event, page: 1 })"
         />
+        <el-select
+          :model-value="statusFilter"
+          placeholder="设备状态"
+          clearable
+          class="filter-select"
+          @update:model-value="setQuery({ lifecycleStatus: $event ?? '', page: 1 })"
+        >
+          <el-option v-for="(label, key) in STATUS_LABELS" :key="key" :label="label" :value="key" />
+        </el-select>
+        <el-checkbox
+          :model-value="warrantyExpiring"
+          @update:model-value="setQuery({ warrantyExpiring: $event ? 'true' : '', page: 1 })"
+        >
+          即将过保
+        </el-checkbox>
+        <el-checkbox
+          :model-value="competitor"
+          @update:model-value="setQuery({ competitor: $event ? 'true' : '', page: 1 })"
+        >
+          竞品
+        </el-checkbox>
+        <el-checkbox
+          :model-value="includeArchived"
+          @update:model-value="setQuery({ archived: $event ? 'true' : '', page: 1 })"
+        >
+          含已归档
+        </el-checkbox>
+        <el-button v-if="hasScopedFilter" link type="primary" @click="clearScopedFilters"
+          >清除聚合筛选</el-button
+        >
       </div>
-    </MotionReveal>
+      <div v-if="hasScopedFilter" class="active-filters">
+        <el-tag v-if="contractId" closable @close="setQuery({ contractId: undefined, page: 1 })">
+          合同：{{ contractFilterLabel }}
+        </el-tag>
+        <el-tag
+          v-if="deviceFilterLabel"
+          closable
+          @close="setQuery({ brand: undefined, model: undefined, page: 1 })"
+        >
+          设备：{{ deviceFilterLabel }}
+        </el-tag>
+      </div>
+
+      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+
+      <MotionReveal :content-key="loading ? 'loading' : `${page}-${totalUnits}`">
+        <el-skeleton v-if="loading" :rows="5" animated />
+        <el-empty
+          v-else-if="displayItems.length === 0"
+          :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的设备')"
+        />
+        <el-table
+          v-else
+          :data="displayItems"
+          row-key="rowKey"
+          class="assets-table"
+          @row-click="(row: DisplayAsset) => router.push(`/assets/${row.id}`)"
+        >
+          <el-table-column prop="brand" label="品牌" width="120" />
+          <el-table-column prop="model" label="型号" min-width="140" />
+          <el-table-column label="归档" width="82">
+            <template #default="{ row }">
+              <el-tag v-if="row.archivedAt" size="small" type="info" effect="light">已归档</el-tag>
+              <span v-else class="text-muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="序列号" width="150">
+            <template #default="{ row }">
+              <span class="mono-num">{{ row.serialNo ?? '未填写' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="合同号" width="130">
+            <template #default="{ row }">
+              <el-button
+                v-if="row.contractId && row.contractNo"
+                link
+                type="primary"
+                @click.stop="router.push(`/contracts/${row.contractId}`)"
+              >
+                {{ row.contractNo }}
+              </el-button>
+              <span v-else class="text-muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="使用者" min-width="160" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div class="user-cell">
+                <div>{{ row.endUserName || '未填写' }}</div>
+                <div v-if="row.endUserOrganizationLabel" class="user-cell__org">
+                  {{ row.endUserOrganizationLabel }}
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag
+                :type="
+                  row.lifecycleStatus === 'active'
+                    ? 'success'
+                    : row.lifecycleStatus === 'repairing'
+                      ? 'danger'
+                      : row.lifecycleStatus === 'delivering' || row.lifecycleStatus === 'installing'
+                        ? 'warning'
+                        : 'info'
+                "
+                size="small"
+                effect="light"
+              >
+                {{ STATUS_LABELS[row.lifecycleStatus] ?? row.lifecycleStatus }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="warrantyUntil" label="保修至" width="120">
+            <template #default="{ row }">
+              <span class="mono-num">{{ row.warrantyUntil ?? '未填写' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="displayItems.length > 0" class="table-foot">
+          <span class="table-foot__total">共 {{ totalUnits }} 台设备</span>
+          <el-pagination
+            v-if="total > 20"
+            layout="prev, pager, next"
+            :total="total"
+            :page-size="20"
+            :current-page="page"
+            @current-change="setQuery({ page: $event })"
+          />
+        </div>
+      </MotionReveal>
+    </el-card>
 
     <el-dialog v-model="editorOpen" title="新建设备（竞品/客户报告）" width="520px" append-to-body>
       <el-form label-position="top">
         <el-form-item label="来源">
-          <el-select v-model="form.sourceType">
+          <el-select v-model="form.sourceType" style="width: 100%">
             <el-option label="竞品" value="competitor" />
             <el-option label="客户口述" value="customer_reported" />
             <el-option label="未知" value="unknown" />
@@ -509,30 +553,54 @@ async function searchOrganization(
         <el-button type="primary" @click="onCreate">创建</el-button>
       </template>
     </el-dialog>
-  </el-card>
+  </div>
 </template>
 
 <style scoped>
-.header-row,
-.filters {
+.assets-page {
   display: flex;
-  gap: 12px;
-  align-items: center;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 16px;
 }
-.header-row {
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
+  gap: 12px;
 }
-.filters {
-  margin-bottom: 12px;
+
+.page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
 }
+
+.hint {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.btn-icon {
+  margin-right: 4px;
+}
+
+.list-card {
+  --el-card-border-color: var(--rd-line);
+  --el-card-border-radius: var(--rd-radius-lg);
+  --el-card-padding: 16px 20px;
+}
+
 .aggregate-panel {
-  margin-bottom: 14px;
-  padding: 8px 12px;
+  padding: 10px 16px;
   border: 1px solid var(--rd-line);
-  border-radius: var(--rd-radius);
-  background: #fafbfc;
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
 }
+
 .aggregate-toolbar {
   display: flex;
   align-items: center;
@@ -540,37 +608,48 @@ async function searchOrganization(
   flex-wrap: wrap;
   gap: 8px 16px;
 }
+
 .aggregate-summary {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 20px;
   align-items: baseline;
   color: var(--rd-muted);
   font-size: 13px;
 }
+
 .aggregate-summary__item {
   white-space: nowrap;
 }
-.aggregate-toggle {
-  margin-left: auto;
-}
-.aggregate-toggle__icon {
-  margin-left: 6px;
-}
-.aggregate-toggle__icon.is-expanded {
-  transform: rotate(180deg);
-}
-.aggregate-details {
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--rd-line);
-}
+
 .aggregate-summary strong {
   margin-right: 4px;
   color: var(--rd-ink);
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
 }
+
+.aggregate-toggle {
+  margin-left: auto;
+}
+
+.aggregate-toggle__icon {
+  margin-left: 6px;
+  transition: transform 160ms ease;
+}
+
+.aggregate-toggle__icon.is-expanded {
+  transform: rotate(180deg);
+}
+
+.aggregate-details {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rd-line);
+}
+
 .aggregate-head {
   display: flex;
   flex-wrap: wrap;
@@ -579,38 +658,80 @@ async function searchOrganization(
   gap: 12px;
   margin-bottom: 8px;
 }
+
 .aggregate-hint {
   color: var(--rd-muted);
   font-size: 12px;
 }
+
 .aggregate-table {
   cursor: pointer;
 }
+
 .aggregate-table :deep(.el-table__row:hover) {
   background: color-mix(in srgb, var(--rd-accent) 6%, #fff);
 }
+
 .aggregate-empty {
   margin: 0;
   color: var(--rd-muted);
   font-size: 12px;
 }
+
+.filters {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
+}
+
+.filter-search {
+  max-width: 260px;
+}
+
+.filter-select {
+  width: 140px;
+}
+
 .active-filters {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
 }
+
+.assets-table {
+  width: 100%;
+}
+
+.mono-num {
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-muted {
+  color: var(--rd-muted);
+}
+
 .table-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
+
 .table-foot__total {
   color: var(--rd-muted);
   font-size: 13px;
+  font-family: var(--rd-mono);
 }
+
 .user-cell__org {
   color: var(--rd-muted);
   font-size: 12px;
