@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { ArrowLeft } from '@element-plus/icons-vue';
 import type { ActivityPublic, ContractListItem, OpportunityDetail } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
 import { archiveOpp, getOpp, patchOpp, reopenOpp } from '../../api/opportunity';
@@ -316,36 +317,14 @@ async function onReopenFollowUp() {
 </script>
 
 <template>
-  <el-card v-loading="loading">
-    <template #header>
-      <div class="header-row">
-        <span>销售机会详情</span>
-        <div class="header-actions">
-          <el-button
-            v-if="
-              canContractEdit &&
-              detail &&
-              (detail.status === 'open' || detail.status === 'on_hold') &&
-              !detail.archivedAt
-            "
-            type="primary"
-            @click="goCreateContract"
-          >
-            签合同
-          </el-button>
-          <el-button
-            v-if="canEdit && detail && (detail.status === 'won' || detail.status === 'lost')"
-            @click="onReopenFollowUp"
-          >
-            开启后续机会
-          </el-button>
-          <el-button @click="router.back()">返回</el-button>
-        </div>
-      </div>
-    </template>
+  <div class="opp-detail-page" v-loading="loading">
+    <el-button link :icon="ArrowLeft" class="back-link" @click="router.back()">
+      返回销售机会列表
+    </el-button>
+
     <MotionReveal :content-key="detail?.id ?? (notFound ? 'missing' : 'idle')">
       <el-empty v-if="notFound" description="找不到这个销售机会，可能已归档或链接失效。请返回列表。" />
-      <el-empty v-else-if="forbiddenEmpty" description="暂无" />
+      <el-empty v-else-if="forbiddenEmpty" description="暂无权限查看此销售机会" />
       <el-alert
         v-else-if="errorMessage"
         :title="errorMessage"
@@ -354,6 +333,107 @@ async function onReopenFollowUp() {
         show-icon
       />
       <template v-else-if="detail">
+        <header class="opp-hero">
+          <div class="opp-hero__main">
+            <span class="opp-hero__eyebrow">销售机会 · #{{ detail.id }}</span>
+            <div class="opp-hero__title-row">
+              <h1>{{ detail.title }}</h1>
+              <el-tag
+                :type="
+                  detail.status === 'won'
+                    ? 'success'
+                    : detail.status === 'lost'
+                      ? 'danger'
+                      : detail.status === 'on_hold'
+                        ? 'warning'
+                        : 'primary'
+                "
+                effect="light"
+              >
+                {{
+                  detail.status === 'won'
+                    ? '已成交'
+                    : detail.status === 'lost'
+                      ? '已丢单'
+                      : detail.status === 'on_hold'
+                        ? '暂缓'
+                        : '跟进中'
+                }}
+              </el-tag>
+              <el-tag v-if="isArchived" type="info" effect="plain">已归档</el-tag>
+            </div>
+            <p class="opp-hero__sub">
+              所属机构：<el-button
+                v-if="detail.organizationUnitId"
+                link
+                type="primary"
+                @click="
+                  router.push({
+                    path: '/customer-map',
+                    query: { id: String(detail.organizationUnitId) },
+                  })
+                "
+              >{{ detail.organizationName }}</el-button>
+              <span v-else>{{ detail.organizationName }}</span>
+              <span class="sub-sep">·</span>
+              联系人：{{ detail.primaryContactName ?? '未关联' }}
+            </p>
+          </div>
+
+          <div class="header-actions">
+            <el-button
+              v-if="
+                canContractEdit &&
+                (detail.status === 'open' || detail.status === 'on_hold') &&
+                !detail.archivedAt
+              "
+              type="primary"
+              @click="goCreateContract"
+            >
+              签合同
+            </el-button>
+            <el-button
+              v-if="canEdit && (detail.status === 'won' || detail.status === 'lost')"
+              @click="onReopenFollowUp"
+            >
+              开启后续机会
+            </el-button>
+            <el-button
+              v-if="canEdit && !detail.archivedAt"
+              type="danger"
+              plain
+              @click="onArchive"
+            >
+              归档
+            </el-button>
+            <el-button v-else-if="canEdit && detail.archivedAt" @click="onRestore">
+              恢复
+            </el-button>
+          </div>
+        </header>
+
+        <section class="summary-strip" aria-label="关键指标">
+          <div class="summary-card">
+            <span class="summary-card__label">预计金额</span>
+            <strong class="summary-card__value mono-num">
+              {{ detail.amountCents ? (detail.amountCents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '未填写' }}
+              <span v-if="detail.amountCents" class="summary-card__unit">元</span>
+            </strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card__label">跟进状态</span>
+            <strong class="summary-card__value text-truncate">{{ detail.currentBlocker || '暂无' }}</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card__label">所属机构</span>
+            <strong class="summary-card__value text-truncate">{{ detail.organizationName }}</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card__label">预计成交</span>
+            <strong class="summary-card__value mono-num">{{ detail.expectedCloseDate ?? '未填写' }}</strong>
+          </div>
+        </section>
+
         <el-alert
           v-for="(warning, index) in detail.warnings"
           :key="index"
@@ -361,244 +441,450 @@ async function onReopenFollowUp() {
           type="warning"
           :closable="false"
           show-icon
+          class="opp-warning-alert"
         />
-        <el-descriptions :column="2" border>
-          <el-descriptions-item label="主题">
-            <el-input
-              v-if="isEditable"
-              v-model="editTitle"
-              placeholder="销售机会主题"
-              style="width: 220px"
-            />
-            <template v-else>{{ detail.title }}</template>
-          </el-descriptions-item>
-          <el-descriptions-item label="所属机构">{{
-            detail.organizationName
-          }}</el-descriptions-item>
-          <el-descriptions-item label="联系人">{{
-            detail.primaryContactName ?? '未关联'
-          }}</el-descriptions-item>
-          <el-descriptions-item label="来源渠道">
-            <template v-if="isCoreEditable">
-              <el-select
-                v-model="sourceChannel"
-                placeholder="可空"
-                clearable
-                allow-create
-                filterable
-                style="width: 160px"
-              >
-                <el-option v-for="item in SOURCE_PRESETS" :key="item" :label="item" :value="item" />
-              </el-select>
-            </template>
-            <template v-else>{{ sourceLabelOf(detail) }}</template>
-          </el-descriptions-item>
-          <el-descriptions-item label="预计金额（元）">
-            <el-input
-              v-if="isCoreEditable"
-              v-model="editAmountYuan"
-              placeholder="可空"
-              style="width: 140px"
-            />
-            <template v-else>{{
-              detail.amountCents ? (detail.amountCents / 100).toLocaleString() : '未填写'
-            }}</template>
-          </el-descriptions-item>
-          <el-descriptions-item label="预计成交">
-            <el-date-picker
-              v-if="isCoreEditable"
-              v-model="editExpectedDate"
-              type="date"
-              format="YYYY/MM/DD"
-              value-format="YYYY-MM-DD"
-              placeholder="选择日期（可空）"
-              popper-class="rd-date-popper"
-              style="width: 170px"
-            />
-            <template v-else>{{ detail.expectedCloseDate ?? '未填写' }}</template>
-          </el-descriptions-item>
-          <el-descriptions-item label="课题名称">
-            <el-input
-              v-if="isCoreEditable"
-              v-model="editProjectName"
-              placeholder="可空"
-              style="width: 180px"
-            />
-            <template v-else>{{ detail.projectName ?? '未填写' }}</template>
-          </el-descriptions-item>
-          <el-descriptions-item label="基金号/编号">
-            <el-input
-              v-if="isCoreEditable"
-              v-model="editProjectCode"
-              placeholder="可空"
-              style="width: 160px"
-            />
-            <template v-else>{{ detail.projectCode ?? '未填写' }}</template>
-          </el-descriptions-item>
-          <el-descriptions-item label="经费来源">
-            <el-input
-              v-if="isCoreEditable"
-              v-model="editFundingSource"
-              placeholder="可空"
-              style="width: 180px"
-            />
-            <template v-else>{{ detail.fundingSource ?? '未填写' }}</template>
-          </el-descriptions-item>
-          <el-descriptions-item label="跟进状态">
-            <template v-if="isCoreEditable">
-              <div class="status-row">
-                <el-select
-                  v-model="trackingStatus"
-                  placeholder="选择或自定义"
-                  clearable
-                  style="width: 150px"
-                >
-                  <el-option
-                    v-for="item in TRACKING_STATUS_PRESETS"
-                    :key="item"
-                    :label="item"
-                    :value="item"
+
+        <div class="opp-layout">
+          <!-- Left Column: Details -->
+          <div class="opp-layout__main">
+            <el-card class="detail-card">
+              <template #header>
+                <div class="card-header">
+                  <span class="card-title">基本资料</span>
+                  <el-button
+                    v-if="isEditable"
+                    type="primary"
+                    size="small"
+                    :loading="saving"
+                    @click="onSave"
+                  >
+                    保存修改
+                  </el-button>
+                </div>
+              </template>
+
+              <el-descriptions :column="2" border class="opp-descriptions">
+                <el-descriptions-item label="主题" :span="2">
+                  <el-input
+                    v-if="isEditable"
+                    v-model="editTitle"
+                    placeholder="销售机会主题"
+                    style="max-width: 360px"
                   />
-                  <el-option label="自定义…" value="custom" />
-                </el-select>
+                  <template v-else>{{ detail.title }}</template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="所属机构">
+                  {{ detail.organizationName }}
+                </el-descriptions-item>
+
+                <el-descriptions-item label="联系人">
+                  {{ detail.primaryContactName ?? '未关联' }}
+                </el-descriptions-item>
+
+                <el-descriptions-item label="来源渠道">
+                  <template v-if="isCoreEditable">
+                    <el-select
+                      v-model="sourceChannel"
+                      placeholder="可空"
+                      clearable
+                      allow-create
+                      filterable
+                      style="width: 160px"
+                    >
+                      <el-option v-for="item in SOURCE_PRESETS" :key="item" :label="item" :value="item" />
+                    </el-select>
+                  </template>
+                  <template v-else>{{ sourceLabelOf(detail) }}</template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="预计金额（元）">
+                  <el-input
+                    v-if="isCoreEditable"
+                    v-model="editAmountYuan"
+                    placeholder="可空"
+                    style="width: 160px"
+                  />
+                  <template v-else>
+                    <span class="mono-num">{{ detail.amountCents ? (detail.amountCents / 100).toLocaleString() : '未填写' }}</span>
+                  </template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="预计成交">
+                  <el-date-picker
+                    v-if="isCoreEditable"
+                    v-model="editExpectedDate"
+                    type="date"
+                    format="YYYY/MM/DD"
+                    value-format="YYYY-MM-DD"
+                    placeholder="选择日期（可空）"
+                    popper-class="rd-date-popper"
+                    style="width: 160px"
+                  />
+                  <template v-else>
+                    <span class="mono-num">{{ detail.expectedCloseDate ?? '未填写' }}</span>
+                  </template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="跟进状态">
+                  <template v-if="isCoreEditable">
+                    <div class="status-row">
+                      <el-select
+                        v-model="trackingStatus"
+                        placeholder="选择或自定义"
+                        clearable
+                        style="width: 140px"
+                      >
+                        <el-option
+                          v-for="item in TRACKING_STATUS_PRESETS"
+                          :key="item"
+                          :label="item"
+                          :value="item"
+                        />
+                        <el-option label="自定义…" value="custom" />
+                      </el-select>
+                      <el-input
+                        v-if="trackingStatus === 'custom'"
+                        v-model="customStatus"
+                        placeholder="自定义状态"
+                        style="width: 140px"
+                      />
+                    </div>
+                  </template>
+                  <template v-else>{{ detail.currentBlocker || '暂无' }}</template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="课题名称">
+                  <el-input
+                    v-if="isCoreEditable"
+                    v-model="editProjectName"
+                    placeholder="可空"
+                    style="width: 180px"
+                  />
+                  <template v-else>{{ detail.projectName ?? '未填写' }}</template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="基金号/编号">
+                  <el-input
+                    v-if="isCoreEditable"
+                    v-model="editProjectCode"
+                    placeholder="可空"
+                    style="width: 160px"
+                  />
+                  <template v-else>{{ detail.projectCode ?? '未填写' }}</template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="经费来源" :span="2">
+                  <el-input
+                    v-if="isCoreEditable"
+                    v-model="editFundingSource"
+                    placeholder="可空"
+                    style="max-width: 320px"
+                  />
+                  <template v-else>{{ detail.fundingSource ?? '未填写' }}</template>
+                </el-descriptions-item>
+              </el-descriptions>
+            </el-card>
+          </div>
+
+          <!-- Right Column: Activities, Contracts & Timeline -->
+          <div class="opp-layout__aside">
+            <el-card class="detail-card">
+              <template #header>
+                <span class="card-title">快速记跟进</span>
+              </template>
+              <div v-if="canEdit" class="track-form">
                 <el-input
-                  v-if="trackingStatus === 'custom'"
-                  v-model="customStatus"
-                  placeholder="自定义状态"
-                  style="width: 160px"
+                  v-model="trackForm.content"
+                  type="textarea"
+                  :rows="3"
+                  placeholder="记录商机沟通进展，例如：9月8日电话报价、客户要求补充方案"
                 />
+                <el-date-picker
+                  v-model="trackForm.nextFollowUpAt"
+                  type="datetime"
+                  placeholder="下次跟进时间（可空）"
+                  format="YYYY-MM-DD HH:mm"
+                  value-format="YYYY-MM-DDTHH:mm:ss"
+                  style="width: 100%"
+                />
+                <el-button type="primary" @click="onAddTracking">添加跟踪记录</el-button>
               </div>
-            </template>
-            <template v-else>{{ detail.currentBlocker || '暂无' }}</template>
-          </el-descriptions-item>
-        </el-descriptions>
-        <el-button
-          v-if="isEditable"
-          class="save-basics"
-          size="small"
-          type="primary"
-          :loading="saving"
-          @click="onSave"
-        >
-          保存修改
-        </el-button>
-        <div class="sections">
-          <section>
-            <h4>跟踪记录</h4>
-            <el-timeline v-if="activities.length" class="feed">
-              <el-timeline-item
-                v-for="item in activities"
-                :key="item.id"
-                :timestamp="item.occurredAt"
-              >
-                {{ item.content }}
-              </el-timeline-item>
-            </el-timeline>
-            <p v-else class="hint">暂无跟踪记录</p>
-            <div v-if="canEdit" class="track-form">
-              <el-input
-                v-model="trackForm.content"
-                type="textarea"
-                :rows="2"
-                placeholder="例如：9月8日电话报价"
-              />
-              <el-date-picker
-                v-model="trackForm.nextFollowUpAt"
-                type="datetime"
-                placeholder="下次跟踪时间（可空）"
-                format="YYYY-MM-DD HH:mm"
-                value-format="YYYY-MM-DDTHH:mm:ss"
-                style="width: 100%"
-              />
-              <el-button type="primary" @click="onAddTracking">添加跟踪记录</el-button>
-            </div>
-          </section>
-          <section v-if="canContract">
-            <h4>关联合同</h4>
-            <p v-if="contracts.length === 0" class="hint">尚未关联合同</p>
-            <ul v-else class="contract-list">
-              <li v-for="item in contracts" :key="item.id">
-                <el-button link type="primary" @click="router.push(`/contracts/${item.id}`)">
-                  {{ item.contractNo }} {{ item.title }}
-                </el-button>
-              </li>
-            </ul>
-          </section>
-          <EntityTimeline
-            v-if="detail"
-            entity-type="opportunity"
-            :entity-id="detail.id"
-            title="跨模块动态"
-            :exclude-event-types="['activity']"
-            empty-text="暂无跨模块动态"
-            variant="plain"
-          />
-        </div>
-        <div v-if="canEdit && !detail.archivedAt" class="actions">
-          <el-tag v-if="detail.status === 'won'" type="success">已成交</el-tag>
-          <el-tag v-else-if="detail.status === 'lost'" type="danger">已丢单</el-tag>
-          <el-button type="danger" plain @click="onArchive">归档</el-button>
-        </div>
-        <div v-else-if="canEdit && detail.archivedAt" class="actions">
-          <el-button @click="onRestore">恢复</el-button>
+              <p v-else class="hint">暂无编辑权限</p>
+            </el-card>
+
+            <el-card class="detail-card">
+              <template #header>
+                <div class="card-header">
+                  <span class="card-title">跟踪记录</span>
+                  <span class="card-badge mono-num">{{ activities.length }}</span>
+                </div>
+              </template>
+              <el-timeline v-if="activities.length" class="feed">
+                <el-timeline-item
+                  v-for="item in activities"
+                  :key="item.id"
+                  :timestamp="item.occurredAt"
+                >
+                  {{ item.content }}
+                </el-timeline-item>
+              </el-timeline>
+              <p v-else class="hint">暂无跟踪记录</p>
+            </el-card>
+
+            <el-card v-if="canContract" class="detail-card">
+              <template #header>
+                <div class="card-header">
+                  <span class="card-title">关联合同</span>
+                  <span class="card-badge mono-num">{{ contracts.length }}</span>
+                </div>
+              </template>
+              <p v-if="contracts.length === 0" class="hint">尚未关联合同</p>
+              <ul v-else class="contract-list">
+                <li v-for="item in contracts" :key="item.id">
+                  <el-button link type="primary" @click="router.push(`/contracts/${item.id}`)">
+                    {{ item.contractNo }} {{ item.title }}
+                  </el-button>
+                </li>
+              </ul>
+            </el-card>
+
+            <EntityTimeline
+              v-if="detail"
+              entity-type="opportunity"
+              :entity-id="detail.id"
+              title="跨模块动态"
+              :exclude-event-types="['activity']"
+              empty-text="暂无跨模块动态"
+              variant="plain"
+            />
+          </div>
         </div>
       </template>
     </MotionReveal>
-  </el-card>
+  </div>
 </template>
 
 <style scoped>
-.header-row {
+.opp-detail-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.back-link {
+  align-self: flex-start;
+  padding: 0;
+  font-size: 13px;
+  color: var(--rd-muted);
+  margin-bottom: -4px;
+}
+
+.opp-hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 4px 0 8px;
+}
+
+.opp-hero__main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.opp-hero__eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rd-muted);
+  letter-spacing: 0.04em;
+}
+
+.opp-hero__title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.opp-hero__title-row h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--rd-ink);
+  line-height: 1.2;
+}
+
+.opp-hero__sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--rd-muted);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sub-sep {
+  margin: 0 4px;
+  color: var(--rd-line-dark, #cbd5e1);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  box-shadow: var(--rd-shadow-sm);
+}
+
+.summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 18px;
+  border-right: 1px solid var(--rd-line);
+}
+
+.summary-card:last-child {
+  border-right: 0;
+}
+
+.summary-card:first-child {
+  box-shadow: inset 3px 0 0 var(--rd-accent);
+}
+
+.summary-card__label {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.summary-card__value {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--rd-ink);
+}
+
+.summary-card__unit {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--rd-muted);
+  margin-left: 2px;
+}
+
+.mono-num {
+  font-family: var(--rd-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.opp-warning-alert {
+  margin-top: 4px;
+}
+
+.opp-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.opp-layout__main,
+.opp-layout__aside {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.detail-card {
+  --el-card-border-color: var(--rd-line);
+  --el-card-border-radius: var(--rd-radius-lg);
+}
+
+.card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 0;
 }
-.header-actions {
-  display: flex;
-  gap: 8px;
+
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--rd-ink);
 }
-.save-basics {
-  margin-top: 8px;
+
+.card-badge {
+  font-size: 12px;
+  color: var(--rd-muted);
+  background: var(--rd-paper);
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--rd-line);
 }
-.sections {
-  margin-top: 12px;
-}
-.actions {
-  margin-top: 12px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
+
 .status-row {
   display: flex;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
 }
+
 .track-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-  max-width: min(520px, 100%);
+  gap: 10px;
 }
+
 .feed {
   padding-left: 4px;
+  margin-top: 8px;
 }
+
 .hint {
   color: var(--el-text-color-secondary);
   font-size: 13px;
+  margin: 0;
 }
+
 .contract-list {
   margin: 0;
   padding-left: 18px;
 }
-h4 {
-  margin: 0 0 8px;
-  font-size: 14px;
-  font-weight: 600;
+
+@media (max-width: 960px) {
+  .opp-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .summary-card:nth-child(2) {
+    border-right: 0;
+  }
+
+  .summary-card:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--rd-line);
+  }
 }
 </style>

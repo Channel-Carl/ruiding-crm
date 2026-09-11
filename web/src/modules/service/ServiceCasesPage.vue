@@ -521,6 +521,7 @@ function onCreated(created: ServiceCasePublic) {
 .stat-card__value {
   font-size: 24px;
   font-weight: 700;
+  font-family: var(--rd-mono);
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
   color: var(--rd-ink);

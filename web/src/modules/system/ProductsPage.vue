@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
+import { Plus } from '@element-plus/icons-vue';
 import type { ProductPublic } from '@ruiding/shared';
 import {
   activateProduct,
@@ -125,8 +126,7 @@ async function onToggle(row: ProductPublic) {
     }
     await load();
   } catch (error) {
-    errorMessage.value =
-      formatApiError(error, '更新失败');
+    errorMessage.value = formatApiError(error, '更新失败');
   }
 }
 
@@ -134,78 +134,96 @@ async function openDetail(row: ProductPublic) {
   try {
     detail.value = await getProduct(row.id);
   } catch (error) {
-    ElMessage.error(
-      formatApiError(error, '无法读取详情'),
-    );
+    ElMessage.error(formatApiError(error, '无法读取详情'));
   }
 }
 </script>
 
 <template>
-  <el-card>
-    <template #header>
-      <div class="header-row">
-        <span>产品型号</span>
-        <el-button v-if="canEdit" type="primary" @click="openCreate">新建产品</el-button>
+  <div class="products-page">
+    <header class="page-head">
+      <div>
+        <h1>产品型号</h1>
+        <p class="hint">统一维护仪器设备品牌、型号与产品基础信息</p>
       </div>
-    </template>
-    <div class="filters">
-      <el-input
-        :model-value="q"
-        placeholder="搜索品牌/型号/名称"
-        @update:model-value="setQuery({ q: $event, page: 1 })"
-      />
-      <el-input
-        :model-value="brand"
-        placeholder="品牌"
-        @update:model-value="setQuery({ brand: $event, page: 1 })"
-      />
-      <el-input
-        :model-value="category"
-        placeholder="类别"
-        @update:model-value="setQuery({ category: $event, page: 1 })"
-      />
-      <el-checkbox
-        :model-value="includeInactive"
-        @update:model-value="setQuery({ includeInactive: $event ? '1' : undefined, page: 1 })"
-      >
-        含停用
-      </el-checkbox>
-    </div>
-    <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}`">
-      <el-skeleton v-if="loading" :rows="5" animated />
-      <el-empty
-        v-else-if="items.length === 0"
-        :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的产品')"
-      />
-      <el-table v-else :data="items">
-        <el-table-column prop="brand" label="品牌" />
-        <el-table-column prop="model" label="型号" />
-        <el-table-column prop="name" label="名称" />
-        <el-table-column prop="category" label="类别" />
-        <el-table-column label="状态">
-          <template #default="{ row }">{{ row.isActive ? '启用' : '停用' }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="260">
-          <template #default="{ row }">
-            <el-button @click="openDetail(row)">详情</el-button>
-            <el-button v-if="canEdit" @click="openEdit(row)">编辑</el-button>
-            <el-button v-if="canEdit" @click="onToggle(row)">{{
-              row.isActive ? '停用' : '启用'
-            }}</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-pagination
-        v-if="total > 20"
-        layout="prev, pager, next"
-        :total="total"
-        :page-size="20"
-        :current-page="page"
-        @current-change="setQuery({ page: $event })"
-      />
-    </MotionReveal>
+      <el-button v-if="canEdit" type="primary" @click="openCreate">
+        <el-icon class="btn-icon"><Plus /></el-icon>新建产品
+      </el-button>
+    </header>
+
+    <el-card class="list-card">
+      <div class="filters">
+        <el-input
+          :model-value="q"
+          placeholder="搜索品牌/型号/名称"
+          clearable
+          @update:model-value="setQuery({ q: $event, page: 1 })"
+        />
+        <el-input
+          :model-value="brand"
+          placeholder="品牌"
+          clearable
+          @update:model-value="setQuery({ brand: $event, page: 1 })"
+        />
+        <el-input
+          :model-value="category"
+          placeholder="类别"
+          clearable
+          @update:model-value="setQuery({ category: $event, page: 1 })"
+        />
+        <el-checkbox
+          :model-value="includeInactive"
+          @update:model-value="setQuery({ includeInactive: $event ? '1' : undefined, page: 1 })"
+        >
+          含停用
+        </el-checkbox>
+      </div>
+
+      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+
+      <MotionReveal :content-key="loading ? 'loading' : `${page}-${total}`">
+        <el-skeleton v-if="loading" :rows="5" animated />
+        <el-empty
+          v-else-if="items.length === 0"
+          :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的产品')"
+        />
+        <el-table v-else :data="items" class="product-table">
+          <el-table-column prop="brand" label="品牌" min-width="120" />
+          <el-table-column prop="model" label="型号" min-width="140" />
+          <el-table-column prop="name" label="名称" min-width="200" />
+          <el-table-column prop="category" label="类别" min-width="110" />
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
+                {{ row.isActive ? '启用' : '停用' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="180" align="right">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+              <el-button v-if="canEdit" link type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button
+                v-if="canEdit"
+                link
+                :type="row.isActive ? 'danger' : 'success'"
+                @click="onToggle(row)"
+              >
+                {{ row.isActive ? '停用' : '启用' }}
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination
+          v-if="total > 20"
+          layout="prev, pager, next"
+          :total="total"
+          :page-size="20"
+          :current-page="page"
+          @current-change="setQuery({ page: $event })"
+        />
+      </MotionReveal>
+    </el-card>
 
     <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body>
       <el-form label-position="top">
@@ -242,19 +260,59 @@ async function openDetail(row: ProductPublic) {
         }}</el-descriptions-item>
       </el-descriptions>
     </el-dialog>
-  </el-card>
+  </div>
 </template>
 
 <style scoped>
-.header-row,
+.products-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+.hint {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.btn-icon {
+  margin-right: 4px;
+}
+
+.list-card {
+  --el-card-border-color: var(--rd-line);
+  --el-card-border-radius: var(--rd-radius-lg);
+  --el-card-padding: 16px 20px;
+}
+
 .filters {
   display: flex;
   gap: 12px;
   align-items: center;
-  margin-bottom: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
 }
-.header-row {
-  justify-content: space-between;
-  margin-bottom: 0;
+
+.product-table {
+  width: 100%;
 }
 </style>

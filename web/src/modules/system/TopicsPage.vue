@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { Plus } from '@element-plus/icons-vue';
 import type { ResearchTopicPublic } from '@ruiding/shared';
 import {
   activateTopic,
@@ -113,8 +114,7 @@ async function onToggle(node: ResearchTopicPublic) {
     await load();
   } catch (error) {
     if (error !== 'cancel') {
-      errorMessage.value =
-        formatApiError(error, '更新失败');
+      errorMessage.value = formatApiError(error, '更新失败');
     }
   }
 }
@@ -141,49 +141,63 @@ async function onMove() {
 </script>
 
 <template>
-  <el-card>
-    <template #header>
-      <div class="header-row">
-        <span>研究方向</span>
-        <el-button
-          v-if="canEdit"
-          type="primary"
-          data-testid="topic-create"
-          @click="createOpen = true"
-          >新建</el-button
-        >
+  <div class="topics-page">
+    <header class="page-head">
+      <div>
+        <h1>研究方向</h1>
+        <p class="hint">维护高校科研方向、课题领域与重点学科树状层级</p>
       </div>
-    </template>
-    <el-input v-model="keyword" placeholder="搜索研究方向" class="search" />
-    <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-    <MotionReveal :content-key="loading ? 'loading' : String(filteredTree.length)">
-      <el-skeleton v-if="loading" :rows="6" animated />
-      <el-empty
-        v-else-if="filteredTree.length === 0"
-        :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的研究方向')"
-      />
-      <el-tree
-        v-else
-        :data="filteredTree"
-        node-key="id"
-        default-expand-all
-        :props="{ label: 'name', children: 'children' }"
+      <el-button
+        v-if="canEdit"
+        type="primary"
+        data-testid="topic-create"
+        @click="createOpen = true"
       >
-        <template #default="{ data }">
-          <span class="tree-row">
-            <span>{{ data.name }}</span>
-            <el-tag v-if="!data.isActive" size="small" type="info">停用</el-tag>
-            <span v-if="canEdit" class="actions">
-              <el-button link type="primary" @click="onRename(data)">重命名</el-button>
-              <el-button link type="primary" @click="openMove(data)">移动</el-button>
-              <el-button link type="primary" @click="onToggle(data)">{{
-                data.isActive ? '停用' : '启用'
-              }}</el-button>
-            </span>
-          </span>
-        </template>
-      </el-tree>
-    </MotionReveal>
+        <el-icon class="btn-icon"><Plus /></el-icon>新建方向
+      </el-button>
+    </header>
+
+    <el-card class="list-card">
+      <div class="filters">
+        <el-input v-model="keyword" placeholder="搜索研究方向名称" clearable class="search-input" />
+      </div>
+
+      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+
+      <MotionReveal :content-key="loading ? 'loading' : String(filteredTree.length)">
+        <el-skeleton v-if="loading" :rows="6" animated />
+        <el-empty
+          v-else-if="filteredTree.length === 0"
+          :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的研究方向')"
+        />
+        <div v-else class="tree-container">
+          <el-tree
+            :data="filteredTree"
+            node-key="id"
+            default-expand-all
+            :props="{ label: 'name', children: 'children' }"
+          >
+            <template #default="{ data }">
+              <span class="tree-row">
+                <span class="tree-name">{{ data.name }}</span>
+                <el-tag v-if="!data.isActive" size="small" type="info" effect="light">已停用</el-tag>
+                <span v-if="canEdit" class="actions">
+                  <el-button link type="primary" @click.stop="onRename(data)">重命名</el-button>
+                  <el-button link type="primary" @click.stop="openMove(data)">移动</el-button>
+                  <el-button
+                    link
+                    :type="data.isActive ? 'danger' : 'success'"
+                    @click.stop="onToggle(data)"
+                  >
+                    {{ data.isActive ? '停用' : '启用' }}
+                  </el-button>
+                </span>
+              </span>
+            </template>
+          </el-tree>
+        </div>
+      </MotionReveal>
+    </el-card>
 
     <el-dialog v-model="createOpen" title="新建研究方向" append-to-body>
       <el-form label-position="top">
@@ -196,6 +210,7 @@ async function onMove() {
             clearable
             filterable
             placeholder="无上级（作为顶级，仅显示启用项）"
+            style="width: 100%"
           >
             <el-option
               v-for="node in selectableParents"
@@ -213,9 +228,15 @@ async function onMove() {
     </el-dialog>
 
     <el-dialog v-model="moveOpen" title="移动研究方向" append-to-body>
-      <p v-if="moving">当前路径：{{ moving.path.join(' / ') }}</p>
+      <p v-if="moving" class="move-path">当前路径：{{ moving.path.join(' / ') }}</p>
       <el-form-item label="新的上级分类">
-        <el-select v-model="moveParentId" clearable filterable placeholder="无上级（作为顶级）">
+        <el-select
+          v-model="moveParentId"
+          clearable
+          filterable
+          placeholder="无上级（作为顶级）"
+          style="width: 100%"
+        >
           <el-option
             v-for="node in selectableParents.filter((item) => item.id !== moving?.id)"
             :key="node.id"
@@ -224,31 +245,93 @@ async function onMove() {
           />
         </el-select>
       </el-form-item>
-      <p>移动后路径：{{ moveTargetPath }}{{ moving ? ` / ${moving.name}` : '' }}</p>
+      <p class="move-preview">移动后路径：{{ moveTargetPath }}{{ moving ? ` / ${moving.name}` : '' }}</p>
       <template #footer>
         <el-button @click="moveOpen = false">取消</el-button>
         <el-button type="primary" @click="onMove">确认移动</el-button>
       </template>
     </el-dialog>
-  </el-card>
+  </div>
 </template>
 
 <style scoped>
-.header-row {
+.topics-page {
   display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
+  gap: 12px;
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+
+.hint {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+
+.btn-icon {
+  margin-right: 4px;
+}
+
+.list-card {
+  --el-card-border-color: var(--rd-line);
+  --el-card-border-radius: var(--rd-radius-lg);
+  --el-card-padding: 16px 20px;
+}
+
+.filters {
+  display: flex;
+  gap: 12px;
   align-items: center;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
 }
-.search {
-  margin: 12px 0;
+
+.search-input {
+  max-width: 360px;
 }
+
+.tree-container {
+  padding: 4px 0;
+}
+
 .tree-row {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
   width: 100%;
+  padding-right: 8px;
 }
+
+.tree-name {
+  font-weight: 500;
+}
+
 .actions {
+  display: inline-flex;
+  gap: 8px;
   margin-left: auto;
+}
+
+.move-path,
+.move-preview {
+  margin: 8px 0;
+  color: var(--rd-ink-soft);
+  font-size: 13px;
 }
 </style>
