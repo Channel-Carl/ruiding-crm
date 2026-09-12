@@ -64,7 +64,7 @@ export const accountPermission = sqliteTable(
     primaryKey({ columns: [table.accountId, table.module] }),
     check(
       'account_permission_module',
-      sql`${table.module} IN ('customer_map','research','opportunity','work','contract','payment','asset','service','dashboard','system')`,
+      sql`${table.module} IN ('customer_map','research','opportunity','work','contract','payment','asset','service','dashboard','system','procurement','inventory','delivery','supply_cost')`,
     ),
     check('account_permission_can_view', sql`${table.canView} IN (0, 1)`),
     check('account_permission_can_edit', sql`${table.canEdit} IN (0, 1)`),

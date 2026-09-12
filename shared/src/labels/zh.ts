@@ -38,6 +38,10 @@ export const PERMISSION_MODULE_LABELS: Record<string, string> = {
   service: '售后',
   dashboard: '经营看板',
   system: '系统管理',
+  procurement: '采购管理',
+  inventory: '库存管理',
+  delivery: '交付发货',
+  supply_cost: '采购成本',
 };
 
 export const ORGANIZATION_TYPE_LABELS: Record<string, string> = {

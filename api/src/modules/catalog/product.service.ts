@@ -14,6 +14,9 @@ export function toPublicProduct(row: ProductRow) {
     name: row.name,
     category: row.category,
     description: row.description,
+    inventoryMode: row.inventory_mode as any,
+    unit: row.unit,
+    createsCustomerAsset: row.creates_customer_asset === 1,
     isActive: row.is_active === 1,
     rowVersion: row.row_version,
     createdAt: row.created_at,
@@ -28,6 +31,7 @@ export class ProductService {
     q?: string;
     brand?: string;
     category?: string;
+    inventoryMode?: string;
     includeInactive: boolean;
     sort: string;
     page: number;
@@ -38,6 +42,7 @@ export class ProductService {
       q: input.q,
       brand: input.brand,
       category: input.category,
+      inventoryMode: input.inventoryMode,
       includeInactive: input.includeInactive,
       sort: input.sort,
       limit: input.pageSize,
@@ -66,6 +71,9 @@ export class ProductService {
     name?: string;
     category?: string;
     description?: string | null;
+    inventoryMode?: string | null;
+    unit?: string | null;
+    createsCustomerAsset?: boolean;
     now: string;
     requestId: string;
     ipHash: string | null;
@@ -74,6 +82,9 @@ export class ProductService {
     const model = defaultText(input.model, '待定');
     const name = defaultText(input.name, '未命名产品');
     const category = defaultText(input.category, '未分类');
+    const inventoryMode = input.inventoryMode || null;
+    const unit = input.unit?.trim() || null;
+    const createsCustomerAsset = input.createsCustomerAsset === false ? 0 : 1;
     const brandNormalized = normalizeProductPart(brand);
     const modelNormalized = normalizeProductPart(model);
     if (!brandNormalized || !modelNormalized) {
@@ -95,8 +106,9 @@ export class ProductService {
           .prepare(
             `INSERT INTO product (
               brand, brand_normalized, model, model_normalized, name, category, description,
+              inventory_mode, unit, creates_customer_asset,
               is_active, row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
           )
           .bind(
             brand,
@@ -106,6 +118,9 @@ export class ProductService {
             name,
             category,
             input.description?.trim() || null,
+            inventoryMode,
+            unit,
+            createsCustomerAsset,
             input.now,
             input.now,
           ),
@@ -174,6 +189,9 @@ export class ProductService {
     name?: string;
     category?: string;
     description?: string | null;
+    inventoryMode?: string | null;
+    unit?: string | null;
+    createsCustomerAsset?: boolean;
     rowVersion: number;
     now: string;
     requestId: string;
@@ -206,11 +224,21 @@ export class ProductService {
     const name = input.name?.trim() ?? current.name;
     const category = input.category?.trim() ?? current.category;
     const description = input.description === undefined ? current.description : input.description?.trim() || null;
+    const inventoryMode = input.inventoryMode === undefined ? current.inventory_mode : input.inventoryMode || null;
+    const unit = input.unit === undefined ? current.unit : input.unit?.trim() || null;
+    const createsCustomerAsset =
+      input.createsCustomerAsset === undefined
+        ? current.creates_customer_asset
+        : input.createsCustomerAsset
+          ? 1
+          : 0;
     const result = await this.db
       .prepare(
         `UPDATE product SET
            brand = ?, brand_normalized = ?, model = ?, model_normalized = ?,
-           name = ?, category = ?, description = ?, updated_at = ?, row_version = row_version + 1
+           name = ?, category = ?, description = ?,
+           inventory_mode = ?, unit = ?, creates_customer_asset = ?,
+           updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
       )
       .bind(
@@ -221,6 +249,9 @@ export class ProductService {
         name,
         category,
         description,
+        inventoryMode,
+        unit,
+        createsCustomerAsset,
         input.now,
         input.id,
         input.rowVersion,

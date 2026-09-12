@@ -39,7 +39,16 @@ const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
 const editorOpen = ref(false);
 const editing = ref<ProductPublic | null>(null);
-const form = ref({ brand: '', model: '', name: '', category: '', description: '' });
+const form = ref({
+  brand: '',
+  model: '',
+  name: '',
+  category: '',
+  description: '',
+  inventoryMode: null as string | null,
+  unit: '',
+  createsCustomerAsset: true,
+});
 const detail = ref<ProductPublic | null>(null);
 
 const { setQuery } = useListRouteQuery();
@@ -47,6 +56,7 @@ const { setQuery } = useListRouteQuery();
 const q = computed(() => String(route.query.q ?? ''));
 const brand = computed(() => String(route.query.brand ?? ''));
 const category = computed(() => String(route.query.category ?? ''));
+const inventoryMode = computed(() => String(route.query.inventoryMode ?? ''));
 const includeInactive = computed(() => route.query.includeInactive === '1');
 const page = computed(() => Number(route.query.page ?? '1') || 1);
 
@@ -59,6 +69,7 @@ async function load() {
       q: q.value || undefined,
       brand: brand.value || undefined,
       category: category.value || undefined,
+      inventoryMode: inventoryMode.value || undefined,
       includeInactive: includeInactive.value,
       page: page.value,
       pageSize: 20,
@@ -78,7 +89,7 @@ onMounted(() => {
   void load();
 });
 watch(
-  () => [q.value, brand.value, category.value, includeInactive.value, page.value],
+  () => [q.value, brand.value, category.value, inventoryMode.value, includeInactive.value, page.value],
   () => {
     void load();
   },
@@ -86,7 +97,16 @@ watch(
 
 function openCreate() {
   editing.value = null;
-  form.value = { brand: '', model: '', name: '', category: '', description: '' };
+  form.value = {
+    brand: '',
+    model: '',
+    name: '',
+    category: '',
+    description: '',
+    inventoryMode: null,
+    unit: '',
+    createsCustomerAsset: true,
+  };
   editorOpen.value = true;
 }
 
@@ -98,6 +118,9 @@ function openEdit(row: ProductPublic) {
     name: row.name,
     category: row.category,
     description: row.description ?? '',
+    inventoryMode: row.inventoryMode ?? null,
+    unit: row.unit ?? '',
+    createsCustomerAsset: row.createsCustomerAsset,
   };
   editorOpen.value = true;
 }
@@ -109,9 +132,18 @@ function conflictText(error: unknown): string {
 async function onSave() {
   try {
     if (editing.value) {
-      await patchProduct(editing.value.id, { ...form.value, rowVersion: editing.value.rowVersion });
+      await patchProduct(editing.value.id, {
+        ...form.value,
+        unit: form.value.unit || null,
+        inventoryMode: form.value.inventoryMode || null,
+        rowVersion: editing.value.rowVersion,
+      });
     } else {
-      await createProduct(form.value);
+      await createProduct({
+        ...form.value,
+        unit: form.value.unit || null,
+        inventoryMode: form.value.inventoryMode || null,
+      });
     }
     editorOpen.value = false;
     await load();
@@ -174,6 +206,18 @@ async function openDetail(row: ProductPublic) {
           clearable
           @update:model-value="setQuery({ category: $event, page: 1 })"
         />
+        <el-select
+          :model-value="inventoryMode || undefined"
+          placeholder="库存管理模式"
+          clearable
+          style="width: 140px"
+          @update:model-value="setQuery({ inventoryMode: $event ? String($event) : undefined, page: 1 })"
+        >
+          <el-option label="序列号实物" value="serial" />
+          <el-option label="数量批次" value="batch" />
+          <el-option label="非库存品" value="none" />
+          <el-option label="待配置" value="unconfigured" />
+        </el-select>
         <el-checkbox
           :model-value="includeInactive"
           @update:model-value="setQuery({ includeInactive: $event ? '1' : undefined, page: 1 })"
@@ -195,7 +239,18 @@ async function openDetail(row: ProductPublic) {
           <el-table-column prop="model" label="型号" min-width="140" />
           <el-table-column prop="name" label="名称" min-width="200" />
           <el-table-column prop="category" label="类别" min-width="110" />
-          <el-table-column label="状态" width="90">
+          <el-table-column label="库存模式" width="110">
+            <template #default="{ row }">
+              <el-tag v-if="row.inventoryMode === 'serial'" type="success" size="small">序列号实物</el-tag>
+              <el-tag v-else-if="row.inventoryMode === 'batch'" type="primary" size="small">数量批次</el-tag>
+              <el-tag v-else-if="row.inventoryMode === 'none'" type="info" size="small">非库存品</el-tag>
+              <el-tag v-else type="warning" size="small">待配置</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="unit" label="单位" width="70">
+            <template #default="{ row }">{{ row.unit || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="80">
             <template #default="{ row }">
               <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
                 {{ row.isActive ? '启用' : '停用' }}
@@ -236,15 +291,31 @@ async function openDetail(row: ProductPublic) {
       </MotionReveal>
     </el-card>
 
-    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body>
+    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body width="560px">
       <el-form label-position="top">
-        <el-form-item label="品牌"><el-input v-model="form.brand" /></el-form-item>
-        <el-form-item label="型号"><el-input v-model="form.model" /></el-form-item>
-        <el-form-item label="名称"><el-input v-model="form.name" /></el-form-item>
-        <el-form-item label="类别"><el-input v-model="form.category" /></el-form-item>
-        <el-form-item label="说明"
-          ><el-input v-model="form.description" type="textarea"
-        /></el-form-item>
+        <el-form-item label="品牌" required><el-input v-model="form.brand" /></el-form-item>
+        <el-form-item label="型号" required><el-input v-model="form.model" /></el-form-item>
+        <el-form-item label="名称" required><el-input v-model="form.name" /></el-form-item>
+        <el-form-item label="类别" required><el-input v-model="form.category" /></el-form-item>
+        <el-form-item label="库存管理方式">
+          <el-select v-model="form.inventoryMode" placeholder="请选择模式（不选为待配置）" clearable style="width: 100%">
+            <el-option label="序列号实物 (一台一档、跟踪SN)" value="serial" />
+            <el-option label="数量批次 (按数量收发，无SN)" value="batch" />
+            <el-option label="非库存品 (服务/耗材/虚拟项)" value="none" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="计量单位">
+          <el-input v-model="form.unit" placeholder="例如：台、套、件、包、支" maxlength="20" />
+        </el-form-item>
+        <el-form-item label="合同设备台账">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <el-switch v-model="form.createsCustomerAsset" />
+            <span style="color: var(--rd-muted); font-size: 13px;">合同签署后是否在设备台账中自动生成客户设备占位</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="form.description" type="textarea" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editorOpen = false">取消</el-button>
@@ -263,6 +334,14 @@ async function openDetail(row: ProductPublic) {
         <el-descriptions-item label="型号">{{ detail.model }}</el-descriptions-item>
         <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
         <el-descriptions-item label="类别">{{ detail.category }}</el-descriptions-item>
+        <el-descriptions-item label="库存模式">
+          <el-tag v-if="detail.inventoryMode === 'serial'" type="success" size="small">序列号实物</el-tag>
+          <el-tag v-else-if="detail.inventoryMode === 'batch'" type="primary" size="small">数量批次</el-tag>
+          <el-tag v-else-if="detail.inventoryMode === 'none'" type="info" size="small">非库存品</el-tag>
+          <el-tag v-else type="warning" size="small">待配置</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="计量单位">{{ detail.unit || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="生成设备占位">{{ detail.createsCustomerAsset ? '是' : '否' }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{
           detail.isActive ? '启用' : '停用'
         }}</el-descriptions-item>

@@ -9,6 +9,9 @@ export type ProductRow = {
   name: string;
   category: string;
   description: string | null;
+  inventory_mode: string | null;
+  unit: string | null;
+  creates_customer_asset: number;
   is_active: number;
   row_version: number;
   created_at: string;
@@ -41,6 +44,7 @@ export class ProductRepository {
     q?: string;
     brand?: string;
     category?: string;
+    inventoryMode?: string;
     includeInactive: boolean;
     sort: string;
     limit: number;
@@ -59,6 +63,12 @@ export class ProductRepository {
     if (input.category) {
       where.push('category = ?');
       params.push(input.category);
+    }
+    if (input.inventoryMode === 'unconfigured') {
+      where.push('inventory_mode IS NULL');
+    } else if (input.inventoryMode) {
+      where.push('inventory_mode = ?');
+      params.push(input.inventoryMode);
     }
     if (input.q) {
       where.push(`(brand LIKE ? ESCAPE '\\' OR model LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')`);

@@ -15,6 +15,8 @@ import {
   TrendCharts,
   User,
   UserFilled,
+  Van,
+  Goods,
 } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
 import { prefetchRoute } from '../lib/prefetch';
@@ -147,6 +149,20 @@ function prefetchPath(path: string) {
       >
         <el-icon><Service /></el-icon>
         <template #title><span class="aside-label">售后中心</span></template>
+      </el-menu-item>
+    </el-menu-item-group>
+    <el-menu-item-group
+      v-if="auth.canView('procurement') || auth.canView('inventory') || auth.canView('delivery')"
+      title="供应链与履约"
+    >
+      <el-menu-item
+        v-if="auth.canView('procurement')"
+        index="/suppliers"
+        title="供应商管理"
+        @mouseenter="prefetchPath('/suppliers')"
+      >
+        <el-icon><Goods /></el-icon>
+        <template #title><span class="aside-label">供应商</span></template>
       </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group title="知识与产品">

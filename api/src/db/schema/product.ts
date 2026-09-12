@@ -12,6 +12,9 @@ export const product = sqliteTable(
     name: text('name').notNull(),
     category: text('category').notNull(),
     description: text('description'),
+    inventoryMode: text('inventory_mode'),
+    unit: text('unit'),
+    createsCustomerAsset: integer('creates_customer_asset').notNull().default(1),
     isActive: integer('is_active').notNull().default(1),
     rowVersion: integer('row_version').notNull().default(1),
     createdAt: text('created_at').notNull(),
@@ -20,6 +23,11 @@ export const product = sqliteTable(
   (table) => [
     uniqueIndex('uq_product_brand_model').on(table.brandNormalized, table.modelNormalized),
     index('idx_product_active_category').on(table.isActive, table.category, table.brand, table.model),
+    check(
+      'product_inventory_mode',
+      sql`${table.inventoryMode} IS NULL OR ${table.inventoryMode} IN ('serial', 'batch', 'none')`,
+    ),
+    check('product_creates_customer_asset', sql`${table.createsCustomerAsset} IN (0, 1)`),
     check('product_is_active', sql`${table.isActive} IN (0, 1)`),
     check('product_row_version', sql`${table.rowVersion} >= 1`),
   ],

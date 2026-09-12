@@ -163,6 +163,18 @@ export const router = createRouter({
           component: () => import('../modules/system/AuditLogsPage.vue'),
           meta: { admin: true },
         },
+        {
+          path: 'suppliers',
+          name: 'suppliers',
+          component: () => import('../modules/procurement/SuppliersPage.vue'),
+          meta: { module: 'procurement' },
+        },
+        {
+          path: 'suppliers/:id',
+          name: 'supplier-detail',
+          component: () => import('../modules/procurement/SupplierDetailPage.vue'),
+          meta: { module: 'procurement' },
+        },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

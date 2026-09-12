@@ -25,3 +25,4 @@ export {
 export { asset, assetHistory, jobRun } from './asset';
 export { serviceAction, serviceCase, serviceCaseAsset, servicePart } from './service';
 export { notification } from './service';
+export { supplier, productSupplier } from './supplier';

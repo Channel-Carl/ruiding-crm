@@ -5,6 +5,7 @@ export async function listProducts(params: {
   q?: string;
   brand?: string;
   category?: string;
+  inventoryMode?: string;
   includeInactive?: boolean;
   page?: number;
   pageSize?: number;
@@ -13,6 +14,7 @@ export async function listProducts(params: {
   if (params.q) search.set('q', params.q);
   if (params.brand) search.set('brand', params.brand);
   if (params.category) search.set('category', params.category);
+  if (params.inventoryMode) search.set('inventoryMode', params.inventoryMode);
   if (params.includeInactive) search.set('includeInactive', 'true');
   if (params.page) search.set('page', String(params.page));
   if (params.pageSize) search.set('pageSize', String(params.pageSize));
@@ -30,6 +32,9 @@ export async function createProduct(input: {
   name: string;
   category: string;
   description?: string | null;
+  inventoryMode?: string | null;
+  unit?: string | null;
+  createsCustomerAsset?: boolean;
 }): Promise<ProductPublic> {
   return apiRequest('/api/v1/products', { method: 'POST', body: JSON.stringify(input) });
 }
@@ -42,6 +47,9 @@ export async function patchProduct(
     name?: string;
     category?: string;
     description?: string | null;
+    inventoryMode?: string | null;
+    unit?: string | null;
+    createsCustomerAsset?: boolean;
     rowVersion: number;
   },
 ): Promise<ProductPublic> {

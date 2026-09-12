@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PERMISSION_MODULES } from '../enums/modules';
 
 export const usernameSchema = z.string().min(1, '请填写用户名').max(64, '用户名太长，请缩短后再试');
 export const displayNameSchema = z.string().min(1, '请填写姓名').max(100, '姓名太长，请缩短后再试');
@@ -55,18 +56,7 @@ export const changePasswordRequestSchema = z.object({
 });
 
 export const modulePermissionSchema = z.object({
-  module: z.enum([
-    'customer_map',
-    'research',
-    'opportunity',
-    'work',
-    'contract',
-    'payment',
-    'asset',
-    'service',
-    'dashboard',
-    'system',
-  ]),
+  module: z.enum(PERMISSION_MODULES),
   canView: z.boolean(),
   canEdit: z.boolean(),
   canArchive: z.boolean(),

@@ -28,6 +28,7 @@ catalogRoutes.get('/products', requireAuth, async (c) => {
     q: c.req.query('q')?.trim() || undefined,
     brand: c.req.query('brand')?.trim() || undefined,
     category: c.req.query('category')?.trim() || undefined,
+    inventoryMode: c.req.query('inventoryMode')?.trim() || undefined,
     includeInactive: queryFlag(c.req.query('includeInactive')),
     sort: PRODUCT_SORT.has(sort) ? sort : 'brand',
     page: queryInt(c.req.query('page'), 1, 1, 10000),

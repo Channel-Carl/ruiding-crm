@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const INVENTORY_MODES = ['serial', 'batch', 'none'] as const;
+export type InventoryMode = (typeof INVENTORY_MODES)[number];
+
 export const productPublicSchema = z.object({
   id: z.number().int().positive(),
   brand: z.string(),
@@ -7,6 +10,9 @@ export const productPublicSchema = z.object({
   name: z.string(),
   category: z.string(),
   description: z.string().nullable(),
+  inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
+  unit: z.string().nullable().optional(),
+  createsCustomerAsset: z.boolean().default(true),
   isActive: z.boolean(),
   rowVersion: z.number().int().positive(),
   createdAt: z.string(),
@@ -21,6 +27,9 @@ export const createProductRequestSchema = z.object({
   name: z.string().max(200).optional(),
   category: z.string().max(100).optional(),
   description: z.string().max(2000).nullable().optional(),
+  inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
+  unit: z.string().trim().max(20).nullable().optional(),
+  createsCustomerAsset: z.boolean().optional(),
 });
 
 export const patchProductRequestSchema = z.object({
@@ -29,6 +38,9 @@ export const patchProductRequestSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   category: z.string().min(1).max(100).optional(),
   description: z.string().max(2000).nullable().optional(),
+  inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
+  unit: z.string().trim().max(20).nullable().optional(),
+  createsCustomerAsset: z.boolean().optional(),
   rowVersion: z.number().int().positive(),
 });
 

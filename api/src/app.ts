@@ -23,6 +23,7 @@ import { dashboardRoutes } from './modules/dashboard/dashboard.route';
 import { notificationRoutes } from './modules/notification/notification.route';
 import { searchRoutes } from './modules/search/search.route';
 import { pricingAnalysisRoutes } from './modules/catalog/pricing-analysis.route';
+import { supplierRoutes } from './modules/procurement/supplier.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -53,6 +54,7 @@ export function createApp() {
   v1.route('/', dashboardRoutes);
   v1.route('/', notificationRoutes);
   v1.route('/', searchRoutes);
+  v1.route('/', supplierRoutes);
   app.route('/api/v1', v1);
 
   return app;

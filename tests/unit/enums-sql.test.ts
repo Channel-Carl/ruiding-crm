@@ -14,7 +14,7 @@ const migration = readFileSync(
   'utf8',
 );
 const permissionMigration = readFileSync(
-  path.join(process.cwd(), 'migrations', '0015_split_contract_payment_permissions.sql'),
+  path.join(process.cwd(), 'migrations', '0017_supply_chain_foundation.sql'),
   'utf8',
 );
 const orgTypeMigration = readFileSync(

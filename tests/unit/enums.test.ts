@@ -4,7 +4,7 @@ import { ERROR_CODES, ERROR_HTTP_STATUS, PERMISSION_MODULES } from '@ruiding/sha
 import { describe, expect, it } from 'vitest';
 
 const permissionMigration = readFileSync(
-  path.join(process.cwd(), 'migrations', '0015_split_contract_payment_permissions.sql'),
+  path.join(process.cwd(), 'migrations', '0017_supply_chain_foundation.sql'),
   'utf8',
 );
 
@@ -13,7 +13,7 @@ describe('slice 1 shared enums', () => {
     for (const moduleName of PERMISSION_MODULES) {
       expect(permissionMigration).toContain(`'${moduleName}'`);
     }
-    expect(PERMISSION_MODULES).toHaveLength(10);
+    expect(PERMISSION_MODULES).toHaveLength(14);
   });
 
   it('maps every error code to a status', () => {
