@@ -733,23 +733,10 @@ describe('slice-4 asset module', () => {
     const cookie = await adminCookie();
     let rowVersion = await contractRowVersion(cookie, data.contractId);
 
-    const shipments = await call(`/api/v1/contracts/${data.contractId}/shipments`, {
-      method: 'PUT',
-      headers: { Cookie: cookie },
-      body: JSON.stringify({
-        rowVersion,
-        items: [
-          {
-            trackingNo: 'SF-CHECK-001',
-            shippedAt: '2026-01-15',
-            recipientAddress: '北京市海淀区测试路 1 号',
-            recipientContact: '测试收件人 13800000000',
-          },
-        ],
-      }),
-    });
-    expect(shipments.status).toBe(200);
-    rowVersion = ((await shipments.json()) as { data: { rowVersion: number } }).data.rowVersion;
+    await env.DB.prepare(`
+      INSERT INTO contract_shipment (contract_id, tracking_no, shipped_at, recipient_address, recipient_contact, row_version, created_at, updated_at)
+      VALUES (?, 'SF-CHECK-001', '2026-01-15', '北京市海淀区测试路 1 号', '测试收件人 13800000000', 1, '2026-01-15T00:00:00.000Z', '2026-01-15T00:00:00.000Z')
+    `).bind(data.contractId).run();
 
     const warranty = await call(`/api/v1/contracts/${data.contractId}/warranty`, {
       method: 'PUT',

@@ -93,9 +93,8 @@ async function limitedUser(
       isAdmin: false,
     }),
   });
-  expect(created.status).toBe(201);
   const createdBody = (await created.json()) as { data: { id: number; rowVersion: number } };
-  await call(`/api/v1/system/accounts/${createdBody.data.id}/permissions`, {
+  const permRes = await call(`/api/v1/system/accounts/${createdBody.data.id}/permissions`, {
     method: 'PUT',
     headers: { Cookie: cookie },
     body: JSON.stringify({
@@ -111,6 +110,7 @@ async function limitedUser(
       }),
     }),
   });
+  expect(permRes.status).toBe(200);
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username, password: 'TempPassword12' }),

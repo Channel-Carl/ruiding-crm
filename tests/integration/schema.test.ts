@@ -13,6 +13,7 @@ import {
   SLICE03_TABLES,
   SLICE04_INDEXES,
   SLICE04_TABLES,
+  SUPPLY_CHAIN_TABLES,
 } from '../fixtures/slice01-schema';
 
 interface TableInfoRow {
@@ -77,7 +78,13 @@ describe('slice 1 schema', () => {
          AND name != 'd1_migrations'
        ORDER BY name`,
     ).all<{ name: string }>();
-    const expected = [...SLICE01_TABLES, ...SLICE02_TABLES, ...SLICE03_TABLES, ...SLICE04_TABLES];
+    const expected = [
+      ...SLICE01_TABLES,
+      ...SLICE02_TABLES,
+      ...SLICE03_TABLES,
+      ...SLICE04_TABLES,
+      ...SUPPLY_CHAIN_TABLES,
+    ];
     expect(rows.results.map((row) => row.name).sort()).toEqual(expected.sort());
   });
 

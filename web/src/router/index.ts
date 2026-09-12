@@ -217,6 +217,12 @@ export const router = createRouter({
           component: () => import('../modules/delivery/DeliveryDetailPage.vue'),
           meta: { module: 'delivery' },
         },
+        {
+          path: 'inventory/returns-adjustments',
+          name: 'returns-adjustments',
+          component: () => import('../modules/inventory/ReturnsAdjustmentsWorkbenchPage.vue'),
+          meta: { module: 'inventory' },
+        },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

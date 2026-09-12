@@ -28,6 +28,7 @@ import { inventoryRoutes } from './modules/inventory/inventory.route';
 import { procurementRoutes } from './modules/procurement/procurement.route';
 import { allocationRoutes } from './modules/allocation/allocation.route';
 import { deliveryRoutes } from './modules/delivery/delivery.route';
+import { returnsCostsRoutes } from './modules/returns-costs/returns-costs.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -63,6 +64,7 @@ export function createApp() {
   v1.route('/', procurementRoutes);
   v1.route('/', allocationRoutes);
   v1.route('/', deliveryRoutes);
+  v1.route('/', returnsCostsRoutes);
   app.route('/api/v1', v1);
 
   return app;

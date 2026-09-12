@@ -506,3 +506,54 @@ export const DELIVERY_ORDER_STATUS_LABELS: Record<string, string> = {
   reversed: '已冲销',
 };
 
+export const SALES_RETURN_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  received: '已退回',
+  inspected: '已质检',
+  completed: '已完成',
+  cancelled: '已取消',
+};
+
+export const SALES_RETURN_ACTION_LABELS: Record<string, string> = {
+  refulfill: '重新履约',
+  cancel_order: '取消订单',
+  unsettled: '待定',
+};
+
+export const PURCHASE_RETURN_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  shipped: '已发出退货',
+  completed: '已完成',
+  cancelled: '已取消',
+};
+
+export const INVENTORY_ADJUSTMENT_TYPE_LABELS: Record<string, string> = {
+  stock_in_opening: '期初入库',
+  stock_in_found: '盘盈入库',
+  stock_out_loss: '盘亏出库',
+  stock_out_scrap: '报废出库',
+  quantity_correction: '数量纠偏',
+};
+
+export const COST_COMPONENT_TYPE_LABELS: Record<string, string> = {
+  purchase_price: '采购采购价',
+  freight_insurance: '国际运保费',
+  customs_duty: '关税税费',
+  customs_clearance: '报关代理费',
+  domestic_logistics: '国内物流运费',
+  other_direct: '其他直接费用',
+};
+
+export const COST_ALLOCATION_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  confirmed: '已生效',
+  superseded: '已作废',
+};
+
+export const COST_CONFIRMATION_STATUS_LABELS: Record<string, string> = {
+  pending: '待补费用',
+  estimated: '暂估成本',
+  confirmed: '最终确认',
+};
+
+

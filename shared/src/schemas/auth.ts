@@ -128,7 +128,7 @@ export const deleteAccountRequestSchema = z.object({
 
 export const putPermissionsRequestSchema = z.object({
   rowVersion: z.number().int().positive(),
-  permissions: z.array(modulePermissionSchema).min(9).max(10),
+  permissions: z.array(modulePermissionSchema).min(9).max(PERMISSION_MODULES.length),
   contractFieldPermissions: contractFieldPermissionsSchema.optional(),
 });
 

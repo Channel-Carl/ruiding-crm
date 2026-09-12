@@ -53,4 +53,19 @@ export {
   deliveryReceiptItem,
   deliveryReversal,
 } from './delivery';
+export {
+  salesReturn,
+  salesReturnItem,
+  purchaseReturn,
+  purchaseReturnItem,
+  inventoryAdjustment,
+  inventoryOpeningBalance,
+} from './returns-adjustments';
+export {
+  costComponent,
+  costAllocationVersion,
+  costAllocationEntry,
+  costConfirmationEvent,
+} from './supply-cost';
+
 

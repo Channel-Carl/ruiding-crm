@@ -211,8 +211,11 @@ export class ContractRepository {
       where.push(
         `c.status IN ('signed', 'performing', 'completed')
          AND EXISTS (SELECT 1 FROM payment_installment oi WHERE oi.contract_id = c.id AND oi.cancelled_at IS NULL)
-          AND (SELECT MAX(d.shipped_date) FROM delivery_order d
-               WHERE d.contract_id = c.id AND d.archived_at IS NULL AND d.shipped_date IS NOT NULL AND d.status IN ('shipped', 'delivered')) <= ?
+          AND (SELECT MAX(shipped_at) FROM (
+                 SELECT s.shipped_at FROM contract_shipment s WHERE s.contract_id = c.id AND s.archived_at IS NULL AND s.shipped_at IS NOT NULL
+                 UNION ALL
+                 SELECT d.shipped_date AS shipped_at FROM delivery_order d WHERE d.contract_id = c.id AND d.archived_at IS NULL AND d.shipped_date IS NOT NULL AND d.status IN ('shipped', 'delivered')
+               )) <= ?
           AND c.amount_cents > ${EFFECTIVE_CONTRACT_RECEIVED_SQL}`,
       );
       params.push(input.shipmentCutoff);
@@ -230,7 +233,10 @@ export class ContractRepository {
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
       .all<ContractRow>();
-    return { rows: rows.results, total: countRow?.count ?? 0 };
+    return {
+      total: countRow?.count ?? 0,
+      rows: rows.results,
+    };
   }
 
   opportunityIds(contractId: number): Promise<number[]> {
@@ -270,24 +276,42 @@ export class ContractRepository {
   shipments(contractId: number): Promise<ContractShipmentRow[]> {
     return this.db
       .prepare(
-        `SELECT 
-           id,
-           contract_id,
-           tracking_no,
-           shipped_date AS shipped_at,
-           shipping_address AS recipient_address,
-           recipient_name AS recipient_contact,
-           remark,
-           row_version,
-           created_at,
-           updated_at,
-           archived_at,
-           archived_by_account_id
-         FROM delivery_order
-         WHERE contract_id = ? AND archived_at IS NULL
-         ORDER BY (shipped_date IS NULL) ASC, shipped_date DESC, id DESC`,
+        `SELECT * FROM (
+           SELECT 
+             id,
+             contract_id,
+             tracking_no,
+             shipped_date AS shipped_at,
+             shipping_address AS recipient_address,
+             recipient_name AS recipient_contact,
+             remark,
+             row_version,
+             created_at,
+             updated_at,
+             archived_at,
+             archived_by_account_id
+           FROM delivery_order
+           WHERE contract_id = ? AND archived_at IS NULL
+           UNION ALL
+           SELECT 
+             id,
+             contract_id,
+             tracking_no,
+             shipped_at,
+             recipient_address,
+             recipient_contact,
+             remark,
+             row_version,
+             created_at,
+             updated_at,
+             archived_at,
+             archived_by_account_id
+           FROM contract_shipment
+           WHERE contract_id = ? AND archived_at IS NULL
+         )
+         ORDER BY (shipped_at IS NULL) ASC, shipped_at DESC, id DESC`,
       )
-      .bind(contractId)
+      .bind(contractId, contractId)
       .all()
       .then((result) => result.results as never);
   }
