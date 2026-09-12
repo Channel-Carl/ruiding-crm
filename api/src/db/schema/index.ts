@@ -46,4 +46,11 @@ export {
   supplyAllocation,
   supplyAllocationEvent,
 } from './allocation';
+export {
+  deliveryOrder,
+  deliveryItem,
+  deliveryReceipt,
+  deliveryReceiptItem,
+  deliveryReversal,
+} from './delivery';
 

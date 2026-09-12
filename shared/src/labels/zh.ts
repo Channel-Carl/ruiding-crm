@@ -497,3 +497,12 @@ export const SUPPLY_ALLOCATION_EVENT_TYPE_LABELS: Record<string, string> = {
   consumed: '出库核销',
 };
 
+export const DELIVERY_ORDER_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  ready: '待发货',
+  shipped: '已发货',
+  delivered: '已签收',
+  cancelled: '已取消',
+  reversed: '已冲销',
+};
+

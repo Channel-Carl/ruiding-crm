@@ -11,9 +11,12 @@ import { EFFECTIVE_CONTRACT_RECEIVED_SQL } from '../lib/payment-sql';
 const BATCH_SIZE = 200;
 const ERROR_SUMMARY_MAX = 2000;
 
-const LATEST_CONTRACT_SHIPMENT_SQL = `(SELECT MAX(s.shipped_at)
-  FROM contract_shipment s
-  WHERE s.contract_id = c.id AND s.archived_at IS NULL AND s.shipped_at IS NOT NULL)`;
+const LATEST_CONTRACT_SHIPMENT_SQL = `(SELECT MAX(d.shipped_date)
+  FROM delivery_order d
+  WHERE d.contract_id = c.id
+    AND d.archived_at IS NULL
+    AND d.shipped_date IS NOT NULL
+    AND d.status IN ('shipped', 'delivered'))`;
 
 const ACTIVE_INSTALLMENT_ID_SQL = `(SELECT MIN(active_installment.id)
   FROM payment_installment active_installment

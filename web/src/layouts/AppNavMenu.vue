@@ -192,6 +192,15 @@ function prefetchPath(path: string) {
         <el-icon><Tickets /></el-icon>
         <template #title><span class="aside-label">库存流水</span></template>
       </el-menu-item>
+      <el-menu-item
+        v-if="auth.canView('delivery')"
+        index="/deliveries"
+        title="交付单与履约"
+        @mouseenter="prefetchPath('/deliveries')"
+      >
+        <el-icon><Van /></el-icon>
+        <template #title><span class="aside-label">交付履约</span></template>
+      </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group title="知识与产品">
       <el-menu-item

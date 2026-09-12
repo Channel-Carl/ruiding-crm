@@ -235,19 +235,11 @@ contractRoutes.put('/contracts/:id/warranty', requireAuth, edit, async (c) => {
   return c.json(success(await visibleContract(c, updated), c.get('requestId')));
 });
 
-contractRoutes.put('/contracts/:id/shipments', requireAuth, edit, async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const body = await parseJson(c.req.raw, putContractShipmentsRequestSchema);
-  const updated = await new ContractService(c.env.DB).replaceShipments({
-    actor,
-    id: Number(c.req.param('id')),
-    items: body.items,
-    rowVersion: body.rowVersion,
-    now: nowUtc(),
-    requestId: c.get('requestId'),
-    ipHash: await requestIpHash(c.req.raw, c.env),
-  });
-  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
+contractRoutes.put('/contracts/:id/shipments', requireAuth, edit, async () => {
+  throw new AppError(
+    'DELIVERY_DISPATCH_CONFLICT',
+    '发货记录入口已升级为进销存交付单（/api/v1/deliveries），旧版发货整组覆盖接口已停用',
+  );
 });
 
 contractRoutes.post('/contracts/:id/sign', requireAuth, edit, async (c) => {

@@ -205,6 +205,18 @@ export const router = createRouter({
           component: () => import('../modules/inventory/InventoryMovementsPage.vue'),
           meta: { module: 'inventory' },
         },
+        {
+          path: 'deliveries',
+          name: 'deliveries',
+          component: () => import('../modules/delivery/DeliveryListPage.vue'),
+          meta: { module: 'delivery' },
+        },
+        {
+          path: 'deliveries/:id',
+          name: 'delivery-detail',
+          component: () => import('../modules/delivery/DeliveryDetailPage.vue'),
+          meta: { module: 'delivery' },
+        },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

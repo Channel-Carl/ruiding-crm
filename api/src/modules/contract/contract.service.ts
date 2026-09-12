@@ -1148,72 +1148,12 @@ export class ContractService {
     return this.get(input.id);
   }
 
-  /** Replace shipment records; allowed until contract is completed/cancelled. */
-  async replaceShipments(
-    input: ServiceBase & {
-      id: number;
-      items: Array<{
-        trackingNo?: string | null;
-        shippedAt?: string | null;
-        recipientAddress?: string | null;
-        recipientContact?: string | null;
-        remark?: string | null;
-      }>;
-      rowVersion: number;
-    },
-  ) {
-    const current = await this.loadMutable(input.id, input.rowVersion);
-    if (['completed', 'cancelled'].includes(current.status)) {
-      throw new AppError(
-        'CONTRACT_TERMINAL_EDIT_FORBIDDEN',
-        '已完成或已作废的合同不能再改发货信息。如需调整，请作废后重建。',
-      );
-    }
-    const statements: D1PreparedStatement[] = [
-      this.db
-        .prepare(
-          `UPDATE contract_shipment SET archived_at = ?, archived_by_account_id = ?, updated_at = ?
-           WHERE contract_id = ? AND archived_at IS NULL`,
-        )
-        .bind(input.now, input.actor.id, input.now, current.id),
-    ];
-    for (const item of input.items) {
-      statements.push(
-        this.db
-          .prepare(
-            `INSERT INTO contract_shipment (
-               contract_id, tracking_no, shipped_at, recipient_address, recipient_contact, remark,
-               created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            current.id,
-            item.trackingNo?.trim() || null,
-            item.shippedAt ?? null,
-            item.recipientAddress?.trim() || null,
-            item.recipientContact?.trim() || null,
-            item.remark?.trim() || null,
-            input.now,
-            input.now,
-          ),
-      );
-    }
-    statements.push(
-      this.db
-        .prepare(
-          'UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?',
-        )
-        .bind(input.now, current.id, input.rowVersion),
+  /** Deprecated: Replaced by Delivery module */
+  async replaceShipments(_input: unknown) {
+    throw new AppError(
+      'DELIVERY_DISPATCH_CONFLICT',
+      '发货记录入口已升级为进销存交付单（/api/v1/deliveries），旧版发货整组覆盖接口已停用',
     );
-    const audit = this.guardedContractAudit({
-      ...input,
-      action: 'contract.shipments',
-      entityId: current.id,
-      after: { count: input.items.length },
-    });
-    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    await runGuardedBatch(this.db, statements);
-    return this.get(input.id);
   }
 
   /**

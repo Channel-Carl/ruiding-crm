@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { Van } from '@element-plus/icons-vue';
+import { useRouter } from 'vue-router';
 
 export interface ShipmentRow {
+  id?: number;
   trackingNo: string;
   shippedAt: string;
   recipientAddress: string;
@@ -12,15 +14,10 @@ export interface ShipmentRow {
 
 const props = defineProps<{
   modelValue: ShipmentRow[];
-  isEditable: boolean;
-  saving: boolean;
+  contractId?: number;
 }>();
 
-const emit = defineEmits<{
-  (e: 'update:modelValue', val: ShipmentRow[]): void;
-  (e: 'save'): void;
-}>();
-
+const router = useRouter();
 const shipmentPage = ref(1);
 
 watch(
@@ -39,23 +36,12 @@ function displayDate(value: string | null): string {
   return value.replace(/-/g, '/');
 }
 
-function addShipmentRow() {
-  const next = [
-    ...props.modelValue,
-    {
-      trackingNo: '',
-      shippedAt: '',
-      recipientAddress: '',
-      recipientContact: '',
-      remark: '',
-    },
-  ];
-  emit('update:modelValue', next);
-  shipmentPage.value = next.length;
-}
-
-function onSave() {
-  emit('save');
+function goToDeliveries() {
+  if (props.contractId) {
+    router.push({ path: '/deliveries', query: { contractId: String(props.contractId) } });
+  } else {
+    router.push('/deliveries');
+  }
 }
 </script>
 
@@ -64,46 +50,20 @@ function onSave() {
     <div class="pane-heading">
       <div>
         <span class="pane-heading__icon"><Van /></span>
-        <h2>发货信息</h2>
+        <h2>交付履约与发货记录</h2>
       </div>
-      <span v-if="modelValue.length" class="pane-heading__meta">
-        {{ shipmentPage }} / {{ modelValue.length }} 条
-      </span>
+      <div class="heading-actions">
+        <span v-if="modelValue.length" class="pane-heading__meta">
+          {{ shipmentPage }} / {{ modelValue.length }} 条
+        </span>
+        <el-button type="primary" link size="small" @click="goToDeliveries">
+          交付单管理
+        </el-button>
+      </div>
     </div>
 
     <template v-if="activeShipment">
-      <el-form v-if="isEditable" label-position="top" class="shipment-form">
-        <el-form-item label="快递单号">
-          <el-input v-model="activeShipment.trackingNo" size="small" placeholder="可空" />
-        </el-form-item>
-        <el-form-item label="发货时间">
-          <el-date-picker
-            v-model="activeShipment.shippedAt"
-            type="date"
-            format="YYYY/MM/DD"
-            value-format="YYYY-MM-DD"
-            size="small"
-            placeholder="选择日期"
-            popper-class="rd-date-popper"
-            class="date-control"
-          />
-        </el-form-item>
-        <el-form-item label="收件地址" class="span-2">
-          <el-input v-model="activeShipment.recipientAddress" size="small" placeholder="可空" />
-        </el-form-item>
-        <el-form-item label="收件联系人">
-          <el-input
-            v-model="activeShipment.recipientContact"
-            size="small"
-            placeholder="姓名或联系方式"
-          />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="activeShipment.remark" size="small" placeholder="可空" />
-        </el-form-item>
-      </el-form>
-
-      <dl v-else class="delivery-details">
+      <dl class="delivery-details">
         <div>
           <dt>快递单号</dt>
           <dd>{{ activeShipment.trackingNo || '—' }}</dd>
@@ -121,29 +81,18 @@ function onSave() {
           <dd>{{ activeShipment.recipientContact || '—' }}</dd>
         </div>
         <div>
-          <dt>备注</dt>
+          <dt>备注说明</dt>
           <dd>{{ activeShipment.remark || '—' }}</dd>
         </div>
       </dl>
     </template>
-    <p v-else class="empty-copy">暂无发货记录</p>
+    <div v-else class="empty-copy">
+      <p>暂无交付发货记录</p>
+      <el-button size="small" @click="goToDeliveries">前往交付管理创建交付单</el-button>
+    </div>
 
-    <div v-if="isEditable || modelValue.length > 1" class="delivery-pane__footer">
-      <div>
-        <el-button v-if="isEditable" size="small" @click="addShipmentRow">添加发货记录</el-button>
-        <el-button
-          v-if="isEditable && modelValue.length"
-          size="small"
-          type="primary"
-          :loading="saving"
-          :disabled="saving"
-          @click="onSave"
-        >
-          保存发货信息
-        </el-button>
-      </div>
+    <div v-if="modelValue.length > 1" class="delivery-pane__footer">
       <el-pagination
-        v-if="modelValue.length > 1"
         v-model:current-page="shipmentPage"
         :page-size="1"
         :total="modelValue.length"
@@ -179,125 +128,70 @@ function onSave() {
   gap: 9px;
 }
 
-.pane-heading__icon {
-  display: grid;
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  border-radius: 6px;
-  background: #e9f2ff;
-  color: var(--rd-accent);
-}
-
-.pane-heading__icon :deep(svg) {
-  width: 15px;
-  height: 15px;
+.heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .pane-heading h2 {
   margin: 0;
-  color: var(--rd-ink);
   font-size: 14px;
-  font-weight: 680;
+  font-weight: 600;
+  color: var(--rd-text);
+}
+
+.pane-heading__icon {
+  display: inline-flex;
+  font-size: 16px;
+  color: var(--rd-primary);
 }
 
 .pane-heading__meta {
-  color: var(--rd-muted);
   font-size: 12px;
-  white-space: nowrap;
-}
-
-.shipment-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 12px;
-  padding: 10px 14px 3px;
-}
-
-.shipment-form .span-2 {
-  grid-column: span 2;
-}
-
-.shipment-form :deep(.el-form-item) {
-  min-width: 0;
-  margin-bottom: 7px;
-}
-
-.shipment-form :deep(.el-form-item__label) {
-  margin-bottom: 3px;
-  color: var(--rd-muted);
-  font-size: 12px;
-  line-height: 18px;
+  color: var(--rd-text-muted);
 }
 
 .delivery-details {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 20px;
-  margin: 0;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px 16px;
   padding: 14px;
-}
-
-.delivery-details .span-2 {
-  grid-column: span 2;
-}
-
-.delivery-details div {
-  min-width: 0;
+  margin: 0;
 }
 
 .delivery-details dt {
-  margin-bottom: 4px;
-  color: var(--rd-muted);
   font-size: 12px;
+  color: var(--rd-text-muted);
+  margin-bottom: 3px;
 }
 
 .delivery-details dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: #26364f;
   font-size: 13px;
-  line-height: 1.5;
+  color: var(--rd-text);
+  margin: 0;
+  font-weight: 500;
+}
+
+.span-2 {
+  grid-column: span 2;
 }
 
 .empty-copy {
-  margin: 0;
-  padding: 24px 16px;
-  color: var(--rd-muted);
-  font-size: 13px;
+  padding: 24px;
   text-align: center;
+  color: var(--rd-text-muted);
+  font-size: 13px;
+}
+
+.empty-copy p {
+  margin: 0 0 12px 0;
 }
 
 .delivery-pane__footer {
   display: flex;
-  min-height: 42px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: auto;
-  padding: 6px 10px 6px 14px;
-  border-top: 1px solid color-mix(in srgb, var(--rd-line) 62%, #fff);
-  background: #fbfcfe;
-}
-
-.delivery-pane__footer > div {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.date-control {
-  width: 100%;
-}
-
-@media (max-width: 520px) {
-  .shipment-form {
-    grid-template-columns: 1fr;
-  }
-
-  .shipment-form .span-2 {
-    grid-column: auto;
-  }
+  justify-content: flex-end;
+  padding: 8px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--rd-line) 72%, #fff);
 }
 </style>

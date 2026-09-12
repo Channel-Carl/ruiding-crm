@@ -38,7 +38,9 @@ export * from './permissions/modules';
 export * from './labels/zh';
 export * from './enums/procurement';
 export * from './enums/allocation';
+export * from './enums/delivery';
 export * from './schemas/procurement';
 export * from './schemas/allocation';
+export * from './schemas/delivery';
 export * from './lib/allocation-rules';
 

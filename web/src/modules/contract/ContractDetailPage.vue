@@ -1292,9 +1292,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
             >
               <ContractShipmentPanel
                 v-model="shipmentRows"
-                :is-editable="isShipmentEditable"
-                :saving="shipmentSaving"
-                @save="onSaveShipments"
+                :contract-id="detail.id"
               />
 
               <ContractWarrantyForm
