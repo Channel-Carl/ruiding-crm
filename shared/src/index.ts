@@ -46,4 +46,4 @@ export * from './lib/allocation-rules';
 export * from './enums/returns-costs';
 export * from './schemas/returns-costs';
 export * from './lib/cost-allocation';
-
+export * from './schemas/supply-dashboard';

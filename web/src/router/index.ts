@@ -223,6 +223,12 @@ export const router = createRouter({
           component: () => import('../modules/inventory/ReturnsAdjustmentsWorkbenchPage.vue'),
           meta: { module: 'inventory' },
         },
+        {
+          path: 'supply-chain/dashboard',
+          name: 'supply-chain-dashboard',
+          component: () => import('../modules/inventory/SupplyChainDashboardPage.vue'),
+          meta: { module: ['procurement', 'inventory', 'delivery', 'supply_cost'] },
+        },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

@@ -447,7 +447,7 @@ export class DeliveryRepository {
             this.db
               .prepare(
                 `INSERT INTO supply_allocation_event (
-                  supply_allocation_id, event_type, quantity_delta, notes, created_by_account_id, created_at
+                  supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
                 ) VALUES (?, 'consumed', 1, '交付发货出库消耗', ?, ?)`,
               )
               .bind(alloc.id, actorAccountId, now),
@@ -575,7 +575,7 @@ export class DeliveryRepository {
             this.db
               .prepare(
                 `INSERT INTO supply_allocation_event (
-                  supply_allocation_id, event_type, quantity_delta, notes, created_by_account_id, created_at
+                  supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
                 ) VALUES (?, 'consumed', ?, '交付发货出库消耗', ?, ?)`,
               )
               .bind(alloc.id, it.quantity, actorAccountId, now),

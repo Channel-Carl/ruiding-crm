@@ -19,6 +19,7 @@ import {
   Goods,
   ShoppingBag,
   Operation,
+  DataAnalysis,
 } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
 import { prefetchRoute } from '../lib/prefetch';
@@ -157,6 +158,14 @@ function prefetchPath(path: string) {
       v-if="auth.canView('procurement') || auth.canView('inventory') || auth.canView('delivery')"
       title="供应链与履约"
     >
+      <el-menu-item
+        index="/supply-chain/dashboard"
+        title="供应链综合看板"
+        @mouseenter="prefetchPath('/supply-chain/dashboard')"
+      >
+        <el-icon><DataAnalysis /></el-icon>
+        <template #title><span class="aside-label">供应链看板</span></template>
+      </el-menu-item>
       <el-menu-item
         v-if="auth.canView('procurement')"
         index="/suppliers"
