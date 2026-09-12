@@ -1,15 +1,16 @@
 # 瑞顶科研仪器 CRM：物理数据库设计
 
-- 日期：2026-08-24
-- 版本：v1
-- 状态：实施基线
+- 日期：2026-08-24（2026-09-12 扩充修订）
+- 版本：v1.1（纳入进销存供应链扩展物理模型基线）
+- 状态：实施基线（含 CRM V1 及进销存供应链第一阶段 migrations 0017～0023）
 - 数据库：Cloudflare D1（SQLite 语义）
 - 上游：`docs/superpowers/specs/2026-08-24-crm-design.md`
 - 架构：`docs/architecture/2026-08-24-system-architecture.md`
+- 供应链实施计划：`docs/implementation/2026-09-12-supply-chain-implementation-plan.md`
 
 ## 1. 本文权威范围
 
-本文冻结 V1 的物理表名、列名、类型、空值规则、外键、唯一约束和主要索引。Drizzle schema、SQL migration、DTO 和测试必须与本文一致。
+本文冻结 V1 及供应链扩展第一阶段（migrations 0017～0023）的物理表名、列名、类型、空值规则、外键、唯一约束和主要索引。Drizzle schema、SQL migration、DTO 和测试必须与本文一致。
 
 若实现发现本文缺少字段或约束，必须提出设计变更，不得在 migration 中私自补表或改变字段语义。
 
@@ -21,8 +22,11 @@
 |---|---|---|
 | 主键/外键 | INTEGER | 主键 `INTEGER PRIMARY KEY AUTOINCREMENT`；外键 INTEGER |
 | 布尔 | INTEGER | `NOT NULL CHECK(value IN (0,1))` |
-| 金额 | INTEGER | 人民币分，`CHECK(value >= 0)`；冲正金额仍为正数，通过关联关系表达 |
+| 金额 | INTEGER | 最小货币单位整数（人民币为分），`CHECK(value >= 0)`；冲正金额仍为正数，通过关联关系表达 |
 | 数量 | INTEGER | `CHECK(value > 0)` |
+| 非负数量/余额 | INTEGER | `CHECK(value >= 0)`，用于当前可用库存、历史核对履约基线等 |
+| 货币代码 | TEXT | 受控可选字典，`NOT NULL CHECK(value IN ('CNY', 'USD', 'EUR', 'JPY', 'GBP', 'CHF', 'HKD', 'AUD', 'CAD', 'SGD'))`，默认 'CNY' |
+| 汇率 | INTEGER | 定点大数，`CHECK(value > 0)`，以 `10^8` 为精度保存（1.0 = 100,000,000），使用 `BigInt` 整数计算 |
 | 百分比 | INTEGER | 0–100 |
 | 业务日期 | TEXT | `YYYY-MM-DD`，由 Zod 严格校验 |
 | 时间点 | TEXT | UTC ISO 8601，例如 `2026-08-24T09:30:00.123Z` |
@@ -1086,3 +1090,636 @@ D1 免费计划单库上限为 500MB、账号总存储 5GB。生产库达到 350
 8. 乐观锁可以稳定复现并返回 409，不能覆盖较新的修改。
 9. 生产级敏感字段不进入 audit JSON 和日志。
 10. 导出备份可以在独立测试数据库恢复，并通过核心行数及外键校验。
+
+## 16. 进销存供应链物理数据模型（Migrations 0017～0023）
+
+本节冻结进销存供应链第一阶段的物理数据结构，涵盖权限、产品配置、供应商、稳定实物与数量批次、不可变流水、采购收货、供应分配、交付签收、退回调整以及多版本成本追溯等全部物理表与约束。
+
+### 16.1 阶段迁移对应清单
+
+| Migration | 涉及物理表 / 列变更 | 核心职责 |
+|---|---|---|
+| `0017_supply_chain_foundation.sql` | `account_permission` (CHECK扩展), `product` (列扩展), `supplier`, `product_supplier` | 供应链模块权限扩展、产品供应链属性、供应商主数据 |
+| `0018_inventory_identity_ledger.sql` | `inventory_item`, `inventory_item_serial_history`, `inventory_batch`, `asset_inventory_item_link`, `inventory_movement` | 序列号实物、纠偏历史、数量批次、设备占位链接、不可变库存流水 |
+| `0019_procurement_receiving.sql` | `purchase_order`, `purchase_order_item`, `purchase_logistics_batch`, `goods_receipt`, `goods_receipt_item`, `purchase_item_change` | 采购订单、物流批次跟踪、分批收货与变更记录 |
+| `0020_supply_allocation.sql` | `contract_item` (列扩展), `contract_item_fulfillment_baseline`, `supply_allocation`, `supply_allocation_event` | 合同交付日期、历史履约基线核对、供应分配与流转事件 |
+| `0021_delivery_cutover.sql` | `delivery_order`, `delivery_item`, `delivery_receipt`, `delivery_receipt_item`, `delivery_reversal` | 交付单、交付明细、分批签收、发货冲销与旧发货历史映射 |
+| `0022_returns_adjustments.sql` | `sales_return`, `sales_return_item`, `purchase_return`, `purchase_return_item`, `inventory_adjustment`, `inventory_opening_balance` | 销售退回待检、采购退货、期初登记与管理员库存调整 |
+| `0023_supply_cost.sql` | `cost_component`, `cost_allocation_version`, `cost_allocation_entry`, `cost_confirmation_event` | 成本费用组件、多版本分摊、分摊明细与成本确认事件 |
+
+---
+
+### 16.2 Migration 0017：基础主数据与产品配置
+
+#### 16.2.1 `account_permission` CHECK 扩展
+重建 CHECK 约束，新增 4 个供应链模块（普通账号不回填记录，管理员默认全权）：
+```sql
+CHECK(module IN (
+  'customer_map', 'research', 'opportunity', 'work', 'contract',
+  'payment', 'asset', 'service', 'dashboard', 'system',
+  'procurement', 'inventory', 'delivery', 'supply_cost'
+))
+```
+
+#### 16.2.2 `product` 列扩展
+历史产品保持 `inventory_mode IS NULL` 待配置状态；新建产品必填：
+- `inventory_mode TEXT NULL CHECK(inventory_mode IN ('serial', 'batch', 'none'))`
+- `unit TEXT NULL`（如：台、套、件、个、瓶、包）
+- `creates_customer_asset INTEGER NOT NULL DEFAULT 1 CHECK(creates_customer_asset IN (0,1))`
+
+#### 16.2.3 `supplier`（供应商主数据）
+```sql
+CREATE TABLE supplier (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  country_region TEXT NOT NULL DEFAULT 'CN',
+  contact_name TEXT NULL,
+  contact_phone TEXT NULL,
+  contact_email TEXT NULL,
+  default_currency TEXT NOT NULL DEFAULT 'CNY' CHECK(default_currency IN ('CNY','USD','EUR','JPY','GBP','CHF','HKD','AUD','CAD','SGD')),
+  organization_unit_id INTEGER NULL REFERENCES organization_unit(id) ON DELETE RESTRICT,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+  remark TEXT NULL,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT NULL,
+  archived_by_account_id INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX uq_supplier_normalized_name ON supplier(normalized_name);
+CREATE INDEX idx_supplier_active ON supplier(is_active) WHERE archived_at IS NULL;
+CREATE INDEX idx_supplier_org_unit ON supplier(organization_unit_id);
+```
+
+#### 16.2.4 `product_supplier`（产品与供应商关联）
+```sql
+CREATE TABLE product_supplier (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL REFERENCES product(id) ON DELETE RESTRICT,
+  supplier_id INTEGER NOT NULL REFERENCES supplier(id) ON DELETE RESTRICT,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1)),
+  supplier_product_code TEXT NULL,
+  remark TEXT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_product_supplier ON product_supplier(product_id, supplier_id);
+CREATE INDEX idx_product_supplier_supplier ON product_supplier(supplier_id);
+```
+
+---
+
+### 16.3 Migration 0018：稳定实物、批次与库存流水
+
+#### 16.3.1 `inventory_item`（序列号商品稳定实物身份，一台一档）
+```sql
+CREATE TABLE inventory_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  brand TEXT NOT NULL,
+  model TEXT NOT NULL,
+  serial_no TEXT NOT NULL,
+  normalized_serial_no TEXT NOT NULL,
+  product_id INTEGER NOT NULL REFERENCES product(id) ON DELETE RESTRICT,
+  supplier_id INTEGER NULL REFERENCES supplier(id) ON DELETE RESTRICT,
+  ownership TEXT NOT NULL DEFAULT 'company' CHECK(ownership IN ('company', 'customer', 'supplier')),
+  custody_status TEXT NOT NULL DEFAULT 'company' CHECK(custody_status IN ('company', 'supplier', 'in_transit', 'customer', 'repair_facility', 'unknown')),
+  intended_use TEXT NOT NULL DEFAULT 'sale' CHECK(intended_use IN ('sale', 'demo', 'internal')),
+  quality_status TEXT NOT NULL DEFAULT 'pending_inspection' CHECK(quality_status IN ('pending_inspection', 'qualified', 'repair', 'unqualified', 'scrapped')),
+  receipt_item_id INTEGER NULL,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT NULL,
+  archived_by_account_id INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX uq_inventory_item_brand_serial ON inventory_item(brand, normalized_serial_no);
+CREATE INDEX idx_inventory_item_product ON inventory_item(product_id);
+CREATE INDEX idx_inventory_item_status ON inventory_item(custody_status, quality_status, ownership);
+```
+
+#### 16.3.2 `inventory_item_serial_history`（序列号更正历史）
+```sql
+CREATE TABLE inventory_item_serial_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  inventory_item_id INTEGER NOT NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  previous_serial_no TEXT NOT NULL,
+  new_serial_no TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  changed_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_item_serial_hist_item ON inventory_item_serial_history(inventory_item_id);
+```
+
+#### 16.3.3 `inventory_batch`（数量批次商品余额）
+```sql
+CREATE TABLE inventory_batch (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_no TEXT NOT NULL,
+  product_id INTEGER NOT NULL REFERENCES product(id) ON DELETE RESTRICT,
+  supplier_id INTEGER NULL REFERENCES supplier(id) ON DELETE RESTRICT,
+  receipt_item_id INTEGER NULL,
+  on_hand_quantity INTEGER NOT NULL DEFAULT 0 CHECK(on_hand_quantity >= 0),
+  allocated_quantity INTEGER NOT NULL DEFAULT 0 CHECK(allocated_quantity >= 0),
+  ownership TEXT NOT NULL DEFAULT 'company' CHECK(ownership IN ('company', 'customer', 'supplier')),
+  custody_status TEXT NOT NULL DEFAULT 'company' CHECK(custody_status IN ('company', 'supplier', 'in_transit', 'customer', 'repair_facility', 'unknown')),
+  intended_use TEXT NOT NULL DEFAULT 'sale' CHECK(intended_use IN ('sale', 'demo', 'internal')),
+  quality_status TEXT NOT NULL DEFAULT 'qualified' CHECK(quality_status IN ('pending_inspection', 'qualified', 'repair', 'unqualified', 'scrapped')),
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_inventory_batch_no ON inventory_batch(batch_no);
+CREATE INDEX idx_inventory_batch_product ON inventory_batch(product_id);
+```
+
+#### 16.3.4 `asset_inventory_item_link`（客户设备占位与稳定实物绑定历史）
+```sql
+CREATE TABLE asset_inventory_item_link (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset_id INTEGER NOT NULL REFERENCES asset(id) ON DELETE RESTRICT,
+  inventory_item_id INTEGER NOT NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+  linked_at TEXT NOT NULL,
+  unlinked_at TEXT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_asset_item_link_asset ON asset_inventory_item_link(asset_id, is_active);
+CREATE INDEX idx_asset_item_link_item ON asset_inventory_item_link(inventory_item_id, is_active);
+```
+
+#### 16.3.5 `inventory_movement`（不可变库存数量与状态流水）
+```sql
+CREATE TABLE inventory_movement (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  movement_type TEXT NOT NULL CHECK(movement_type IN ('receipt', 'issue', 'sales_return', 'purchase_return', 'adjustment', 'reversal')),
+  inventory_item_id INTEGER NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  inventory_batch_id INTEGER NULL REFERENCES inventory_batch(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  from_custody_status TEXT NOT NULL,
+  to_custody_status TEXT NOT NULL,
+  reference_type TEXT NOT NULL CHECK(reference_type IN ('goods_receipt', 'delivery_order', 'sales_return', 'purchase_return', 'inventory_adjustment', 'initial_import')),
+  reference_id INTEGER NOT NULL,
+  created_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_inv_movement_item ON inventory_movement(inventory_item_id);
+CREATE INDEX idx_inv_movement_batch ON inventory_movement(inventory_batch_id);
+CREATE INDEX idx_inv_movement_ref ON inventory_movement(reference_type, reference_id);
+```
+
+---
+
+### 16.4 Migration 0019：采购、物流与分批收货
+
+#### 16.4.1 `purchase_order`（采购单）
+```sql
+CREATE TABLE purchase_order (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_no TEXT NOT NULL,
+  supplier_id INTEGER NOT NULL REFERENCES supplier(id) ON DELETE RESTRICT,
+  currency TEXT NOT NULL DEFAULT 'CNY' CHECK(currency IN ('CNY','USD','EUR','JPY','GBP','CHF','HKD','AUD','CAD','SGD')),
+  fx_rate INTEGER NOT NULL DEFAULT 100000000 CHECK(fx_rate > 0),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'ordered', 'closed', 'cancelled')),
+  total_amount_cents INTEGER NOT NULL DEFAULT 0 CHECK(total_amount_cents >= 0),
+  owner_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  order_date TEXT NULL,
+  expected_delivery_date TEXT NULL,
+  is_direct_ship INTEGER NOT NULL DEFAULT 0 CHECK(is_direct_ship IN (0,1)),
+  direct_contract_id INTEGER NULL REFERENCES contract(id) ON DELETE RESTRICT,
+  remark TEXT NULL,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT NULL,
+  archived_by_account_id INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX uq_purchase_order_no ON purchase_order(order_no);
+CREATE INDEX idx_purchase_order_supplier ON purchase_order(supplier_id);
+CREATE INDEX idx_purchase_order_status ON purchase_order(status) WHERE archived_at IS NULL;
+```
+
+#### 16.4.2 `purchase_order_item`（采购单明细）
+```sql
+CREATE TABLE purchase_order_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purchase_order_id INTEGER NOT NULL REFERENCES purchase_order(id) ON DELETE RESTRICT,
+  product_id INTEGER NOT NULL REFERENCES product(id) ON DELETE RESTRICT,
+  ordered_quantity INTEGER NOT NULL CHECK(ordered_quantity > 0),
+  cancelled_quantity INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_quantity >= 0),
+  unit_price_cents INTEGER NOT NULL CHECK(unit_price_cents >= 0),
+  total_price_cents INTEGER NOT NULL CHECK(total_price_cents >= 0),
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  fx_rate INTEGER NOT NULL DEFAULT 100000000,
+  expected_date TEXT NULL,
+  remark TEXT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_po_item_order ON purchase_order_item(purchase_order_id);
+CREATE INDEX idx_po_item_product ON purchase_order_item(product_id);
+```
+
+#### 16.4.3 `purchase_logistics_batch`（采购在途物流批次）
+```sql
+CREATE TABLE purchase_logistics_batch (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purchase_order_id INTEGER NOT NULL REFERENCES purchase_order(id) ON DELETE RESTRICT,
+  batch_no TEXT NOT NULL,
+  carrier_name TEXT NULL,
+  tracking_no TEXT NULL,
+  is_cross_border INTEGER NOT NULL DEFAULT 0 CHECK(is_cross_border IN (0,1)),
+  shipped_date TEXT NULL,
+  estimated_arrival_date TEXT NULL,
+  actual_arrival_date TEXT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'in_transit', 'customs', 'arrived', 'cancelled')),
+  remark TEXT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_po_logistics_order ON purchase_logistics_batch(purchase_order_id);
+```
+
+#### 16.4.4 `goods_receipt`（收货单）
+```sql
+CREATE TABLE goods_receipt (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  receipt_no TEXT NOT NULL,
+  purchase_order_id INTEGER NOT NULL REFERENCES purchase_order(id) ON DELETE RESTRICT,
+  logistics_batch_id INTEGER NULL REFERENCES purchase_logistics_batch(id) ON DELETE RESTRICT,
+  receipt_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'confirmed', 'reversed')),
+  received_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  remark TEXT NULL,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_goods_receipt_no ON goods_receipt(receipt_no);
+CREATE INDEX idx_goods_receipt_po ON goods_receipt(purchase_order_id);
+```
+
+#### 16.4.5 `goods_receipt_item`（收货明细）
+```sql
+CREATE TABLE goods_receipt_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  goods_receipt_id INTEGER NOT NULL REFERENCES goods_receipt(id) ON DELETE RESTRICT,
+  purchase_order_item_id INTEGER NOT NULL REFERENCES purchase_order_item(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  quality_status TEXT NOT NULL DEFAULT 'qualified' CHECK(quality_status IN ('pending_inspection', 'qualified', 'unqualified')),
+  inventory_mode TEXT NOT NULL CHECK(inventory_mode IN ('serial', 'batch')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_gr_item_receipt ON goods_receipt_item(goods_receipt_id);
+CREATE INDEX idx_gr_item_po_item ON goods_receipt_item(purchase_order_item_id);
+```
+
+#### 16.4.6 `purchase_item_change`（已下单明细受控变更历史）
+```sql
+CREATE TABLE purchase_item_change (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purchase_order_item_id INTEGER NOT NULL REFERENCES purchase_order_item(id) ON DELETE RESTRICT,
+  change_type TEXT NOT NULL CHECK(change_type IN ('quantity_cancel', 'price_change')),
+  previous_quantity INTEGER NOT NULL,
+  new_quantity INTEGER NOT NULL,
+  previous_price_cents INTEGER NOT NULL,
+  new_price_cents INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  changed_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_po_item_change_item ON purchase_item_change(purchase_order_item_id);
+```
+
+---
+
+### 16.5 Migration 0020：合同需求与供应分配
+
+#### 16.5.1 `contract_item` 列扩展
+增加交付日期要求：
+- `required_delivery_date TEXT NULL`
+
+#### 16.5.2 `contract_item_fulfillment_baseline`（历史合同明细履约人工核对基线）
+```sql
+CREATE TABLE contract_item_fulfillment_baseline (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  contract_item_id INTEGER NOT NULL REFERENCES contract_item(id) ON DELETE RESTRICT,
+  historical_fulfilled_quantity INTEGER NOT NULL CHECK(historical_fulfilled_quantity >= 0),
+  verified_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  evidence_notes TEXT NOT NULL,
+  verified_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_fulfillment_baseline_item ON contract_item_fulfillment_baseline(contract_item_id);
+```
+
+#### 16.5.3 `supply_allocation`（供应分配关系）
+```sql
+CREATE TABLE supply_allocation (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  contract_item_id INTEGER NOT NULL REFERENCES contract_item(id) ON DELETE RESTRICT,
+  allocation_source_type TEXT NOT NULL CHECK(allocation_source_type IN ('on_hand_item', 'on_hand_batch', 'purchase_item')),
+  inventory_item_id INTEGER NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  inventory_batch_id INTEGER NULL REFERENCES inventory_batch(id) ON DELETE RESTRICT,
+  purchase_order_item_id INTEGER NULL REFERENCES purchase_order_item(id) ON DELETE RESTRICT,
+  allocated_quantity INTEGER NOT NULL CHECK(allocated_quantity > 0),
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'released', 'consumed')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_supply_alloc_contract_item ON supply_allocation(contract_item_id, status);
+CREATE INDEX idx_supply_alloc_item ON supply_allocation(inventory_item_id) WHERE status = 'active';
+CREATE INDEX idx_supply_alloc_po_item ON supply_allocation(purchase_order_item_id) WHERE status = 'active';
+```
+
+#### 16.5.4 `supply_allocation_event`（分配变更事件流水）
+```sql
+CREATE TABLE supply_allocation_event (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  supply_allocation_id INTEGER NOT NULL REFERENCES supply_allocation(id) ON DELETE RESTRICT,
+  event_type TEXT NOT NULL CHECK(event_type IN ('locked', 'released', 'converted_to_on_hand', 'reassigned', 'consumed')),
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  reason TEXT NULL,
+  created_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_alloc_event_allocation ON supply_allocation_event(supply_allocation_id);
+```
+
+---
+
+### 16.6 Migration 0021：交付、签收与历史发货切换
+
+#### 16.6.1 `delivery_order`（交付单，履约唯一事实源）
+```sql
+CREATE TABLE delivery_order (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  delivery_no TEXT NOT NULL,
+  contract_id INTEGER NOT NULL REFERENCES contract(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'ready', 'shipped', 'delivered', 'cancelled', 'reversed')),
+  shipped_date TEXT NULL,
+  carrier_name TEXT NULL,
+  tracking_no TEXT NULL,
+  recipient_name TEXT NULL,
+  recipient_phone TEXT NULL,
+  shipping_address TEXT NULL,
+  is_direct_ship INTEGER NOT NULL DEFAULT 0 CHECK(is_direct_ship IN (0,1)),
+  direct_purchase_order_id INTEGER NULL REFERENCES purchase_order(id) ON DELETE RESTRICT,
+  remark TEXT NULL,
+  legacy_shipment_id INTEGER NULL,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT NULL,
+  archived_by_account_id INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX uq_delivery_order_no ON delivery_order(delivery_no);
+CREATE UNIQUE INDEX uq_delivery_legacy_shipment ON delivery_order(legacy_shipment_id) WHERE legacy_shipment_id IS NOT NULL;
+CREATE INDEX idx_delivery_order_contract ON delivery_order(contract_id);
+CREATE INDEX idx_delivery_order_status ON delivery_order(status) WHERE archived_at IS NULL;
+CREATE INDEX idx_delivery_shipped_date ON delivery_order(shipped_date) WHERE status IN ('shipped', 'delivered');
+```
+
+#### 16.6.2 `delivery_item`（交付明细）
+```sql
+CREATE TABLE delivery_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  delivery_order_id INTEGER NOT NULL REFERENCES delivery_order(id) ON DELETE RESTRICT,
+  contract_item_id INTEGER NOT NULL REFERENCES contract_item(id) ON DELETE RESTRICT,
+  inventory_item_id INTEGER NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  inventory_batch_id INTEGER NULL REFERENCES inventory_batch(id) ON DELETE RESTRICT,
+  target_asset_id INTEGER NULL REFERENCES asset(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_delivery_item_order ON delivery_item(delivery_order_id);
+CREATE INDEX idx_delivery_item_contract_item ON delivery_item(contract_item_id);
+CREATE INDEX idx_delivery_item_inv_item ON delivery_item(inventory_item_id);
+```
+
+#### 16.6.3 `delivery_receipt`（签收记录）
+```sql
+CREATE TABLE delivery_receipt (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  delivery_order_id INTEGER NOT NULL REFERENCES delivery_order(id) ON DELETE RESTRICT,
+  receipt_date TEXT NOT NULL,
+  recipient_sign_name TEXT NULL,
+  notes TEXT NULL,
+  created_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_delivery_receipt_order ON delivery_receipt(delivery_order_id);
+```
+
+#### 16.6.4 `delivery_receipt_item`（签收明细）
+```sql
+CREATE TABLE delivery_receipt_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  delivery_receipt_id INTEGER NOT NULL REFERENCES delivery_receipt(id) ON DELETE RESTRICT,
+  delivery_item_id INTEGER NOT NULL REFERENCES delivery_item(id) ON DELETE RESTRICT,
+  received_quantity INTEGER NOT NULL CHECK(received_quantity > 0),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_deliv_rcpt_item_receipt ON delivery_receipt_item(delivery_receipt_id);
+```
+
+#### 16.6.5 `delivery_reversal`（交付冲销记录）
+```sql
+CREATE TABLE delivery_reversal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  delivery_order_id INTEGER NOT NULL REFERENCES delivery_order(id) ON DELETE RESTRICT,
+  reason TEXT NOT NULL,
+  reversed_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_delivery_reversal_order ON delivery_reversal(delivery_order_id);
+```
+
+---
+
+### 16.7 Migration 0022：异常退回、纠错与库存调整
+
+#### 16.7.1 `sales_return`（销售退回单）
+```sql
+CREATE TABLE sales_return (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  return_no TEXT NOT NULL,
+  contract_id INTEGER NOT NULL REFERENCES contract(id) ON DELETE RESTRICT,
+  delivery_order_id INTEGER NOT NULL REFERENCES delivery_order(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'received', 'inspected', 'completed', 'cancelled')),
+  return_date TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  action_after_inspection TEXT NOT NULL DEFAULT 'refulfill' CHECK(action_after_inspection IN ('refulfill', 'cancel_order', 'unsettled')),
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_sales_return_no ON sales_return(return_no);
+CREATE INDEX idx_sales_return_contract ON sales_return(contract_id);
+```
+
+#### 16.7.2 `sales_return_item`（销售退回明细）
+```sql
+CREATE TABLE sales_return_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sales_return_id INTEGER NOT NULL REFERENCES sales_return(id) ON DELETE RESTRICT,
+  delivery_item_id INTEGER NOT NULL REFERENCES delivery_item(id) ON DELETE RESTRICT,
+  inventory_item_id INTEGER NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  quality_status TEXT NOT NULL DEFAULT 'pending_inspection',
+  notes TEXT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_sales_return_item_return ON sales_return_item(sales_return_id);
+```
+
+#### 16.7.3 `purchase_return`（采购退货单）
+```sql
+CREATE TABLE purchase_return (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  return_no TEXT NOT NULL,
+  supplier_id INTEGER NOT NULL REFERENCES supplier(id) ON DELETE RESTRICT,
+  goods_receipt_id INTEGER NOT NULL REFERENCES goods_receipt(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'shipped', 'completed', 'cancelled')),
+  return_date TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_purchase_return_no ON purchase_return(return_no);
+CREATE INDEX idx_purchase_return_supplier ON purchase_return(supplier_id);
+```
+
+#### 16.7.4 `purchase_return_item`（采购退货明细）
+```sql
+CREATE TABLE purchase_return_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purchase_return_id INTEGER NOT NULL REFERENCES purchase_return(id) ON DELETE RESTRICT,
+  goods_receipt_item_id INTEGER NOT NULL REFERENCES goods_receipt_item(id) ON DELETE RESTRICT,
+  inventory_item_id INTEGER NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  inventory_batch_id INTEGER NULL REFERENCES inventory_batch(id) ON DELETE RESTRICT,
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  refund_amount_cents INTEGER NOT NULL DEFAULT 0 CHECK(refund_amount_cents >= 0),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_purch_return_item_return ON purchase_return_item(purchase_return_id);
+```
+
+#### 16.7.5 `inventory_adjustment`（管理员库存调整）
+```sql
+CREATE TABLE inventory_adjustment (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  adjustment_no TEXT NOT NULL,
+  adjustment_type TEXT NOT NULL CHECK(adjustment_type IN ('stock_in_opening', 'stock_in_found', 'stock_out_loss', 'stock_out_scrap', 'quantity_correction')),
+  inventory_item_id INTEGER NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  inventory_batch_id INTEGER NULL REFERENCES inventory_batch(id) ON DELETE RESTRICT,
+  quantity_delta INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  evidence_notes TEXT NOT NULL,
+  approved_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_inventory_adjustment_no ON inventory_adjustment(adjustment_no);
+CREATE INDEX idx_inv_adj_item ON inventory_adjustment(inventory_item_id);
+CREATE INDEX idx_inv_adj_batch ON inventory_adjustment(inventory_batch_id);
+```
+
+#### 16.7.6 `inventory_opening_balance`（期初库存登记）
+```sql
+CREATE TABLE inventory_opening_balance (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL REFERENCES product(id) ON DELETE RESTRICT,
+  inventory_mode TEXT NOT NULL CHECK(inventory_mode IN ('serial', 'batch')),
+  quantity INTEGER NOT NULL CHECK(quantity > 0),
+  unit_cost_cents INTEGER NOT NULL DEFAULT 0 CHECK(unit_cost_cents >= 0),
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'confirmed')),
+  confirmed_by_account_id INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT,
+  notes TEXT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_opening_bal_product ON inventory_opening_balance(product_id);
+```
+
+---
+
+### 16.8 Migration 0023：成本与多版本费用分摊
+
+#### 16.8.1 `cost_component`（采购净价与直接费用组件）
+```sql
+CREATE TABLE cost_component (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  component_type TEXT NOT NULL CHECK(component_type IN ('purchase_price', 'freight_insurance', 'customs_duty', 'customs_clearance', 'domestic_logistics', 'other_direct')),
+  purchase_order_id INTEGER NULL REFERENCES purchase_order(id) ON DELETE RESTRICT,
+  goods_receipt_id INTEGER NULL REFERENCES goods_receipt(id) ON DELETE RESTRICT,
+  delivery_order_id INTEGER NULL REFERENCES delivery_order(id) ON DELETE RESTRICT,
+  amount_cents INTEGER NOT NULL CHECK(amount_cents >= 0),
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  fx_rate INTEGER NOT NULL DEFAULT 100000000 CHECK(fx_rate > 0),
+  cny_amount_cents INTEGER NOT NULL CHECK(cny_amount_cents >= 0),
+  is_estimated INTEGER NOT NULL DEFAULT 0 CHECK(is_estimated IN (0,1)),
+  evidence_notes TEXT NULL,
+  row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_cost_component_po ON cost_component(purchase_order_id);
+CREATE INDEX idx_cost_component_gr ON cost_component(goods_receipt_id);
+CREATE INDEX idx_cost_component_do ON cost_component(delivery_order_id);
+```
+
+#### 16.8.2 `cost_allocation_version`（费用分摊版本头）
+```sql
+CREATE TABLE cost_allocation_version (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cost_component_id INTEGER NOT NULL REFERENCES cost_component(id) ON DELETE RESTRICT,
+  version_number INTEGER NOT NULL DEFAULT 1 CHECK(version_number >= 1),
+  allocation_method TEXT NOT NULL DEFAULT 'purchase_amount_ratio' CHECK(allocation_method IN ('purchase_amount_ratio', 'manual')),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'confirmed', 'superseded')),
+  total_allocated_cny_cents INTEGER NOT NULL CHECK(total_allocated_cny_cents >= 0),
+  confirmed_by_account_id INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT,
+  confirmed_at TEXT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX uq_cost_alloc_version ON cost_allocation_version(cost_component_id, version_number);
+```
+
+#### 16.8.3 `cost_allocation_entry`（分摊明细条目）
+```sql
+CREATE TABLE cost_allocation_entry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cost_allocation_version_id INTEGER NOT NULL REFERENCES cost_allocation_version(id) ON DELETE RESTRICT,
+  target_type TEXT NOT NULL CHECK(target_type IN ('inventory_item', 'inventory_batch')),
+  inventory_item_id INTEGER NULL REFERENCES inventory_item(id) ON DELETE RESTRICT,
+  inventory_batch_id INTEGER NULL REFERENCES inventory_batch(id) ON DELETE RESTRICT,
+  allocated_cny_cents INTEGER NOT NULL CHECK(allocated_cny_cents >= 0),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_cost_entry_version ON cost_allocation_entry(cost_allocation_version_id);
+CREATE INDEX idx_cost_entry_item ON cost_allocation_entry(inventory_item_id);
+CREATE INDEX idx_cost_entry_batch ON cost_allocation_entry(inventory_batch_id);
+```
+
+#### 16.8.4 `cost_confirmation_event`（成本确认事件历史）
+```sql
+CREATE TABLE cost_confirmation_event (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_type TEXT NOT NULL CHECK(target_type IN ('inventory_item', 'inventory_batch')),
+  target_id INTEGER NOT NULL,
+  confirmation_status TEXT NOT NULL CHECK(confirmation_status IN ('pending', 'estimated', 'confirmed')),
+  total_cost_cny_cents INTEGER NOT NULL CHECK(total_cost_cny_cents >= 0),
+  notes TEXT NULL,
+  confirmed_by_account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX idx_cost_confirm_event_target ON cost_confirmation_event(target_type, target_id);
+```
+
