@@ -7,17 +7,14 @@ import {
   ArrowLeft,
   Box,
   CircleCheck,
-  Coin,
   Document,
   FolderOpened,
   Headset,
-  Medal,
-  Van,
-  Wallet,
 } from '@element-plus/icons-vue';
 import type {
   ContractCompletionCheck,
   InstallmentWithDerived,
+  PaymentMethod,
   ReceiptPublic,
   ServiceCasePublic,
 } from '@ruiding/shared';
@@ -139,7 +136,6 @@ const assetSerialPage = ref(1);
 const ASSET_SERIAL_PAGE_SIZE = 6;
 const warrantyStart = ref('');
 const warrantyEnd = ref('');
-const shipmentPage = ref(1);
 const shipmentRows = ref<
   Array<{
     trackingNo: string;
@@ -311,7 +307,6 @@ function syncFromDetail() {
     recipientContact: row.recipientContact ?? '',
     remark: row.remark ?? '',
   }));
-  shipmentPage.value = 1;
 }
 
 async function resolveLinkedOpportunity() {
@@ -630,17 +625,6 @@ async function onSaveActualAmount() {
   }, '实际合同额已保存');
 }
 
-function addShipmentRow() {
-  shipmentRows.value.push({
-    trackingNo: '',
-    shippedAt: '',
-    recipientAddress: '',
-    recipientContact: '',
-    remark: '',
-  });
-  shipmentPage.value = shipmentRows.value.length;
-}
-
 async function onSaveShipments() {
   if (!detail.value || shipmentSaving.value) return;
   shipmentSaving.value = true;
@@ -697,7 +681,7 @@ async function ensureDefaultInstallment(): Promise<number> {
 async function onRegisterReceipt(payload: {
   installmentId?: number;
   amountYuan: string;
-  method: any;
+  method: PaymentMethod;
   receivedDate: string;
 }) {
   if (!detail.value || receiptSaving.value) return;
@@ -913,7 +897,6 @@ const isShipmentEditable = computed(
       !['completed', 'cancelled'].includes(detail.value.status),
     ),
 );
-const activeShipment = computed(() => shipmentRows.value[shipmentPage.value - 1] ?? null);
 const canRegisterPayment = computed(
   () =>
     Boolean(

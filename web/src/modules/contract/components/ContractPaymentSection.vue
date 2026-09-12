@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import { Money } from '@element-plus/icons-vue';
-import type { InstallmentWithDerived, ReceiptPublic } from '@ruiding/shared';
+import type { InstallmentWithDerived, PaymentMethod, ReceiptPublic } from '@ruiding/shared';
 import { PAYMENT_METHOD_LABELS, labelOf } from '@ruiding/shared';
 import { beijingToday } from '../../../lib/beijing-time';
 import { yuan } from '@/utils/format';
@@ -23,20 +23,19 @@ const emit = defineEmits<{
     payload: {
       installmentId: number;
       amountYuan: string;
-      method: string;
+      method: PaymentMethod;
       receivedDate: string;
     },
   ): void;
 }>();
 
-const METHOD_OPTIONS = Object.entries(PAYMENT_METHOD_LABELS).map(([value, label]) => ({
-  value,
-  label,
-}));
+const METHOD_OPTIONS = (
+  Object.entries(PAYMENT_METHOD_LABELS) as Array<[PaymentMethod, string]>
+).map(([value, label]) => ({ value, label }));
 
 const dialogOpen = ref(false);
 const selectedInstallmentId = ref<number>(0);
-const form = ref({
+const form = ref<{ receivedDate: string; amountYuan: string; method: PaymentMethod }>({
   receivedDate: '',
   amountYuan: '',
   method: 'bank_transfer',
