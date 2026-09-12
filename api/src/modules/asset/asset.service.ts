@@ -15,6 +15,7 @@ import {
   resolveWarrantyStartDate,
 } from '../../lib/warranty';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   AssetRepository,
@@ -757,16 +758,7 @@ export class AssetService {
         ).bind(input.quantities[i], input.now, input.now, input.id),
       );
     }
-    let results: D1Result[];
-    try {
-      results = await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    const results = await runGuardedBatch(this.db, statements);
     newIds.push(input.id);
     for (let i = 2; i < results.length; i += 1) {
       newIds.push(Number(results[i]?.meta.last_row_id ?? 0));

@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { Download, RefreshRight } from '@element-plus/icons-vue';
 import type { ContractReceivablePublic, ContractReceivableSummary } from '@ruiding/shared';
 import { useRoute, useRouter } from 'vue-router';
+import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { getContractReceivableSummary, listContractReceivables } from '../../api/contract';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -10,6 +11,7 @@ import { useAuthStore } from '../../stores/auth';
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const auth = useAuthStore();
 const canViewContract = computed(() => auth.canView('contract'));
 const canViewBuyer = computed(() => auth.canViewContractField('canViewBuyer'));
@@ -61,12 +63,6 @@ const actualReceivedLinePoints = computed(() =>
     .join(' '),
 );
 
-function setQuery(next: Record<string, string | number | undefined>) {
-  const merged = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(merged))
-    if (value === '' || value === undefined) delete merged[key];
-  void router.replace({ query: merged });
-}
 function selectView(next: 'all' | 'outstanding') {
   setQuery({ outstandingOnly: next === 'outstanding' ? 'true' : undefined, page: 1 });
 }

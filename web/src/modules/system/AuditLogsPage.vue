@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import type { AuditLogPublic } from '@ruiding/shared';
 import { ENTITY_TYPE_LABELS, auditActionLabel, formatDisplayValue, labelOf } from '@ruiding/shared';
 import { listAuditLogs } from '../../api/foundation';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { useListRouteQuery } from '../../composables/useListRouteQuery';
 
 const route = useRoute();
-const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const items = ref<AuditLogPublic[]>([]);
 const nextCursor = ref<string | null>(null);
 const loading = ref(false);
@@ -20,14 +21,6 @@ const accountId = computed(() => String(route.query.accountId ?? ''));
 const action = computed(() => String(route.query.action ?? ''));
 const from = computed(() => String(route.query.from ?? ''));
 const to = computed(() => String(route.query.to ?? ''));
-
-function setQuery(next: Record<string, string | undefined>) {
-  const query = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(query)) {
-    if (!value) delete query[key];
-  }
-  void router.replace({ query });
-}
 
 async function load(cursor?: string) {
   loading.value = true;

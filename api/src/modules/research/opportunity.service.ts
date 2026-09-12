@@ -14,6 +14,7 @@ import {
 import { AppError } from '../../lib/errors';
 import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import { escapeLike } from '../../lib/query';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
@@ -836,16 +837,7 @@ export class OpportunityService {
       guards: [{ table: 'opportunity', id: current.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    let results: Array<{ meta: { changes?: number } }>;
-    try {
-      results = await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    const results = await runGuardedBatch(this.db, statements);
     if ((results[1]?.meta.changes ?? 0) === 0) {
       throw new AppError('INTERNAL_ERROR', '阶段没有改成功，请刷新后再试');
     }
@@ -887,15 +879,7 @@ export class OpportunityService {
       guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id, input.now);
   }
 
@@ -1002,15 +986,7 @@ export class OpportunityService {
       guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id, input.now);
   }
 
@@ -1210,16 +1186,7 @@ export class OpportunityService {
       guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    let results: Array<{ meta: { changes?: number } }>;
-    try {
-      results = await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('FOREIGN KEY constraint failed') || message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    const results = await runGuardedBatch(this.db, statements);
     if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
       throw new AppError('INTERNAL_ERROR', '产品方案没有保存成功，请刷新后再试');
     }
@@ -1298,16 +1265,7 @@ export class OpportunityService {
       guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    let results: Array<{ meta: { changes?: number } }>;
-    try {
-      results = await this.db.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('FOREIGN KEY constraint failed') || message.includes('NOT NULL constraint failed')) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    const results = await runGuardedBatch(this.db, statements);
     if ((results[statements.length - 1]?.meta.changes ?? 0) === 0) {
       throw new AppError('INTERNAL_ERROR', '相关人员没有保存成功，请刷新后再试');
     }

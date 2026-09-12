@@ -5,9 +5,11 @@ import type { ArchiveEntityType, ArchivedRecord } from '@ruiding/shared';
 import { listArchivedRecords } from '../../api/system';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { useListRouteQuery } from '../../composables/useListRouteQuery';
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const items = ref<ArchivedRecord[]>([]);
 const total = ref(0);
 const loading = ref(false);
@@ -32,14 +34,6 @@ const TYPE_LABELS: Record<ArchiveEntityType, string> = {
 
 function entityTypeLabel(entityType: ArchiveEntityType): string {
   return TYPE_LABELS[entityType];
-}
-
-function setQuery(next: Record<string, string | number | undefined>) {
-  const query = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(query)) {
-    if (value === '' || value === undefined) delete query[key];
-  }
-  void router.replace({ query });
 }
 
 async function load() {

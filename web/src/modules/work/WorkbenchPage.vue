@@ -39,6 +39,7 @@ import { beijingCalendarDate, beijingDateTimeInput } from '../../lib/beijing-tim
 import { useAuthStore } from '../../stores/auth';
 import { gsap, motionDuration } from '../../lib/motion';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 
 type TaskTreeRow = TaskListItem & { children?: TaskListItem[] };
 
@@ -56,6 +57,7 @@ const STATUS_TAG_TYPES: Record<string, string> = {
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('work'));
@@ -142,28 +144,11 @@ const { data: stats } = useQuery({
   queryFn: ({ signal }) => getTaskStats(signal),
 });
 
-const lastTasksTotal = ref(0);
-watch(
-  () => taskListResult.value?.total,
-  (val) => {
-    if (typeof val === 'number') lastTasksTotal.value = val;
-  },
-  { immediate: true },
-);
-
-const lastActivitiesTotal = ref(0);
-watch(
-  () => activityListResult.value?.total,
-  (val) => {
-    if (typeof val === 'number') lastActivitiesTotal.value = val;
-  },
-  { immediate: true },
-);
+const { stableTotal: total } = useStablePageMeta(() => taskListResult.value?.total);
+const { stableTotal: activityTotal } = useStablePageMeta(() => activityListResult.value?.total);
 
 const tasks = computed(() => (taskListResult.value?.items ?? []) as TaskListItem[]);
-const total = computed(() => taskListResult.value?.total ?? lastTasksTotal.value);
 const activities = computed(() => activityListResult.value?.items ?? []);
-const activityTotal = computed(() => activityListResult.value?.total ?? lastActivitiesTotal.value);
 const loading = computed(() =>
   tab.value === 'tasks' ? tasksPending.value : activitiesPending.value,
 );
@@ -220,14 +205,6 @@ const taskTree = computed<TaskTreeRow[]>(() =>
     children: task.subtasks?.length ? task.subtasks : undefined,
   })),
 );
-
-function setQuery(next: Record<string, string | number | undefined>) {
-  const query = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(query)) {
-    if (value === '' || value === undefined) delete query[key];
-  }
-  void router.replace({ query });
-}
 
 function onPageChange(newPage: number) {
   if (newPage === page.value) return;

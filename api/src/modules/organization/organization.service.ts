@@ -4,6 +4,7 @@ import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   OrganizationRepository,
@@ -645,19 +646,7 @@ export class OrganizationService {
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
     versionUpdateIndex += 1;
 
-    let results: Array<{ meta: { changes?: number } }>;
-    try {
-      results = await this.db.batch(statements);
-    } catch (error) {
-      if (error instanceof AppError) {
-        throw error;
-      }
-      const message = error instanceof Error ? error.message : '';
-      if (!message.includes('NOT NULL constraint failed')) {
-        throw error;
-      }
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
+    const results = await runGuardedBatch(this.db, statements);
     if ((results[versionUpdateIndex]?.meta.changes ?? 0) === 0) {
       throw new AppError('INTERNAL_ERROR', '研究方向没有保存成功，请刷新后再试');
     }
@@ -827,19 +816,7 @@ export class OrganizationService {
     sourceArchiveIndex += 1;
     targetBumpIndex += 1;
 
-    let results: Array<{ meta: { changes?: number } }>;
-    try {
-      results = await this.db.batch(statements);
-    } catch (error) {
-      if (error instanceof AppError) {
-        throw error;
-      }
-      const message = error instanceof Error ? error.message : '';
-      if (!message.includes('NOT NULL constraint failed')) {
-        throw error;
-      }
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
+    const results = await runGuardedBatch(this.db, statements);
     if (
       (results[sourceArchiveIndex]?.meta.changes ?? 0) === 0 ||
       (results[targetBumpIndex]?.meta.changes ?? 0) === 0

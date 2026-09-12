@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useQuery, useQueryClient } from '@tanstack/vue-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
 import type { AssetPublic } from '@ruiding/shared';
@@ -15,9 +15,11 @@ import { getOrg, searchOrgs } from '../../api/organization';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('asset'));
@@ -77,6 +79,7 @@ const {
 } = useQuery({
   queryKey: computed(() => ['assets', listFilters.value]),
   queryFn: ({ signal }) => listAssets(listFilters.value, signal),
+  placeholderData: keepPreviousData,
 });
 
 const { data: aggregationsData } = useQuery({
@@ -85,7 +88,8 @@ const { data: aggregationsData } = useQuery({
 });
 
 const items = computed(() => listResult.value?.items ?? []);
-const total = computed(() => listResult.value?.total ?? 0);
+const { stableTotal } = useStablePageMeta(() => listResult.value?.total);
+const total = stableTotal;
 const totalUnits = computed(
   () => listResult.value?.totalUnits ?? aggregationsData.value?.totalUnits ?? 0,
 );
@@ -155,16 +159,6 @@ const displayItems = computed<DisplayAsset[]>(() => {
   return result;
 });
 
-function setQuery(next: Record<string, string | number | undefined>) {
-  const query = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(query)) {
-    if (value === '' || value === undefined) {
-      delete query[key];
-    }
-  }
-  void router.replace({ query });
-}
-
 onMounted(async () => {
   if (route.query.create !== '1') {
     return;
@@ -190,8 +184,7 @@ onMounted(async () => {
     }
   }
   editorOpen.value = true;
-  const { create: _, ...rest } = route.query;
-  void router.replace({ query: rest });
+  setQuery({ create: undefined });
 });
 
 function filterByContract(row: AssetAggregations['byContract'][number]) {

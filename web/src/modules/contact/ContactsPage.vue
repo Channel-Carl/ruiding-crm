@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -36,6 +37,7 @@ import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('customer_map'));
@@ -88,19 +90,9 @@ const {
   placeholderData: keepPreviousData,
 });
 
-const lastTotal = ref(0);
-watch(
-  () => listResult.value?.page.total ?? listResult.value?.items.length,
-  (val) => {
-    if (typeof val === 'number') lastTotal.value = val;
-  },
-  { immediate: true },
-);
+const { stableTotal: total } = useStablePageMeta(() => listResult.value?.page.total ?? listResult.value?.items.length);
 
 const items = computed(() => listResult.value?.items ?? []);
-const total = computed(
-  () => listResult.value?.page.total ?? listResult.value?.items.length ?? lastTotal.value,
-);
 const loading = computed(() => listPending.value);
 const listFailure = computed(() => {
   if (!listIsError.value || !listError.value) {
@@ -170,14 +162,6 @@ async function searchOrganization(
 function onPickOrganization(item: { id: number; value: string }) {
   form.value.organizationUnitId = item.id;
   form.value.organizationLabel = item.value;
-}
-
-function setQuery(next: Record<string, string | undefined>) {
-  const query = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(query)) {
-    if (!value) delete query[key];
-  }
-  void router.replace({ query });
 }
 
 function onPageChange(newPage: number) {

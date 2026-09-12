@@ -10,6 +10,7 @@ import {
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import { escapeLike } from '../../lib/query';
 import { allocateServiceCaseNo } from '../../db/transaction/business-number';
 import type { AccountRow } from '../../db/repositories/account.repository';
@@ -526,17 +527,7 @@ export class ServiceCaseService {
       },
     });
     statements.push(this.db.prepare(audit.sql).bind(...audit.params));
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        /NOT NULL constraint failed: audit_log.action/i.test(error.message)
-      ) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 
@@ -858,17 +849,7 @@ export class ServiceCaseService {
       },
     });
     statements.push(this.db.prepare(audit.sql).bind(...audit.params));
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        /NOT NULL constraint failed: audit_log.action/i.test(error.message)
-      ) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    await runGuardedBatch(this.db, statements);
     return this.listActions(input.serviceCaseId);
   }
 
@@ -919,17 +900,7 @@ export class ServiceCaseService {
       },
     });
     statements.push(this.db.prepare(audit.sql).bind(...audit.params));
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        /NOT NULL constraint failed: audit_log.action/i.test(error.message)
-      ) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
+    await runGuardedBatch(this.db, statements);
     return this.listActions(row.service_case_id);
   }
 
