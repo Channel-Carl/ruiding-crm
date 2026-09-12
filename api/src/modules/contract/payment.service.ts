@@ -1,5 +1,6 @@
 import { formatYuan, type InstallmentViewStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { shanghaiToday } from '../../lib/payment-status';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { isGuardedAuditFailure, isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
@@ -15,10 +16,6 @@ interface ServiceBase {
   now: string;
   requestId: string;
   ipHash: string | null;
-}
-
-function shanghaiToday(nowIso: string): string {
-  return new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 function matchesReceiptRequest(

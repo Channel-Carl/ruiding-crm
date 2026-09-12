@@ -10,6 +10,7 @@ import {
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
+import { shanghaiToday } from '../../lib/payment-status';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { isGuardedAuditFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
@@ -41,7 +42,7 @@ function pad2(value: number): string {
 }
 
 function monthWindow(nowIso: string) {
-  const today = new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const today = shanghaiToday(nowIso);
   const parts = today.split('-').map(Number);
   const year = parts[0] ?? 1970;
   const month = parts[1] ?? 1;
@@ -63,7 +64,7 @@ function receivableMonthKeys(nowIso: string): {
   endExclusive: string;
   asOf: string;
 } {
-  const asOf = new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const asOf = shanghaiToday(nowIso);
   const [year, month] = asOf.split('-').map(Number);
   const keys: string[] = [];
   for (let offset = 11; offset >= 0; offset -= 1) {
