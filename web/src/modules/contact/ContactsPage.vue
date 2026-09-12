@@ -27,13 +27,14 @@ import {
   restoreContact,
   type ContactDetail,
 } from '../../api/contact';
-import { getOrg, searchOrgs } from '../../api/organization';
+import { getOrg } from '../../api/organization';
 import { listOpps } from '../../api/opportunity';
 import { createActivity } from '../../api/work';
 import { ApiClientError } from '../../api/client';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
 const router = useRouter();
@@ -140,22 +141,6 @@ async function resolveOrgLabel(orgId: number): Promise<string> {
     return org.path.join(' / ');
   } catch {
     return `机构 #${orgId}`;
-  }
-}
-
-async function searchOrganization(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
-  } catch {
-    cb([]);
   }
 }
 
@@ -568,7 +553,7 @@ function resetFilters() {
         <el-autocomplete
           v-model="orgFilterLabel"
           class="filter-bar__org-select"
-          :fetch-suggestions="searchOrganization"
+          :fetch-suggestions="fetchOrganizationSuggestions"
           placeholder="全部机构"
           clearable
           @select="
@@ -862,7 +847,7 @@ function resetFilters() {
         <el-form-item label="所属机构">
           <el-autocomplete
             v-model="form.organizationLabel"
-            :fetch-suggestions="searchOrganization"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索机构名称"
             style="width: 100%"
             @select="onPickOrganization"

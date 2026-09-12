@@ -14,7 +14,7 @@ import {
   restoreAsset,
   transferAsset,
 } from '../../api/asset';
-import { getOrg, searchOrgs } from '../../api/organization';
+import { getOrg } from '../../api/organization';
 import { listContacts } from '../../api/contact';
 import { ASSET_HISTORY_EVENT_LABELS, ASSET_LIFECYCLE_LABELS, labelOf } from '@ruiding/shared';
 import { ApiClientError } from '../../api/client';
@@ -22,6 +22,7 @@ import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { beijingToday } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
 const router = useRouter();
@@ -255,22 +256,6 @@ function openTransfer() {
   transferSelectedCustodianLabel.value = '';
   transferNote.value = '';
   transferOpen.value = true;
-}
-
-async function searchTransferOrg(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / ') || item.name, id: item.id })));
-  } catch {
-    cb([]);
-  }
 }
 
 function onPickTransferOrg(item: { id: number; value: string }) {
@@ -585,7 +570,7 @@ async function confirmTransfer() {
         <el-form-item label="目标安装机构">
           <el-autocomplete
             :model-value="transferOrgLabel"
-            :fetch-suggestions="searchTransferOrg"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索机构"
             style="width: 100%"
             @update:model-value="onTransferOrgInput"

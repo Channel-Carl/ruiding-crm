@@ -5,9 +5,10 @@ import type {
   ContractStats,
   InstallmentPublic,
   InstallmentWithDerived,
+  ListResult,
   ReceiptPublic,
 } from '@ruiding/shared';
-import { apiRequest } from './client';
+import { apiRequest, buildQuery } from './client';
 
 export interface ContractDetail extends ContractPublic {
   opportunityIds: number[];
@@ -57,24 +58,10 @@ export interface ContractDetail extends ContractPublic {
   }>;
 }
 
-export interface ContractListResult {
-  items: ContractListItem[];
-  page: number;
-  pageSize: number;
-  total: number;
-}
-
-function query(params: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
+export type ContractListResult = ListResult<ContractListItem>;
 
 export async function listContracts(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<ContractListResult>(`/api/v1/contracts${query(params)}`, { signal });
+  return apiRequest<ContractListResult>(`/api/v1/contracts${buildQuery(params)}`, { signal });
 }
 
 export async function getContractStats(signal?: AbortSignal) {
@@ -87,7 +74,7 @@ export async function listContractReceivables(params: Record<string, unknown>) {
     page: number;
     pageSize: number;
     total: number;
-  }>(`/api/v1/contracts/receivables${query(params)}`);
+  }>(`/api/v1/contracts/receivables${buildQuery(params)}`);
 }
 
 export async function getContractReceivableSummary() {

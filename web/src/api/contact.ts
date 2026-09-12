@@ -1,15 +1,7 @@
-import type { ContactPublic, ContactStats } from '@ruiding/shared';
+import type { AffiliationPublic, ContactPublic, ContactStats } from '@ruiding/shared';
 import { apiRequest } from './client';
 
-export type AffiliationPublic = {
-  id: number;
-  organizationUnitId: number;
-  organizationPath: string[];
-  position: string | null;
-  isPrimary: boolean;
-  startDate: string | null;
-  endDate: string | null;
-};
+export type { AffiliationPublic };
 
 export type ContactDetail = ContactPublic & { affiliations: AffiliationPublic[] };
 

@@ -15,6 +15,7 @@ import { useAuthStore } from '../../stores/auth';
 import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
 const router = useRouter();
@@ -297,22 +298,6 @@ function onRangeChange(value: [string, string] | null) {
 
 function onSizeChange(size: number) {
   setQuery({ pageSize: size, page: 1 });
-}
-
-async function searchOrganization(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
-  } catch {
-    cb([]);
-  }
 }
 
 function onPickOrganization(item: { id: number; value: string }) {
@@ -608,7 +593,7 @@ async function onCreate() {
         <el-form-item v-else label="所属机构">
           <el-autocomplete
             v-model="form.organizationLabel"
-            :fetch-suggestions="searchOrganization"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索机构名称"
             @select="onPickOrganization"
           />

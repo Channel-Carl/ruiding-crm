@@ -48,7 +48,7 @@ import type { AssetPublic } from '@ruiding/shared';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { listAssets, patchAsset } from '../../api/asset';
 import { listServiceCases } from '../../api/service-case';
-import { searchOrgs, getOrg } from '../../api/organization';
+import { getOrg } from '../../api/organization';
 import { listOpps, getOpp } from '../../api/opportunity';
 import { ApiClientError } from '../../api/client';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
@@ -65,6 +65,7 @@ import ContractWarrantyForm from './components/ContractWarrantyForm.vue';
 import ContractProductSection from './components/ContractProductSection.vue';
 import ContractPaymentSection from './components/ContractPaymentSection.vue';
 import { yuan } from '@/utils/format';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
 const router = useRouter();
@@ -403,22 +404,6 @@ async function run(action: () => Promise<unknown>, successText: string) {
     await load();
   } catch (error) {
     ElMessage.error(formatApiError(error, '操作失败'));
-  }
-}
-
-async function searchOrganization(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
-  } catch {
-    cb([]);
   }
 }
 
@@ -1128,7 +1113,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                     <el-autocomplete
                       v-if="isEditable"
                       v-model="buyerOrgLabel"
-                      :fetch-suggestions="searchOrganization"
+                      :fetch-suggestions="fetchOrganizationSuggestions"
                       placeholder="搜索机构名称"
                       :disabled="!isEditable"
                       clearable

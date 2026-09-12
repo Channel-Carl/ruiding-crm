@@ -6,16 +6,7 @@ import type {
   DashboardWarrantyPreview,
   DashboardPaymentPreview,
 } from '@ruiding/shared';
-import { apiRequest } from './client';
-
-function query(params: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
+import { apiRequest, buildQuery } from './client';
 
 export type DashboardResponse = DashboardSummary & {
   items?: Array<{ id: number; title: string; dueAt: string; priority: string }>;
@@ -27,28 +18,28 @@ export type DashboardResponse = DashboardSummary & {
 };
 
 export async function getDashboardSummary(params?: { asOf?: string }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/summary${query(params ?? {})}`);
+  return apiRequest<DashboardResponse>(`/api/v1/dashboard/summary${buildQuery(params ?? {})}`);
 }
 
 export async function getDashboardCoverage(params?: { asOf?: string }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/coverage${query(params ?? {})}`);
+  return apiRequest<DashboardResponse>(`/api/v1/dashboard/coverage${buildQuery(params ?? {})}`);
 }
 
 export async function getDashboardDistribution(params?: {
   asOf?: string;
   dimension?: 'product' | 'researchTopic';
 }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/distribution${query(params ?? {})}`);
+  return apiRequest<DashboardResponse>(`/api/v1/dashboard/distribution${buildQuery(params ?? {})}`);
 }
 
 export async function getDashboardFinance(params?: { asOf?: string }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/finance${query(params ?? {})}`);
+  return apiRequest<DashboardResponse>(`/api/v1/dashboard/finance${buildQuery(params ?? {})}`);
 }
 
 export async function getDashboardService(params?: { asOf?: string }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/service${query(params ?? {})}`);
+  return apiRequest<DashboardResponse>(`/api/v1/dashboard/service${buildQuery(params ?? {})}`);
 }
 
 export async function getDashboardMyWork(params?: { asOf?: string }) {
-  return apiRequest<DashboardResponse>(`/api/v1/dashboard/my-work${query(params ?? {})}`);
+  return apiRequest<DashboardResponse>(`/api/v1/dashboard/my-work${buildQuery(params ?? {})}`);
 }

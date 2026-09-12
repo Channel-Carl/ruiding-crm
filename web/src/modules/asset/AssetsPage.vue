@@ -11,7 +11,8 @@ import {
   listAssets,
   type AssetAggregations,
 } from '../../api/asset';
-import { getOrg, searchOrgs } from '../../api/organization';
+import { getOrg } from '../../api/organization';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -222,22 +223,6 @@ async function onCreate() {
     void router.push(`/assets/${created.id}`);
   } catch (error) {
     ElMessage.error(formatApiError(error, '创建失败'));
-  }
-}
-
-async function searchOrganization(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
-  } catch {
-    cb([]);
   }
 }
 </script>
@@ -515,7 +500,7 @@ async function searchOrganization(
         <el-form-item label="产权单位">
           <el-autocomplete
             v-model="form.ownerOrganizationLabel"
-            :fetch-suggestions="searchOrganization"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索机构"
             style="width: 100%"
             @select="
@@ -529,7 +514,7 @@ async function searchOrganization(
         <el-form-item label="安装单位">
           <el-autocomplete
             v-model="form.installedOrganizationLabel"
-            :fetch-suggestions="searchOrganization"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="可空，默认与产权单位相同"
             style="width: 100%"
             @select="
