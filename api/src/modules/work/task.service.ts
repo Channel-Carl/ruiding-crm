@@ -1,6 +1,7 @@
 import { TASK_STATUS_LABELS, labelOf, type TaskPriority, type TaskStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { isCheckConstraintFailure } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   taskSortColumn,
@@ -408,8 +409,7 @@ export class TaskService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('CHECK constraint failed') && message.includes('completed')) {
+      if (isCheckConstraintFailure(error, 'task')) {
         throw new AppError('INTERNAL_ERROR', '待办状态没改成功，请刷新后再试');
       }
       throw error;

@@ -5,7 +5,7 @@ import { computeDeltaPct } from '../../lib/dashboard-math';
 import { ancestorPath } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
-import { runGuardedBatch } from '../../db/transaction/guarded-batch';
+import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import { OrganizationRepository } from '../../db/repositories/organization.repository';
 import {
@@ -549,8 +549,7 @@ export class ContactService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message.toLowerCase() : '';
-      if (message.includes('unique') || message.includes('constraint')) {
+      if (isUniqueConstraintFailure(error, 'contact_affiliation')) {
         throw new AppError('PRIMARY_AFFILIATION_CONFLICT', '主要任职冲突，或任职时间段重叠。请改成一段时间内只有一个主要任职');
       }
       throw error;
@@ -636,12 +635,7 @@ export class ContactService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message.toLowerCase() : '';
-      if (
-        message.includes('unique') ||
-        message.includes('constraint') ||
-        message.includes('check')
-      ) {
+      if (isUniqueConstraintFailure(error, 'contact_affiliation')) {
         throw new AppError('VALIDATION_ERROR', '任职日期冲突，或主要任职设置不被允许。请检查开始/结束日期和主要任职后再保存');
       }
       throw error;

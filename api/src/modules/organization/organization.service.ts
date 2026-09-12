@@ -4,7 +4,7 @@ import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
-import { runGuardedBatch } from '../../db/transaction/guarded-batch';
+import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   OrganizationRepository,
@@ -537,9 +537,8 @@ export class OrganizationService {
           ),
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.toLowerCase().includes('unique')) {
-      throw new AppError('VALIDATION_ERROR', '这个别名已经有了，请换一个');
+      if (isUniqueConstraintFailure(error, 'organization_alias')) {
+        throw new AppError('VALIDATION_ERROR', '这个别名已经有了，请换一个');
       }
       throw error;
     }

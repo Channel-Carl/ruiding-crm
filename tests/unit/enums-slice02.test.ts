@@ -9,17 +9,11 @@ import {
   isBusinessDate,
   isLargeStageJump,
   isUtcDateTime,
-  NEED_BUDGET_STATUSES,
-  NEED_FULFILLMENT_RESULTS,
-  NEED_PROCUREMENT_METHODS,
-  NEED_STATUSES,
   OPPORTUNITY_LOST_REASONS,
   OPPORTUNITY_OUTCOMES,
   OPPORTUNITY_PARAMETER_INFLUENCE,
   OPPORTUNITY_SOURCES,
   OPPORTUNITY_STAGES,
-  RESEARCH_PROJECT_STATUSES,
-  RESEARCH_PROJECT_TYPES,
   STAGE_DEFAULT_PROBABILITY,
   STAKEHOLDER_ATTITUDES,
   STAKEHOLDER_ROLES,
@@ -52,20 +46,6 @@ function extractInList(section: string, column: string): string[] {
 }
 
 describe('slice-02 shared enums match SQL CHECK lists', () => {
-  it('matches research project type and status', () => {
-    const section = tableSection('research_project');
-    expect(extractInList(section, 'project_type')).toEqual([...RESEARCH_PROJECT_TYPES]);
-    expect(extractInList(section, 'status')).toEqual([...RESEARCH_PROJECT_STATUSES]);
-  });
-
-  it('matches procurement need enums', () => {
-    const section = tableSection('procurement_need');
-    expect(extractInList(section, 'budget_status')).toEqual([...NEED_BUDGET_STATUSES]);
-    expect(extractInList(section, 'procurement_method')).toEqual([...NEED_PROCUREMENT_METHODS]);
-    expect(extractInList(section, 'status')).toEqual([...NEED_STATUSES]);
-    expect(extractInList(section, 'fulfillment_result')).toEqual([...NEED_FULFILLMENT_RESULTS]);
-  });
-
   it('matches opportunity enums', () => {
     const section = tableSection('opportunity');
     expect(extractInList(section, 'status')).toEqual([...OPPORTUNITY_OUTCOMES]);

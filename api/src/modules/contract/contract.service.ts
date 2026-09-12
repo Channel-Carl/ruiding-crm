@@ -593,17 +593,6 @@ export class ContractService {
     return this.get(id);
   }
 
-  private async runGuardedBatch(statements: D1PreparedStatement[]): Promise<void> {
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      if (isGuardedAuditFailure(error)) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
-  }
-
   private guardedContractAudit(
     input: ServiceBase & {
       action: string;

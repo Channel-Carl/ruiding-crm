@@ -2,6 +2,7 @@ import { normalizeProductPart } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
 import { ProductRepository, type ProductRow } from '../../db/repositories/product.repository';
 import type { AccountRow } from '../../db/repositories/account.repository';
 
@@ -145,8 +146,7 @@ export class ProductService {
           ),
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.toLowerCase().includes('unique')) {
+      if (isUniqueConstraintFailure(error, 'product.brand_normalized')) {
         const dup = await repo.findByNormalized(brandNormalized, modelNormalized);
         throw new AppError('DUPLICATE_PRODUCT', `已有相同品牌和型号「${dup?.brand ?? input.brand} ${dup?.model ?? input.model}」，请换一个或直接打开已有产品`, {
           existingId: dup ? String(dup.id) : '',

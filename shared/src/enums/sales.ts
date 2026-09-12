@@ -1,51 +1,5 @@
 import type { BusinessDate, UtcDateTime } from './primitives';
 
-export const RESEARCH_PROJECT_TYPES = [
-  'fund',
-  'key_laboratory',
-  'platform',
-  'research',
-  'other',
-] as const;
-export type ResearchProjectType = (typeof RESEARCH_PROJECT_TYPES)[number];
-
-export const RESEARCH_PROJECT_STATUSES = [
-  'planning',
-  'applying',
-  'approved',
-  'active',
-  'completed',
-  'cancelled',
-] as const;
-export type ResearchProjectStatus = (typeof RESEARCH_PROJECT_STATUSES)[number];
-
-export const NEED_BUDGET_STATUSES = [
-  'unknown',
-  'applying',
-  'pending',
-  'approved',
-  'available',
-  'insufficient',
-  'cancelled',
-] as const;
-export type NeedBudgetStatus = (typeof NEED_BUDGET_STATUSES)[number];
-
-export const NEED_PROCUREMENT_METHODS = [
-  'undecided',
-  'direct',
-  'inquiry',
-  'competitive',
-  'tender',
-  'other',
-] as const;
-export type NeedProcurementMethod = (typeof NEED_PROCUREMENT_METHODS)[number];
-
-export const NEED_STATUSES = ['identified', 'validating', 'active', 'fulfilled', 'cancelled'] as const;
-export type NeedStatus = (typeof NEED_STATUSES)[number];
-
-export const NEED_FULFILLMENT_RESULTS = ['our_win', 'competitor_win', 'no_purchase', 'other'] as const;
-export type NeedFulfillmentResult = (typeof NEED_FULFILLMENT_RESULTS)[number];
-
 export const OPPORTUNITY_STAGES = [
   'lead',
   'need_confirmed',

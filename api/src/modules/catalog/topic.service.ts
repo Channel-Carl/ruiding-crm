@@ -3,6 +3,7 @@ import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
 import {
   ResearchTopicRepository,
   type ResearchTopicRow,
@@ -119,8 +120,7 @@ export class ResearchTopicService {
           ),
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.toLowerCase().includes('unique')) {
+      if (isUniqueConstraintFailure(error, 'research_topic')) {
         const dup = await repo.findByNormalizedName(normalizedName);
         throw new AppError('DUPLICATE_TOPIC', `已有相同研究方向「${dup?.name ?? displayName}」，请换一个名称或打开已有方向`, {
           existingId: dup ? String(dup.id) : '',

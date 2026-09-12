@@ -1,9 +1,8 @@
 import { AppError } from '../../lib/errors';
 
 export const GUARDED_AUDIT_ACTION_REGEX = /NOT NULL constraint failed: audit_log\.action/i;
-export const FOREIGN_KEY_REGEX = /FOREIGN KEY constraint failed/i;
 export const UNIQUE_CONSTRAINT_REGEX = /UNIQUE constraint failed/i;
-export const NOT_NULL_REGEX = /NOT NULL constraint failed/i;
+export const CHECK_CONSTRAINT_REGEX = /CHECK constraint failed/i;
 
 /**
  * Checks if the given error was caused by a guarded audit statement failing
@@ -13,15 +12,6 @@ export function isGuardedAuditFailure(error: unknown): boolean {
   if (!error) return false;
   const message = error instanceof Error ? error.message : String(error);
   return GUARDED_AUDIT_ACTION_REGEX.test(message);
-}
-
-/**
- * Checks if the error is a FOREIGN KEY constraint failure.
- */
-export function isForeignKeyFailure(error: unknown): boolean {
-  if (!error) return false;
-  const message = error instanceof Error ? error.message : String(error);
-  return FOREIGN_KEY_REGEX.test(message);
 }
 
 /**
@@ -43,27 +33,24 @@ export function isUniqueConstraintFailure(
 }
 
 /**
- * Checks if the error is a regular NOT NULL constraint failure (i.e. NOT the audit guard).
+ * Checks if the error is a CHECK constraint failure, optionally matching a
+ * specific table / constraint name reported by SQLite.
+ *
+ * SQLite reports unnamed table-level checks as `CHECK constraint failed: <table>`,
+ * so a bare `includes('completed')` style match never fires — always scope by table.
  */
-export function isNonAuditNotNullFailure(error: unknown): boolean {
+export function isCheckConstraintFailure(
+  error: unknown,
+  expectedPattern?: RegExp | string,
+): boolean {
   if (!error) return false;
   const message = error instanceof Error ? error.message : String(error);
-  return NOT_NULL_REGEX.test(message) && !GUARDED_AUDIT_ACTION_REGEX.test(message);
-}
-
-export type D1BatchErrorCategory =
-  | 'STALE_WRITE'
-  | 'FOREIGN_KEY'
-  | 'NON_AUDIT_NOT_NULL'
-  | 'UNIQUE'
-  | 'UNKNOWN';
-
-export function classifyD1BatchError(error: unknown): D1BatchErrorCategory {
-  if (isGuardedAuditFailure(error)) return 'STALE_WRITE';
-  if (isForeignKeyFailure(error)) return 'FOREIGN_KEY';
-  if (isNonAuditNotNullFailure(error)) return 'NON_AUDIT_NOT_NULL';
-  if (isUniqueConstraintFailure(error)) return 'UNIQUE';
-  return 'UNKNOWN';
+  if (!CHECK_CONSTRAINT_REGEX.test(message)) return false;
+  if (!expectedPattern) return true;
+  if (typeof expectedPattern === 'string') {
+    return message.toLowerCase().includes(expectedPattern.toLowerCase());
+  }
+  return expectedPattern.test(message);
 }
 
 /**
