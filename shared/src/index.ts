@@ -36,3 +36,9 @@ export * from './lib/geo-regions';
 export * from './lib/currency';
 export * from './permissions/modules';
 export * from './labels/zh';
+export * from './enums/procurement';
+export * from './enums/allocation';
+export * from './schemas/procurement';
+export * from './schemas/allocation';
+export * from './lib/allocation-rules';
+

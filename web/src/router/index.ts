@@ -176,6 +176,18 @@ export const router = createRouter({
           meta: { module: 'procurement' },
         },
         {
+          path: 'purchase-orders',
+          name: 'purchase-orders',
+          component: () => import('../modules/procurement/PurchaseOrderListPage.vue'),
+          meta: { module: 'procurement' },
+        },
+        {
+          path: 'purchase-orders/:id',
+          name: 'purchase-order-detail',
+          component: () => import('../modules/procurement/PurchaseOrderDetailPage.vue'),
+          meta: { module: 'procurement' },
+        },
+        {
           path: 'inventory',
           name: 'inventory-list',
           component: () => import('../modules/inventory/InventoryListPage.vue'),

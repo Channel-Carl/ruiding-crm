@@ -33,3 +33,17 @@ export {
   assetInventoryItemLink,
   inventoryMovement,
 } from './inventory';
+export {
+  purchaseOrder,
+  purchaseOrderItem,
+  purchaseLogisticsBatch,
+  goodsReceipt,
+  goodsReceiptItem,
+  purchaseItemChange,
+} from './procurement';
+export {
+  contractItemFulfillmentBaseline,
+  supplyAllocation,
+  supplyAllocationEvent,
+} from './allocation';
+

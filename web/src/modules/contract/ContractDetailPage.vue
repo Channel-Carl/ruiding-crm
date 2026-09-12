@@ -64,6 +64,7 @@ import ContractShipmentPanel from './components/ContractShipmentPanel.vue';
 import ContractWarrantyForm from './components/ContractWarrantyForm.vue';
 import ContractProductSection from './components/ContractProductSection.vue';
 import ContractPaymentSection from './components/ContractPaymentSection.vue';
+import ContractSupplySection from './components/ContractSupplySection.vue';
 import { yuan } from '@/utils/format';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
@@ -1305,6 +1306,10 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                 @save="onUpdateWarranty"
               />
             </div>
+          </section>
+
+          <section v-if="auth.canView('contract')" class="detail-panel">
+            <ContractSupplySection :contract-id="detail.id" />
           </section>
 
           <section v-if="canViewService" id="contract-service" class="detail-panel service-card">

@@ -449,3 +449,51 @@ export const INVENTORY_REFERENCE_TYPE_LABELS: Record<string, string> = {
   inventory_adjustment: '库存调整',
   initial_import: '期初入库',
 };
+
+export const PURCHASE_ORDER_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  ordered: '已下单',
+  closed: '已关闭',
+  cancelled: '已取消',
+};
+
+export const PURCHASE_LOGISTICS_BATCH_STATUS_LABELS: Record<string, string> = {
+  pending: '待发运',
+  in_transit: '运输中',
+  customs: '清关中',
+  arrived: '已送达',
+  cancelled: '已取消',
+};
+
+export const GOODS_RECEIPT_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  confirmed: '已确认收货',
+  reversed: '已冲销',
+};
+
+export const GOODS_RECEIPT_QUALITY_STATUS_LABELS: Record<string, string> = {
+  pending_inspection: '待检',
+  qualified: '合格',
+  unqualified: '不合格',
+};
+
+export const SUPPLY_ALLOCATION_SOURCE_TYPE_LABELS: Record<string, string> = {
+  on_hand_item: '现货设备(实物)',
+  on_hand_batch: '现货批次(库存)',
+  purchase_item: '采购在途(已订未到)',
+};
+
+export const SUPPLY_ALLOCATION_STATUS_LABELS: Record<string, string> = {
+  active: '有效锁定',
+  released: '已释放',
+  consumed: '已出库消耗',
+};
+
+export const SUPPLY_ALLOCATION_EVENT_TYPE_LABELS: Record<string, string> = {
+  locked: '锁定占用',
+  released: '释放占用',
+  converted_to_on_hand: '在途转现货',
+  reassigned: '重新调拨',
+  consumed: '出库核销',
+};
+

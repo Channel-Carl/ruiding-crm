@@ -17,6 +17,7 @@ import {
   UserFilled,
   Van,
   Goods,
+  ShoppingBag,
 } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
 import { prefetchRoute } from '../lib/prefetch';
@@ -163,6 +164,15 @@ function prefetchPath(path: string) {
       >
         <el-icon><Goods /></el-icon>
         <template #title><span class="aside-label">供应商</span></template>
+      </el-menu-item>
+      <el-menu-item
+        v-if="auth.canView('procurement')"
+        index="/purchase-orders"
+        title="采购订单管理"
+        @mouseenter="prefetchPath('/purchase-orders')"
+      >
+        <el-icon><ShoppingBag /></el-icon>
+        <template #title><span class="aside-label">采购管理</span></template>
       </el-menu-item>
       <el-menu-item
         v-if="auth.canView('inventory')"

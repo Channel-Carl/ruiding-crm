@@ -1,4 +1,4 @@
-﻿import { desc, sql } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 import {
   type AnySQLiteColumn,
   check,
@@ -155,6 +155,7 @@ export const contractItem = sqliteTable(
     warrantyMonths: integer('warranty_months').notNull().default(0),
     warrantyStartRule: text('warranty_start_rule').notNull().default('installation'),
     specifiedWarrantyStartDate: text('specified_warranty_start_date'),
+    requiredDeliveryDate: text('required_delivery_date'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
