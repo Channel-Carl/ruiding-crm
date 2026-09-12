@@ -1,27 +1,38 @@
 import { z } from 'zod';
 import { businessDateSchema, nonNegativeCentsSchema } from './common';
-import type { OrganizationType } from '../enums/organization';
+import { ORGANIZATION_TYPES } from '../enums/organization';
 
 export const pricingCustomerRoleSchema = z.enum(['end_user', 'buyer']);
 export type PricingCustomerRole = z.infer<typeof pricingCustomerRoleSchema>;
 
-export const pricingAnalysisQuerySchema = z.object({
-  productId: z.coerce.number().int().positive().optional(),
-  brand: z.string().max(100).optional(),
-  category: z.string().max(100).optional(),
-  q: z.string().max(100).optional(),
-  customerRole: pricingCustomerRoleSchema.default('end_user'),
-  customerTypes: z
-    .string()
-    .optional()
-    .transform((val) => (val ? (val.split(',').filter(Boolean) as OrganizationType[]) : undefined)),
-  province: z.string().max(50).optional(),
-  city: z.string().max(50).optional(),
-  startDate: businessDateSchema.optional(),
-  endDate: businessDateSchema.optional(),
-  page: z.coerce.number().int().positive().default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(20),
-});
+export const pricingAnalysisQuerySchema = z
+  .object({
+    productId: z.coerce.number().int().positive().optional(),
+    brand: z.string().max(100).optional(),
+    category: z.string().max(100).optional(),
+    q: z.string().max(100).optional(),
+    customerRole: pricingCustomerRoleSchema.default('end_user'),
+    customerTypes: z
+      .string()
+      .transform((value) => value.split(',').filter(Boolean))
+      .pipe(z.array(z.enum(ORGANIZATION_TYPES)).min(1))
+      .optional(),
+    province: z.string().max(50).optional(),
+    city: z.string().max(50).optional(),
+    startDate: businessDateSchema.optional(),
+    endDate: businessDateSchema.optional(),
+    page: z.coerce.number().int().positive().default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .superRefine((value, ctx) => {
+    if (value.startDate && value.endDate && value.startDate > value.endDate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['endDate'],
+        message: '结束日期不能早于开始日期',
+      });
+    }
+  });
 
 export type PricingAnalysisQuery = z.infer<typeof pricingAnalysisQuerySchema>;
 
@@ -37,6 +48,9 @@ export const pricingAnalysisSummarySchema = z.object({
   suggestedMinPriceCents: nonNegativeCentsSchema,
   suggestedMaxPriceCents: nonNegativeCentsSchema,
   contractCount: z.number().int().nonnegative(),
+  minPriceContractId: z.number().int().positive().nullable().optional(),
+  maxPriceContractId: z.number().int().positive().nullable().optional(),
+  latestContractId: z.number().int().positive().nullable().optional(),
 });
 
 export type PricingAnalysisSummary = z.infer<typeof pricingAnalysisSummarySchema>;
@@ -97,6 +111,7 @@ export const pricingAnalysisItemSchema = z.object({
   customerName: z.string(),
   customerRole: pricingCustomerRoleSchema,
   customerType: z.string().nullable(),
+  customerPartyCount: z.number().int().positive(),
   province: z.string().nullable(),
   city: z.string().nullable(),
   ownerAccountName: z.string(),

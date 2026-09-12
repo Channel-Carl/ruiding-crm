@@ -26,12 +26,26 @@ describe('pricingAnalysisQuerySchema', () => {
     expect(parsed.page).toBe(3);
     expect(parsed.pageSize).toBe(50);
   });
+
+  it('rejects unknown customer types instead of casting them as valid values', () => {
+    expect(() => pricingAnalysisQuerySchema.parse({ customerTypes: 'university,not_a_type' }))
+      .toThrow();
+  });
+
+  it('rejects an inverted date range', () => {
+    expect(() => pricingAnalysisQuerySchema.parse({
+      startDate: '2026-09-12',
+      endDate: '2026-01-01',
+    })).toThrow('结束日期不能早于开始日期');
+  });
 });
 
 describe('provinceToRegion', () => {
   it('correctly maps provinces to major Chinese geographical regions', () => {
     expect(provinceToRegion('北京市')).toBe('华北');
     expect(provinceToRegion('河北省')).toBe('华北');
+    expect(provinceToRegion('内蒙古')).toBe('华北');
+    expect(provinceToRegion('内蒙古自治区')).toBe('华北');
     expect(provinceToRegion('江苏省')).toBe('华东');
     expect(provinceToRegion('上海市')).toBe('华东');
     expect(provinceToRegion('广东省')).toBe('华南');

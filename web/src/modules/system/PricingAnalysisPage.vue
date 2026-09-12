@@ -14,6 +14,11 @@ import type {
   PricingCustomerRole,
   ProductPublic,
 } from '@ruiding/shared';
+import {
+  labelOf,
+  ORGANIZATION_TYPES,
+  ORGANIZATION_TYPE_LABELS,
+} from '@ruiding/shared';
 import { listProducts } from '../../api/catalog';
 import { fetchPricingAnalysis } from '../../api/pricing-analysis';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
@@ -42,6 +47,8 @@ const activeQuickDate = ref<'1y' | '3y' | '5y' | 'all' | 'custom'>('1y');
 
 // Data
 const loading = ref(false);
+const productsLoading = ref(false);
+const productErrorMessage = ref('');
 const errorMessage = ref('');
 const result = ref<PricingAnalysisResult | null>(null);
 const hoveredScatter = ref<{
@@ -50,6 +57,7 @@ const hoveredScatter = ref<{
   signDate: string;
   customerName: string;
   contractNo: string;
+  contractId: number;
   unitPriceCents: number;
   quantity: number;
 } | null>(null);
@@ -67,16 +75,21 @@ const PROVINCE_OPTIONS = [
   '湖南', '广西', '海南', '贵州', '云南', '西藏', '甘肃', '青海', '宁夏', '新疆', '内蒙古',
 ];
 
-const CUSTOMER_TYPE_OPTIONS = [
-  { value: 'university', label: '高校' },
-  { value: 'research_institute', label: '科研院所' },
-  { value: 'academy', label: '研究院' },
-  { value: 'college', label: '学院' },
-  { value: 'laboratory', label: '实验室' },
-  { value: 'enterprise', label: '企业' },
-  { value: 'government', label: '政府/事业单位' },
-  { value: 'other', label: '其他' },
-];
+const CUSTOMER_TYPE_OPTIONS = ORGANIZATION_TYPES.map((value) => ({
+  value,
+  label: labelOf(ORGANIZATION_TYPE_LABELS, value),
+}));
+
+function customerTypeLabel(customerType: string | null, partyCount: number): string {
+  if (!customerType && partyCount > 1) return '多方';
+  return labelOf(ORGANIZATION_TYPE_LABELS, customerType);
+}
+
+function customerTypeTag(customerType: string | null): 'primary' | 'success' | 'info' {
+  if (customerType === 'university') return 'primary';
+  if (customerType === 'research_institute') return 'success';
+  return 'info';
+}
 
 function formatIntYuan(cents: number): string {
   return Math.round(cents / 100).toLocaleString('zh-CN');
@@ -99,17 +112,34 @@ function applyQuickDate(type: '1y' | '3y' | '5y' | 'all') {
 }
 
 async function loadProducts() {
+  productsLoading.value = true;
+  productErrorMessage.value = '';
   try {
-    const res = await listProducts({ pageSize: 100, includeInactive: false });
-    productsList.value = res.items;
+    const products: ProductPublic[] = [];
+    let productPage = 1;
+    let total = 0;
+    do {
+      const res = await listProducts({ page: productPage, pageSize: 100, includeInactive: true });
+      products.push(...res.items);
+      total = res.total;
+      productPage += 1;
+    } while (products.length < total);
+    productsList.value = products;
   } catch (err) {
-    console.error('Failed to load products list:', err);
+    productErrorMessage.value = formatApiError(err, '加载仪器型号失败');
+    ElMessage.error(productErrorMessage.value);
+  } finally {
+    productsLoading.value = false;
   }
 }
 
+let latestRequestId = 0;
+
 async function loadData() {
+  const requestId = ++latestRequestId;
   if (!canViewContractAmount.value) {
     errorMessage.value = '您暂无合同金额查看权限，无法查看价格分析';
+    loading.value = false;
     return;
   }
   loading.value = true;
@@ -126,18 +156,25 @@ async function loadData() {
       page: page.value,
       pageSize: pageSize.value,
     });
+    if (requestId !== latestRequestId) return;
     result.value = res;
+    if (res.page !== page.value) {
+      setQuery({ page: String(res.page) });
+    }
   } catch (error) {
+    if (requestId !== latestRequestId) return;
     const failure = parseContentLoadFailure(error, '加载价格分析失败');
     errorMessage.value = failure.errorMessage;
     ElMessage.error(formatApiError(error, '加载价格分析失败'));
   } finally {
-    loading.value = false;
+    if (requestId === latestRequestId) {
+      loading.value = false;
+    }
   }
 }
 
 function onSearch() {
-  setQuery({
+  const navigated = setQuery({
     productId: selectedProductId.value ? String(selectedProductId.value) : undefined,
     customerRole: selectedCustomerRole.value,
     customerType: selectedCustomerType.value || undefined,
@@ -147,6 +184,7 @@ function onSearch() {
     endDate: dateRange.value?.[1] || undefined,
     page: '1',
   });
+  if (!navigated) void loadData();
 }
 
 function onReset() {
@@ -157,7 +195,7 @@ function onReset() {
   keyword.value = '';
   activeQuickDate.value = 'all';
   dateRange.value = null;
-  setQuery({
+  const navigated = setQuery({
     productId: undefined,
     customerRole: 'end_user',
     customerType: undefined,
@@ -167,49 +205,176 @@ function onReset() {
     endDate: undefined,
     page: '1',
   });
+  if (!navigated) void loadData();
 }
 
 function handlePageChange(newPage: number) {
-  setQuery({ page: String(newPage) });
+  if (!setQuery({ page: String(newPage) })) void loadData();
 }
 
 function handleSizeChange(newSize: number) {
-  setQuery({ pageSize: String(newSize), page: '1' });
+  if (!setQuery({ pageSize: String(newSize), page: '1' })) void loadData();
 }
 
 function viewContract(contractId: number) {
   void router.push(`/contracts/${contractId}`);
 }
 
-// Coordinate calculations for Price Band
-const bandPositions = computed(() => {
+function scatterTooltipStyle(point: { x: number; y: number }) {
+  return {
+    left: `${(point.x / chartWidth) * 100}%`,
+    top: `${(point.y / chartHeight) * 100}%`,
+  };
+}
+
+// Price Band Markers & Alternating Layout Computations
+interface PriceBandMarker {
+  key: 'latest' | 'avg' | 'median';
+  label: string;
+  priceCents: number;
+  pct: number;
+  contractId?: number;
+  subText?: string;
+  side: 'top' | 'bottom';
+  tier: 1 | 2;
+  className: string;
+  dotClass: string;
+  priceClass: string;
+  labelClass: string;
+}
+
+const priceBandMarkers = computed<PriceBandMarker[]>(() => {
   if (!result.value || result.value.summary.totalUnits === 0) {
-    return {
-      minPct: 0,
-      medianPct: 30,
-      avgPct: 45,
-      latestPct: 60,
-      suggestedMinPct: 70,
-      suggestedMaxPct: 80,
-      maxPct: 100,
-    };
+    return [];
   }
   const s = result.value.summary;
   const min = s.minPriceCents;
   const max = Math.max(s.maxPriceCents, min + 1);
   const range = max - min;
-
-  const toPct = (val: number) => Math.max(0, Math.min(100, ((val - min) / range) * 100));
-
-  return {
-    minPct: 0,
-    medianPct: toPct(s.medianPriceCents),
-    avgPct: toPct(s.weightedAvgPriceCents),
-    latestPct: toPct(s.latestPriceCents),
-    suggestedMinPct: toPct(s.suggestedMinPriceCents),
-    suggestedMaxPct: toPct(s.suggestedMaxPriceCents),
-    maxPct: 100,
+  const toPct = (val: number) => {
+    if (s.minPriceCents === s.maxPriceCents) return 50;
+    return Math.max(0, Math.min(100, ((val - min) / range) * 100));
   };
+
+  // Handle single unit or exact same prices gracefully
+  if (s.minPriceCents === s.maxPriceCents && s.totalUnits === 1) {
+    return [
+      {
+        key: 'latest',
+        label: '成交单价',
+        priceCents: s.latestPriceCents || s.weightedAvgPriceCents,
+        pct: 50,
+        contractId: s.latestContractId ?? undefined,
+        subText: s.latestSignDate || undefined,
+        side: 'top',
+        tier: 1,
+        className: 'pin-latest',
+        dotClass: 'latest-dot',
+        priceClass: 'latest-price',
+        labelClass: 'latest-label',
+      },
+    ];
+  }
+
+  const rawList: Array<{
+    key: 'latest' | 'avg' | 'median';
+    label: string;
+    priceCents: number;
+    pct: number;
+    contractId?: number;
+    subText?: string;
+    className: string;
+    dotClass: string;
+    priceClass: string;
+    labelClass: string;
+    priority: number;
+  }> = [];
+
+  if (s.latestPriceCents > 0) {
+    rawList.push({
+      key: 'latest',
+      label: '最近成交价',
+      priceCents: s.latestPriceCents,
+      pct: toPct(s.latestPriceCents),
+      contractId: s.latestContractId ?? undefined,
+      subText: s.latestSignDate || undefined,
+      className: 'pin-latest',
+      dotClass: 'latest-dot',
+      priceClass: 'latest-price',
+      labelClass: 'latest-label',
+      priority: 1,
+    });
+  }
+
+  if (s.totalUnits > 0) {
+    rawList.push({
+      key: 'avg',
+      label: '平均成交价',
+      priceCents: s.weightedAvgPriceCents,
+      pct: toPct(s.weightedAvgPriceCents),
+      className: 'pin-avg',
+      dotClass: 'avg-dot',
+      priceClass: 'avg-price highlight-price',
+      labelClass: 'avg-label highlight-label',
+      priority: 2,
+    });
+  }
+
+  if (s.totalUnits > 0) {
+    rawList.push({
+      key: 'median',
+      label: '中位价',
+      priceCents: s.medianPriceCents,
+      pct: toPct(s.medianPriceCents),
+      className: 'pin-median',
+      dotClass: 'median-dot',
+      priceClass: 'median-price',
+      labelClass: 'median-label',
+      priority: 3,
+    });
+  }
+
+  // Sort by pct ascending
+  rawList.sort((a, b) => a.pct - b.pct || a.priority - b.priority);
+
+  // Alternating assignment
+  const markers: PriceBandMarker[] = [];
+  let lastSide: 'top' | 'bottom' | null = null;
+  let lastBottomPct = -100;
+  let lastTopPct = -100;
+
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i]!;
+    let side: 'top' | 'bottom';
+
+    if (item.pct < 10 && lastSide !== 'top') {
+      side = 'top';
+    } else if (item.pct > 90 && lastSide !== 'top') {
+      side = 'top';
+    } else if (lastSide === null) {
+      side = 'bottom';
+    } else {
+      side = lastSide === 'bottom' ? 'top' : 'bottom';
+    }
+
+    let tier: 1 | 2 = 1;
+    if (side === 'bottom') {
+      if (item.pct - lastBottomPct < 12) {
+        tier = 2;
+      }
+      lastBottomPct = item.pct;
+    } else {
+      if (item.pct - lastTopPct < 12) {
+        tier = 2;
+      }
+      lastTopPct = item.pct;
+    }
+
+    lastSide = side;
+    markers.push({ ...item, side, tier });
+  }
+
+  return markers;
 });
 
 // SVG Trend Chart Dimensions & Computations
@@ -219,7 +384,7 @@ const chartPadding = { top: 25, right: 30, bottom: 35, left: 65 };
 
 const chartData = computed(() => {
   if (!result.value || result.value.trend.length === 0) {
-    return { months: [], yTicks: [], linePath: '', dots: [], scatterDots: [] };
+    return { months: [], xTicks: [], yTicks: [], linePath: '', dots: [], scatterDots: [] };
   }
   const trend = result.value.trend;
   const scatters = result.value.scatterPoints;
@@ -240,13 +405,23 @@ const chartData = computed(() => {
   const usableWidth = chartWidth - chartPadding.left - chartPadding.right;
   const usableHeight = chartHeight - chartPadding.top - chartPadding.bottom;
 
-  const months = trend.map((t, idx) => {
+  const monthOrdinal = (period: string) => {
+    const [year, month] = period.split('-').map(Number);
+    return (year ?? 0) * 12 + (month ?? 1) - 1;
+  };
+  const firstOrdinal = monthOrdinal(trend[0]!.period);
+  const lastOrdinal = monthOrdinal(trend[trend.length - 1]!.period);
+  const ordinalSpan = Math.max(1, lastOrdinal - firstOrdinal);
+
+  const months = trend.map((t) => {
+    const ordinal = monthOrdinal(t.period);
     const x =
       trend.length === 1
         ? chartPadding.left + usableWidth / 2
-        : chartPadding.left + (idx / (trend.length - 1)) * usableWidth;
+        : chartPadding.left + ((ordinal - firstOrdinal) / ordinalSpan) * usableWidth;
     return {
       period: t.period,
+      ordinal,
       x,
       medianPriceCents: t.medianPriceCents,
       avgPriceCents: t.weightedAvgPriceCents,
@@ -262,8 +437,21 @@ const chartData = computed(() => {
     chartPadding.top + usableHeight - (Math.min(cents, niceMax) / niceMax) * usableHeight;
 
   // Monthly Median Line
-  const linePoints = months.map((m) => `${m.x},${getY(m.medianPriceCents)}`);
-  const linePath = linePoints.length > 0 ? `M ${linePoints.join(' L ')}` : '';
+  const linePath = months
+    .map((month, index) => {
+      const previous = months[index - 1];
+      const command = !previous || month.ordinal - previous.ordinal > 1 ? 'M' : 'L';
+      return `${command} ${month.x},${getY(month.medianPriceCents)}`;
+    })
+    .join(' ');
+
+  const maxXAxisLabels = 6;
+  const xTicks = months.filter((_, index) => {
+    if (months.length <= maxXAxisLabels) return true;
+    if (index === 0 || index === months.length - 1) return true;
+    const step = Math.ceil((months.length - 1) / (maxXAxisLabels - 1));
+    return index % step === 0;
+  });
 
   // Monthly Line Nodes
   const dots = months.map((m) => ({
@@ -283,6 +471,7 @@ const chartData = computed(() => {
       return {
         x: baseX + jitter,
         y: getY(s.unitPriceCents),
+        contractId: s.contractId,
         signDate: s.signDate,
         customerName: s.customerName,
         contractNo: s.contractNo,
@@ -291,7 +480,7 @@ const chartData = computed(() => {
       };
     });
 
-  return { months, yTicks, linePath, dots, scatterDots };
+  return { months, xTicks, yTicks, linePath, dots, scatterDots };
 });
 
 // Max value helpers for horizontal bar charts in Factors Overview
@@ -310,9 +499,12 @@ const maxTierPrice = computed(() => {
   return Math.max(1, ...items.map((i) => i.avgPriceCents));
 });
 
-onMounted(() => {
-  void loadProducts();
-  // Read initial query from URL
+function syncFiltersFromRoute() {
+  selectedProductId.value = undefined;
+  selectedCustomerRole.value = 'end_user';
+  selectedCustomerType.value = '';
+  selectedProvince.value = '';
+  keyword.value = '';
   if (route.query.productId) selectedProductId.value = Number(route.query.productId);
   if (route.query.customerRole === 'buyer' || route.query.customerRole === 'end_user') {
     selectedCustomerRole.value = route.query.customerRole;
@@ -327,6 +519,11 @@ onMounted(() => {
     activeQuickDate.value = 'all';
     dateRange.value = null;
   }
+}
+
+onMounted(() => {
+  void loadProducts();
+  syncFiltersFromRoute();
   void loadData();
 });
 
@@ -343,6 +540,7 @@ watch(
     route.query.pageSize,
   ],
   () => {
+    syncFiltersFromRoute();
     void loadData();
   },
 );
@@ -371,8 +569,10 @@ watch(
           <el-select
             v-model="selectedProductId"
             placeholder="全部型号"
+            aria-label="仪器型号"
             clearable
             filterable
+            :loading="productsLoading"
             class="filter-control"
             @change="onSearch"
           >
@@ -381,7 +581,7 @@ watch(
               v-for="p in productsList"
               :key="p.id"
               :value="p.id"
-              :label="`${p.brand} ${p.model} (${p.name})`"
+              :label="`${p.brand} ${p.model} (${p.name})${p.isActive ? '' : ' · 已停用'}`"
             />
           </el-select>
         </div>
@@ -391,6 +591,7 @@ watch(
           <el-select
             v-model="selectedCustomerType"
             placeholder="全部类型"
+            aria-label="客户类型"
             clearable
             class="filter-control"
             @change="onSearch"
@@ -410,6 +611,7 @@ watch(
           <el-select
             v-model="selectedProvince"
             placeholder="全部地区"
+            aria-label="销售地区"
             clearable
             filterable
             class="filter-control"
@@ -430,6 +632,7 @@ watch(
           <el-input
             v-model="keyword"
             placeholder="型号 / 品牌 / 客户名称"
+            aria-label="关键词搜索"
             clearable
             class="filter-control"
             @keyup.enter="onSearch"
@@ -440,7 +643,12 @@ watch(
       <div class="filter-row bottom-row">
         <div class="filter-item role-item">
           <label class="filter-label">统计口径</label>
-          <el-radio-group v-model="selectedCustomerRole" size="small" @change="onSearch">
+          <el-radio-group
+            v-model="selectedCustomerRole"
+            size="small"
+            aria-label="统计口径"
+            @change="onSearch"
+          >
             <el-radio-button value="end_user">实际使用单位</el-radio-button>
             <el-radio-button value="buyer">签约买方</el-radio-button>
           </el-radio-group>
@@ -451,6 +659,7 @@ watch(
           <el-date-picker
             v-model="dateRange"
             type="daterange"
+            aria-label="签约时间区间"
             range-separator="至"
             start-placeholder="开始日期"
             end-placeholder="结束日期"
@@ -465,6 +674,7 @@ watch(
             type="button"
             class="quick-pill-btn"
             :class="{ active: activeQuickDate === '1y' }"
+            :aria-pressed="activeQuickDate === '1y'"
             @click="applyQuickDate('1y')"
           >
             近1年
@@ -473,6 +683,7 @@ watch(
             type="button"
             class="quick-pill-btn"
             :class="{ active: activeQuickDate === '3y' }"
+            :aria-pressed="activeQuickDate === '3y'"
             @click="applyQuickDate('3y')"
           >
             近3年
@@ -481,6 +692,7 @@ watch(
             type="button"
             class="quick-pill-btn"
             :class="{ active: activeQuickDate === '5y' }"
+            :aria-pressed="activeQuickDate === '5y'"
             @click="applyQuickDate('5y')"
           >
             近5年
@@ -489,6 +701,7 @@ watch(
             type="button"
             class="quick-pill-btn"
             :class="{ active: activeQuickDate === 'all' }"
+            :aria-pressed="activeQuickDate === 'all'"
             @click="applyQuickDate('all')"
           >
             全部
@@ -506,21 +719,38 @@ watch(
       </div>
     </section>
 
+    <div v-if="productErrorMessage" class="inline-error-row">
+      <el-alert
+        :title="productErrorMessage"
+        type="warning"
+        show-icon
+        :closable="false"
+      />
+      <el-button type="primary" link @click="loadProducts">重试加载型号</el-button>
+    </div>
+
     <!-- Error State -->
-    <el-alert
-      v-if="errorMessage"
-      :title="errorMessage"
-      type="error"
-      show-icon
-      class="mb-4"
-      :closable="false"
-    />
+    <div v-if="errorMessage" class="inline-error-row">
+      <el-alert
+        :title="errorMessage"
+        type="error"
+        show-icon
+        :closable="false"
+      />
+      <el-button type="primary" link @click="loadData">重试</el-button>
+    </div>
 
     <!-- Main Content with MotionReveal -->
     <MotionReveal :content-key="loading ? 'loading' : `loaded-${page}-${pageSize}`">
       <el-skeleton v-if="loading && !result" :rows="10" animated class="my-4" />
 
-      <div v-else-if="result" class="dashboard-content">
+      <div
+        v-else-if="result"
+        v-loading="loading"
+        class="dashboard-content"
+        element-loading-text="正在更新分析结果…"
+        :aria-busy="loading"
+      >
         <!-- 1. 价格成交带卡片 -->
         <section class="analysis-card price-band-card">
           <div class="card-header-bar">
@@ -536,70 +766,80 @@ watch(
             <div class="spectrum-wrapper">
               <!-- Markers Track Area -->
               <div class="spectrum-container">
-                <div class="spectrum-track" />
+                <div class="spectrum-track">
+                  <div class="track-tick tick-min" />
+                  <div class="track-tick tick-max" />
+                </div>
 
-                <!-- Markers pinned along the spectrum -->
+                <!-- 端点刻度金额（仅金额数字，无最低最高小字；支持穿透关联合同） -->
+                <div class="track-ends">
+                  <div class="end-marker end-min">
+                    <button
+                      v-if="result.summary.minPriceContractId"
+                      type="button"
+                      class="end-price-link"
+                      title="点击查看最低价对应合同"
+                      @click="viewContract(result.summary.minPriceContractId)"
+                    >
+                      ¥{{ formatIntYuan(result.summary.minPriceCents) }}
+                    </button>
+                    <span v-else class="end-price">¥{{ formatIntYuan(result.summary.minPriceCents) }}</span>
+                  </div>
+                  <div class="end-marker end-max">
+                    <button
+                      v-if="result.summary.maxPriceContractId"
+                      type="button"
+                      class="end-price-link"
+                      title="点击查看最高价对应合同"
+                      @click="viewContract(result.summary.maxPriceContractId)"
+                    >
+                      ¥{{ formatIntYuan(result.summary.maxPriceCents) }}
+                    </button>
+                    <span v-else class="end-price">¥{{ formatIntYuan(result.summary.maxPriceCents) }}</span>
+                  </div>
+                </div>
+
+                <!-- 动态价格标记（圆点嵌在横条上，垂直虚线引向价格） -->
                 <div class="marker-container">
-                  <!-- 最低价 -->
-                  <div class="marker-point pin-min">
-                    <span class="marker-price">¥{{ formatIntYuan(result.summary.minPriceCents) }}</span>
-                    <span class="marker-label">最低价</span>
-                  </div>
-
-                  <!-- 中位价 -->
                   <div
-                    v-if="result.summary.totalUnits > 0"
-                    class="marker-point pin-median"
-                    :style="{ left: `${bandPositions.medianPct}%` }"
+                    v-for="marker in priceBandMarkers"
+                    :key="marker.key"
+                    class="marker-point"
+                    :class="[
+                      marker.className,
+                      marker.side === 'top' ? 'is-top' : 'is-bottom',
+                      marker.tier === 2 ? 'is-tier-2' : 'is-tier-1'
+                    ]"
+                    :style="{ left: `${marker.pct}%` }"
                   >
-                    <span class="marker-dot median-dot" />
-                    <span class="marker-price">¥{{ formatIntYuan(result.summary.medianPriceCents) }}</span>
-                    <span class="marker-label">中位价</span>
-                  </div>
+                    <!-- 嵌在横条中心上的实心圆点（若有对应合同支持点击） -->
+                    <span
+                      class="marker-dot-on-track"
+                      :class="[marker.dotClass, { 'is-clickable': !!marker.contractId }]"
+                      :title="marker.contractId ? '点击查看该笔成交合同' : undefined"
+                      @click="marker.contractId ? viewContract(marker.contractId) : undefined"
+                    />
 
-                  <!-- 平均成交价 -->
-                  <div
-                    v-if="result.summary.totalUnits > 0"
-                    class="marker-point pin-avg"
-                    :style="{ left: `${bandPositions.avgPct}%` }"
-                  >
-                    <span class="marker-dot avg-dot" />
-                    <span class="marker-price highlight-price">¥{{ formatIntYuan(result.summary.weightedAvgPriceCents) }}</span>
-                    <span class="marker-label highlight-label">平均成交价</span>
-                  </div>
+                    <!-- 垂直引出的虚线 -->
+                    <span class="marker-stem" :class="marker.dotClass" />
 
-                  <!-- 最近成交价 -->
-                  <div
-                    v-if="result.summary.latestPriceCents > 0"
-                    class="marker-point pin-latest"
-                    :style="{ left: `${bandPositions.latestPct}%` }"
-                  >
-                    <span class="marker-dot latest-dot" />
-                    <span class="marker-price">¥{{ formatIntYuan(result.summary.latestPriceCents) }}</span>
-                    <span class="marker-label">最近成交价</span>
-                    <span v-if="result.summary.latestSignDate" class="marker-sub">
-                      {{ result.summary.latestSignDate }}
-                    </span>
-                  </div>
-
-                  <!-- 建议报价区间 Pill Badge -->
-                  <div
-                    v-if="result.summary.suggestedMinPriceCents > 0"
-                    class="marker-point pin-suggested"
-                    :style="{ left: `${(bandPositions.suggestedMinPct + bandPositions.suggestedMaxPct) / 2}%` }"
-                  >
-                    <div class="suggested-pill">
-                      <span class="suggested-price">
-                        ¥{{ formatIntYuan(result.summary.suggestedMinPriceCents) }} ~ {{ formatIntYuan(result.summary.suggestedMaxPriceCents) }}
+                    <!-- 对应价格信息块（上或下；若有对应合同支持点击穿透） -->
+                    <div
+                      class="marker-bubble"
+                      :class="{ 'is-clickable': !!marker.contractId }"
+                      :title="marker.contractId ? '点击查看该笔成交合同' : undefined"
+                      @click="marker.contractId ? viewContract(marker.contractId) : undefined"
+                    >
+                      <span class="marker-price" :class="marker.priceClass">
+                        ¥{{ formatIntYuan(marker.priceCents) }}
                       </span>
-                      <span class="suggested-label">建议报价区间</span>
+                      <span class="marker-label" :class="marker.labelClass">
+                        {{ marker.label }}
+                      </span>
+                      <span v-if="marker.subText" class="marker-sub">
+                        {{ marker.subText }}
+                      </span>
                     </div>
-                  </div>
-
-                  <!-- 最高价 -->
-                  <div class="marker-point pin-max">
-                    <span class="marker-price">¥{{ formatIntYuan(result.summary.maxPriceCents) }}</span>
-                    <span class="marker-label">最高价</span>
                   </div>
                 </div>
               </div>
@@ -649,7 +889,10 @@ watch(
                   :viewBox="`0 0 ${chartWidth} ${chartHeight}`"
                   class="trend-svg"
                   preserveAspectRatio="xMidYMid meet"
+                  role="img"
+                  aria-label="成交价格趋势图；横轴为自然月份，断线表示中间月份没有成交样本"
                 >
+                  <title>成交价格趋势图</title>
                   <!-- Horizontal Grid Lines & Y Labels -->
                   <g class="grid-lines">
                     <g v-for="tick in chartData.yTicks" :key="tick.value">
@@ -694,8 +937,16 @@ watch(
                       stroke="#3b82f6"
                       stroke-width="1.5"
                       class="scatter-dot"
+                      role="button"
+                      tabindex="0"
+                      :aria-label="`${pt.signDate}，${pt.customerName}，成交单价 ${formatIntYuan(pt.unitPriceCents)} 元；打开合同 ${pt.contractNo}`"
                       @mouseenter="hoveredScatter = pt"
                       @mouseleave="hoveredScatter = null"
+                      @focus="hoveredScatter = pt"
+                      @blur="hoveredScatter = null"
+                      @click="viewContract(pt.contractId)"
+                      @keydown.enter="viewContract(pt.contractId)"
+                      @keydown.space.prevent="viewContract(pt.contractId)"
                     />
                   </g>
 
@@ -717,7 +968,7 @@ watch(
                   <!-- X-Axis Labels -->
                   <g class="x-axis-labels">
                     <text
-                      v-for="m in chartData.months"
+                      v-for="m in chartData.xTicks"
                       :key="m.period"
                       :x="m.x"
                       :y="chartHeight - 10"
@@ -733,7 +984,7 @@ watch(
                 <div
                   v-if="hoveredScatter"
                   class="scatter-tooltip"
-                  :style="{ left: `${hoveredScatter.x}px`, top: `${hoveredScatter.y - 65}px` }"
+                  :style="scatterTooltipStyle(hoveredScatter)"
                 >
                   <strong>{{ hoveredScatter.customerName }}</strong>
                   <div class="tooltip-detail">
@@ -769,7 +1020,9 @@ watch(
                     :key="item.key"
                     class="factor-bar-row"
                   >
-                    <span class="factor-name">{{ item.label }}</span>
+                    <span class="factor-name" :title="`${item.label}，${item.count} 条样本`">
+                      {{ item.label }} <small>{{ item.count }}条</small>
+                    </span>
                     <div class="bar-track">
                       <div
                         class="bar-fill"
@@ -792,7 +1045,9 @@ watch(
                     :key="item.key"
                     class="factor-bar-row"
                   >
-                    <span class="factor-name">{{ item.label }}</span>
+                    <span class="factor-name" :title="`${item.label}，${item.count} 条样本`">
+                      {{ item.label }} <small>{{ item.count }}条</small>
+                    </span>
                     <div class="bar-track">
                       <div
                         class="bar-fill"
@@ -815,7 +1070,9 @@ watch(
                     :key="item.key"
                     class="factor-bar-row"
                   >
-                    <span class="factor-name">{{ item.label }}</span>
+                    <span class="factor-name" :title="`${item.label}，${item.count} 条样本`">
+                      {{ item.label }} <small>{{ item.count }}条</small>
+                    </span>
                     <div class="bar-track">
                       <div
                         class="bar-fill"
@@ -860,6 +1117,9 @@ watch(
             <el-table-column prop="model" label="仪器型号" width="130">
               <template #default="{ row }">
                 <span class="cell-model">{{ row.model }}</span>
+                <span v-if="row.description" class="cell-description" :title="row.description">
+                  {{ row.description }}
+                </span>
               </template>
             </el-table-column>
 
@@ -872,13 +1132,13 @@ watch(
             <el-table-column prop="customerType" label="客户类型" width="100">
               <template #default="{ row }">
                 <el-tag
-                  v-if="row.customerType"
+                  v-if="row.customerType || row.customerPartyCount > 1"
                   size="small"
-                  :type="row.customerType === 'university' ? 'primary' : row.customerType === 'research_institute' ? 'success' : 'info'"
+                  :type="customerTypeTag(row.customerType)"
                   effect="light"
                   class="type-tag"
                 >
-                  {{ row.customerType === 'university' ? '大学' : row.customerType === 'research_institute' ? '研究所' : row.customerType === 'enterprise' ? '企业' : '其他' }}
+                  {{ customerTypeLabel(row.customerType, row.customerPartyCount) }}
                 </el-tag>
                 <span v-else class="text-gray-400">—</span>
               </template>
@@ -929,7 +1189,7 @@ watch(
               <template #default="{ row }">
                 <el-link
                   type="primary"
-                  :underline="false"
+                  underline="never"
                   class="contract-link"
                   @click="viewContract(row.contractId)"
                 >
@@ -955,7 +1215,7 @@ watch(
           <!-- Table Pagination -->
           <div class="table-pagination-bar">
             <el-pagination
-              :current-page="page"
+              :current-page="result.page"
               :page-size="pageSize"
               :total="result.total"
               :page-sizes="[10, 20, 50]"
@@ -1001,6 +1261,8 @@ watch(
 
 <style scoped>
 .pricing-analysis-container {
+  box-sizing: border-box;
+  width: 100%;
   padding: 16px 20px 32px;
   background-color: #f4f6fa;
   min-height: calc(100vh - 60px);
@@ -1042,6 +1304,17 @@ watch(
   padding: 16px;
   margin-bottom: 16px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.inline-error-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.inline-error-row .el-alert {
+  flex: 1;
 }
 
 .filter-row {
@@ -1176,64 +1449,128 @@ watch(
 
 .spectrum-wrapper {
   flex: 1;
-  padding: 24px 10px 10px;
+  padding: 16px 14px;
 }
 
 .spectrum-container {
   position: relative;
   width: 100%;
+  height: 154px;
+  display: flex;
+  align-items: center;
 }
 
 .spectrum-track {
-  height: 12px;
-  border-radius: 6px;
-  background: linear-gradient(90deg, #bfdbfe 0%, #60a5fa 45%, #2563eb 100%);
+  width: 100%;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #93c5fd 0%, #3b82f6 50%, #1d4ed8 100%);
   position: relative;
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
+.track-tick {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 16px;
+  background-color: #64748b;
+  border-radius: 1px;
+}
+
+.tick-min {
+  left: 0;
+}
+
+.tick-max {
+  right: 0;
+}
+
+.track-ends {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  pointer-events: none;
+}
+
+.end-marker {
+  position: absolute;
+  top: 14px;
+  white-space: nowrap;
+}
+
+.end-min {
+  left: 0;
+  transform: translateX(0);
+}
+
+.end-max {
+  right: 0;
+  transform: translateX(0);
+  text-align: right;
+}
+
+.end-price {
+  font-size: 13px;
+  font-weight: 700;
+  color: #334155;
+  letter-spacing: -0.2px;
+}
+
+.end-price-link {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1d4ed8;
+  letter-spacing: -0.2px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  pointer-events: auto;
+  transition: all 0.15s ease;
+}
+
+.end-price-link:hover,
+.end-price-link:focus {
+  color: #1e40af;
+  outline: none;
+  text-shadow: 0 0 1px rgba(29, 78, 216, 0.4);
+}
+
 .marker-container {
-  position: relative;
-  width: 100%;
-  height: 60px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
 }
 
 .marker-point {
   position: absolute;
+  top: 0;
+  bottom: 0;
   transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  white-space: nowrap;
+  pointer-events: auto;
 }
 
-.pin-min {
-  left: 0;
-  transform: translateX(0);
-  align-items: flex-start;
-  top: 10px;
-}
-
-.pin-max {
-  right: 0;
-  left: auto;
-  transform: translateX(0);
-  align-items: flex-end;
-  top: 10px;
-}
-
-.pin-median,
-.pin-avg,
-.pin-latest {
-  top: 8px;
-}
-
-.marker-dot {
-  width: 8px;
-  height: 8px;
+/* 嵌在横条上的实心圆点 */
+.marker-dot-on-track {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  margin-bottom: 4px;
   border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  z-index: 4;
 }
 
 .median-dot {
@@ -1242,67 +1579,159 @@ watch(
 
 .avg-dot {
   background-color: #1d4ed8;
-  width: 10px;
-  height: 10px;
 }
 
 .latest-dot {
   background-color: #ea580c;
 }
 
-.marker-price {
-  font-size: 14px;
-  font-weight: 700;
-  color: #0f172a;
+/* 垂直虚线 */
+.marker-stem {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  border-left: 1.5px dashed #94a3b8;
+  z-index: 2;
+  transition: height 0.2s ease;
 }
 
-.highlight-price {
-  font-size: 15px;
+.marker-stem.latest-dot {
+  border-left-color: #ea580c;
+}
+
+.marker-stem.avg-dot {
+  border-left-color: #1d4ed8;
+}
+
+.marker-stem.median-dot {
+  border-left-color: #0284c7;
+}
+
+/* 上方指示：从横条上缘往上拉 */
+.marker-point.is-top .marker-stem {
+  bottom: calc(50% + 5px);
+  height: 24px;
+}
+
+.marker-point.is-top.is-tier-2 .marker-stem {
+  height: 44px;
+}
+
+/* 下方指示：从横条下缘往下拉 */
+.marker-point.is-bottom .marker-stem {
+  top: calc(50% + 5px);
+  height: 24px;
+}
+
+.marker-point.is-bottom.is-tier-2 .marker-stem {
+  height: 44px;
+}
+
+/* 价格气泡/文本块 */
+.marker-bubble {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+  z-index: 3;
+}
+
+.marker-dot-on-track.is-clickable {
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.marker-dot-on-track.is-clickable:hover {
+  transform: translate(-50%, -50%) scale(1.3);
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.35), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.marker-bubble.is-clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+
+.marker-bubble.is-clickable:hover {
+  background-color: rgba(234, 88, 12, 0.08);
+  transform: translateX(-50%) scale(1.04);
+}
+
+.marker-bubble.is-clickable:hover .marker-price {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.marker-point.is-top .marker-bubble {
+  bottom: calc(50% + 31px);
+}
+
+.marker-point.is-top.is-tier-2 .marker-bubble {
+  bottom: calc(50% + 51px);
+}
+
+.marker-point.is-bottom .marker-bubble {
+  top: calc(50% + 31px);
+}
+
+.marker-point.is-bottom.is-tier-2 .marker-bubble {
+  top: calc(50% + 51px);
+}
+
+.marker-price {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.2;
+}
+
+.highlight-price,
+.avg-price {
+  font-size: 14px;
   color: #1d4ed8;
   font-weight: 800;
+}
+
+.latest-price {
+  color: #c2410c;
+}
+
+.median-price {
+  color: #0369a1;
 }
 
 .marker-label {
   font-size: 11px;
   color: #64748b;
   margin-top: 1px;
+  line-height: 1.2;
 }
 
-.highlight-label {
+.highlight-label,
+.avg-label {
   color: #1d4ed8;
   font-weight: 600;
+}
+
+.latest-label {
+  color: #ea580c;
+  font-weight: 600;
+}
+
+.median-label {
+  color: #0284c7;
 }
 
 .marker-sub {
   font-size: 10px;
   color: #94a3b8;
-}
-
-/* Suggested Quote Pill */
-.pin-suggested {
-  top: -46px;
-}
-
-.suggested-pill {
-  background: #ffffff;
-  border: 1.5px solid #2563eb;
-  padding: 4px 12px;
-  border-radius: 16px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.15);
-}
-
-.suggested-price {
-  font-size: 12px;
-  font-weight: 700;
-  color: #1d4ed8;
-}
-
-.suggested-label {
-  font-size: 10px;
-  color: #2563eb;
+  margin-top: 1px;
+  line-height: 1.1;
 }
 
 /* KPI Box on Right */
@@ -1363,6 +1792,10 @@ watch(
   grid-template-columns: 1.35fr 1fr;
   gap: 16px;
   margin-bottom: 16px;
+}
+
+.two-column-grid > * {
+  min-width: 0;
 }
 
 /* Trend Chart */
@@ -1437,8 +1870,10 @@ watch(
   transition: transform 0.1s ease;
 }
 
-.scatter-dot:hover {
+.scatter-dot:hover,
+.scatter-dot:focus {
   transform: scale(1.4);
+  outline: none;
 }
 
 .scatter-tooltip {
@@ -1449,7 +1884,7 @@ watch(
   border-radius: 6px;
   font-size: 11px;
   pointer-events: none;
-  transform: translateX(-50%);
+  transform: translate(-50%, calc(-100% - 8px));
   white-space: nowrap;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
   z-index: 10;
@@ -1519,6 +1954,11 @@ watch(
   text-overflow: ellipsis;
 }
 
+.factor-name small {
+  color: #94a3b8;
+  font-size: 10px;
+}
+
 .bar-track {
   flex: 1;
   height: 8px;
@@ -1576,8 +2016,19 @@ watch(
 }
 
 .cell-model {
+  display: block;
   font-weight: 600;
   color: #0f172a;
+}
+
+.cell-description {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: #64748b;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cell-customer {

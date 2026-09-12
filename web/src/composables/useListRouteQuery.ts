@@ -69,14 +69,18 @@ export function useListRouteQuery() {
     const cleaned = cleanQueryObject(route.query, next);
     if (!isQueryEqual(route.query, cleaned)) {
       void router.replace({ query: cleaned });
+      return true;
     }
+    return false;
   }
 
   function resetQuery(defaults?: Record<string, string | number | boolean | undefined | null>) {
     const cleaned = cleanQueryObject({}, defaults ?? {});
     if (!isQueryEqual(route.query, cleaned)) {
       void router.replace({ query: cleaned });
+      return true;
     }
+    return false;
   }
 
   return {

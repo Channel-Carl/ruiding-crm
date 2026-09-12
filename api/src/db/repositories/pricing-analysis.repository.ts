@@ -7,21 +7,7 @@ import type {
   PricingFactorBarItem,
   PricingScatterPoint,
 } from '@ruiding/shared';
-import { provinceToRegion } from '@ruiding/shared';
-
-const ORG_TYPE_LABELS: Record<string, string> = {
-  university: '高校',
-  research_institute: '科研院所',
-  academy: '研究院',
-  college: '学院',
-  department: '系所',
-  laboratory: '实验室',
-  research_group: '课题组',
-  station: '台站',
-  enterprise: '企业',
-  government: '政府/事业单位',
-  other: '其他',
-};
+import { ORGANIZATION_TYPE_LABELS, provinceToRegion } from '@ruiding/shared';
 
 export class PricingAnalysisRepository {
   constructor(private readonly db: D1Database) {}
@@ -82,34 +68,60 @@ export class PricingAnalysisRepository {
   }
 
   private targetPartyCteSql(): string {
-    return `WITH target_party AS (
+    return `WITH eligible_party AS (
+      SELECT
+        cp.contract_id,
+        cp.name_snapshot,
+        cp.role,
+        org_type,
+        province,
+        city
+      FROM contract_party cp
+      JOIN (
+        SELECT id, type AS org_type, province, city
+        FROM organization_unit
+      ) ou ON ou.id = cp.organization_unit_id
+      WHERE cp.role = ? OR (? = 'end_user' AND cp.role = 'buyer')
+    ), party_role_group AS (
       SELECT
         contract_id,
-        organization_unit_id,
+        role,
+        GROUP_CONCAT(name_snapshot, ' / ') AS name_snapshot,
+        CASE
+          WHEN COUNT(DISTINCT COALESCE(org_type, '')) = 1 THEN MAX(org_type)
+          ELSE NULL
+        END AS org_type,
+        CASE
+          WHEN COUNT(DISTINCT COALESCE(province, '')) = 1 THEN MAX(province)
+          ELSE NULL
+        END AS province,
+        CASE
+          WHEN COUNT(DISTINCT COALESCE(city, '')) = 1 THEN MAX(city)
+          ELSE NULL
+        END AS city,
+        COUNT(*) AS party_count
+      FROM eligible_party
+      GROUP BY contract_id, role
+    ), target_party AS (
+      SELECT
+        contract_id,
         name_snapshot,
         role,
         org_type,
         province,
-        city
+        city,
+        party_count
       FROM (
         SELECT
-          cp.contract_id,
-          cp.organization_unit_id,
-          cp.name_snapshot,
-          cp.role,
-          ou.type AS org_type,
-          ou.province,
-          ou.city,
+          party_role_group.*,
           ROW_NUMBER() OVER (
-            PARTITION BY cp.contract_id
+            PARTITION BY contract_id
             ORDER BY CASE
-              WHEN ? = 'end_user' THEN (CASE WHEN cp.role = 'end_user' THEN 1 WHEN cp.role = 'buyer' THEN 2 ELSE 3 END)
-              ELSE (CASE WHEN cp.role = 'buyer' THEN 1 ELSE 2 END)
-            END, cp.id
+              WHEN role = 'end_user' THEN 1
+              ELSE 2
+            END
           ) AS rn
-        FROM contract_party cp
-        JOIN organization_unit ou ON ou.id = cp.organization_unit_id
-        WHERE cp.role IN ('end_user', 'buyer')
+        FROM party_role_group
       ) WHERE rn = 1
     )`;
   }
@@ -136,6 +148,7 @@ export class PricingAnalysisRepository {
         tp.name_snapshot AS customer_name,
         tp.role AS customer_role,
         tp.org_type AS customer_type,
+        tp.party_count AS customer_party_count,
         tp.province,
         tp.city,
         a.display_name AS owner_account_name
@@ -150,7 +163,7 @@ export class PricingAnalysisRepository {
 
     const { results } = await this.db
       .prepare(sql)
-      .bind(customerRole, ...binds)
+      .bind(customerRole, customerRole, ...binds)
       .all<{
         id: number;
         contract_id: number;
@@ -167,6 +180,7 @@ export class PricingAnalysisRepository {
         customer_name: string;
         customer_role: 'end_user' | 'buyer';
         customer_type: string | null;
+        customer_party_count: number;
         province: string | null;
         city: string | null;
         owner_account_name: string;
@@ -188,6 +202,9 @@ export class PricingAnalysisRepository {
           suggestedMinPriceCents: 0,
           suggestedMaxPriceCents: 0,
           contractCount: 0,
+          minPriceContractId: null,
+          maxPriceContractId: null,
+          latestContractId: null,
         },
         trend: [],
         scatterPoints: [],
@@ -198,7 +215,7 @@ export class PricingAnalysisRepository {
         },
         items: [],
         total: 0,
-        page: filters.page ?? 1,
+        page: 1,
         pageSize: filters.pageSize ?? 20,
       };
     }
@@ -211,6 +228,9 @@ export class PricingAnalysisRepository {
     const contractIds = new Set<number>();
     let latestPriceCents = 0;
     let latestSignDate: string | null = null;
+    let latestContractId: number | null = null;
+    let maxPriceContractId: number | null = null;
+    let minPriceContractId: number | null = null;
 
     // Extract sorted prices for median & suggestions
     const sortedPrices = allRows.map((r) => r.unit_price_cents).sort((a, b) => a - b);
@@ -221,16 +241,27 @@ export class PricingAnalysisRepository {
       totalUnits += r.quantity;
       totalAmountCents += r.amount_cents;
       contractIds.add(r.contract_id);
-      if (r.unit_price_cents > maxPriceCents) maxPriceCents = r.unit_price_cents;
-      if (r.unit_price_cents < minPriceCents) minPriceCents = r.unit_price_cents;
+      if (r.unit_price_cents > maxPriceCents) {
+        maxPriceCents = r.unit_price_cents;
+        maxPriceContractId = r.contract_id;
+      }
+      if (r.unit_price_cents < minPriceCents) {
+        minPriceCents = r.unit_price_cents;
+        minPriceContractId = r.contract_id;
+      }
 
       if (!latestSignDate && r.sign_date) {
         latestPriceCents = r.unit_price_cents;
         latestSignDate = r.sign_date;
+        latestContractId = r.contract_id;
       }
     }
 
     if (minPriceCents === Infinity) minPriceCents = 0;
+    if (!latestContractId && allRows[0]) {
+      latestPriceCents = allRows[0].unit_price_cents;
+      latestContractId = allRows[0].contract_id;
+    }
     const weightedAvgPriceCents =
       totalUnits > 0 ? Math.round(totalAmountCents / totalUnits) : 0;
 
@@ -276,6 +307,9 @@ export class PricingAnalysisRepository {
       suggestedMinPriceCents,
       suggestedMaxPriceCents,
       contractCount: contractIds.size,
+      minPriceContractId,
+      maxPriceContractId,
+      latestContractId,
     };
 
     // 2. Scatter Points & Monthly Trend
@@ -342,7 +376,7 @@ export class PricingAnalysisRepository {
 
     for (const r of allRows) {
       // By Customer Type
-      const cType = r.customer_type || 'other';
+      const cType = r.customer_type || (r.customer_party_count > 1 ? 'multiple' : 'other');
       const cGroup = typeMap.get(cType) || { units: 0, amount: 0, count: 0 };
       cGroup.units += r.quantity;
       cGroup.amount += r.amount_cents;
@@ -350,7 +384,11 @@ export class PricingAnalysisRepository {
       typeMap.set(cType, cGroup);
 
       // By Region
-      const region = provinceToRegion(r.province);
+      const region = r.province
+        ? provinceToRegion(r.province)
+        : r.customer_party_count > 1
+          ? '多方/跨区域'
+          : '其他';
       const rGroup = regionMap.get(region) || { units: 0, amount: 0, count: 0 };
       rGroup.units += r.quantity;
       rGroup.amount += r.amount_cents;
@@ -372,13 +410,15 @@ export class PricingAnalysisRepository {
     const byCustomerType: PricingFactorBarItem[] = Array.from(typeMap.entries())
       .map(([key, d]) => ({
         key,
-        label: ORG_TYPE_LABELS[key] || key,
+        label: key === 'multiple' ? '多方/跨类型' : (ORGANIZATION_TYPE_LABELS[key] || key),
         avgPriceCents: d.units > 0 ? Math.round(d.amount / d.units) : 0,
         count: d.count,
       }))
       .sort((a, b) => b.count - a.count);
 
-    const REGION_ORDER = ['华北', '华东', '华南', '华中', '西南', '西北', '东北', '其他'];
+    const REGION_ORDER = [
+      '华北', '华东', '华南', '华中', '西南', '西北', '东北', '多方/跨区域', '其他',
+    ];
     const byRegion: PricingFactorBarItem[] = Array.from(regionMap.entries())
       .map(([region, d]) => ({
         key: region,
@@ -435,14 +475,16 @@ export class PricingAnalysisRepository {
         customerName: r.customer_name,
         customerRole: r.customer_role,
         customerType: r.customer_type,
+        customerPartyCount: r.customer_party_count,
         province: r.province,
         city: r.city,
         ownerAccountName: r.owner_account_name,
       };
     });
 
-    const page = filters.page ?? 1;
+    const requestedPage = filters.page ?? 1;
     const pageSize = filters.pageSize ?? 20;
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(allTableItems.length / pageSize)));
     const offset = (page - 1) * pageSize;
     const paginatedItems = allTableItems.slice(offset, offset + pageSize);
 

@@ -174,6 +174,14 @@ describe('pricing analysis integration', () => {
       .run();
     const orgId2 = Number(org2.meta.last_row_id);
 
+    const org3 = await db
+      .prepare(
+        `INSERT INTO organization_unit (type, name, normalized_name, province, city, importance, is_internal, row_version, created_at, updated_at)
+         VALUES ('university', '北京大学环境学院', '北京大学环境学院', '北京市', '北京市', 'normal', 0, 1, '${now}', '${now}')`,
+      )
+      .run();
+    const orgId3 = Number(org3.meta.last_row_id);
+
     // Contract 1: Signed 2025-03-10, 2 units @ ¥12,000 (1200000 cents) = ¥24,000
     const c1 = await db
       .prepare(
@@ -188,6 +196,13 @@ describe('pricing analysis integration', () => {
          VALUES (?, ?, 'end_user', '北京大学生科院', '${now}', '${now}')`,
       )
       .bind(cId1, orgId1)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO contract_party (contract_id, organization_unit_id, role, name_snapshot, created_at, updated_at)
+         VALUES (?, ?, 'end_user', '北京大学环境学院', '${now}', '${now}')`,
+      )
+      .bind(cId1, orgId3)
       .run();
     await db
       .prepare(
@@ -302,7 +317,45 @@ describe('pricing analysis integration', () => {
     // Items list validation:
     expect(res.items.length).toBe(2);
     expect(res.total).toBe(2);
+    expect(res.items.find((item) => item.contractId === cId1)?.customerPartyCount).toBe(2);
+    expect(res.items.find((item) => item.contractId === cId1)?.customerName).toContain('北京大学环境学院');
     // Relative median percent is computed
     expect(res.items[0]?.relativeMedianPercent).toBeDefined();
+
+    // Buyer mode is strict: a contract without a buyer must not fall back to its end user.
+    const buyerResponse = await call(
+      `/api/v1/pricing-analysis?productId=${productId}&customerRole=buyer`,
+      { headers: { Cookie: admin } },
+    );
+    expect(buyerResponse.status).toBe(200);
+    const buyerBody = (await buyerResponse.json()) as { data: PricingAnalysisResult };
+    expect(buyerBody.data.total).toBe(1);
+    expect(buyerBody.data.items[0]?.contractId).toBe(cId2);
+    expect(buyerBody.data.items[0]?.customerRole).toBe('buyer');
+
+    // Out-of-range pages are normalized to the final valid page.
+    const finalPageResponse = await call(
+      `/api/v1/pricing-analysis?productId=${productId}&page=99&pageSize=1`,
+      { headers: { Cookie: admin } },
+    );
+    expect(finalPageResponse.status).toBe(200);
+    const finalPageBody = (await finalPageResponse.json()) as { data: PricingAnalysisResult };
+    expect(finalPageBody.data.page).toBe(2);
+    expect(finalPageBody.data.items).toHaveLength(1);
+  });
+
+  it('rejects invalid customer types and inverted date ranges', async () => {
+    const admin = await adminCookie();
+
+    const invalidType = await call('/api/v1/pricing-analysis?customerTypes=not_a_type', {
+      headers: { Cookie: admin },
+    });
+    expect(invalidType.status).toBe(422);
+
+    const invertedDates = await call(
+      '/api/v1/pricing-analysis?startDate=2026-09-12&endDate=2026-01-01',
+      { headers: { Cookie: admin } },
+    );
+    expect(invertedDates.status).toBe(422);
   });
 });
