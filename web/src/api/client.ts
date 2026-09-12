@@ -1,5 +1,16 @@
 import type { ErrorEnvelope, SuccessEnvelope } from '@ruiding/shared';
 
+/** Serialises list query params, skipping null, undefined and empty values. */
+export function buildQuery(params: Record<string, unknown>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue;
+    search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : '';
+}
+
 export class ApiClientError extends Error {
   readonly status: number;
   readonly envelope: ErrorEnvelope;

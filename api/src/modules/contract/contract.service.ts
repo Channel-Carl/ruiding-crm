@@ -10,6 +10,7 @@ import {
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
+import { shanghaiToday } from '../../lib/payment-status';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { isGuardedAuditFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
@@ -41,7 +42,7 @@ function pad2(value: number): string {
 }
 
 function monthWindow(nowIso: string) {
-  const today = new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const today = shanghaiToday(nowIso);
   const parts = today.split('-').map(Number);
   const year = parts[0] ?? 1970;
   const month = parts[1] ?? 1;
@@ -63,7 +64,7 @@ function receivableMonthKeys(nowIso: string): {
   endExclusive: string;
   asOf: string;
 } {
-  const asOf = new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const asOf = shanghaiToday(nowIso);
   const [year, month] = asOf.split('-').map(Number);
   const keys: string[] = [];
   for (let offset = 11; offset >= 0; offset -= 1) {
@@ -370,14 +371,22 @@ export class ContractService {
     status?: ContractStatus;
     signDateFrom?: string;
     signDateTo?: string;
+    hasOverdue?: boolean;
     archived?: boolean;
     sort?: string;
     includeBuyer?: boolean;
     page: number;
     pageSize: number;
+    nowIso: string;
   }) {
+    const shipmentCutoff = new Date(
+      Date.parse(`${shanghaiToday(input.nowIso)}T00:00:00Z`) - 90 * 86_400_000,
+    )
+      .toISOString()
+      .slice(0, 10);
     const { rows, total } = await this.repo().list({
       ...input,
+      shipmentCutoff,
       q: input.q ? escapeLike(input.q.trim()) : undefined,
       sortColumn: contractSortColumn(input.sort),
     });
@@ -591,17 +600,6 @@ export class ContractService {
       .bind(...statement.params)
       .run();
     return this.get(id);
-  }
-
-  private async runGuardedBatch(statements: D1PreparedStatement[]): Promise<void> {
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      if (isGuardedAuditFailure(error)) {
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-      }
-      throw error;
-    }
   }
 
   private guardedContractAudit(

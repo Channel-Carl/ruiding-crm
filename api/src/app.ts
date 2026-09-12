@@ -22,6 +22,7 @@ import { serviceCaseRoutes } from './modules/service/service-case.route';
 import { dashboardRoutes } from './modules/dashboard/dashboard.route';
 import { notificationRoutes } from './modules/notification/notification.route';
 import { searchRoutes } from './modules/search/search.route';
+import { pricingAnalysisRoutes } from './modules/catalog/pricing-analysis.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -37,6 +38,7 @@ export function createApp() {
   v1.route('/', authRoutes);
   v1.route('/', systemRoutes);
   v1.route('/', catalogRoutes);
+  v1.route('/', pricingAnalysisRoutes);
   v1.route('/', organizationRoutes);
   v1.route('/', contactRoutes);
   v1.route('/', foundationRoutes);

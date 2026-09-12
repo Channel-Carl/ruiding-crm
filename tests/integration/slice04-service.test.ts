@@ -699,4 +699,77 @@ describe('slice-4 service case module', () => {
     expect(body.data.week).toBeGreaterThanOrEqual(0);
     expect(body.data.weekLabel).toMatch(/^\d{2}\/\d{2} - \d{2}\/\d{2}$/);
   });
+
+  it('round4: closing a repair case writes the asset service summary and blocks undecided charge', async () => {
+    const { assetId } = await fixture();
+    const cookie = await adminCookie();
+
+    const created = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        assetId,
+        type: 'repair',
+        subject: '结案回写',
+        problemDescription: '电机异响',
+      }),
+    });
+    const caseData = (await created.json()) as { data: { id: number; rowVersion: number } };
+    let rowVersion = caseData.data.rowVersion;
+
+    for (const status of ['diagnosing', 'in_progress'] as const) {
+      const moved = await call(`/api/v1/service-cases/${caseData.data.id}/change-status`, {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({ toStatus: status, rowVersion }),
+      });
+      expect(moved.status).toBe(200);
+      rowVersion = ((await moved.json()) as { data: { rowVersion: number } }).data.rowVersion;
+    }
+
+    // 费用类型仍为 undecided 时不能标记已解决。
+    const undecided = await call(`/api/v1/service-cases/${caseData.data.id}/resolve`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ resolution: '已处理', rowVersion }),
+    });
+    expect(undecided.status).toBe(422);
+    expect(((await undecided.json()) as { error: { code: string } }).error.code).toBe(
+      'SERVICE_CHARGE_UNDECIDED',
+    );
+
+    const patched = await call(`/api/v1/service-cases/${caseData.data.id}`, {
+      method: 'PATCH',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ chargeType: 'warranty', rowVersion }),
+    });
+    expect(patched.status).toBe(200);
+    rowVersion = ((await patched.json()) as { data: { rowVersion: number } }).data.rowVersion;
+
+    const resolved = await call(`/api/v1/service-cases/${caseData.data.id}/resolve`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ resolution: '更换轴承', rowVersion }),
+    });
+    expect(resolved.status).toBe(200);
+    rowVersion = ((await resolved.json()) as { data: { rowVersion: number } }).data.rowVersion;
+
+    const closed = await call(`/api/v1/service-cases/${caseData.data.id}/close`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ confirmedComplete: true, rowVersion }),
+    });
+    expect(closed.status).toBe(200);
+
+    const asset = await env.DB.prepare('SELECT last_service_date FROM asset WHERE id = ?')
+      .bind(assetId)
+      .first<{ last_service_date: string | null }>();
+    expect(asset?.last_service_date).not.toBeNull();
+    const history = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM asset_history WHERE asset_id = ? AND event_type = 'service_summary'",
+    )
+      .bind(assetId)
+      .first<{ count: number }>();
+    expect(history?.count).toBe(1);
+  });
 });

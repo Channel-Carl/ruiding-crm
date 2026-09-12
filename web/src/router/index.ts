@@ -51,6 +51,12 @@ export const router = createRouter({
           component: () => import('../modules/system/ProductsPage.vue'),
         },
         {
+          path: 'system/pricing-analysis',
+          name: 'pricing-analysis',
+          component: () => import('../modules/system/PricingAnalysisPage.vue'),
+          meta: { module: 'contract' },
+        },
+        {
           path: 'system/topics',
           name: 'topics',
           component: () => import('../modules/system/TopicsPage.vue'),

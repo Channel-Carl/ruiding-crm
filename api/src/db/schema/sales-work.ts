@@ -45,16 +45,9 @@ export const activity = sqliteTable(
     index('idx_activity_org').on(table.organizationUnitId, desc(table.occurredAt), desc(table.id)),
     index('idx_activity_contact').on(table.contactId, desc(table.occurredAt), desc(table.id)),
     index('idx_activity_creator').on(table.createdByAccountId, table.occurredAt),
-    check(
-      'activity_type',
-      sql`${table.type} IN ('phone','wechat','email','visit','demo','proposal','meeting','tender','contract','delivery','service','note')`,
-    ),
+    check('activity_type', sql`${table.type} IN ('phone','wechat','email','visit','demo','proposal','meeting','tender','contract','delivery','service','note')`),
     check('activity_meaningful_flag', sql`${table.isMeaningfulProgress} IN (0, 1)`),
     check('activity_row_version', sql`${table.rowVersion} >= 1`),
-    check(
-      'activity_meaningful_requires_opportunity',
-      sql`${table.isMeaningfulProgress} = 0 OR ${table.opportunityId} IS NOT NULL`,
-    ),
   ],
 );
 

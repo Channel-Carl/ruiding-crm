@@ -60,50 +60,6 @@ export const ORGANIZATION_IMPORTANCE_LABELS: Record<string, string> = {
   low: '一般',
 };
 
-export const RESEARCH_PROJECT_STATUS_LABELS: Record<string, string> = {
-  planning: '规划中',
-  applying: '申报中',
-  approved: '已批复',
-  active: '执行中',
-  completed: '已结题',
-  cancelled: '已取消',
-};
-
-export const RESEARCH_PROJECT_TYPE_LABELS: Record<string, string> = {
-  fund: '基金项目',
-  key_laboratory: '重点实验室',
-  platform: '平台建设',
-  research: '科研课题',
-  other: '其他',
-};
-
-export const NEED_STATUS_LABELS: Record<string, string> = {
-  identified: '已识别',
-  validating: '验证中',
-  active: '推进中',
-  fulfilled: '已完结',
-  cancelled: '已取消',
-};
-
-export const NEED_BUDGET_STATUS_LABELS: Record<string, string> = {
-  unknown: '未知',
-  applying: '申请中',
-  pending: '待批复',
-  approved: '已批复',
-  available: '可用',
-  insufficient: '不足',
-  cancelled: '已取消',
-};
-
-export const NEED_PROCUREMENT_METHOD_LABELS: Record<string, string> = {
-  undecided: '未定',
-  direct: '直接采购',
-  inquiry: '询价',
-  competitive: '竞争性谈判',
-  tender: '招标',
-  other: '其他',
-};
-
 export const OPPORTUNITY_STAGE_LABELS: Record<string, string> = {
   lead: '潜在线索',
   need_confirmed: '需求确认',

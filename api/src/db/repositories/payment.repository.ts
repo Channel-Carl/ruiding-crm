@@ -278,7 +278,10 @@ export class PaymentRepository {
   }
 }
 
-/** Frozen view-status computation shared by detail and ledger responses. */
+/**
+ * Frozen view-status computation shared by detail and ledger responses.
+ * Single source of truth — `diff` is dueDate − today, so a negative diff is overdue.
+ */
 export function deriveStatus(input: {
   cancelledAt: string | null;
   dueDate: string;

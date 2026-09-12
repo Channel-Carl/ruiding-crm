@@ -1,12 +1,12 @@
-import type { ServiceActionPublic, ServiceCasePublic, ServiceCaseStats } from '@ruiding/shared';
-import { apiRequest } from './client';
+import type {
+  ListResult,
+  ServiceActionPublic,
+  ServiceCasePublic,
+  ServiceCaseStats,
+} from '@ruiding/shared';
+import { apiRequest, buildQuery } from './client';
 
-export interface ListResult<T> {
-  items: T[];
-  page: number;
-  pageSize: number;
-  total: number;
-}
+export type { ListResult };
 
 export interface ServiceCaseAssetOption {
   assetId: number;
@@ -19,17 +19,8 @@ export interface ServiceCaseAssetOption {
   endUserName: string | null;
 }
 
-function query(params: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
-
 export async function listServiceCases(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<ListResult<ServiceCasePublic>>(`/api/v1/service-cases${query(params)}`, {
+  return apiRequest<ListResult<ServiceCasePublic>>(`/api/v1/service-cases${buildQuery(params)}`, {
     signal,
   });
 }
@@ -40,7 +31,7 @@ export async function getServiceCaseStats(signal?: AbortSignal) {
 
 export async function listServiceCaseAssetOptions(params: Record<string, unknown>) {
   return apiRequest<ListResult<ServiceCaseAssetOption>>(
-    `/api/v1/service-cases/asset-options${query(params)}`,
+    `/api/v1/service-cases/asset-options${buildQuery(params)}`,
   );
 }
 

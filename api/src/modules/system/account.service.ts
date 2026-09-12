@@ -10,7 +10,7 @@ import { hashPassword } from '../../lib/crypto';
 import { generateDefaultUsername, generateTemporaryPassword } from '../../lib/temporary-password';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
-import { isGuardedAuditFailure } from '../../db/transaction/guarded-batch';
+import { isCheckConstraintFailure, isGuardedAuditFailure, isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
 import { toPublicAccount } from '../auth/account-public';
 
@@ -130,8 +130,7 @@ export class AccountService {
           ),
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.toLowerCase().includes('unique')) {
+      if (isUniqueConstraintFailure(error, 'account.username_normalized')) {
         throw new AppError('DUPLICATE_USERNAME', '这个登录名已经有人用了，请换一个');
       }
       throw error;
@@ -570,8 +569,8 @@ export class AccountService {
       if (isGuardedAuditFailure(error)) {
         throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('CHECK constraint failed')) {
+      // Real D1 CHECK text is the constraint expression, not the table name.
+      if (isCheckConstraintFailure(error, 'can_archive = 0')) {
         throw new AppError('VALIDATION_ERROR', '这个权限组合不允许。请先勾选「查看」，再开「编辑」或「归档」');
       }
       throw error;

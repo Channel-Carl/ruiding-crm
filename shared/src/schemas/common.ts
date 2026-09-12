@@ -33,3 +33,11 @@ export const listQueryBaseSchema = z.object({
   q: z.string().max(100).optional(),
   archived: z.boolean().optional(),
 });
+
+/** Paged list payload returned by `/api/v1` list endpoints. */
+export interface ListResult<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+}

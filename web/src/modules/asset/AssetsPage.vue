@@ -11,7 +11,8 @@ import {
   listAssets,
   type AssetAggregations,
 } from '../../api/asset';
-import { getOrg, searchOrgs } from '../../api/organization';
+import { getOrg } from '../../api/organization';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -187,8 +188,25 @@ onMounted(async () => {
   setQuery({ create: undefined });
 });
 
-function filterByContract(row: AssetAggregations['byContract'][number]) {
-  if (!row.contractId) return;
+function resetCreateForm() {
+  form.value = {
+    sourceType: 'competitor',
+    brand: '',
+    model: '',
+    serialNo: '',
+    ownerOrganizationUnitId: 0,
+    ownerOrganizationLabel: '',
+    installedOrganizationUnitId: 0,
+    installedOrganizationLabel: '',
+  };
+}
+
+function openCreate() {
+  resetCreateForm();
+  editorOpen.value = true;
+}
+
+function filterByContract(row: AssetAggregations['byContract'][number]) {  if (!row.contractId) return;
   setQuery({
     contractId: String(row.contractId),
     brand: undefined,
@@ -224,22 +242,6 @@ async function onCreate() {
     ElMessage.error(formatApiError(error, '创建失败'));
   }
 }
-
-async function searchOrganization(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
-  } catch {
-    cb([]);
-  }
-}
 </script>
 
 <template>
@@ -249,7 +251,7 @@ async function searchOrganization(
         <h1>设备台账</h1>
         <p class="hint">统一管理设备生命周期、保修期与序列号追溯</p>
       </div>
-      <el-button v-if="canEdit" type="primary" @click="editorOpen = true">
+      <el-button v-if="canEdit" type="primary" @click="openCreate">
         <el-icon class="btn-icon"><Plus /></el-icon>新建设备
       </el-button>
     </header>
@@ -500,7 +502,7 @@ async function searchOrganization(
       </MotionReveal>
     </el-card>
 
-    <el-dialog v-model="editorOpen" title="新建设备（竞品/客户报告）" width="520px" append-to-body>
+    <el-dialog v-model="editorOpen" title="新建设备（竞品/客户报告）" width="520px" append-to-body @closed="resetCreateForm">
       <el-form label-position="top">
         <el-form-item label="来源">
           <el-select v-model="form.sourceType" style="width: 100%">
@@ -515,7 +517,7 @@ async function searchOrganization(
         <el-form-item label="产权单位">
           <el-autocomplete
             v-model="form.ownerOrganizationLabel"
-            :fetch-suggestions="searchOrganization"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索机构"
             style="width: 100%"
             @select="
@@ -529,7 +531,7 @@ async function searchOrganization(
         <el-form-item label="安装单位">
           <el-autocomplete
             v-model="form.installedOrganizationLabel"
-            :fetch-suggestions="searchOrganization"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="可空，默认与产权单位相同"
             style="width: 100%"
             @select="

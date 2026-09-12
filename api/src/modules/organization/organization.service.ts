@@ -4,7 +4,7 @@ import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
-import { runGuardedBatch } from '../../db/transaction/guarded-batch';
+import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   OrganizationRepository,
@@ -167,8 +167,8 @@ export class OrganizationService {
     const parentId = input.parentId ?? null;
     if (parentId !== null) {
       const parent = await repo.findById(parentId);
-      if (!parent) {
-        throw new AppError('NOT_FOUND', '所选上级机构不存在，请重新选择');
+      if (!parent || parent.archived_at) {
+        throw new AppError('NOT_FOUND', '所选上级机构不存在或已归档，请重新选择');
       }
     }
     const displayName = defaultText(input.name, '未命名机构');
@@ -354,8 +354,8 @@ export class OrganizationService {
     }
     if (input.parentId !== null) {
       const parent = await repo.findById(input.parentId);
-      if (!parent) {
-        throw new AppError('NOT_FOUND', '所选上级机构不存在，请重新选择');
+      if (!parent || parent.archived_at) {
+        throw new AppError('NOT_FOUND', '所选上级机构不存在或已归档，请重新选择');
       }
     }
     const { parentOf, nameOf } = await this.maps();
@@ -537,9 +537,8 @@ export class OrganizationService {
           ),
       ]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.toLowerCase().includes('unique')) {
-      throw new AppError('VALIDATION_ERROR', '这个别名已经有了，请换一个');
+      if (isUniqueConstraintFailure(error, 'organization_alias')) {
+        throw new AppError('VALIDATION_ERROR', '这个别名已经有了，请换一个');
       }
       throw error;
     }
@@ -711,6 +710,11 @@ export class OrganizationService {
       preview.targetRowVersion !== input.targetRowVersion
     ) {
       throw new AppError('STALE_WRITE', '合并预览已过期，请重新预览后再合并');
+    }
+    // 合并会把来源的下级改挂到目标下；若目标是来源自身或其下级，会形成父子环。
+    const { parentOf } = await this.maps();
+    if (wouldCreateParentCycle(input.sourceId, input.targetId, parentOf)) {
+      throw new AppError('TREE_CYCLE', '不能把机构合并到它自己或它的下级下面。请换一个目标机构');
     }
     const statements: D1PreparedStatement[] = [
       this.db

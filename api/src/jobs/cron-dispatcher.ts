@@ -84,10 +84,6 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
   return fallback;
 }
 
-function shanghaiDateFromIso(iso: string): string {
-  return new Date(Date.parse(iso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
-}
-
 function addCalendarDays(date: string, days: number): string {
   const ms = Date.parse(`${date}T00:00:00Z`) + days * 86_400_000;
   return new Date(ms).toISOString().slice(0, 10);
@@ -438,7 +434,7 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
       stats.processedCount += 1;
       afterId = task.id;
       try {
-        const dueDate = shanghaiDateFromIso(task.due_at);
+        const dueDate = shanghaiToday(task.due_at);
         if (dueDate > dueThrough) {
           continue;
         }
@@ -497,7 +493,7 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
             assignee_account_id: number;
           }>();
         const expectedKey = task ? `task_due:task:${task.id}:due:${task.due_at}` : null;
-        const dueDate = task ? shanghaiDateFromIso(task.due_at) : null;
+        const dueDate = task ? shanghaiToday(task.due_at) : null;
         const stillDue =
           task &&
           task.archived_at === null &&

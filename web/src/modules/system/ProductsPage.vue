@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { ElMessage } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
@@ -18,8 +18,19 @@ import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
+const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('system'));
+const canViewContractAmount = computed(
+  () => auth.canView('contract') && auth.canViewContractField('canViewAmount'),
+);
+
+function goToPricingAnalysis(productId: number) {
+  void router.push({
+    path: '/system/pricing-analysis',
+    query: { productId: String(productId) },
+  });
+}
 
 const items = ref<ProductPublic[]>([]);
 const total = ref(0);
@@ -191,9 +202,17 @@ async function openDetail(row: ProductPublic) {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="180" align="right">
+          <el-table-column label="操作" width="240" align="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+              <el-button
+                v-if="canViewContractAmount"
+                link
+                type="primary"
+                @click="goToPricingAnalysis(row.id)"
+              >
+                价格分析
+              </el-button>
               <el-button v-if="canEdit" link type="primary" @click="openEdit(row)">编辑</el-button>
               <el-button
                 v-if="canEdit"

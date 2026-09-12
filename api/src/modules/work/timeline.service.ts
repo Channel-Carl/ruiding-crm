@@ -54,14 +54,18 @@ function dedupeEvents(events: RawEvent[]): RawEvent[] {
 function toTimelineEvent(
   event: RawEvent,
   rootEntity: { type: TimelineRootType; id: number },
+  canViewContractAmount: boolean,
 ): TimelineEvent {
+  // 到款金额归合同额权限；无权时只保留事件，不展示金额。
+  const summary =
+    event.eventType === 'contract_receipt' && !canViewContractAmount ? null : event.summary;
   const item: TimelineEvent = {
     eventId: stableEventId(event),
     occurredAt: event.occurredAt as TimelineEvent['occurredAt'],
     eventType: event.eventType,
     category: categoryOfModule(event.module),
     title: event.title,
-    summary: event.summary,
+    summary,
     actorAccountId: event.actorAccountId,
     rootEntity,
     sourceEntity: { type: event.sourceType, id: event.sourceId },
@@ -125,6 +129,7 @@ export class TimelineService {
     includeSubtree?: boolean;
     accountId?: number;
     isAdmin: boolean;
+    canViewContractAmount: boolean;
   }): Promise<{ items: TimelineEvent[]; nextCursor: string | null }> {
     const collector = new TimelineEventCollector(this.db);
     const rootEntity = { type: input.entityType, id: input.entityId };
@@ -166,7 +171,7 @@ export class TimelineService {
       if (items.length >= input.limit) break;
       if (!allowed.has(event.module)) continue;
       lastRaw = event;
-      items.push(toTimelineEvent(event, rootEntity));
+      items.push(toTimelineEvent(event, rootEntity, input.canViewContractAmount));
     }
 
     const remaining =

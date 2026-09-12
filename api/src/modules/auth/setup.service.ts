@@ -3,6 +3,7 @@ import { AppError } from '../../lib/errors';
 import { hashPassword, sha256Hex, timingSafeEqual } from '../../lib/crypto';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
 import { auditStatement, DEFAULT_SYSTEM_SETTINGS } from '../../db/transaction/audit-and-settings';
+import { isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
 import { AccountRepository } from '../../db/repositories/account.repository';
 
 export class SetupService {
@@ -148,8 +149,7 @@ export class SetupService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.toLowerCase().includes('unique')) {
+      if (isUniqueConstraintFailure(error, 'account.username_normalized')) {
         throw new AppError('ALREADY_INITIALIZED', '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。');
       }
       throw error;

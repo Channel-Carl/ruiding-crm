@@ -1,38 +1,22 @@
 import type {
   ActivityListItem,
   ActivityPublic,
+  ListResult,
   TaskListItem,
   TaskPublic,
   TaskStats,
   TimelineEvent,
 } from '@ruiding/shared';
-import { apiRequest } from './client';
+import { apiRequest, buildQuery } from './client';
 
-function query(params: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
-
-export interface ListResult<T> {
-  items: T[];
-  page: number;
-  pageSize: number;
-  total: number;
-}
+export type { ListResult };
 
 export async function listActivities(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<ListResult<ActivityListItem>>(`/api/v1/activities${query(params)}`, { signal });
+  return apiRequest<ListResult<ActivityListItem>>(`/api/v1/activities${buildQuery(params)}`, { signal });
 }
 
 export async function listTasks(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<{ items: TaskListItem[]; page: number; pageSize: number; total: number }>(
-    `/api/v1/tasks${query(params)}`,
-    { signal },
-  );
+  return apiRequest<ListResult<TaskListItem>>(`/api/v1/tasks${buildQuery(params)}`, { signal });
 }
 
 export async function getTaskStats(signal?: AbortSignal) {
@@ -109,5 +93,5 @@ export interface TimelineResult {
 }
 
 export async function getTimeline(params: Record<string, unknown>) {
-  return apiRequest<TimelineResult>(`/api/v1/timeline${query(params)}`);
+  return apiRequest<TimelineResult>(`/api/v1/timeline${buildQuery(params)}`);
 }

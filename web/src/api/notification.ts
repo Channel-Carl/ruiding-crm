@@ -1,24 +1,10 @@
-import type { NotificationPublic, NotificationStats } from '@ruiding/shared';
-import { apiRequest } from './client';
+import type { ListResult, NotificationPublic, NotificationStats } from '@ruiding/shared';
+import { apiRequest, buildQuery } from './client';
 
-export interface ListResult<T> {
-  items: T[];
-  page: number;
-  pageSize: number;
-  total: number;
-}
-
-function query(params: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
+export type { ListResult };
 
 export async function listNotifications(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<ListResult<NotificationPublic>>(`/api/v1/notifications${query(params)}`, {
+  return apiRequest<ListResult<NotificationPublic>>(`/api/v1/notifications${buildQuery(params)}`, {
     signal,
   });
 }

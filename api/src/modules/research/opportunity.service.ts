@@ -16,6 +16,7 @@ import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import { escapeLike } from '../../lib/query';
+import { shanghaiToday } from '../../lib/payment-status';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   isMissingNextAction,
@@ -43,18 +44,13 @@ const TRACKING_LOST = TRACKING_STATUS_PRESETS[4];
 const TRACKING_STRIP_PRESETS = TRACKING_STATUS_PRESETS.slice(0, 3);
 const TRACKING_OTHER_LABEL = '其他';
 
-/** Beijing calendar date for a UTC ISO timestamp. */
-function beijingDate(nowIso: string): string {
-  return new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
-}
-
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
 }
 
 /** Beijing calendar-month window around a UTC instant (stats denominators). */
 function monthWindow(nowIso: string) {
-  const today = beijingDate(nowIso);
+  const today = shanghaiToday(nowIso);
   const parts = today.split('-').map(Number);
   const year = parts[0] ?? 1970;
   const month = parts[1] ?? 1;
@@ -422,10 +418,10 @@ export class OpportunityService {
     let lostReason: string | null = null;
     if (currentBlocker === TRACKING_WON) {
       status = 'won';
-      wonDate = beijingDate(input.now);
+      wonDate = shanghaiToday(input.now);
     } else if (currentBlocker === TRACKING_LOST) {
       status = 'lost';
-      lostDate = beijingDate(input.now);
+      lostDate = shanghaiToday(input.now);
       lostReason = input.lostReason ?? 'other';
     }
     const winProbability = this.validateProbability(
@@ -579,7 +575,7 @@ export class OpportunityService {
         }
         if (current.status !== 'won') {
           outcomeSql = ', status = ?, won_date = ?, lost_date = NULL, lost_reason = NULL, hold_reason = NULL, resume_date = NULL';
-          outcomeBinds.push('won', beijingDate(input.now));
+          outcomeBinds.push('won', shanghaiToday(input.now));
         }
       } else if (nextBlocker === TRACKING_LOST) {
         if (current.status === 'won') {
@@ -596,7 +592,7 @@ export class OpportunityService {
         }
         if (current.status !== 'lost') {
           outcomeSql = ', status = ?, lost_date = ?, lost_reason = ?, won_date = NULL, hold_reason = NULL, resume_date = NULL';
-          outcomeBinds.push('lost', beijingDate(input.now), input.lostReason ?? 'other');
+          outcomeBinds.push('lost', shanghaiToday(input.now), input.lostReason ?? 'other');
         } else if (input.lostReason !== undefined && input.lostReason !== current.lost_reason) {
           outcomeSql = ', lost_reason = ?';
           outcomeBinds.push(input.lostReason);

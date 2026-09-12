@@ -114,7 +114,7 @@ export class DashboardRepository {
                 COALESCE(SUM(amount_cents), 0) AS amount,
                 COALESCE(SUM(amount_cents * win_probability), 0) AS weighted
          FROM opportunity
-         WHERE archived_at IS NULL AND status IN ('open', 'on_hold')`,
+         WHERE archived_at IS NULL AND status = 'open'`,
       )
       .first<{ count: number; amount: number; weighted: number }>();
     return {
@@ -414,7 +414,7 @@ export class DashboardRepository {
         `SELECT id, title, due_at, priority FROM task
          WHERE archived_at IS NULL AND status = 'pending' AND assignee_account_id = ?
          ORDER BY
-           CASE WHEN due_at < datetime('now') THEN 0 ELSE 1 END,
+           CASE WHEN datetime(due_at) < datetime('now') THEN 0 ELSE 1 END,
            due_at ASC,
            id ASC
          LIMIT ?`,
@@ -436,6 +436,7 @@ export class DashboardRepository {
         `SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount
          FROM opportunity
          WHERE substr(created_at, 1, 10) <= ?
+           AND status <> 'on_hold'
            AND (archived_at IS NULL OR substr(archived_at, 1, 10) > ?)
            AND (won_date IS NULL OR won_date > ?)
            AND (lost_date IS NULL OR lost_date > ?)`,
@@ -482,7 +483,7 @@ export class DashboardRepository {
       .prepare(
         `SELECT
            CASE
-             WHEN current_blocker = '跟进中' OR current_blocker IS NULL OR TRIM(current_blocker) = '' THEN 'tracking_active'
+             WHEN current_blocker = '跟进中' THEN 'tracking_active'
              WHEN current_blocker = '已报价' THEN 'tracking_quoted'
              WHEN current_blocker = '等结果' THEN 'tracking_waiting'
              ELSE 'tracking_other'

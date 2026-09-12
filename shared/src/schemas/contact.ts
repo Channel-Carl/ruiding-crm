@@ -5,7 +5,7 @@ export const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '请选择�
 export const affiliationPublicSchema = z.object({
   id: z.number().int().positive(),
   organizationUnitId: z.number().int().positive(),
-  organizationPath: z.array(z.string()).optional(),
+  organizationPath: z.array(z.string()),
   position: z.string().nullable(),
   isPrimary: z.boolean(),
   startDate: z.string().nullable(),

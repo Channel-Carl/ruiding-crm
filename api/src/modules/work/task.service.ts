@@ -1,6 +1,10 @@
 import { TASK_STATUS_LABELS, labelOf, type TaskPriority, type TaskStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import {
+  auditStatement,
+  guardedAuditStatement,
+} from '../../db/transaction/audit-and-settings';
+import { isCheckConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   taskSortColumn,
@@ -392,7 +396,10 @@ export class TaskService {
         )
         .bind(...Object.values(input.fields), input.now, input.id, input.rowVersion),
     ];
-    const audit = auditStatement({
+    // The audit row is gated on the same row_version as the UPDATE: if a
+    // concurrent write moved on, its action goes NULL and the whole batch
+    // rolls back instead of committing a phantom completion audit.
+    const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: input.action,
       entityType: 'task',
@@ -403,13 +410,14 @@ export class TaskService {
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [{ table: 'task', id: input.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
     try {
-      await this.db.batch(statements);
+      await runGuardedBatch(this.db, statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('CHECK constraint failed') && message.includes('completed')) {
+      // Real D1 CHECK text is the constraint expression, not the table name.
+      if (isCheckConstraintFailure(error, 'completed_at IS NOT NULL')) {
         throw new AppError('INTERNAL_ERROR', '待办状态没改成功，请刷新后再试');
       }
       throw error;

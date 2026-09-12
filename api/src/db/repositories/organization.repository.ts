@@ -202,8 +202,9 @@ export class OrganizationRepository {
   countCurrentAffiliations(id: number): Promise<number> {
     return this.db
       .prepare(
-        `SELECT COUNT(*) AS count FROM contact_affiliation
-         WHERE organization_unit_id = ? AND end_date IS NULL`,
+        `SELECT COUNT(*) AS count FROM contact_affiliation a
+         JOIN contact c ON c.id = a.contact_id AND c.archived_at IS NULL
+         WHERE a.organization_unit_id = ? AND a.end_date IS NULL`,
       )
       .bind(id)
       .first<{ count: number }>()

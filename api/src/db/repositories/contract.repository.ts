@@ -1,5 +1,8 @@
 import type { ContractStatus } from '@ruiding/shared';
-import { EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL } from '../../lib/payment-sql';
+import {
+  EFFECTIVE_CONTRACT_RECEIVED_SQL,
+  EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL,
+} from '../../lib/payment-sql';
 
 export type ContractRow = {
   id: number;
@@ -143,6 +146,8 @@ export class ContractRepository {
     status?: ContractStatus;
     signDateFrom?: string;
     signDateTo?: string;
+    hasOverdue?: boolean;
+    shipmentCutoff?: string;
     archived?: boolean;
     includeBuyer?: boolean;
     sortColumn: string;
@@ -200,6 +205,17 @@ export class ContractRepository {
     if (input.signDateTo) {
       where.push('c.sign_date <= ?');
       params.push(input.signDateTo);
+    }
+    if (input.hasOverdue && input.shipmentCutoff) {
+      // 回款逾期口径：最近一次发货满 90 天，且累计有效到款仍不足合同金额。
+      where.push(
+        `c.status IN ('signed', 'performing', 'completed')
+         AND EXISTS (SELECT 1 FROM payment_installment oi WHERE oi.contract_id = c.id AND oi.cancelled_at IS NULL)
+         AND (SELECT MAX(s.shipped_at) FROM contract_shipment s
+              WHERE s.contract_id = c.id AND s.archived_at IS NULL AND s.shipped_at IS NOT NULL) <= ?
+         AND c.amount_cents > ${EFFECTIVE_CONTRACT_RECEIVED_SQL}`,
+      );
+      params.push(input.shipmentCutoff);
     }
     const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const countRow = await this.db

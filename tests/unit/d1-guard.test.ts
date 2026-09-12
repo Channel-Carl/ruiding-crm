@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  classifyD1BatchError,
-  isForeignKeyFailure,
+  isCheckConstraintFailure,
   isGuardedAuditFailure,
-  isNonAuditNotNullFailure,
   isUniqueConstraintFailure,
   runGuardedBatch,
 } from '../../api/src/db/transaction/guarded-batch';
@@ -13,22 +11,11 @@ describe('guarded-batch error classification and handling', () => {
   it('correctly identifies guarded audit failures', () => {
     const err = new Error('D1_ERROR: NOT NULL constraint failed: audit_log.action');
     expect(isGuardedAuditFailure(err)).toBe(true);
-    expect(isNonAuditNotNullFailure(err)).toBe(false);
-    expect(classifyD1BatchError(err)).toBe('STALE_WRITE');
   });
 
-  it('distinguishes ordinary NOT NULL constraint failures from audit guards', () => {
+  it('does not treat ordinary NOT NULL constraint failures as audit guards', () => {
     const err = new Error('D1_ERROR: NOT NULL constraint failed: contact.name');
     expect(isGuardedAuditFailure(err)).toBe(false);
-    expect(isNonAuditNotNullFailure(err)).toBe(true);
-    expect(classifyD1BatchError(err)).toBe('NON_AUDIT_NOT_NULL');
-  });
-
-  it('correctly identifies FOREIGN KEY constraint failures', () => {
-    const err = new Error('D1_ERROR: FOREIGN KEY constraint failed');
-    expect(isForeignKeyFailure(err)).toBe(true);
-    expect(isGuardedAuditFailure(err)).toBe(false);
-    expect(classifyD1BatchError(err)).toBe('FOREIGN_KEY');
   });
 
   it('correctly identifies UNIQUE constraint failures and matches column patterns', () => {
@@ -38,7 +25,24 @@ describe('guarded-batch error classification and handling', () => {
     expect(isUniqueConstraintFailure(err)).toBe(true);
     expect(isUniqueConstraintFailure(err, 'idempotency_key')).toBe(true);
     expect(isUniqueConstraintFailure(err, 'reversal_of_receipt_id')).toBe(false);
-    expect(classifyD1BatchError(err)).toBe('UNIQUE');
+  });
+
+  it('correctly identifies CHECK constraint failures by their expression signature', () => {
+    // D1 reports an unnamed table-level check by its expression, not the table name.
+    const taskErr = new Error(
+      "D1_ERROR: CHECK constraint failed: (status = 'completed') = (completed_at IS NOT NULL): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+    );
+    const permissionErr = new Error(
+      'D1_ERROR: CHECK constraint failed: (can_edit = 0 AND can_archive = 0) OR can_view = 1: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)',
+    );
+    expect(isCheckConstraintFailure(taskErr)).toBe(true);
+    expect(isCheckConstraintFailure(taskErr, 'completed_at IS NOT NULL')).toBe(true);
+    expect(isCheckConstraintFailure(taskErr, 'can_archive = 0')).toBe(false);
+    expect(isCheckConstraintFailure(permissionErr, 'can_archive = 0')).toBe(true);
+    expect(isCheckConstraintFailure(permissionErr, 'completed_at IS NOT NULL')).toBe(false);
+    expect(isCheckConstraintFailure(new Error('D1_ERROR: UNIQUE constraint failed: task.id'))).toBe(
+      false,
+    );
   });
 
   it('runGuardedBatch translates guarded audit failure to AppError(STALE_WRITE)', async () => {

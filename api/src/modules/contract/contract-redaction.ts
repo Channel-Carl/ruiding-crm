@@ -6,15 +6,15 @@ const AMOUNT_KEYS = new Set([
   'itemTotalCents',
   'amountDifferenceCents',
   'plannedTotalCents',
-  'receivedTotalCents',
   'outstandingCents',
   'planDifferenceCents',
-  'receivedCents',
 ]);
 const PAYMENT_KEYS = new Set([
   'installmentCount',
   'receivedPct',
 ]);
+// 有效实收归回款权限（U-01），不随合同额权限脱敏；未收/合同额仍归合同额权限。
+const RECEIVED_KEYS = new Set(['receivedCents', 'receivedTotalCents']);
 
 function redactValue(value: unknown, access: ContractFieldAccess): unknown {
   if (Array.isArray(value)) {
@@ -38,6 +38,8 @@ function redactValue(value: unknown, access: ContractFieldAccess): unknown {
       target[key] = { value: 0, previousValue: 0, deltaPct: null };
     } else if (!access.actualAmount && key === 'yearSignedActualCents') {
       target[key] = 0;
+    } else if (!access.paymentStatus && RECEIVED_KEYS.has(key)) {
+      target[key] = child === null ? null : 0;
     } else if (!access.amount && AMOUNT_KEYS.has(key)) {
       target[key] = child === null ? null : 0;
     } else if (!access.actualAmount && key === 'actualAmountCents') {
@@ -77,6 +79,17 @@ export function redactContractData<T>(value: T, access: ContractFieldAccess): T 
   return redactValue(value, access) as T;
 }
 
+/**
+ * 回款期次金额由合同额派生（各期合计 = 合同金额），无合同额权限时隐藏；
+ * 实收/到款金额归回款权限，本函数不处理。
+ */
+export function redactInstallmentAmounts<
+  T extends { amountCents: number; outstandingCents: number },
+>(item: T, access: ContractFieldAccess): T {
+  if (access.amount) return item;
+  return { ...item, amountCents: 0, outstandingCents: 0 };
+}
+
 export function redactReceivableList<T extends { items: Array<Record<string, unknown>> }>(
   value: T,
   access: ContractFieldAccess,
@@ -96,17 +109,14 @@ export function redactReceivableSummary<T extends Record<string, unknown>>(
   value: T,
   access: ContractFieldAccess,
 ): T {
-  if (access.amount) {
-    return value;
-  }
   const months = Array.isArray(value.months)
     ? value.months.map((month) => {
         if (typeof month !== 'object' || month === null) return month;
         const row = month as Record<string, unknown>;
         return {
           ...row,
-          signedCents: 0,
-          receivedCents: 0,
+          ...(access.amount ? {} : { signedCents: 0 }),
+          ...(access.paymentStatus ? {} : { receivedCents: 0 }),
         };
       })
     : value.months;
@@ -114,16 +124,23 @@ export function redactReceivableSummary<T extends Record<string, unknown>>(
     ? value.collectionPeriods.map((period) => {
         if (typeof period !== 'object' || period === null) return period;
         const row = period as Record<string, unknown>;
-        return { ...row, dueCents: 0 };
+        return { ...row, ...(access.amount ? {} : { dueCents: 0 }) };
       })
     : value.collectionPeriods;
+  if (access.amount && access.paymentStatus) {
+    return value;
+  }
   return {
     ...value,
-    paidContractCount: 0,
-    partialContractCount: 0,
-    outstandingContractCount: 0,
-    contractTotalCents: 0,
-    outstandingTotalCents: 0,
+    ...(access.amount
+      ? {}
+      : {
+          paidContractCount: 0,
+          partialContractCount: 0,
+          outstandingContractCount: 0,
+          contractTotalCents: 0,
+          outstandingTotalCents: 0,
+        }),
     months,
     collectionPeriods,
   };

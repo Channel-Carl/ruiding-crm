@@ -1,7 +1,13 @@
 import { formatYuan, type InstallmentViewStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { EFFECTIVE_RECEIPT_WHERE_CLAUSE } from '../../lib/payment-sql';
+import { shanghaiToday } from '../../lib/payment-status';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
-import { isGuardedAuditFailure, isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
+import {
+  isGuardedAuditFailure,
+  isUniqueConstraintFailure,
+  runGuardedBatch,
+} from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   deriveStatus,
@@ -15,10 +21,6 @@ interface ServiceBase {
   now: string;
   requestId: string;
   ipHash: string | null;
-}
-
-function shanghaiToday(nowIso: string): string {
-  return new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 function matchesReceiptRequest(
@@ -391,18 +393,11 @@ export class PaymentService {
     requestId: string,
     ipHash: string | null,
   ): Promise<void> {
-    const result = await this.db
-      .prepare(
-        `UPDATE payment_installment SET cancelled_at = ?, cancelled_by_account_id = ?, cancel_reason = ?,
-           updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ? AND cancelled_at IS NULL`,
-      )
-      .bind(now, actorId, reason, now, id, rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const statement = auditStatement({
+    // Gate the audit (and therefore the whole batch) on both the expected
+    // row_version and "no effective receipts yet", so a receipt registered in
+    // the read→write window rolls the cancellation back instead of cancelling
+    // an installment that now has money against it.
+    const audit = guardedAuditStatement({
       accountId: actorId,
       action: 'payment_plan.cancel_installment',
       entityType: 'payment_installment',
@@ -413,11 +408,37 @@ export class PaymentService {
       requestId,
       ipHash,
       createdAt: now,
+      guards: [{ table: 'payment_installment', id, expectedRowVersion: rowVersion }],
+      requireCondition: {
+        sql: `COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
+          WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0) = 0`,
+        params: [id],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
+    const statements = [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE payment_installment SET cancelled_at = ?, cancelled_by_account_id = ?, cancel_reason = ?,
+             updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ? AND cancelled_at IS NULL`,
+        )
+        .bind(now, actorId, reason, now, id, rowVersion),
+    ];
+    try {
+      await runGuardedBatch(this.db, statements);
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'STALE_WRITE') {
+        const received = await this.repo().effectiveReceived(id);
+        if (received > 0) {
+          throw new AppError(
+            'INSTALLMENT_HAS_RECEIPTS',
+            '这一期已经有到款记录，不能取消。如需调整，请先冲掉到款。',
+          );
+        }
+      }
+      throw error;
+    }
   }
 
   async restoreInstallment(input: ServiceBase & { installmentId: number; rowVersion: number }) {
@@ -550,13 +571,16 @@ export class PaymentService {
         input.actor.id,
         input.now,
       );
+    // The in-batch guard recomputes headroom AND re-checks that the installment
+    // is still active, so neither a concurrent overshoot nor a concurrent
+    // cancellation can be committed under a receipt.
     const guardSql = `INSERT INTO audit_log (
         account_id, action, entity_type, entity_id, before_json, after_json, request_id, created_at
       ) SELECT ?, CASE WHEN (
-          COALESCE((SELECT SUM(amount_cents) FROM payment_receipt r WHERE r.payment_installment_id = ?
-            AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL AND NOT EXISTS (
-              SELECT 1 FROM payment_receipt rev WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL)), 0)
-          <= ?) THEN 'payment_receipt.create' ELSE NULL END,
+          COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
+            WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0) <= ?
+          AND (SELECT cancelled_at FROM payment_installment WHERE id = ?) IS NULL
+        ) THEN 'payment_receipt.create' ELSE NULL END,
         'payment_receipt', NULL, ?, ?, ?, ?`;
     const guard = this.db
       .prepare(guardSql)
@@ -564,6 +588,7 @@ export class PaymentService {
         input.actor.id,
         current.id,
         current.amount_cents,
+        current.id,
         JSON.stringify({ amountCents, idempotencyKey: input.idempotencyKey }),
         JSON.stringify({ receivedDate, method }),
         input.requestId,
@@ -573,6 +598,13 @@ export class PaymentService {
       await this.db.batch([insert, guard]);
     } catch (error) {
       if (isGuardedAuditFailure(error)) {
+        const fresh = await repo.findInstallment(current.id);
+        if (fresh && fresh.cancelled_at !== null) {
+          throw new AppError(
+            'INSTALLMENT_STATUS_CONFLICT',
+            '这一期已经取消，不能登记到款。请先恢复这一期，或换一期登记。',
+          );
+        }
         throw new AppError(
           'PAYMENT_OVER_RECEIPT',
           '这一期到款已经记满，或别人刚登记过。请刷新后查看，再决定要不要继续登记。',

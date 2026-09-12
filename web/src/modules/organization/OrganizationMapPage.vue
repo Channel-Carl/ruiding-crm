@@ -45,6 +45,7 @@ import {
   placeholderChild,
   type TreeNode,
 } from './organization-tree';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
 const router = useRouter();
@@ -322,22 +323,6 @@ function openCreate() {
     parentLabel: detail.value?.path.join(' / ') ?? '',
   };
   createOpen.value = true;
-}
-
-async function searchParentOrg(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
-  } catch {
-    cb([]);
-  }
 }
 
 function onPickParent(item: { id: number; value: string }) {
@@ -955,7 +940,7 @@ function onCreateOpportunity() {
         <el-form-item label="上级机构">
           <el-autocomplete
             v-model="form.parentLabel"
-            :fetch-suggestions="searchParentOrg"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索并点选上级机构（可空）"
             clearable
             style="width: 100%"
@@ -993,7 +978,7 @@ function onCreateOpportunity() {
         <el-form-item label="新的上级机构">
           <el-autocomplete
             v-model="moveParentLabel"
-            :fetch-suggestions="searchParentOrg"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索并点选，留空放到最上级"
             clearable
             style="width: 100%"
@@ -1027,7 +1012,7 @@ function onCreateOpportunity() {
         <el-form-item label="并入目标机构">
           <el-autocomplete
             v-model="mergeTargetLabel"
-            :fetch-suggestions="searchParentOrg"
+            :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索要并入的机构"
             style="width: 100%"
             @select="

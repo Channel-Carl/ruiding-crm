@@ -25,7 +25,7 @@ import {
   putParties,
   putShipments,
 } from '../../api/contract';
-import { getOrg, searchOrgs } from '../../api/organization';
+import { getOrg } from '../../api/organization';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { getOpp, listOpps } from '../../api/opportunity';
 import { listProducts, createProduct } from '../../api/catalog';
@@ -33,6 +33,7 @@ import { listAccountOptions, type AccountOption } from '../../api/auth';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
 const router = useRouter();
@@ -251,22 +252,6 @@ const STATUS_TAG_TYPES: Record<string, string> = {
   completed: 'primary',
   cancelled: 'danger',
 };
-
-async function searchOrganization(
-  query: string,
-  cb: (items: Array<{ value: string; id: number }>) => void,
-) {
-  if (!query.trim()) {
-    cb([]);
-    return;
-  }
-  try {
-    const data = await searchOrgs({ q: query, limit: '10' });
-    cb(data.items.map((item) => ({ value: item.path.join(' / '), id: item.id })));
-  } catch {
-    cb([]);
-  }
-}
 
 function onPickOrgFilter(item: { id: number; value: string }) {
   orgFilterLabel.value = item.value;
@@ -687,7 +672,11 @@ const statCards = computed<StatCardView[]>(() => {
     },
     build('warranty', '即将到期质保', undefined, count, Timer, '#722ed1', '#f1eaff'),
   ]
-    .filter((card) => canViewAmount.value || !['monthSigned', 'yearSigned'].includes(card.key))
+    .filter((card) => {
+      if (card.key === 'yearSigned') return canViewActualAmount.value;
+      if (card.key === 'monthSigned') return canViewAmount.value;
+      return true;
+    })
     .map((card) => {
     if (card.key === 'warranty') {
       return {
@@ -766,7 +755,7 @@ function openDetail(row: ContractPublic) {
       <el-autocomplete
         v-model="orgFilterLabel"
         class="filter-bar__org"
-        :fetch-suggestions="searchOrganization"
+        :fetch-suggestions="fetchOrganizationSuggestions"
         placeholder="所属机构"
         clearable
         @select="onPickOrgFilter"
@@ -943,7 +932,7 @@ function openDetail(row: ContractPublic) {
             <label>合同甲方</label>
             <el-autocomplete
               v-model="form.buyerOrgLabel"
-              :fetch-suggestions="searchOrganization"
+              :fetch-suggestions="fetchOrganizationSuggestions"
               placeholder="搜索机构（可空）"
               style="width: 100%"
               @select="onPickBuyer"

@@ -1,11 +1,7 @@
-import type { AssetPublic } from '@ruiding/shared';
-import { apiRequest } from './client';
+import type { AssetPublic, ListResult } from '@ruiding/shared';
+import { apiRequest, buildQuery } from './client';
 
-export interface ListResult<T> {
-  items: T[];
-  page: number;
-  pageSize: number;
-  total: number;
+export interface AssetListResult<T> extends ListResult<T> {
   totalUnits?: number;
 }
 
@@ -47,21 +43,12 @@ export interface AssetDetail extends AssetPublic {
   history: AssetHistoryItem[];
 }
 
-function query(params: Record<string, unknown>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') search.set(key, String(value));
-  }
-  const text = search.toString();
-  return text ? `?${text}` : '';
-}
-
 export async function listAssets(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<ListResult<AssetPublic>>(`/api/v1/assets${query(params)}`, { signal });
+  return apiRequest<AssetListResult<AssetPublic>>(`/api/v1/assets${buildQuery(params)}`, { signal });
 }
 
 export async function getAssetAggregations(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<AssetAggregations>(`/api/v1/assets/aggregations${query(params)}`, { signal });
+  return apiRequest<AssetAggregations>(`/api/v1/assets/aggregations${buildQuery(params)}`, { signal });
 }
 
 export async function getAsset(id: number) {
