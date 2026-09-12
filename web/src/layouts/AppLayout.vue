@@ -159,6 +159,7 @@ const PAGE_TITLES: Array<readonly [string, string]> = [
   ['/service-cases', '售后中心'],
   ['/notifications', '通知'],
   ['/system/products', '产品型号'],
+  ['/system/pricing-analysis', '价格分析'],
   ['/system/topics', '研究方向'],
   ['/system/accounts', '账号管理'],
   ['/system/audit', '操作记录'],

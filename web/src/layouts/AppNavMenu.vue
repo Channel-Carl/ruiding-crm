@@ -166,6 +166,15 @@ function prefetchPath(path: string) {
         <el-icon><Box /></el-icon>
         <template #title><span class="aside-label">产品型号</span></template>
       </el-menu-item>
+      <el-menu-item
+        v-if="auth.canView('contract') && auth.canViewContractField('canViewAmount')"
+        index="/system/pricing-analysis"
+        title="价格分析"
+        @mouseenter="prefetchPath('/system/pricing-analysis')"
+      >
+        <el-icon><TrendCharts /></el-icon>
+        <template #title><span class="aside-label">价格分析</span></template>
+      </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group v-if="auth.isAdmin" title="系统管理">
       <el-menu-item
