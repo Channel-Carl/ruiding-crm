@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useQuery, useQueryClient } from '@tanstack/vue-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
 import type { OpportunityListItem } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
@@ -14,9 +14,11 @@ import { beijingToday } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
 import MotionReveal from '../../components/MotionReveal.vue';
+import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 // slice-06 §2.4: legacy `research` permission keeps working for sales opportunities.
@@ -114,10 +116,12 @@ const {
 } = useQuery({
   queryKey: computed(() => ['opportunities', listFilters.value]),
   queryFn: ({ signal }) => listOpps(listFilters.value, signal),
+  placeholderData: keepPreviousData,
 });
 
 const items = computed(() => listResult.value?.items ?? []);
-const total = computed(() => listResult.value?.total ?? 0);
+const { stableTotal } = useStablePageMeta(() => listResult.value?.total);
+const total = stableTotal;
 const loading = computed(() => listPending.value);
 const listFailure = computed(() => {
   if (!listIsError.value || !listError.value) {
@@ -145,14 +149,6 @@ const {
 
 function invalidateOpportunities() {
   return queryClient.invalidateQueries({ queryKey: ['opportunities'] });
-}
-
-function setQuery(next: Record<string, string | number | undefined>) {
-  const query = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(query)) {
-    if (value === '' || value === undefined) delete query[key];
-  }
-  void router.replace({ query });
 }
 
 onMounted(async () => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useQuery } from '@tanstack/vue-query';
+import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import { Calendar, Clock, Document, List, Refresh, Search } from '@element-plus/icons-vue';
 import type { ServiceCasePublic } from '@ruiding/shared';
 import {
@@ -19,6 +19,7 @@ import { serviceScheduleDisplay as formatScheduled } from '../../lib/service-sch
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import ServiceCaseCreateDialog from '../../components/ServiceCaseCreateDialog.vue';
+import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 
 type StatCard = {
   key: string;
@@ -43,6 +44,7 @@ const TYPE_TAG: Record<string, string> = {
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery, resetQuery } = useListRouteQuery();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('service'));
 
@@ -109,10 +111,12 @@ const {
       signal,
     );
   },
+  placeholderData: keepPreviousData,
 });
 
 const items = computed(() => listResult.value?.items ?? []);
-const total = computed(() => listResult.value?.total ?? 0);
+const { stableTotal } = useStablePageMeta(() => listResult.value?.total);
+const total = stableTotal;
 const loading = computed(() => listPending.value);
 const listFailure = computed(() => {
   if (!listIsError.value || !listError.value) {
@@ -142,16 +146,8 @@ const dateRange = computed(() =>
   scheduledFrom.value || scheduledTo.value ? [scheduledFrom.value, scheduledTo.value] : null,
 );
 
-function setQuery(next: Record<string, string | number | undefined>) {
-  const merged = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(merged)) {
-    if (value === '' || value === undefined) delete merged[key];
-  }
-  void router.replace({ query: merged });
-}
-
 function resetFilters() {
-  void router.replace({ query: {} });
+  resetQuery();
 }
 
 function contractSummary(row: ServiceCasePublic): string {
@@ -243,15 +239,13 @@ function onRangeChange(value: [string, string] | null) {
 onMounted(async () => {
   if (route.query.create === '1' && canEdit.value) {
     openCreate();
-    const { create: _, ...rest } = route.query;
-    void router.replace({ query: rest });
+    setQuery({ create: undefined });
   }
   if (route.query.createForAsset) {
     const id = Number(route.query.createForAsset);
     createInitialAssetId.value = id || undefined;
     editorOpen.value = true;
-    const { createForAsset: _, ...rest } = route.query;
-    void router.replace({ query: rest });
+    setQuery({ createForAsset: undefined });
   }
 });
 

@@ -19,9 +19,11 @@ import { getInstallment } from '../../api/contract';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useAuthStore } from '../../stores/auth';
+import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const auth = useAuthStore();
 const queryClient = useQueryClient();
 
@@ -75,14 +77,6 @@ const activeCategory = computed(() => {
   if (!typeFilter.value) return 'all';
   return '';
 });
-
-function setQuery(next: Record<string, string | number | undefined>) {
-  const merged = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(merged)) {
-    if (value === '' || value === undefined) delete merged[key];
-  }
-  void router.replace({ query: merged });
-}
 
 function selectStatus(statusKey: 'all' | 'unread' | 'read' | 'resolved') {
   setQuery({
@@ -160,17 +154,9 @@ const {
   placeholderData: keepPreviousData,
 });
 
-const lastTotal = ref(0);
-watch(
-  () => listResult.value?.total,
-  (val) => {
-    if (typeof val === 'number') lastTotal.value = val;
-  },
-  { immediate: true },
-);
-
 const items = computed(() => listResult.value?.items ?? []);
-const total = computed(() => listResult.value?.total ?? lastTotal.value);
+const { stableTotal } = useStablePageMeta(() => listResult.value?.total);
+const total = stableTotal;
 const loading = computed(() => listPending.value);
 
 const listFailure = computed(() => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
 import {
@@ -35,6 +36,7 @@ import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const { setQuery } = useListRouteQuery();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('contract'));
@@ -132,17 +134,8 @@ const {
   placeholderData: keepPreviousData,
 });
 
-const lastTotal = ref(0);
-watch(
-  () => listResult.value?.total,
-  (val) => {
-    if (typeof val === 'number') lastTotal.value = val;
-  },
-  { immediate: true },
-);
-
+const { total } = useStablePageMeta(() => listResult.value?.total);
 const items = computed(() => listResult.value?.items ?? []);
-const total = computed(() => listResult.value?.total ?? lastTotal.value);
 const loading = computed(() => listPending.value);
 const listFailure = computed(() => {
   if (!listIsError.value || !listError.value) {
@@ -184,14 +177,6 @@ const signDateRange = computed({
     }
   },
 });
-
-function setQuery(next: Record<string, string | number | undefined>) {
-  const merged = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(merged)) {
-    if (value === '' || value === undefined) delete merged[key];
-  }
-  void router.replace({ query: merged });
-}
 
 function onPageChange(newPage: number) {
   if (newPage === page.value) return;

@@ -11,6 +11,7 @@ import {
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { isGuardedAuditFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   ContractRepository,
@@ -596,11 +597,7 @@ export class ContractService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (
-        message.includes('FOREIGN KEY constraint failed') ||
-        message.includes('NOT NULL constraint failed')
-      ) {
+      if (isGuardedAuditFailure(error)) {
         throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
       throw error;
@@ -818,7 +815,7 @@ export class ContractService {
         )
         .bind(input.now, current.id, input.rowVersion),
     ];
-    await this.runGuardedBatch(statements);
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 
@@ -896,7 +893,7 @@ export class ContractService {
       after: { count: input.parties.length },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    await this.runGuardedBatch(statements);
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 
@@ -1046,7 +1043,7 @@ export class ContractService {
       },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    await this.runGuardedBatch(statements);
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 
@@ -1149,7 +1146,7 @@ export class ContractService {
         )
         .bind(input.now, current.id, input.rowVersion),
     ];
-    await this.runGuardedBatch(statements);
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 
@@ -1217,7 +1214,7 @@ export class ContractService {
       after: { count: input.items.length },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    await this.runGuardedBatch(statements);
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 
@@ -1360,8 +1357,7 @@ export class ContractService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
+      if (isGuardedAuditFailure(error)) {
         const latest = await this.repo().findById(current.id);
         if (latest?.row_version === input.rowVersion && latest.status === 'draft') {
           const latestPlan = await this.db

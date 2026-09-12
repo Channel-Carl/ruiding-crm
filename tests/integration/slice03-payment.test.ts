@@ -1,6 +1,9 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { deriveStatus } from '../../api/src/db/repositories/payment.repository';
+import { PaymentService } from '../../api/src/modules/contract/payment.service';
+import { AppError } from '../../api/src/lib/errors';
+import type { AccountRow } from '../../api/src/db/repositories/account.repository';
 
 const NOW = '2026-08-24T09:00:00.000Z';
 const TODAY = '2026-08-24';
@@ -242,5 +245,227 @@ describe('slice-3C payments', () => {
       )
       .first<{ planned: number; amount: number }>();
     expect(totals?.planned).toBe(totals?.amount);
+  });
+
+  it('H-02: createReceipt idempotency replay and conflict detection', async () => {
+    await ensureBase();
+    const service = new PaymentService(env.DB);
+    const actor: AccountRow = {
+      id: 1,
+      username: 'c3-root',
+      username_normalized: 'c3-root',
+      password_algorithm: 'pbkdf2-sha256',
+      password_iterations: 1000,
+      password_salt: 's',
+      password_hash: 'h',
+      display_name: '回款根',
+      is_admin: 1,
+      is_active: 1,
+      must_change_password: 0,
+      password_changed_at: NOW,
+      row_version: 1,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+
+    const insResult = await env.DB
+      .prepare(
+        `INSERT INTO payment_installment (contract_id, seq_no, name, due_date, amount_cents, row_version, created_at, updated_at)
+         VALUES (500, 99, '测试幂等期次', '2026-12-31', 100000, 1, '${NOW}', '${NOW}')`,
+      )
+      .run();
+    const testInstallmentId = Number(insResult.meta.last_row_id);
+
+    // 1. First registration with idempotency key
+    const receipt1 = await service.registerReceipt({
+      actor,
+      now: NOW,
+      requestId: 'req_idem_1',
+      ipHash: null,
+      installmentId: testInstallmentId,
+      receivedDate: '2026-08-20',
+      amountCents: 10000,
+      method: 'bank_transfer',
+      idempotencyKey: 'idem-key-abc',
+      referenceNo: 'REF123',
+      remark: '首次登记',
+    });
+    expect(receipt1.id).toBeDefined();
+
+    // 2. Replay with identical payload returns the exact same receipt
+    const replay = await service.registerReceipt({
+      actor,
+      now: NOW,
+      requestId: 'req_idem_2',
+      ipHash: null,
+      installmentId: testInstallmentId,
+      receivedDate: '2026-08-20',
+      amountCents: 10000,
+      method: 'bank_transfer',
+      idempotencyKey: 'idem-key-abc',
+      referenceNo: 'REF123',
+      remark: '首次登记',
+    });
+    expect(replay.id).toBe(receipt1.id);
+
+    // 3. Replay with different payload throws PAYMENT_IDEMPOTENCY_CONFLICT (409)
+    await expect(
+      service.registerReceipt({
+        actor,
+        now: NOW,
+        requestId: 'req_idem_3',
+        ipHash: null,
+        installmentId: testInstallmentId,
+        receivedDate: '2026-08-20',
+        amountCents: 20000,
+        method: 'bank_transfer',
+        idempotencyKey: 'idem-key-abc',
+        referenceNo: 'REF123',
+        remark: '修改金额登记',
+      }),
+    ).rejects.toThrowError(AppError);
+
+    try {
+      await service.registerReceipt({
+        actor,
+        now: NOW,
+        requestId: 'req_idem_3',
+        ipHash: null,
+        installmentId: testInstallmentId,
+        receivedDate: '2026-08-20',
+        amountCents: 20000,
+        method: 'bank_transfer',
+        idempotencyKey: 'idem-key-abc',
+      });
+    } catch (e) {
+      expect(e).toBeInstanceOf(AppError);
+      const appErr = e as AppError;
+      expect(appErr.code).toBe('PAYMENT_IDEMPOTENCY_CONFLICT');
+      expect(appErr.status).toBe(409);
+    }
+  });
+
+  it('H-02: ensureDefaultPlan handles concurrency idempotently without duplicate plan rows', async () => {
+    await ensureBase();
+    const contractResult = await env.DB
+      .prepare(
+        `INSERT INTO contract (contract_no, title, status, sign_date, amount_cents, owner_account_id,
+           created_by_account_id, row_version, created_at, updated_at)
+         VALUES ('RD240824999', '并发计划合同', 'signed', '2026-08-01', 500000, 1, 1, 1, '${NOW}', '${NOW}')`,
+      )
+      .run();
+    const contractId = Number(contractResult.meta.last_row_id);
+
+    const service = new PaymentService(env.DB);
+    const actor: AccountRow = {
+      id: 1,
+      username: 'c3-root',
+      username_normalized: 'c3-root',
+      password_algorithm: 'pbkdf2-sha256',
+      password_iterations: 1000,
+      password_salt: 's',
+      password_hash: 'h',
+      display_name: '回款根',
+      is_admin: 1,
+      is_active: 1,
+      must_change_password: 0,
+      password_changed_at: NOW,
+      row_version: 1,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+
+    // First call creates the default plan
+    const res1 = await service.ensureDefaultPlan({
+      actor,
+      now: NOW,
+      requestId: 'req_plan_1',
+      ipHash: null,
+      contractId,
+    });
+    expect(res1.items.length).toBe(1);
+    expect(res1.items[0].amountCents).toBe(500000);
+
+    // Second call idempotently returns the same plan without inserting duplicate installments
+    const res2 = await service.ensureDefaultPlan({
+      actor,
+      now: NOW,
+      requestId: 'req_plan_2',
+      ipHash: null,
+      contractId,
+    });
+    expect(res2.items.length).toBe(1);
+    expect(res2.items[0].id).toBe(res1.items[0].id);
+
+    const planCount = await env.DB
+      .prepare('SELECT COUNT(*) AS c FROM payment_installment WHERE contract_id = ?')
+      .bind(contractId)
+      .first<{ c: number }>();
+    expect(planCount?.c).toBe(1);
+  });
+
+  it('H-02: reverseReceipt rejects duplicate reversal with PAYMENT_REVERSAL_DUPLICATE', async () => {
+    await ensureBase();
+    const service = new PaymentService(env.DB);
+    const actor: AccountRow = {
+      id: 1,
+      username: 'c3-root',
+      username_normalized: 'c3-root',
+      password_algorithm: 'pbkdf2-sha256',
+      password_iterations: 1000,
+      password_salt: 's',
+      password_hash: 'h',
+      display_name: '回款根',
+      is_admin: 1,
+      is_active: 1,
+      must_change_password: 0,
+      password_changed_at: NOW,
+      row_version: 1,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+
+    const receipt = await service.registerReceipt({
+      actor,
+      now: NOW,
+      requestId: 'req_rev_create',
+      ipHash: null,
+      installmentId: 500,
+      receivedDate: '2026-08-20',
+      amountCents: 5000,
+      method: 'bank_transfer',
+      idempotencyKey: 'idem-rev-target',
+    });
+
+    // First reversal succeeds
+    const rev1 = await service.reverseReceipt({
+      actor,
+      now: NOW,
+      requestId: 'req_rev_1',
+      ipHash: null,
+      receiptId: receipt.id,
+      receivedDate: '2026-08-21',
+      reason: '冲正测试',
+    });
+    expect(rev1.id).toBeDefined();
+
+    // Second reversal fails with PAYMENT_REVERSAL_DUPLICATE
+    try {
+      await service.reverseReceipt({
+        actor,
+        now: NOW,
+        requestId: 'req_rev_2',
+        ipHash: null,
+        receiptId: receipt.id,
+        receivedDate: '2026-08-21',
+        reason: '重复冲正',
+      });
+      expect.unreachable('Must not allow second reversal');
+    } catch (e) {
+      expect(e).toBeInstanceOf(AppError);
+      const appErr = e as AppError;
+      expect(appErr.code).toBe('PAYMENT_REVERSAL_DUPLICATE');
+      expect(appErr.status).toBe(409);
+    }
   });
 });

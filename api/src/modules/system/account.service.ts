@@ -10,6 +10,7 @@ import { hashPassword } from '../../lib/crypto';
 import { generateDefaultUsername, generateTemporaryPassword } from '../../lib/temporary-password';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { isGuardedAuditFailure } from '../../db/transaction/guarded-batch';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
 import { toPublicAccount } from '../auth/account-public';
 
@@ -240,8 +241,7 @@ export class AccountService {
       if (error instanceof AppError) {
         throw error;
       }
-      const message = error instanceof Error ? error.message : '';
-      if (!message.includes('NOT NULL constraint failed')) {
+      if (!isGuardedAuditFailure(error)) {
         throw error;
       }
       const fresh = await repo.findById(input.id);
@@ -338,8 +338,7 @@ export class AccountService {
       if (error instanceof AppError) {
         throw error;
       }
-      const message = error instanceof Error ? error.message : '';
-      if (!message.includes('NOT NULL constraint failed')) {
+      if (!isGuardedAuditFailure(error)) {
         throw error;
       }
       const fresh = await repo.findById(input.id);
@@ -422,11 +421,10 @@ export class AccountService {
       if (error instanceof AppError) {
         throw error;
       }
-      const message = error instanceof Error ? error.message : '';
-      if (!message.includes('NOT NULL constraint failed')) {
-        throw error;
+      if (isGuardedAuditFailure(error)) {
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      throw error;
     }
     if ((results[updateIndex]?.meta.changes ?? 0) === 0) {
       throw new AppError('INTERNAL_ERROR', '密码没有改成功，请刷新后再试');
@@ -569,10 +567,10 @@ export class AccountService {
       if (error instanceof AppError) {
         throw error;
       }
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
+      if (isGuardedAuditFailure(error)) {
         throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
+      const message = error instanceof Error ? error.message : '';
       if (message.includes('CHECK constraint failed')) {
         throw new AppError('VALIDATION_ERROR', '这个权限组合不允许。请先勾选「查看」，再开「编辑」或「归档」');
       }

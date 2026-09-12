@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
+import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { ElMessage } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
 import type { ProductPublic } from '@ruiding/shared';
@@ -17,7 +18,6 @@ import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
-const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('system'));
 
@@ -31,21 +31,13 @@ const editing = ref<ProductPublic | null>(null);
 const form = ref({ brand: '', model: '', name: '', category: '', description: '' });
 const detail = ref<ProductPublic | null>(null);
 
+const { setQuery } = useListRouteQuery();
+
 const q = computed(() => String(route.query.q ?? ''));
 const brand = computed(() => String(route.query.brand ?? ''));
 const category = computed(() => String(route.query.category ?? ''));
 const includeInactive = computed(() => route.query.includeInactive === '1');
 const page = computed(() => Number(route.query.page ?? '1') || 1);
-
-function setQuery(next: Record<string, string | number | undefined>) {
-  const query = { ...route.query, ...next };
-  for (const [key, value] of Object.entries(query)) {
-    if (value === '' || value === undefined) {
-      delete query[key];
-    }
-  }
-  void router.replace({ query });
-}
 
 async function load() {
   loading.value = true;

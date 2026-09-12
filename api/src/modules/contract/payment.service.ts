@@ -1,6 +1,7 @@
-﻿import { formatYuan, type InstallmentViewStatus } from '@ruiding/shared';
+import { formatYuan, type InstallmentViewStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { isGuardedAuditFailure, isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   deriveStatus,
@@ -181,17 +182,19 @@ export class PaymentService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('UNIQUE constraint failed')) {
-        return this.listInstallments(input.contractId, input.now);
-      }
       if (
-        message.includes('FOREIGN KEY constraint failed') ||
-        message.includes('NOT NULL constraint failed')
+        isGuardedAuditFailure(error) ||
+        isUniqueConstraintFailure(error, 'payment_installment')
       ) {
-        const raced = await this.listInstallments(input.contractId, input.now);
-        if (raced.items.some((item) => item.cancelledAt === null)) return raced;
-        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+        const fresh = await this.listInstallments(input.contractId, input.now);
+        const activeItems = fresh.items.filter((item) => item.cancelledAt === null);
+        const activeTotal = activeItems.reduce((acc, item) => acc + item.amountCents, 0);
+        if (activeItems.length > 0 && activeTotal === contract.amount_cents) {
+          return fresh;
+        }
+        if (isGuardedAuditFailure(error)) {
+          throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+        }
       }
       throw error;
     }
@@ -289,11 +292,7 @@ export class PaymentService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (
-        message.includes('FOREIGN KEY constraint failed') ||
-        message.includes('NOT NULL constraint failed')
-      ) {
+      if (isGuardedAuditFailure(error)) {
         throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
       throw error;
@@ -523,7 +522,7 @@ export class PaymentService {
     const existing = await repo.findReceiptByIdempotencyKey(current.id, input.idempotencyKey);
     if (existing) {
       if (!matchesReceiptRequest(existing, requestPayload)) {
-        throw new AppError('VALIDATION_ERROR', '这次登记和刚才那次内容不一致，请刷新后再登记');
+        throw new AppError('PAYMENT_IDEMPOTENCY_CONFLICT', '这次登记和刚才那次内容不一致，请刷新后再登记');
       }
       return toPublicReceipt(existing);
     }
@@ -573,19 +572,18 @@ export class PaymentService {
     try {
       await this.db.batch([insert, guard]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
+      if (isGuardedAuditFailure(error)) {
         throw new AppError(
           'PAYMENT_OVER_RECEIPT',
           '这一期到款已经记满，或别人刚登记过。请刷新后查看，再决定要不要继续登记。',
         );
       }
-      if (message.includes('UNIQUE constraint failed')) {
+      if (isUniqueConstraintFailure(error, 'idempotency_key')) {
         const replay = await repo.findReceiptByIdempotencyKey(current.id, input.idempotencyKey);
         if (replay && matchesReceiptRequest(replay, requestPayload)) {
           return toPublicReceipt(replay);
         }
-        throw new AppError('VALIDATION_ERROR', '这次登记和刚才那次内容不一致，请刷新后再登记');
+        throw new AppError('PAYMENT_IDEMPOTENCY_CONFLICT', '这次登记和刚才那次内容不一致，请刷新后再登记');
       }
       throw error;
     }
@@ -638,8 +636,7 @@ export class PaymentService {
     try {
       await this.db.batch([update, guardAudit]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (message.includes('NOT NULL constraint failed')) {
+      if (isGuardedAuditFailure(error)) {
         throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
       throw error;
@@ -711,10 +708,9 @@ export class PaymentService {
     try {
       await this.db.batch([explicitAudit, reversalInsert]);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
       if (
-        message.includes('NOT NULL constraint failed') ||
-        message.includes('UNIQUE constraint failed')
+        isGuardedAuditFailure(error) ||
+        isUniqueConstraintFailure(error, 'reversal_of_receipt_id')
       ) {
         throw new AppError('PAYMENT_REVERSAL_DUPLICATE', '这笔到款已经冲过或刚被别人改过，请刷新后再试');
       }
