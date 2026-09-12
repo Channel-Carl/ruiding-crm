@@ -27,11 +27,19 @@ describe('guarded-batch error classification and handling', () => {
     expect(isUniqueConstraintFailure(err, 'reversal_of_receipt_id')).toBe(false);
   });
 
-  it('correctly identifies CHECK constraint failures and matches table names', () => {
-    const err = new Error('D1_ERROR: CHECK constraint failed: task');
-    expect(isCheckConstraintFailure(err)).toBe(true);
-    expect(isCheckConstraintFailure(err, 'task')).toBe(true);
-    expect(isCheckConstraintFailure(err, 'account_permission')).toBe(false);
+  it('correctly identifies CHECK constraint failures by their expression signature', () => {
+    // D1 reports an unnamed table-level check by its expression, not the table name.
+    const taskErr = new Error(
+      "D1_ERROR: CHECK constraint failed: (status = 'completed') = (completed_at IS NOT NULL): SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)",
+    );
+    const permissionErr = new Error(
+      'D1_ERROR: CHECK constraint failed: (can_edit = 0 AND can_archive = 0) OR can_view = 1: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_CHECK)',
+    );
+    expect(isCheckConstraintFailure(taskErr)).toBe(true);
+    expect(isCheckConstraintFailure(taskErr, 'completed_at IS NOT NULL')).toBe(true);
+    expect(isCheckConstraintFailure(taskErr, 'can_archive = 0')).toBe(false);
+    expect(isCheckConstraintFailure(permissionErr, 'can_archive = 0')).toBe(true);
+    expect(isCheckConstraintFailure(permissionErr, 'completed_at IS NOT NULL')).toBe(false);
     expect(isCheckConstraintFailure(new Error('D1_ERROR: UNIQUE constraint failed: task.id'))).toBe(
       false,
     );

@@ -377,4 +377,86 @@ describe('slice 1 permission matrix', () => {
     expect(mixedRow?.amountCents).toBe(123_400);
     expect(mixedRow?.actualAmountCents).toBe(0);
   });
+
+  it('preserves the existing buyer when a non-buyer-view editor replaces parties', async () => {
+    const cookie = await adminCookie();
+    const created = await call('/api/v1/contracts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ title: '甲方保留合同' }),
+    });
+    expect(created.status).toBe(201);
+    const contract = (await created.json()) as { data: { id: number; rowVersion: number } };
+
+    const org = await call('/api/v1/organization-units', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ type: 'enterprise', name: `甲方保留机构-${Date.now()}` }),
+    });
+    const orgBody = (await org.json()) as { data: { id: number } };
+
+    const withBuyer = await call(`/api/v1/contracts/${contract.data.id}/parties`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        parties: [
+          { organizationUnitId: orgBody.data.id, role: 'buyer', nameSnapshot: '不应被删除的甲方' },
+        ],
+        rowVersion: contract.data.rowVersion,
+      }),
+    });
+    expect(withBuyer.status).toBe(200);
+
+    const editor = await limitedUser(
+      cookie,
+      `buyer-guard-${Date.now()}`,
+      [{ module: 'contract', canView: true, canEdit: true, canArchive: false }],
+      {
+        canViewAmount: false,
+        canViewActualAmount: false,
+        canViewBuyer: false,
+        canViewPaymentStatus: false,
+      },
+    );
+
+    const hidden = await call(`/api/v1/contracts/${contract.data.id}`, {
+      headers: { Cookie: editor },
+    });
+    expect(hidden.status).toBe(200);
+    const hiddenBody = (await hidden.json()) as {
+      data: { rowVersion: number; parties: Array<{ role: string }> };
+    };
+    expect(hiddenBody.data.parties.some((party) => party.role === 'buyer')).toBe(false);
+
+    const forgedBuyer = await call(`/api/v1/contracts/${contract.data.id}/parties`, {
+      method: 'PUT',
+      headers: { Cookie: editor },
+      body: JSON.stringify({
+        parties: [
+          { organizationUnitId: orgBody.data.id, role: 'buyer', nameSnapshot: '伪造甲方' },
+        ],
+        rowVersion: hiddenBody.data.rowVersion,
+      }),
+    });
+    expect(forgedBuyer.status).toBe(403);
+
+    const resaved = await call(`/api/v1/contracts/${contract.data.id}/parties`, {
+      method: 'PUT',
+      headers: { Cookie: editor },
+      body: JSON.stringify({ parties: [], rowVersion: hiddenBody.data.rowVersion }),
+    });
+    expect(resaved.status).toBe(200);
+
+    const adminView = await call(`/api/v1/contracts/${contract.data.id}`, {
+      headers: { Cookie: cookie },
+    });
+    const adminBody = (await adminView.json()) as {
+      data: { parties: Array<{ role: string; nameSnapshot: string }> };
+    };
+    expect(
+      adminBody.data.parties.some(
+        (party) => party.role === 'buyer' && party.nameSnapshot === '不应被删除的甲方',
+      ),
+    ).toBe(true);
+  });
 });

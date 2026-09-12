@@ -15,7 +15,7 @@ import {
   resolveWarrantyStartDate,
 } from '../../lib/warranty';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
-import { runGuardedBatch } from '../../db/transaction/guarded-batch';
+import { isGuardedAuditFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   AssetRepository,
@@ -492,6 +492,13 @@ export class AssetService {
       remark: input.remark === undefined ? current.remark : input.remark,
     };
     this.validateSerialQuantity(next.serialNo, next.quantity);
+    // 数量只能通过拆分调整（>1 占位补序列号前必须先拆），避免改小数量静默丢失台数。
+    if (input.quantity !== undefined && input.quantity !== current.quantity) {
+      throw new AppError(
+        'ASSET_SPLIT_INVALID',
+        '不能直接改设备数量。批量占位请在设备详情里拆分，补序列号请先拆成单台。',
+      );
+    }
     this.validateDateSequence({
       deliveryDate: next.deliveryDate,
       installDate: next.installDate,
@@ -655,9 +662,27 @@ export class AssetService {
 
     const inserts = input.mode === 'per_unit' ? input.quantity : 1;
     const eachQty = input.mode === 'per_unit' ? 1 : input.quantity;
-    const assetStatements: D1PreparedStatement[] = [];
+    const statements: D1PreparedStatement[] = [];
+    // 批内守卫：累计已生成 + 本次 <= 合同明细数量，并发调用不能超生成；
+    // 并以合同 row_version 守卫，避免基于过期快照写入。
+    const guard = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'asset.generate_from_contract_item',
+      entityType: 'contract',
+      entityId: contract.id,
+      after: { contractItemId: input.contractItemId, quantity: input.quantity, mode: input.mode },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'contract', id: contract.id, expectedRowVersion: contract.row_version }],
+      requireCondition: {
+        sql: `COALESCE((SELECT SUM(quantity) FROM asset WHERE contract_item_id = ? AND archived_at IS NULL), 0) + ? <= ?`,
+        params: [input.contractItemId, input.quantity, item.quantity],
+      },
+    });
+    statements.push(this.db.prepare(guard.sql).bind(...guard.params));
     for (let i = 0; i < inserts; i += 1) {
-      assetStatements.push(
+      statements.push(
         this.db.prepare(
           `INSERT INTO asset (
              source_type, contract_item_id, product_id, brand, brand_normalized, model, model_normalized,
@@ -679,24 +704,42 @@ export class AssetService {
         ),
       );
     }
-    const insertResults = await this.db.batch(assetStatements);
-    const createdIds = insertResults.map((result) => Number(result.meta.last_row_id));
-    const historyStatements = createdIds.map((assetId) =>
-      this.db.prepare(
+    // created_at = input.now 只属于本次调用，据此在同一批内精确回填本次新建设备的历史。
+    statements.push(
+      this.db
+        .prepare(
           `INSERT INTO asset_history (asset_id, event_type, event_date, description, created_by_account_id, created_at)
-           VALUES (?, 'created', ?, ?, ?, ?)`,
+           SELECT id, 'created', ?, '由合同明细生成设备占位', ?, ? FROM asset
+           WHERE contract_item_id = ? AND created_at = ?`,
         )
-        .bind(assetId, beijingCalendarDate(input.now), '由合同明细生成设备占位', input.actor.id, input.now),
+        .bind(
+          beijingCalendarDate(input.now),
+          input.actor.id,
+          input.now,
+          input.contractItemId,
+          input.now,
+        ),
     );
 
-    const audit = this.audit({
-      ...input,
-      action: 'asset.generate_from_contract_item',
-      entityId: createdIds[0] ?? 0,
-      after: { contractItemId: input.contractItemId, createdIds, quantity: input.quantity },
-    });
-    historyStatements.push(this.db.prepare(audit.sql).bind(...audit.params));
-    await this.db.batch(historyStatements);
+    let createdIds: number[] = [];
+    try {
+      const results = await this.db.batch(statements);
+      createdIds = results
+        .slice(1, 1 + inserts)
+        .map((result) => Number(result.meta.last_row_id));
+    } catch (error) {
+      if (isGuardedAuditFailure(error)) {
+        const fresh = await this.repo().generatedQuantityForItem(input.contractItemId);
+        if (fresh + input.quantity > item.quantity) {
+          throw new AppError(
+            'ASSET_CONTRACT_QUANTITY_EXCEEDED',
+            '生成数量超过这行合同还能生成的台数。请改小数量后再试',
+          );
+        }
+        throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+      }
+      throw error;
+    }
 
     return {
       createdIds,
@@ -820,6 +863,14 @@ export class AssetService {
     if (input.newLifecycleStatus) lifecycle = input.newLifecycleStatus;
     if (input.eventType === 'retirement') lifecycle = 'retired';
 
+    // retired 是终态：报废设备不能被任何事件或状态变更复活。
+    if (current.lifecycle_status === 'retired' && lifecycle !== 'retired') {
+      throw new AppError(
+        'ASSET_LIFECYCLE_TRANSITION_INVALID',
+        '这台设备已报废，不能再变更状态。如需恢复使用，请新建设备记录。',
+      );
+    }
+
     let warrantyStart = current.warranty_start_date;
     let warrantyUntil = current.warranty_until;
     if (current.contract_item_id && (input.eventType === 'delivery' || input.eventType === 'installation' || input.eventType === 'acceptance')) {
@@ -888,17 +939,22 @@ export class AssetService {
           input.now,
         ),
     ];
-    const audit = this.audit({
-      ...input,
+    // Guard the audit (and therefore the whole batch, including the history
+    // row) on the same row_version as the UPDATE, so a stale write rolls back
+    // instead of leaving a phantom lifecycle event.
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
       action: `asset.${input.eventType}`,
+      entityType: 'asset',
       entityId: input.id,
       reason: input.reason ?? input.note ?? null,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'asset', id: input.id, expectedRowVersion: input.rowVersion }],
     });
-    statements.push(this.db.prepare(audit.sql).bind(...audit.params));
-    const results = await this.db.batch(statements);
-    if ((results[0]?.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
+    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id, input.now);
   }
 

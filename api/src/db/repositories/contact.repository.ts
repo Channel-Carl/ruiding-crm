@@ -276,6 +276,7 @@ function buildListWhere(input: {
       `EXISTS (
          SELECT 1 FROM contact_affiliation a
          WHERE a.contact_id = c.id AND a.organization_unit_id IN (${placeholders})
+           AND a.end_date IS NULL
        )`,
     );
     params.push(...input.organizationIds);

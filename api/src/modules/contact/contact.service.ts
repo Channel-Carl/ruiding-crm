@@ -2,6 +2,7 @@ import { normalizeEmail, normalizePhone } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { computeDeltaPct } from '../../lib/dashboard-math';
+import { shanghaiToday } from '../../lib/payment-status';
 import { ancestorPath } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
@@ -155,7 +156,7 @@ export class ContactService {
 
   /** Contact stat cards: current value vs value at the end of the previous month. */
   async stats(nowIso: string) {
-    const asOf = nowIso.slice(0, 10);
+    const asOf = shanghaiToday(nowIso);
     const parts = asOf.split('-').map(Number);
     let prevYear = parts[0] ?? 0;
     let prevMonth = (parts[1] ?? 1) - 1;

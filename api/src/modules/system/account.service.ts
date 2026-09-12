@@ -569,7 +569,8 @@ export class AccountService {
       if (isGuardedAuditFailure(error)) {
         throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
-      if (isCheckConstraintFailure(error, 'account_permission')) {
+      // Real D1 CHECK text is the constraint expression, not the table name.
+      if (isCheckConstraintFailure(error, 'can_archive = 0')) {
         throw new AppError('VALIDATION_ERROR', '这个权限组合不允许。请先勾选「查看」，再开「编辑」或「归档」');
       }
       throw error;

@@ -8,10 +8,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void;
-  (e: 'confirm', signDate: string): void;
+  (e: 'confirm', signDate: string | null): void;
 }>();
 
-const date = ref(props.initialDate);
+// Element Plus clears the picker to `null`, so the cleared state must stay
+// distinct from "no value supplied" and reach the parent as an explicit null.
+const date = ref<string | null>(props.initialDate);
 
 watch(
   () => props.modelValue,

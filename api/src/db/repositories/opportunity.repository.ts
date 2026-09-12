@@ -170,7 +170,7 @@ export class OpportunityRepository {
       params.push(input.expectedCloseTo);
     }
     if (input.missingNextAction === true) {
-      where.push("(o.next_action_summary IS NULL OR o.next_action_summary = '' OR o.next_action_due_date IS NULL)");
+      where.push("(o.next_action_summary IS NULL OR TRIM(o.next_action_summary) = '' OR o.next_action_due_date IS NULL)");
     }
     const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const countRow = await this.db

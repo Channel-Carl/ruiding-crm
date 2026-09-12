@@ -1,5 +1,6 @@
 import {
   SERVICE_STATUS_LABELS,
+  beijingCalendarDate,
   beijingDayBoundsFromUtc,
   labelOf,
   type ChargeType,
@@ -433,8 +434,6 @@ export class ServiceCaseService {
   ) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     this.assertEditable(current);
-    const isOnline =
-      input.isOnline === undefined ? null : input.isOnline === null ? null : input.isOnline ? 1 : 0;
     const result = await this.db
       .prepare(
         `UPDATE service_case SET
@@ -442,8 +441,10 @@ export class ServiceCaseService {
            subject = COALESCE(?, subject), problem_description = COALESCE(?, problem_description),
            owner_account_id = COALESCE(?, owner_account_id),
            scheduled_at = CASE WHEN ? = 1 THEN ? ELSE scheduled_at END,
-           province = COALESCE(?, province), city = COALESCE(?, city), address = COALESCE(?, address),
-           is_online = COALESCE(?, is_online),
+           province = CASE WHEN ? = 1 THEN ? ELSE province END,
+           city = CASE WHEN ? = 1 THEN ? ELSE city END,
+           address = CASE WHEN ? = 1 THEN ? ELSE address END,
+           is_online = CASE WHEN ? = 1 THEN ? ELSE is_online END,
            charge_type = COALESCE(?, charge_type), estimated_fee_cents = COALESCE(?, estimated_fee_cents),
            actual_fee_cents = COALESCE(?, actual_fee_cents), updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
@@ -456,10 +457,14 @@ export class ServiceCaseService {
         input.ownerAccountId ?? null,
         input.scheduledAt === undefined ? 0 : 1,
         input.scheduledAt === undefined ? null : input.scheduledAt,
+        input.province === undefined ? 0 : 1,
         input.province === undefined ? null : input.province?.trim() || null,
+        input.city === undefined ? 0 : 1,
         input.city === undefined ? null : input.city?.trim() || null,
+        input.address === undefined ? 0 : 1,
         input.address === undefined ? null : input.address?.trim() || null,
-        isOnline,
+        input.isOnline === undefined ? 0 : 1,
+        input.isOnline === null ? null : input.isOnline ? 1 : 0,
         input.chargeType ?? null,
         input.estimatedFeeCents === undefined ? null : input.estimatedFeeCents,
         input.actualFeeCents === undefined ? null : input.actualFeeCents,
@@ -602,14 +607,22 @@ export class ServiceCaseService {
         `当前是「${labelOf(SERVICE_STATUS_LABELS, current.status)}」，不能直接标记为已解决。请按售后流程一步步操作`,
       );
     }
-    const chargeType = current.charge_type === 'undecided' ? 'free_service' : current.charge_type;
+    if (current.charge_type === 'undecided') {
+      throw new AppError(
+        'SERVICE_CHARGE_UNDECIDED',
+        '请先填写费用类型（质保 / 收费 / 免费）再标记为已解决',
+      );
+    }
+    if (current.charge_type === 'paid' && current.actual_fee_cents === null) {
+      throw new AppError('VALIDATION_ERROR', '收费类售后必须填写实际费用，请补上后再标记为已解决');
+    }
     const resolvedAt = input.resolvedAt ?? input.now;
     const result = await this.db
       .prepare(
-        `UPDATE service_case SET status='resolved', resolution=?, resolved_at=?, charge_type=?, updated_at=?, row_version=row_version+1
+        `UPDATE service_case SET status='resolved', resolution=?, resolved_at=?, updated_at=?, row_version=row_version+1
          WHERE id=? AND row_version=?`,
       )
-      .bind(input.resolution.trim(), resolvedAt, chargeType, input.now, input.id, input.rowVersion)
+      .bind(input.resolution.trim(), resolvedAt, input.now, input.id, input.rowVersion)
       .run();
     if ((result.meta.changes ?? 0) === 0)
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -630,26 +643,69 @@ export class ServiceCaseService {
         '只有已解决的售后才能结案。请先填写解决方案并标记已解决',
       );
     }
-    const result = await this.db
-      .prepare(
-        `UPDATE service_case SET status='closed', closed_at=?, updated_at=?, row_version=row_version+1
-         WHERE id=? AND row_version=?`,
-      )
-      .bind(input.now, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0)
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    const audit = this.audit({
-      ...input,
+    const statements: D1PreparedStatement[] = [
+      this.db
+        .prepare(
+          `UPDATE service_case SET status='closed', closed_at=?, updated_at=?, row_version=row_version+1
+           WHERE id=? AND row_version=?`,
+        )
+        .bind(input.now, input.now, input.id, input.rowVersion),
+    ];
+
+    // 仅完成的维修/预防维护/校准类售后回写设备服务历史，取结案业务日期；
+    // 全部在同一条批次里完成，保证原子。
+    const SERVICE_SUMMARY_TYPES = new Set<ServiceCaseType>(['repair', 'maintenance', 'calibration']);
+    if (SERVICE_SUMMARY_TYPES.has(current.type as ServiceCaseType)) {
+      const contexts = await this.repo().assetContexts([input.id]);
+      const assetIds = [...new Set(contexts.map((context) => context.asset_id))];
+      const serviceDate = beijingCalendarDate(input.now);
+      const description = `售后 ${current.case_no} 结案：${current.subject}`;
+      for (const assetId of assetIds) {
+        statements.push(
+          this.db
+            .prepare(
+              `UPDATE asset SET
+                 last_service_date = CASE WHEN last_service_date IS NULL OR last_service_date < ? THEN ? ELSE last_service_date END,
+                 updated_at = ?, row_version = row_version + 1
+               WHERE id = ? AND archived_at IS NULL`,
+            )
+            .bind(serviceDate, serviceDate, input.now, assetId),
+          this.db
+            .prepare(
+              `INSERT INTO asset_history (asset_id, event_type, event_date, description, created_by_account_id, created_at)
+               VALUES (?, 'service_summary', ?, ?, ?, ?)`,
+            )
+            .bind(assetId, serviceDate, description, input.actor.id, input.now),
+        );
+      }
+    }
+
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE task SET status = 'completed', completed_at = ?, updated_at = ?, row_version = row_version + 1
+           WHERE service_case_id = ? AND status = 'pending' AND archived_at IS NULL`,
+        )
+        .bind(input.now, input.now, input.id),
+    );
+
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
       action: 'service_case.close',
+      entityType: 'service_case',
       entityId: input.id,
       reason: '用户确认处理结果、费用和客户确认已补齐',
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'service_case', id: input.id, expectedRowVersion: input.rowVersion + 1 }],
+      requireCondition: {
+        sql: '(SELECT closed_at FROM service_case WHERE id = ?) = ?',
+        params: [input.id, input.now],
+      },
     });
-    await this.db
-      .prepare(audit.sql)
-      .bind(...audit.params)
-      .run();
-    await this.completeRelatedTasks(input.id, input.now);
+    statements.push(this.db.prepare(audit.sql).bind(...audit.params));
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 

@@ -25,8 +25,8 @@ export class FoundationRepository {
       .prepare(
         `SELECT COUNT(DISTINCT a.organization_unit_id) AS count
          FROM contact_affiliation a
-         JOIN contact c ON c.id = a.contact_id
-         WHERE c.archived_at IS NULL`,
+         JOIN contact c ON c.id = a.contact_id AND c.archived_at IS NULL
+         JOIN organization_unit o ON o.id = a.organization_unit_id AND o.archived_at IS NULL`,
       )
       .first<{ count: number }>();
     return row?.count ?? 0;

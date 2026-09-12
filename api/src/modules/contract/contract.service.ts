@@ -371,14 +371,22 @@ export class ContractService {
     status?: ContractStatus;
     signDateFrom?: string;
     signDateTo?: string;
+    hasOverdue?: boolean;
     archived?: boolean;
     sort?: string;
     includeBuyer?: boolean;
     page: number;
     pageSize: number;
+    nowIso: string;
   }) {
+    const shipmentCutoff = new Date(
+      Date.parse(`${shanghaiToday(input.nowIso)}T00:00:00Z`) - 90 * 86_400_000,
+    )
+      .toISOString()
+      .slice(0, 10);
     const { rows, total } = await this.repo().list({
       ...input,
+      shipmentCutoff,
       q: input.q ? escapeLike(input.q.trim()) : undefined,
       sortColumn: contractSortColumn(input.sort),
     });

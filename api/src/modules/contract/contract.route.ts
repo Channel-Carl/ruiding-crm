@@ -73,10 +73,12 @@ contractRoutes.get('/contracts', requireAuth, view, async (c) => {
   }
   const data = await new ContractService(c.env.DB).list({
     ...query,
+    hasOverdue: access.paymentStatus && query.hasOverdue === true,
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
     sort: query.sort,
     includeBuyer: access.buyer,
+    nowIso: nowUtc(),
   });
   return c.json(success(redactContractData(data, access), c.get('requestId')));
 });

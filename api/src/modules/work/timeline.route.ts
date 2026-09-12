@@ -4,7 +4,7 @@ import type { AppBindings } from '../../env';
 import { AppError } from '../../lib/errors';
 import { success } from '../../lib/envelope';
 import { parseQuery } from '../../lib/parse-query';
-import { requireAuth } from '../../middleware/session';
+import { requireAuth, loadContractFieldAccess } from '../../middleware/session';
 import { TimelineService } from './timeline.service';
 
 export const timelineRoutes = new Hono<AppBindings>();
@@ -53,6 +53,7 @@ timelineRoutes.get('/timeline', requireAuth, async (c) => {
     throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
   }
   await assertTimelineModuleAccess(c.env.DB, account, query.entityType);
+  const access = await loadContractFieldAccess(c.env.DB, account);
   const data = await new TimelineService(c.env.DB).events({
     entityType: query.entityType,
     entityId: query.entityId,
@@ -63,6 +64,7 @@ timelineRoutes.get('/timeline', requireAuth, async (c) => {
       query.includeSubtree ?? (query.entityType === 'organization_unit' ? true : undefined),
     accountId: account.id,
     isAdmin: account.isAdmin === 1,
+    canViewContractAmount: access.amount,
   });
   return c.json(success(data, c.get('requestId')));
 });

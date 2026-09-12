@@ -258,16 +258,17 @@ export class DashboardService {
       return { status: 'lost' };
     }
     if (key === 'tracking_active') {
-      return { status: 'open', trackingStatus: '跟进中' };
+      return { status: 'open', tracking: '跟进中' };
     }
     if (key === 'tracking_quoted') {
-      return { status: 'open', trackingStatus: '已报价' };
+      return { status: 'open', tracking: '已报价' };
     }
     if (key === 'tracking_waiting') {
-      return { status: 'open', trackingStatus: '等结果' };
+      return { status: 'open', tracking: '等结果' };
     }
     if (key === 'tracking_other') {
-      return { status: 'open', trackingStatus: '其他' };
+      // 其他/未填状态没有对应的精确筛选值，下钻到全部进行中商机。
+      return { status: 'open' };
     }
     return { status: 'open' };
   }

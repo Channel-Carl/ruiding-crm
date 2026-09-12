@@ -672,7 +672,11 @@ const statCards = computed<StatCardView[]>(() => {
     },
     build('warranty', '即将到期质保', undefined, count, Timer, '#722ed1', '#f1eaff'),
   ]
-    .filter((card) => canViewAmount.value || !['monthSigned', 'yearSigned'].includes(card.key))
+    .filter((card) => {
+      if (card.key === 'yearSigned') return canViewActualAmount.value;
+      if (card.key === 'monthSigned') return canViewAmount.value;
+      return true;
+    })
     .map((card) => {
     if (card.key === 'warranty') {
       return {

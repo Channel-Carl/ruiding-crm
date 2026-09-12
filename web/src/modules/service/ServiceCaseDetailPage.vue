@@ -274,7 +274,7 @@ async function onSave() {
       province: editForm.value.isOnline ? null : editForm.value.province.trim() || null,
       city: editForm.value.isOnline ? null : editForm.value.city.trim() || null,
       address: editForm.value.isOnline ? null : editForm.value.address.trim() || null,
-      isOnline: editForm.value.isOnline,
+      isOnline: editForm.value.isOnline ?? null,
       rowVersion: detail.value.rowVersion,
     })) as Awaited<ReturnType<typeof getServiceCase>> & { schedulingWarnings?: string[] };
     if (updated.schedulingWarnings?.length) {

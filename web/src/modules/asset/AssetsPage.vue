@@ -188,8 +188,25 @@ onMounted(async () => {
   setQuery({ create: undefined });
 });
 
-function filterByContract(row: AssetAggregations['byContract'][number]) {
-  if (!row.contractId) return;
+function resetCreateForm() {
+  form.value = {
+    sourceType: 'competitor',
+    brand: '',
+    model: '',
+    serialNo: '',
+    ownerOrganizationUnitId: 0,
+    ownerOrganizationLabel: '',
+    installedOrganizationUnitId: 0,
+    installedOrganizationLabel: '',
+  };
+}
+
+function openCreate() {
+  resetCreateForm();
+  editorOpen.value = true;
+}
+
+function filterByContract(row: AssetAggregations['byContract'][number]) {  if (!row.contractId) return;
   setQuery({
     contractId: String(row.contractId),
     brand: undefined,
@@ -234,7 +251,7 @@ async function onCreate() {
         <h1>设备台账</h1>
         <p class="hint">统一管理设备生命周期、保修期与序列号追溯</p>
       </div>
-      <el-button v-if="canEdit" type="primary" @click="editorOpen = true">
+      <el-button v-if="canEdit" type="primary" @click="openCreate">
         <el-icon class="btn-icon"><Plus /></el-icon>新建设备
       </el-button>
     </header>
@@ -485,7 +502,7 @@ async function onCreate() {
       </MotionReveal>
     </el-card>
 
-    <el-dialog v-model="editorOpen" title="新建设备（竞品/客户报告）" width="520px" append-to-body>
+    <el-dialog v-model="editorOpen" title="新建设备（竞品/客户报告）" width="520px" append-to-body @closed="resetCreateForm">
       <el-form label-position="top">
         <el-form-item label="来源">
           <el-select v-model="form.sourceType" style="width: 100%">

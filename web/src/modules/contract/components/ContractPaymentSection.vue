@@ -25,6 +25,7 @@ const emit = defineEmits<{
       amountYuan: string;
       method: PaymentMethod;
       receivedDate: string;
+      idempotencyKey: string;
     },
   ): void;
 }>();
@@ -35,6 +36,10 @@ const METHOD_OPTIONS = (
 
 const dialogOpen = ref(false);
 const selectedInstallmentId = ref<number>(0);
+// Stable per dialog session: reused on retry after a failed submit (the server
+// may have committed without the response reaching us), regenerated only when a
+// new registration starts.
+const idempotencyKey = ref('');
 const form = ref<{ receivedDate: string; amountYuan: string; method: PaymentMethod }>({
   receivedDate: '',
   amountYuan: '',
@@ -72,6 +77,7 @@ function openDialog() {
     method: 'bank_transfer',
   };
   selectedInstallmentId.value = props.payableInstallments[0]?.id ?? 0;
+  idempotencyKey.value = crypto.randomUUID();
   dialogOpen.value = true;
 }
 
@@ -81,6 +87,7 @@ function onSubmit() {
     amountYuan: form.value.amountYuan,
     method: form.value.method,
     receivedDate: form.value.receivedDate,
+    idempotencyKey: idempotencyKey.value,
   });
 }
 
@@ -143,7 +150,10 @@ defineExpose({
             <el-option
               v-for="item in payableInstallments"
               :key="item.id"
-              :label="`${item.seqNo}. ${item.name} · 未收 ${yuan(item.outstandingCents)} 元`"
+              :label="
+                `${item.seqNo}. ${item.name}` +
+                (item.outstandingCents > 0 ? ` · 未收 ${yuan(item.outstandingCents)} 元` : '')
+              "
               :value="item.id"
             />
           </el-select>

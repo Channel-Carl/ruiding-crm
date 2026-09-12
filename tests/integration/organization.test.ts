@@ -302,6 +302,44 @@ describe('organization map', () => {
     expect(sourceFresh.data.rowVersion).toBe(preview.data.sourceRowVersion);
   });
 
+  it('rejects merging an organization into its own descendant (would create a parent cycle)', async () => {
+    const cookie = await adminCookie();
+    const root = await createOrg(cookie, { type: 'university', name: '防环根大学' });
+    const child = await createOrg(cookie, { parentId: root.id, type: 'college', name: '防环学院' });
+    const grandchild = await createOrg(cookie, {
+      parentId: child.id,
+      type: 'laboratory',
+      name: '防环实验室',
+    });
+
+    const preview = (await (
+      await call(`/api/v1/organization-units/${root.id}/merge-preview?targetId=${grandchild.id}`, {
+        headers: { Cookie: cookie },
+      })
+    ).json()) as {
+      data: { previewHash: string; sourceRowVersion: number; targetRowVersion: number };
+    };
+    const rejected = await call(`/api/v1/organization-units/${root.id}/merge`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        targetId: grandchild.id,
+        rowVersion: preview.data.sourceRowVersion,
+        targetRowVersion: preview.data.targetRowVersion,
+        previewHash: preview.data.previewHash,
+        reason: '把根并到自己的下级',
+      }),
+    });
+    expect(rejected.status).toBe(422);
+    expect(((await rejected.json()) as { error: { code: string } }).error.code).toBe('TREE_CYCLE');
+
+    const stillThere = (await (
+      await call(`/api/v1/organization-units/${root.id}`, { headers: { Cookie: cookie } })
+    ).json()) as { data: { archivedAt: string | null; parentId: number | null } };
+    expect(stillThere.data.archivedAt).toBeNull();
+    expect(stillThere.data.parentId).toBeNull();
+  });
+
   it('supports creating and updating an organization with academy type', async () => {
     const cookie = await adminCookie();
     const academy = await createOrg(cookie, {

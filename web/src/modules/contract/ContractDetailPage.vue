@@ -151,7 +151,6 @@ const receipts = ref<ReceiptPublic[]>([]);
 const installments = ref<InstallmentWithDerived[]>([]);
 const receiptSaving = ref(false);
 const receiptError = ref('');
-const receiptIdempotencyKey = ref('');
 const paymentSectionRef = ref<InstanceType<typeof ContractPaymentSection> | null>(null);
 const signDialogOpen = ref(false);
 const signDate = ref('');
@@ -200,7 +199,10 @@ function scrollToSection(section: string) {
 }
 
 const payableInstallments = computed(() =>
-  installments.value.filter((item) => !item.cancelledAt && item.outstandingCents > 0),
+  installments.value.filter(
+    (item) =>
+      !item.cancelledAt && (!canViewAmount.value || item.outstandingCents > 0),
+  ),
 );
 
 function todayInShanghai(): string {
@@ -547,12 +549,16 @@ async function onSaveBasics() {
         org.path[org.path.length - 1] ??
         endUserOrgLabel.value.split(' — ')[0] ??
         '';
+      // 未重新选择联系人时保留已存的联系方式快照，避免保存时被清空。
+      const existingEndUser = detail.value.parties.find((p) => p.role === 'end_user');
       parties.push({
         organizationUnitId: endUserOrgId.value,
         role: 'end_user',
         nameSnapshot: name,
         addressSnapshot: null,
-        contactSnapshot: contact ? (contact.phone ?? contact.email ?? null) : null,
+        contactSnapshot: contact
+          ? (contact.phone ?? contact.email ?? null)
+          : (existingEndUser?.contactSnapshot ?? null),
       });
     }
     await putParties(detail.value.id, parties, rowVersion);
@@ -658,9 +664,12 @@ async function ensureDefaultInstallment(): Promise<number> {
   if (!detail.value) throw new Error('no contract');
   const feed = await ensureDefaultInstallmentPlan(detail.value.id);
   installments.value = feed.items;
-  const active = feed.items.find((item) => !item.cancelledAt && item.outstandingCents > 0);
-  if (!active) throw new Error('无法生成回款计划');
-  return active.id;
+  const active = feed.items.filter((item) => !item.cancelledAt);
+  // 重试前服务端可能已入账成功（首次请求超时），此时没有未收金额的期次；
+  // 仍返回一个期次，让幂等键得以重放而不是在这里直接失败。
+  const target = active.find((item) => item.outstandingCents > 0) ?? active[0];
+  if (!target) throw new Error('无法生成回款计划');
+  return target.id;
 }
 
 async function onRegisterReceipt(payload: {
@@ -668,6 +677,7 @@ async function onRegisterReceipt(payload: {
   amountYuan: string;
   method: PaymentMethod;
   receivedDate: string;
+  idempotencyKey: string;
 }) {
   if (!detail.value || receiptSaving.value) return;
   const amountCents = Math.round(Number(payload.amountYuan) * 100);
@@ -683,10 +693,9 @@ async function onRegisterReceipt(payload: {
       receivedDate: payload.receivedDate || undefined,
       amountCents,
       method: payload.method,
-      idempotencyKey: receiptIdempotencyKey.value || crypto.randomUUID(),
+      idempotencyKey: payload.idempotencyKey,
     });
     paymentSectionRef.value?.closeDialog();
-    receiptIdempotencyKey.value = '';
     await invalidateContractViews();
     ElMessage.success('到款已登记');
     await load();
@@ -715,16 +724,15 @@ function openSignDialog() {
   signDialogOpen.value = true;
 }
 
-async function onSign(newSignDate?: string) {
+async function onSign(newSignDate: string | null) {
   if (!detail.value) return;
-  const dateToUse = newSignDate ?? signDate.value;
-  if (!dateToUse) {
+  if (!newSignDate) {
     ElMessage.warning('请选择签署日期');
     return;
   }
   try {
     await signContract(detail.value.id, {
-      signDate: dateToUse,
+      signDate: newSignDate,
       markLinkedOpportunitiesWon: true,
       rowVersion: detail.value.rowVersion,
     });
@@ -889,7 +897,9 @@ const canRegisterPayment = computed(
       detail.value &&
       !detail.value.archivedAt &&
       !['completed', 'cancelled'].includes(detail.value.status) &&
-      detail.value.derived.outstandingCents > 0,
+      // 未收金额对无合同金额权限的财务角色会被脱敏为 0，此时仍须可见；
+      // 超收由服务端在登记时拦截。
+      (canViewAmount.value ? detail.value.derived.outstandingCents > 0 : true),
     ),
 );
 const canEditAssetSerials = computed(

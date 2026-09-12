@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   cancelInstallmentRequestSchema,
   createReceiptRequestSchema,
@@ -15,35 +15,50 @@ import { parseJson } from '../../lib/parse-json';
 import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
-import { requireAuth, requireModule } from '../../middleware/session';
+import { loadContractFieldAccess, requireAuth, requireModule } from '../../middleware/session';
+import { redactInstallmentAmounts } from './contract-redaction';
 import { PaymentService } from './payment.service';
 
 export const paymentRoutes = new Hono<AppBindings>();
 const edit = requireModule('payment', 'edit');
 const view = requireModule('payment', 'view');
 
+function fieldAccess(c: Context<AppBindings>) {
+  return loadContractFieldAccess(c.env.DB, c.get('account'));
+}
+
 paymentRoutes.get('/contracts/:contractId/payment-installments', requireAuth, view, async (c) => {
+  const access = await fieldAccess(c);
   const data = await new PaymentService(c.env.DB).listInstallments(
     Number(c.req.param('contractId')),
     nowUtc(),
   );
-  return c.json(success(data, c.get('requestId')));
+  return c.json(
+    success({ ...data, items: data.items.map((item) => redactInstallmentAmounts(item, access)) }, c.get('requestId')),
+  );
 });
 
 paymentRoutes.get('/contracts/:contractId/payment-feed', requireAuth, view, async (c) => {
+  const access = await fieldAccess(c);
   const data = await new PaymentService(c.env.DB).contractPaymentFeed(
     Number(c.req.param('contractId')),
     nowUtc(),
   );
-  return c.json(success(data, c.get('requestId')));
+  return c.json(
+    success(
+      { ...data, installments: data.installments.map((item) => redactInstallmentAmounts(item, access)) },
+      c.get('requestId'),
+    ),
+  );
 });
 
 paymentRoutes.get('/payment-installments/:id', requireAuth, view, async (c) => {
+  const access = await fieldAccess(c);
   const data = await new PaymentService(c.env.DB).getInstallment(
     Number(c.req.param('id')),
     nowUtc(),
   );
-  return c.json(success(data, c.get('requestId')));
+  return c.json(success(redactInstallmentAmounts(data, access), c.get('requestId')));
 });
 
 paymentRoutes.post(
@@ -124,8 +139,11 @@ paymentRoutes.post('/payment-installments/:id/restore', requireAuth, edit, async
 });
 
 paymentRoutes.get('/payment-installments/:id/receipts', requireAuth, view, async (c) => {
+  const access = await fieldAccess(c);
   const data = await new PaymentService(c.env.DB).listReceipts(Number(c.req.param('id')), nowUtc());
-  return c.json(success(data, c.get('requestId')));
+  return c.json(
+    success({ ...data, installment: redactInstallmentAmounts(data.installment, access) }, c.get('requestId')),
+  );
 });
 
 paymentRoutes.post('/payment-installments/:id/receipts', requireAuth, edit, async (c) => {
@@ -193,21 +211,27 @@ function ledgerQuery(c: { req: { query: (key: string) => string | undefined } })
 
 paymentRoutes.get('/payments/ledger', requireAuth, view, async (c) => {
   const query = ledgerQuery(c);
+  const access = await fieldAccess(c);
   const data = await new PaymentService(c.env.DB).ledger({
     ...query,
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
     nowIso: nowUtc(),
   });
-  return c.json(success(data, c.get('requestId')));
+  return c.json(
+    success({ ...data, items: data.items.map((item) => redactInstallmentAmounts(item, access)) }, c.get('requestId')),
+  );
 });
 
 paymentRoutes.get('/payments/overdue', requireAuth, view, async (c) => {
+  const access = await fieldAccess(c);
   const data = await new PaymentService(c.env.DB).ledger({
     status: 'overdue',
     page: 1,
     pageSize: 100,
     nowIso: nowUtc(),
   });
-  return c.json(success(data, c.get('requestId')));
+  return c.json(
+    success({ ...data, items: data.items.map((item) => redactInstallmentAmounts(item, access)) }, c.get('requestId')),
+  );
 });

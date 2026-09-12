@@ -34,10 +34,13 @@ export function isUniqueConstraintFailure(
 
 /**
  * Checks if the error is a CHECK constraint failure, optionally matching a
- * specific table / constraint name reported by SQLite.
+ * specific constraint signature.
  *
- * SQLite reports unnamed table-level checks as `CHECK constraint failed: <table>`,
- * so a bare `includes('completed')` style match never fires — always scope by table.
+ * SQLite/D1 report an unnamed table-level check by its *expression*, not the
+ * table name, e.g.
+ * `CHECK constraint failed: (status = 'completed') = (completed_at IS NOT NULL)`.
+ * Pass a distinctive fragment of the real constraint expression; passing a bare
+ * table name never matches.
  */
 export function isCheckConstraintFailure(
   error: unknown,
