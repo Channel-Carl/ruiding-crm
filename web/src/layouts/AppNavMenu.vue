@@ -164,6 +164,24 @@ function prefetchPath(path: string) {
         <el-icon><Goods /></el-icon>
         <template #title><span class="aside-label">供应商</span></template>
       </el-menu-item>
+      <el-menu-item
+        v-if="auth.canView('inventory')"
+        index="/inventory"
+        title="库存实物与批次"
+        @mouseenter="prefetchPath('/inventory')"
+      >
+        <el-icon><Box /></el-icon>
+        <template #title><span class="aside-label">库存台账</span></template>
+      </el-menu-item>
+      <el-menu-item
+        v-if="auth.canView('inventory')"
+        index="/inventory/movements"
+        title="库存变动流水"
+        @mouseenter="prefetchPath('/inventory/movements')"
+      >
+        <el-icon><Tickets /></el-icon>
+        <template #title><span class="aside-label">库存流水</span></template>
+      </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group title="知识与产品">
       <el-menu-item

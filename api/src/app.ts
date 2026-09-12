@@ -24,6 +24,7 @@ import { notificationRoutes } from './modules/notification/notification.route';
 import { searchRoutes } from './modules/search/search.route';
 import { pricingAnalysisRoutes } from './modules/catalog/pricing-analysis.route';
 import { supplierRoutes } from './modules/procurement/supplier.route';
+import { inventoryRoutes } from './modules/inventory/inventory.route';
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -55,6 +56,7 @@ export function createApp() {
   v1.route('/', notificationRoutes);
   v1.route('/', searchRoutes);
   v1.route('/', supplierRoutes);
+  v1.route('/', inventoryRoutes);
   app.route('/api/v1', v1);
 
   return app;

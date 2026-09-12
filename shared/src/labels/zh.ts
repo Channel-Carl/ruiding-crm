@@ -402,3 +402,50 @@ export function formatDisplayValue(value: unknown): string {
     return String(value);
   }
 }
+
+export const INVENTORY_OWNERSHIP_LABELS: Record<string, string> = {
+  company: '公司所有',
+  customer: '客户所有',
+  supplier: '供应商所有',
+};
+
+export const INVENTORY_CUSTODY_STATUS_LABELS: Record<string, string> = {
+  company: '公司在库',
+  supplier: '供应商处',
+  in_transit: '运输在途',
+  customer: '客户现场',
+  repair_facility: '维修点',
+  unknown: '未知',
+};
+
+export const INVENTORY_INTENDED_USE_LABELS: Record<string, string> = {
+  sale: '待售商品',
+  demo: '展示样机',
+  internal: '内部自用',
+};
+
+export const INVENTORY_QUALITY_STATUS_LABELS: Record<string, string> = {
+  pending_inspection: '待检',
+  qualified: '合格',
+  repair: '待修/维修中',
+  unqualified: '不合格',
+  scrapped: '报废',
+};
+
+export const INVENTORY_MOVEMENT_TYPE_LABELS: Record<string, string> = {
+  receipt: '入库',
+  issue: '出库交付',
+  sales_return: '销售退回',
+  purchase_return: '采购退货',
+  adjustment: '库存调整',
+  reversal: '冲销更正',
+};
+
+export const INVENTORY_REFERENCE_TYPE_LABELS: Record<string, string> = {
+  goods_receipt: '采购收货',
+  delivery_order: '交付发货',
+  sales_return: '销售退回',
+  purchase_return: '采购退货',
+  inventory_adjustment: '库存调整',
+  initial_import: '期初入库',
+};
