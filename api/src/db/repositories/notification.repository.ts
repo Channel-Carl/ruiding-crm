@@ -85,9 +85,12 @@ export class NotificationRepository {
     recipientAccountId: number;
     page: number;
     pageSize: number;
+    status?: 'all' | 'unread' | 'read' | 'resolved';
     unreadOnly?: boolean;
     resolvedOnly?: boolean;
     type?: NotificationType;
+    q?: string;
+    category?: string;
     recipientIsAdmin: boolean;
   }): Promise<{ rows: NotificationRow[]; total: number }> {
     const where: string[] = ['recipient_account_id = ?', VISIBLE_TO_RECIPIENT_SQL];
@@ -96,17 +99,39 @@ export class NotificationRepository {
       input.recipientIsAdmin ? 1 : 0,
       input.recipientAccountId,
     ];
-    if (input.unreadOnly) {
-      where.push('read_at IS NULL');
-    }
-    if (input.resolvedOnly) {
+    if (input.status === 'unread') {
+      where.push('read_at IS NULL AND resolved_at IS NULL');
+    } else if (input.status === 'read') {
+      where.push('read_at IS NOT NULL AND resolved_at IS NULL');
+    } else if (input.status === 'resolved') {
       where.push('resolved_at IS NOT NULL');
-    } else if (input.unreadOnly) {
-      where.push('resolved_at IS NULL');
+    } else {
+      if (input.unreadOnly) {
+        where.push('read_at IS NULL AND resolved_at IS NULL');
+      }
+      if (input.resolvedOnly) {
+        where.push('resolved_at IS NOT NULL');
+      }
     }
     if (input.type) {
       where.push('type = ?');
       params.push(input.type);
+    }
+    if (input.category) {
+      if (input.category === 'payment_overdue') {
+        where.push("type = 'payment_overdue'");
+      } else if (input.category === 'task_due') {
+        where.push("type = 'task_due'");
+      } else if (input.category === 'contract') {
+        where.push("(type = 'payment_overdue' OR entity_type = 'payment_installment' OR message LIKE '%合同%')");
+      } else if (input.category === 'service') {
+        where.push("(type IN ('service_schedule', 'warranty_expiry') OR entity_type IN ('service_case', 'asset'))");
+      }
+    }
+    if (input.q && input.q.trim()) {
+      where.push('(title LIKE ? OR message LIKE ?)');
+      const term = `%${input.q.trim()}%`;
+      params.push(term, term);
     }
     const whereClause = `WHERE ${where.join(' AND ')}`;
     const countRow = await this.db
@@ -136,6 +161,82 @@ export class NotificationRepository {
       .bind(recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
       .first<{ count: number }>()
       .then((row) => row?.count ?? 0);
+  }
+
+  async stats(
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+  ): Promise<{
+    totalCount: number;
+    unreadCount: number;
+    readCount: number;
+    pendingTaskCount: number;
+    resolvedCount: number;
+  }> {
+    const row = await this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_count,
+           COUNT(CASE WHEN read_at IS NULL AND resolved_at IS NULL THEN 1 END) AS unread_count,
+           COUNT(CASE WHEN read_at IS NOT NULL AND resolved_at IS NULL THEN 1 END) AS read_count,
+           COUNT(CASE WHEN type = 'task_due' AND resolved_at IS NULL THEN 1 END) AS pending_task_count,
+           COUNT(CASE WHEN resolved_at IS NOT NULL THEN 1 END) AS resolved_count
+         FROM notification
+         WHERE recipient_account_id = ?
+           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
+      )
+      .bind(recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
+      .first<{
+        total_count: number;
+        unread_count: number;
+        read_count: number;
+        pending_task_count: number;
+        resolved_count: number;
+      }>();
+    return {
+      totalCount: row?.total_count ?? 0,
+      unreadCount: row?.unread_count ?? 0,
+      readCount: row?.read_count ?? 0,
+      pendingTaskCount: row?.pending_task_count ?? 0,
+      resolvedCount: row?.resolved_count ?? 0,
+    };
+  }
+
+  async batchMarkRead(
+    ids: number[],
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+    readAt: string,
+  ): Promise<number> {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const result = await this.db
+      .prepare(
+        `UPDATE notification SET read_at = ?
+         WHERE id IN (${placeholders}) AND recipient_account_id = ? AND read_at IS NULL
+           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
+      )
+      .bind(readAt, ...ids, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
+      .run();
+    return result.meta?.changes ?? 0;
+  }
+
+  async batchMarkUnread(
+    ids: number[],
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+  ): Promise<number> {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(', ');
+    const result = await this.db
+      .prepare(
+        `UPDATE notification SET read_at = NULL
+         WHERE id IN (${placeholders}) AND recipient_account_id = ? AND read_at IS NOT NULL
+           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
+      )
+      .bind(...ids, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
+      .run();
+    return result.meta?.changes ?? 0;
   }
 
   async markRead(

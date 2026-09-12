@@ -33,7 +33,7 @@ if (canWork.value) {
   });
   void queryClient.prefetchQuery({
     queryKey: ['home', 'feed'],
-    queryFn: () => listActivities({ page: 1, pageSize: 8, sort: 'occurredAt' }),
+    queryFn: () => listActivities({ page: 1, pageSize: 6, sort: 'occurredAt' }),
   });
 }
 

@@ -1,4 +1,5 @@
 import type {
+  ActivityListItem,
   ActivityPublic,
   TaskListItem,
   TaskPublic,
@@ -24,7 +25,7 @@ export interface ListResult<T> {
 }
 
 export async function listActivities(params: Record<string, unknown>, signal?: AbortSignal) {
-  return apiRequest<ListResult<ActivityPublic>>(`/api/v1/activities${query(params)}`, { signal });
+  return apiRequest<ListResult<ActivityListItem>>(`/api/v1/activities${query(params)}`, { signal });
 }
 
 export async function listTasks(params: Record<string, unknown>, signal?: AbortSignal) {

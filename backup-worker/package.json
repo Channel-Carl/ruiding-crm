@@ -1,0 +1,10 @@
+{
+  "name": "@ruiding/backup-worker",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "deploy": "wrangler deploy --config wrangler.jsonc"
+  }
+}

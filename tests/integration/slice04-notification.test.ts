@@ -540,4 +540,64 @@ describe('slice-4 notification module', () => {
     expect(resolved?.resolved_at).not.toBeNull();
     expect(await isContractOverdue(partial.contractId, addDays(today, 1))).toBe(false);
   });
+
+  it('supports notification stats, search q, category, and batch read', async () => {
+    const login = await call('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'notify-root', password: 'LocalDevPassw0rd!' }),
+    });
+    const cookie = `${SESSION_COOKIE_NAME}=${cookieFrom(login)}`;
+    const statsRes = await call('/api/v1/notifications/stats', {
+      headers: { Cookie: cookie },
+    });
+    expect(statsRes.status).toBe(200);
+    const statsBody = (await statsRes.json()) as {
+      data: {
+        totalCount: number;
+        unreadCount: number;
+        readCount: number;
+        pendingTaskCount: number;
+        resolvedCount: number;
+      };
+    };
+    expect(typeof statsBody.data.totalCount).toBe('number');
+    expect(typeof statsBody.data.unreadCount).toBe('number');
+    expect(typeof statsBody.data.readCount).toBe('number');
+    expect(typeof statsBody.data.pendingTaskCount).toBe('number');
+    expect(typeof statsBody.data.resolvedCount).toBe('number');
+
+    const statusUnreadRes = await call('/api/v1/notifications?status=unread', {
+      headers: { Cookie: cookie },
+    });
+    expect(statusUnreadRes.status).toBe(200);
+
+    const statusResolvedRes = await call('/api/v1/notifications?status=resolved', {
+      headers: { Cookie: cookie },
+    });
+    expect(statusResolvedRes.status).toBe(200);
+
+    const searchRes = await call('/api/v1/notifications?q=回款', {
+      headers: { Cookie: cookie },
+    });
+    expect(searchRes.status).toBe(200);
+    const searchBody = (await searchRes.json()) as { data: { items: Array<{ id: number; title: string }> } };
+    expect(Array.isArray(searchBody.data.items)).toBe(true);
+
+    if (searchBody.data.items.length > 0) {
+      const ids = searchBody.data.items.slice(0, 2).map((it) => it.id);
+      const batchRes = await call('/api/v1/notifications/batch-read', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({ ids }),
+      });
+      expect(batchRes.status).toBe(200);
+
+      const batchUnreadRes = await call('/api/v1/notifications/batch-unread', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({ ids }),
+      });
+      expect(batchUnreadRes.status).toBe(200);
+    }
+  });
 });

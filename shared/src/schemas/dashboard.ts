@@ -55,6 +55,7 @@ export const dashboardWarrantyPreviewSchema = z.object({
 export const dashboardPaymentPreviewSchema = z.object({
   contractId: z.number().int().positive(),
   contractNo: z.string(),
+  contractTitle: z.string(),
   organizationName: z.string().nullable(),
   outstandingCents: z.number().int().nonnegative(),
   dueDate: z.string(),

@@ -1,5 +1,6 @@
 packages:
   - api
+  - backup-worker
   - web
   - shared
 

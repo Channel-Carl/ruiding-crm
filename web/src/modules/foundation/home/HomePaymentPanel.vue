@@ -20,15 +20,23 @@ function openContract(id: number) {
   <section class="panel">
     <header class="panel-head">
       <h2>逾期 / 即将到期回款</h2>
-      <el-button link type="primary" @click="router.push('/payments?status=overdue')">查看全部</el-button>
+      <el-button link type="primary" @click="router.push('/payments?status=overdue')"
+        >查看全部</el-button
+      >
     </header>
     <el-empty v-if="!items.length" description="暂无需要跟进的回款" />
     <ul v-else class="list">
       <li v-for="item in items" :key="`${item.contractId}-${item.dueDate}`">
         <button type="button" class="row" @click="openContract(item.contractId)">
           <div class="main">
-            <strong>{{ item.contractNo }}</strong>
-            <span class="sub">{{ item.organizationName ?? '未填写' }} · 到期 {{ item.dueDate }}</span>
+            <strong>
+              <span class="contract-no">{{ item.contractNo }}</span>
+              <span class="divider">·</span>
+              <span class="contract-title">{{ item.contractTitle }}</span>
+            </strong>
+            <span class="sub"
+              >{{ item.organizationName ?? '未填写' }} · 到期 {{ item.dueDate }}</span
+            >
           </div>
           <div class="tail">
             <span class="amount">{{ formatMoney(item.outstandingCents) }}</span>
@@ -102,11 +110,27 @@ function openContract(id: number) {
 }
 
 .main strong {
-  overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.contract-no,
+.divider {
+  flex: none;
+}
+
+.divider {
+  margin: 0 6px;
+  color: var(--rd-muted);
+}
+
+.contract-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .row:hover .main strong {

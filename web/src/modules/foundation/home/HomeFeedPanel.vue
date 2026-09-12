@@ -2,52 +2,26 @@
 import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
-import { ACTIVITY_TYPE_LABELS, labelOf } from '@ruiding/shared';
 import { listActivities } from '../../../api/work';
 
 const router = useRouter();
 
 const { data, isPending, isError } = useQuery({
   queryKey: ['home', 'feed'],
-  queryFn: () => listActivities({ page: 1, pageSize: 8, sort: 'occurredAt' }),
+  queryFn: () => listActivities({ page: 1, pageSize: 6, sort: 'occurredAt' }),
 });
 
 const items = computed(() => data.value?.items ?? []);
 
-const TONE_COLORS: Record<string, string> = {
-  cyan: '#14b8a6',
-  blue: '#3b82f6',
-  orange: '#f59e0b',
-  purple: '#8b5cf6',
-  green: '#22c55e',
-  gray: '#94a3b8',
-};
-
-const TYPE_TONES: Record<string, keyof typeof TONE_COLORS> = {
-  phone: 'cyan',
-  wechat: 'cyan',
-  email: 'cyan',
-  visit: 'blue',
-  demo: 'blue',
-  proposal: 'orange',
-  tender: 'orange',
-  meeting: 'purple',
-  service: 'purple',
-  contract: 'green',
-  delivery: 'green',
-  note: 'gray',
-};
-
-function toneOf(type: string): keyof typeof TONE_COLORS {
-  return TYPE_TONES[type] ?? 'gray';
-}
-
-function toneColor(type: string): string {
-  return TONE_COLORS[toneOf(type)] ?? '#94a3b8';
-}
-
 function formatWhen(value: string): string {
   return value.replace('T', ' ').slice(5, 16);
+}
+
+function primaryLabel(item: (typeof items.value)[number]): string {
+  const labels = [item.organizationName, item.opportunityTitle].filter((value): value is string =>
+    Boolean(value?.trim()),
+  );
+  return labels.join(' · ') || item.contactName || item.subject || '跟进记录';
 }
 
 function openItem(item: (typeof items.value)[number]) {
@@ -66,8 +40,10 @@ function openItem(item: (typeof items.value)[number]) {
 <template>
   <section class="panel">
     <header class="panel-head">
-      <h2>近期项目动态</h2>
-      <el-button link type="primary" @click="router.push('/workbench?tab=activities')">查看更多</el-button>
+      <h2>近期跟进动态</h2>
+      <el-button link type="primary" @click="router.push('/workbench?tab=activities')"
+        >查看更多</el-button
+      >
     </header>
     <el-skeleton v-if="isPending" :rows="5" animated />
     <el-alert v-else-if="isError" type="error" :closable="false" show-icon title="动态加载失败" />
@@ -75,16 +51,18 @@ function openItem(item: (typeof items.value)[number]) {
     <ul v-else class="feed-list">
       <li v-for="item in items" :key="item.id">
         <button type="button" class="feed-row" @click="openItem(item)">
-          <time>{{ formatWhen(item.occurredAt) }}</time>
           <span class="marker" aria-hidden="true">
-            <span class="dot" :style="{ background: toneColor(item.type) }" />
+            <span class="dot" />
           </span>
-          <span class="feed-title">{{ item.subject || item.content || '跟进记录' }}</span>
-          <span
-            class="feed-tag"
-            :style="{ background: `color-mix(in srgb, ${toneColor(item.type)} 12%, #fff)`, color: toneColor(item.type) }"
-          >
-            {{ labelOf(ACTIVITY_TYPE_LABELS, item.type) }}
+          <span class="feed-content">
+            <span class="feed-main">
+              <span class="feed-title">{{ primaryLabel(item) }}</span>
+            </span>
+            <span class="feed-meta">
+              <span v-if="item.contactName">联系人：{{ item.contactName }}</span>
+              <span>跟进人：{{ item.createdByName }}</span>
+              <time>{{ formatWhen(item.occurredAt) }}</time>
+            </span>
           </span>
         </button>
       </li>
@@ -127,11 +105,11 @@ function openItem(item: (typeof items.value)[number]) {
 .feed-row {
   position: relative;
   display: grid;
-  grid-template-columns: 84px 18px minmax(0, 1fr) auto;
-  gap: 0 12px;
-  align-items: center;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: stretch;
   width: 100%;
-  padding: 9px 0;
+  padding: 8px 0;
   border: 0;
   background: transparent;
   color: inherit;
@@ -157,29 +135,39 @@ function openItem(item: (typeof items.value)[number]) {
 }
 
 .feed-list li:first-child .marker::before {
-  top: 13px;
+  top: 12px;
 }
 
 .feed-list li:last-child .marker::before {
-  bottom: calc(100% - 13px);
+  bottom: calc(100% - 12px);
 }
 
 .dot {
   position: absolute;
-  top: 9px;
+  top: 8px;
   left: 50%;
   z-index: 1;
   width: 9px;
   height: 9px;
   transform: translateX(-50%);
   border-radius: 50%;
+  background: var(--rd-accent);
   box-shadow: 0 0 0 3px var(--rd-paper-raised);
 }
 
-.feed-row time {
-  color: var(--rd-muted);
-  font-size: 12px;
-  font-family: var(--rd-mono);
+.feed-content {
+  min-width: 0;
+}
+
+.feed-main,
+.feed-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.feed-main {
+  min-height: 24px;
 }
 
 .feed-title {
@@ -187,17 +175,30 @@ function openItem(item: (typeof items.value)[number]) {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
+  font-weight: 600;
 }
 
 .feed-row:hover .feed-title {
   color: var(--rd-accent);
 }
 
-.feed-tag {
-  padding: 2px 10px;
-  border-radius: 999px;
+.feed-meta {
+  gap: 0;
+  margin-top: 3px;
+  color: var(--rd-muted);
   font-size: 11px;
-  font-weight: 500;
   white-space: nowrap;
+}
+
+.feed-meta > span + span::before {
+  content: '·';
+  margin: 0 7px;
+  color: var(--rd-line-strong);
+}
+
+.feed-meta time {
+  margin-left: auto;
+  padding-left: 8px;
+  font-family: var(--rd-mono);
 }
 </style>

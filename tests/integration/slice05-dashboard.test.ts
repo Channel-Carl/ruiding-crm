@@ -332,4 +332,63 @@ describe('slice-5 dashboard (5A)', () => {
     expect(financeBody.data.widgets.receivable).toBeUndefined();
     expect(financeBody.data.widgets.overdueReceivable).toBeUndefined();
   });
+
+  it('payment preview includes the contract title', async () => {
+    const cookie = await adminCookie();
+    const stamp = Date.now();
+    const title = `看板回款合同主题-${stamp}`;
+    const org = await call('/api/v1/organization-units', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ type: 'university', name: `看板回款大学-${stamp}` }),
+    });
+    const orgId = ((await org.json()) as { data: { id: number } }).data.id;
+    const account = await env.DB.prepare(
+      "SELECT id FROM account WHERE username_normalized = 'dash-root'",
+    ).first<{ id: number }>();
+
+    const contract = await env.DB.prepare(
+      `INSERT INTO contract (
+           contract_no, title, status, sign_date, amount_cents,
+           owner_account_id, created_by_account_id, created_at, updated_at
+         ) VALUES (?, ?, 'signed', '2026-01-01', 10000, ?, ?, ?, ?)`,
+    )
+      .bind(
+        `RD${String(stamp).slice(-9)}`,
+        title,
+        account!.id,
+        account!.id,
+        new Date().toISOString(),
+        new Date().toISOString(),
+      )
+      .run();
+    const contractId = Number(contract.meta.last_row_id);
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO contract_party (
+             contract_id, organization_unit_id, role, name_snapshot, created_at, updated_at
+           ) VALUES (?, ?, 'buyer', ?, ?, ?)`,
+      ).bind(
+        contractId,
+        orgId,
+        `看板回款大学-${stamp}`,
+        new Date().toISOString(),
+        new Date().toISOString(),
+      ),
+      env.DB.prepare(
+        `INSERT INTO payment_installment (
+             contract_id, seq_no, name, due_date, amount_cents, created_at, updated_at
+           ) VALUES (?, 1, '测试款', '2000-01-01', 10000, ?, ?)`,
+      ).bind(contractId, new Date().toISOString(), new Date().toISOString()),
+    ]);
+
+    const response = await call('/api/v1/dashboard/summary', { headers: { Cookie: cookie } });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { paymentPreview: Array<{ contractId: number; contractTitle: string }> };
+    };
+    expect(
+      body.data.paymentPreview.find((item) => item.contractId === contractId)?.contractTitle,
+    ).toBe(title);
+  });
 });

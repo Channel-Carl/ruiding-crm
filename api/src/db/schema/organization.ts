@@ -49,7 +49,7 @@ export const organizationUnit = sqliteTable(
       .where(sql`${table.archivedAt} IS NULL`),
     check(
       'organization_unit_type',
-      sql`${table.type} IN ('university','research_institute','college','department','laboratory','research_group','station','enterprise','government','other')`,
+      sql`${table.type} IN ('university','research_institute','academy','college','department','laboratory','research_group','station','enterprise','government','other')`,
     ),
     check('organization_unit_importance', sql`${table.importance} IN ('key','normal','low')`),
     check('organization_unit_is_internal', sql`${table.isInternal} IN (0, 1)`),

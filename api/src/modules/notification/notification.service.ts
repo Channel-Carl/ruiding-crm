@@ -45,9 +45,12 @@ export class NotificationService {
     recipientIsAdmin: boolean;
     page: number;
     pageSize: number;
+    status?: 'all' | 'unread' | 'read' | 'resolved';
     unreadOnly?: boolean;
     resolvedOnly?: boolean;
     type?: NotificationType;
+    q?: string;
+    category?: string;
   }) {
     const { rows, total } = await this.repo().list(input);
     return {
@@ -64,6 +67,47 @@ export class NotificationService {
   ): Promise<{ count: number }> {
     const count = await this.repo().countUnread(recipientAccountId, recipientIsAdmin);
     return { count };
+  }
+
+  async stats(
+    recipientAccountId: number,
+    recipientIsAdmin: boolean,
+  ): Promise<{
+    totalCount: number;
+    unreadCount: number;
+    readCount: number;
+    pendingTaskCount: number;
+    resolvedCount: number;
+  }> {
+    return this.repo().stats(recipientAccountId, recipientIsAdmin);
+  }
+
+  async batchMarkRead(input: {
+    ids: number[];
+    recipientAccountId: number;
+    recipientIsAdmin: boolean;
+    now: string;
+  }): Promise<{ updated: number }> {
+    const updated = await this.repo().batchMarkRead(
+      input.ids,
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+      input.now,
+    );
+    return { updated };
+  }
+
+  async batchMarkUnread(input: {
+    ids: number[];
+    recipientAccountId: number;
+    recipientIsAdmin: boolean;
+  }): Promise<{ updated: number }> {
+    const updated = await this.repo().batchMarkUnread(
+      input.ids,
+      input.recipientAccountId,
+      input.recipientIsAdmin,
+    );
+    return { updated };
   }
 
   async markRead(input: {

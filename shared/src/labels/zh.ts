@@ -43,6 +43,7 @@ export const PERMISSION_MODULE_LABELS: Record<string, string> = {
 export const ORGANIZATION_TYPE_LABELS: Record<string, string> = {
   university: '大学',
   research_institute: '研究所',
+  academy: '研究院',
   college: '学院',
   department: '系/部门',
   laboratory: '实验室',

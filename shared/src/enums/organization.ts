@@ -1,6 +1,7 @@
 export const ORGANIZATION_TYPES = [
   'university',
   'research_institute',
+  'academy',
   'college',
   'department',
   'laboratory',

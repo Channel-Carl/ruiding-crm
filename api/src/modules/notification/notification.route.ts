@@ -1,5 +1,9 @@
 import { Hono } from 'hono';
-import { notificationListQuerySchema, resolveNotificationRequestSchema } from '@ruiding/shared';
+import {
+  notificationBatchReadRequestSchema,
+  notificationListQuerySchema,
+  resolveNotificationRequestSchema,
+} from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
@@ -16,9 +20,12 @@ notificationRoutes.get('/notifications', async (c) => {
   const query = parseQuery(notificationListQuerySchema, {
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
+    status: (c.req.query('status') || undefined) as 'all' | 'unread' | 'read' | 'resolved' | undefined,
     unreadOnly: (c.req.query('unreadOnly') || undefined) as 'true' | 'false' | undefined,
     resolvedOnly: (c.req.query('resolvedOnly') || undefined) as 'true' | 'false' | undefined,
     type: c.req.query('type') || undefined,
+    q: c.req.query('q') || undefined,
+    category: c.req.query('category') || undefined,
   });
   const account = c.get('account')!;
   const data = await new NotificationService(c.env.DB).list({
@@ -26,9 +33,44 @@ notificationRoutes.get('/notifications', async (c) => {
     recipientIsAdmin: account.isAdmin === 1,
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
+    status: query.status,
     unreadOnly: query.unreadOnly,
     resolvedOnly: query.resolvedOnly,
     type: query.type,
+    q: query.q,
+    category: query.category,
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+
+notificationRoutes.get('/notifications/stats', async (c) => {
+  const account = c.get('account')!;
+  const data = await new NotificationService(c.env.DB).stats(
+    account.id,
+    account.isAdmin === 1,
+  );
+  return c.json(success(data, c.get('requestId')));
+});
+
+notificationRoutes.post('/notifications/batch-read', async (c) => {
+  const body = await parseJson(c.req.raw, notificationBatchReadRequestSchema);
+  const account = c.get('account')!;
+  const data = await new NotificationService(c.env.DB).batchMarkRead({
+    ids: body.ids,
+    recipientAccountId: account.id,
+    recipientIsAdmin: account.isAdmin === 1,
+    now: nowUtc(),
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+
+notificationRoutes.post('/notifications/batch-unread', async (c) => {
+  const body = await parseJson(c.req.raw, notificationBatchReadRequestSchema);
+  const account = c.get('account')!;
+  const data = await new NotificationService(c.env.DB).batchMarkUnread({
+    ids: body.ids,
+    recipientAccountId: account.id,
+    recipientIsAdmin: account.isAdmin === 1,
   });
   return c.json(success(data, c.get('requestId')));
 });

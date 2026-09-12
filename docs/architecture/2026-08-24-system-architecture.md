@@ -20,19 +20,19 @@
 
 | 编号 | 决策 | 结论 |
 |---|---|---|
-| ADR-001 | 部署形态 | 单个 Cloudflare Worker 同时承载 SPA 静态资产和 `/api/*` |
+| ADR-001 | 部署形态 | 业务应用由单个 Cloudflare Worker 同时承载 SPA 静态资产和 `/api/*`；灾备使用无公开路由的独立 Worker/Workflow |
 | ADR-002 | 前端 | Vue 3 + TypeScript + Vite + Vue Router + Pinia + Element Plus |
 | ADR-003 | 服务端状态 | `@tanstack/vue-query`；Pinia 只保存认证和纯客户端 UI 状态 |
 | ADR-004 | API | Hono REST API，统一挂载在 `/api/v1` |
 | ADR-005 | 校验 | Zod；请求、响应 DTO 和枚举放在 `shared/` |
-| ADR-006 | 数据库 | 单个 Cloudflare D1；V1 不分库、不使用 KV、R2、Durable Objects 或 Queues |
+| ADR-006 | 数据库与备份 | 业务数据只存单个 Cloudflare D1，不分库、不使用 KV、Durable Objects 或 Queues；灾备允许独立 Workflow 将完整 SQL 写入私有 R2，不把 R2 用作业务数据库 |
 | ADR-007 | 数据访问 | Drizzle ORM 负责类型化普通 CRUD；事务关键路径允许直接使用 D1 prepared statement 与 `batch()` |
 | ADR-008 | 数据迁移 | Drizzle schema 是类型来源，提交并人工审查生成的 SQL migration；生产环境只运行已提交 migration |
 | ADR-009 | 身份认证 | 用户名和密码 + D1 持久会话；浏览器 Cookie 保存随机令牌，D1 只存令牌哈希 |
 | ADR-010 | 权限 | 服务端模块级 RBAC；查看/编辑/归档；合同敏感字段另设开关；通知生成、列表与未读计数服从目标模块查看权限，负责人身份不越权；永久删除仅管理员 |
 | ADR-011 | 删除策略 | 主业务数据归档，关系表按明确外键策略处理；关键业务记录禁止无痕删除 |
 | ADR-012 | 时间 | 时间点存 UTC ISO 8601；业务日期和定时规则按 Asia/Shanghai |
-| ADR-013 | 定时任务 | 同一 Worker 的 `scheduled()` 每日执行；所有任务幂等 |
+| ADR-013 | 定时任务 | 业务通知由同一 CRM Worker 的 `scheduled()` 每日执行；D1 灾备由独立备份 Worker 的 Cron Trigger 创建 Cloudflare Workflow 实例；所有任务幂等 |
 | ADR-014 | API 兼容 | V1 路径固定 `/api/v1`；破坏性修改通过新版本路径或明确迁移完成 |
 | ADR-015 | 交付流程 | 设计基线 → 切片任务包 → 编码 AI 实施 → Codex 评审 → 验收后合入 |
 
@@ -47,11 +47,14 @@ flowchart LR
     CF --> API[Hono /api/v1]
     API --> D1[(Cloudflare D1)]
     CRON[Cloudflare Cron Trigger] --> CF
+    BACKUP_CRON[独立备份 Cron Trigger] --> BACKUP
+    BACKUP[独立备份 Workflow] -->|D1 REST Export| D1
+    BACKUP --> R2[(私有 R2：完整 SQL，180 天)]
     DEV[编码与运维人员] -->|Git push| GH[GitHub 私密仓库]
     DEV -->|wrangler deploy / migrations| CF
 ```
 
-系统没有公开注册、客户门户或第三方业务集成。除 Cloudflare 和 GitHub 外，不依赖长期在线的外部服务。
+系统没有公开注册、客户门户或第三方业务集成。除 Cloudflare 和 GitHub 外，不依赖长期在线的外部服务。备份 Workflow 没有公开业务路由，主 CRM Worker 不绑定备份 R2。
 
 ## 4. 部署拓扑
 
@@ -109,6 +112,16 @@ Cloudflare Static Assets 支持为 `/api/*` 单独配置 Worker-first，并为�
 - 所有非继承 binding 在对应 Wrangler environment 中显式声明。
 - `.dev.vars`、`.env*`、导出备份和本地 D1 文件必须被 `.gitignore` 排除。
 - GitHub 仓库不得保存 Cloudflare API Token、会话令牌、初始化令牌或数据库导出文件。
+
+### 4.3 独立灾备拓扑
+
+- `ruiding-crm-backup` 与主 CRM Worker 分开部署，不承载用户请求。
+- `ruiding-crm-backup` Worker 的普通 Cron Trigger 每天北京时间 02:30 创建 `ruiding-crm-d1-backup` Workflow 实例，调用 D1 REST Export 生成包含 schema 与全部数据的 SQL。采用该两段式触发是为了兼容 Workers Free；Workflow binding 的直接 `schedules` 触发要求 Workers Paid。
+- SQL 使用带日期、时间和 D1 bookmark 的不可覆盖对象键写入私有 `example-crm-backups` R2 桶。
+- R2 不开放 `r2.dev` 或自定义公开域名，生命周期规则在 180 天后删除日备份。
+- D1 REST Token 只作为 `D1_REST_API_TOKEN` Worker secret 保存，不写入配置、日志、D1、R2 或 Git。
+- D1 导出期间数据库可能短暂不可查询，因此只在低峰期运行；失败由 Workflow 重试并保留可观测状态。
+- Time Travel 提供近期整库时间点恢复；R2 SQL 用于超出 Time Travel 窗口、独立恢复演练和选择性数据补回。生产恢复不得由网页直接触发。
 
 ## 5. 代码仓库结构
 

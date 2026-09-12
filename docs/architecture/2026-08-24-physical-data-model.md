@@ -196,7 +196,7 @@ archived_by_account_id  INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
 |---|---|
 | id | INTEGER PK AUTOINCREMENT |
 | parent_id | INTEGER NULL FK organization_unit RESTRICT |
-| type | TEXT NOT NULL CHECK IN (`university`,`research_institute`,`college`,`department`,`laboratory`,`research_group`,`station`,`enterprise`,`government`,`other`) |
+| type | TEXT NOT NULL CHECK IN (`university`,`research_institute`,`academy`,`college`,`department`,`laboratory`,`research_group`,`station`,`enterprise`,`government`,`other`) |
 | name | TEXT NOT NULL |
 | short_name | TEXT NULL |
 | normalized_name | TEXT NOT NULL |

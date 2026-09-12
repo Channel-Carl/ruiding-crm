@@ -6,6 +6,7 @@ export function orgTypeTone(type: OrganizationUnitPublic['type']): OrgTypeTone {
   switch (type) {
     case 'university':
     case 'research_institute':
+    case 'academy':
     case 'enterprise':
     case 'government':
       return 'blue';

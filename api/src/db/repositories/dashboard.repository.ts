@@ -81,6 +81,7 @@ export type WarrantyPreviewRow = {
 export type PaymentPreviewRow = {
   contractId: number;
   contractNo: string;
+  contractTitle: string;
   organizationName: string | null;
   outstandingCents: number;
   dueDate: string;
@@ -168,7 +169,7 @@ export class DashboardRepository {
         `WITH key_roots AS (
            SELECT id FROM organization_unit
            WHERE archived_at IS NULL AND is_internal = 0 AND importance = 'key'
-             AND type IN ('university', 'research_institute') AND parent_id IS NULL
+             AND type IN ('university', 'research_institute', 'academy') AND parent_id IS NULL
          ),
          org_tree AS (
            SELECT kr.id AS root_id, kr.id AS org_id FROM key_roots kr
@@ -635,6 +636,7 @@ export class DashboardRepository {
       .prepare(
         `SELECT c.id AS contract_id,
                 c.contract_no,
+                c.title AS contract_title,
                 buyer.name_snapshot AS organization_name,
                 i.due_date,
                 MAX(0, i.amount_cents - COALESCE(eff.received, 0)) AS outstanding
@@ -668,6 +670,7 @@ export class DashboardRepository {
       .all<{
         contract_id: number;
         contract_no: string;
+        contract_title: string;
         organization_name: string | null;
         due_date: string;
         outstanding: number;
@@ -675,6 +678,7 @@ export class DashboardRepository {
     return rows.results.map((row) => ({
       contractId: row.contract_id,
       contractNo: row.contract_no,
+      contractTitle: row.contract_title,
       organizationName: row.organization_name,
       outstandingCents: row.outstanding,
       dueDate: row.due_date,

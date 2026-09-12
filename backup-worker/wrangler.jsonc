@@ -1,0 +1,32 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ruiding-crm-backup",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "ACCOUNT_ID": "00000000000000000000000000000000",
+    "DATABASE_ID": "22222222-2222-4222-8222-222222222222",
+    "DATABASE_NAME": "ruiding-crm-prod",
+    "ENVIRONMENT": "production",
+  },
+  "workflows": [
+    {
+      "name": "ruiding-crm-d1-backup",
+      "binding": "BACKUP_WORKFLOW",
+      "class_name": "D1BackupWorkflow",
+    },
+  ],
+  "triggers": {
+    "crons": ["30 18 * * *"],
+  },
+  "r2_buckets": [
+    {
+      "binding": "BACKUP_BUCKET",
+      "bucket_name": "example-crm-backups",
+    },
+  ],
+  "observability": {
+    "enabled": true,
+  },
+}

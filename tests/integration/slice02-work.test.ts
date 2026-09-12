@@ -15,7 +15,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     headers.set('Content-Type', 'application/json');
   }
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://localhost${path}`, { ...init, headers }), env, ctx);
+  const response = await worker.fetch(
+    new Request(`https://localhost${path}`, { ...init, headers }),
+    env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -33,7 +37,11 @@ async function adminCookie(): Promise<string> {
   await call('/api/v1/setup/admin', {
     method: 'POST',
     headers: { 'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token' },
-    body: JSON.stringify({ username: 'work-root', displayName: '工作台管理员', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: 'work-root',
+      displayName: '工作台管理员',
+      password: 'LocalDevPassw0rd!',
+    }),
   });
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
@@ -58,7 +66,12 @@ async function fixture() {
     body: JSON.stringify({
       name: `联老师-${Date.now()}-${Math.random()}`,
       confirmDuplicate: true,
-      affiliation: { organizationUnitId: orgId, position: '教授', isPrimary: true, startDate: '2024-01-01' },
+      affiliation: {
+        organizationUnitId: orgId,
+        position: '教授',
+        isPrimary: true,
+        startDate: '2024-01-01',
+      },
     }),
   });
   const contactId = ((await contact.json()) as { data: { id: number } }).data.id;
@@ -73,13 +86,19 @@ async function fixture() {
     }),
   });
   expect(oppResponse.status).toBe(201);
-  const opp = (await oppResponse.json()) as { data: { id: number; rowVersion: number; lastMeaningfulActivityAt: string | null } };
+  const opp = (await oppResponse.json()) as {
+    data: { id: number; rowVersion: number; lastMeaningfulActivityAt: string | null };
+  };
 
   // Deactivate a second account for ASSIGNEE_INACTIVE tests.
   const inactiveAccount = await call('/api/v1/system/accounts', {
     method: 'POST',
     headers: { Cookie: cookie },
-    body: JSON.stringify({ username: `inactive-${Date.now()}`, displayName: '停用账号', temporaryPassword: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: `inactive-${Date.now()}`,
+      displayName: '停用账号',
+      temporaryPassword: 'LocalDevPassw0rd!',
+    }),
   });
   expect(inactiveAccount.status).toBe(201);
 
@@ -123,7 +142,11 @@ describe('slice-2 work module (2D)', () => {
     });
     expect(noLink.status).toBe(201);
     const noLinkData = (await noLink.json()) as {
-      data: { opportunityId: number | null; procurementNeedId?: unknown; researchProjectId?: unknown };
+      data: {
+        opportunityId: number | null;
+        procurementNeedId?: unknown;
+        researchProjectId?: unknown;
+      };
     };
     expect(noLinkData.data.opportunityId).toBeNull();
     expect(noLinkData.data.procurementNeedId).toBeUndefined();
@@ -150,20 +173,44 @@ describe('slice-2 work module (2D)', () => {
     });
     expect(combined.status).toBe(201);
 
-    const oppRow = await env.DB
-      .prepare('SELECT last_meaningful_activity_at FROM opportunity WHERE id = ?')
+    const activityList = await call(
+      `/api/v1/activities?opportunityId=${fx.opp.data.id}&page=1&pageSize=10`,
+      { headers: { Cookie: fx.cookie } },
+    );
+    expect(activityList.status).toBe(200);
+    const activityListData = (await activityList.json()) as {
+      data: {
+        items: Array<{
+          organizationName: string | null;
+          contactName: string | null;
+          opportunityTitle: string | null;
+          createdByName: string;
+        }>;
+      };
+    };
+    expect(activityListData.data.items[0]).toMatchObject({
+      contactName: expect.stringMatching(/^联老师-/),
+      opportunityTitle: expect.stringMatching(/^跟进商机-/),
+      createdByName: '工作台管理员',
+    });
+    expect(activityListData.data.items[0]?.organizationName).toMatch(/^工作台大学-/);
+
+    const oppRow = await env.DB.prepare(
+      'SELECT last_meaningful_activity_at FROM opportunity WHERE id = ?',
+    )
       .bind(fx.opp.data.id)
       .first<{ last_meaningful_activity_at: string | null }>();
     // The creation stage-history (at creation time) dominates the older activity.
-    const historyMax = await env.DB
-      .prepare('SELECT MAX(changed_at) AS value FROM opportunity_stage_history WHERE opportunity_id = ?')
+    const historyMax = await env.DB.prepare(
+      'SELECT MAX(changed_at) AS value FROM opportunity_stage_history WHERE opportunity_id = ?',
+    )
       .bind(fx.opp.data.id)
       .first<{ value: string | null }>();
     expect(oppRow?.last_meaningful_activity_at).toBe(historyMax?.value ?? null);
 
-    const taskCount = await env.DB
-      .prepare("SELECT COUNT(*) AS count FROM task WHERE title = '演示后跟进' AND source_activity_id IS NOT NULL")
-      .first<{ count: number }>();
+    const taskCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM task WHERE title = '演示后跟进' AND source_activity_id IS NOT NULL",
+    ).first<{ count: number }>();
     expect(taskCount?.count ?? 0).toBe(1);
 
     // assignee must be active
@@ -187,10 +234,9 @@ describe('slice-2 work module (2D)', () => {
     const fx = await fixture();
     const cookie = fx.cookie;
     // The anchor when no meaningful activity exists is the creation stage-history time.
-    const creationHistory = await env.DB
-      .prepare(
-        'SELECT MAX(changed_at) AS value FROM opportunity_stage_history WHERE opportunity_id = ?',
-      )
+    const creationHistory = await env.DB.prepare(
+      'SELECT MAX(changed_at) AS value FROM opportunity_stage_history WHERE opportunity_id = ?',
+    )
       .bind(fx.opp.data.id)
       .first<{ value: string | null }>();
     const baseline = creationHistory?.value;
@@ -219,8 +265,9 @@ describe('slice-2 work module (2D)', () => {
     }
 
     async function currentDerived(): Promise<string | null> {
-      const row = await env.DB
-        .prepare('SELECT last_meaningful_activity_at FROM opportunity WHERE id = ?')
+      const row = await env.DB.prepare(
+        'SELECT last_meaningful_activity_at FROM opportunity WHERE id = ?',
+      )
         .bind(fx.opp.data.id)
         .first<{ last_meaningful_activity_at: string | null }>();
       return row?.last_meaningful_activity_at ?? null;
@@ -255,14 +302,12 @@ describe('slice-2 work module (2D)', () => {
     expect(await currentDerived()).toBe(baseline);
 
     // Contact last_contact_at equals max unarchived activity time for that contact.
-    const expectedContact = await env.DB
-      .prepare(
-        'SELECT MAX(occurred_at) AS value FROM activity WHERE contact_id = ? AND archived_at IS NULL',
-      )
+    const expectedContact = await env.DB.prepare(
+      'SELECT MAX(occurred_at) AS value FROM activity WHERE contact_id = ? AND archived_at IS NULL',
+    )
       .bind(fx.contactId)
       .first<{ value: string | null }>();
-    const contactRow = await env.DB
-      .prepare('SELECT last_contact_at FROM contact WHERE id = ?')
+    const contactRow = await env.DB.prepare('SELECT last_contact_at FROM contact WHERE id = ?')
       .bind(fx.contactId)
       .first<{ last_contact_at: string | null }>();
     expect(contactRow?.last_contact_at).toBe(expectedContact?.value ?? null);
@@ -287,7 +332,9 @@ describe('slice-2 work module (2D)', () => {
         opportunityId: fx.opp.data.id,
       }),
     });
-    const task = (await created.json()) as { data: { id: number; rowVersion: number; status: string } };
+    const task = (await created.json()) as {
+      data: { id: number; rowVersion: number; status: string };
+    };
     expect(task.data.status).toBe('pending');
 
     const completed = await call(`/api/v1/tasks/${task.data.id}/complete`, {
@@ -296,7 +343,9 @@ describe('slice-2 work module (2D)', () => {
       body: JSON.stringify({ rowVersion: task.data.rowVersion }),
     });
     expect(completed.status).toBe(200);
-    const completedData = (await completed.json()) as { data: { status: string; completedAt: string | null; rowVersion: number } };
+    const completedData = (await completed.json()) as {
+      data: { status: string; completedAt: string | null; rowVersion: number };
+    };
     expect(completedData.data.completedAt).not.toBeNull();
 
     // completing twice is invalid
@@ -315,7 +364,9 @@ describe('slice-2 work module (2D)', () => {
       headers: { Cookie: fx.cookie },
       body: JSON.stringify({ rowVersion: completedData.data.rowVersion }),
     });
-    const reopenedData = (await reopened.json()) as { data: { status: string; completedAt: string | null; rowVersion: number } };
+    const reopenedData = (await reopened.json()) as {
+      data: { status: string; completedAt: string | null; rowVersion: number };
+    };
     expect(reopenedData.data.status).toBe('pending');
     expect(reopenedData.data.completedAt).toBeNull();
 
@@ -376,7 +427,10 @@ describe('slice-2 work module (2D)', () => {
     const page2 = (await page2Response.json()) as {
       data: { items: Array<{ eventId: string }> };
     };
-    const seen = new Set([...page1.data.items.map((item) => item.eventId), ...page2.data.items.map((item) => item.eventId)]);
+    const seen = new Set([
+      ...page1.data.items.map((item) => item.eventId),
+      ...page2.data.items.map((item) => item.eventId),
+    ]);
     // No duplicates across pages; total events cover activity x2 + stage rows.
     expect(seen.size).toBe(page1.data.items.length + page2.data.items.length);
     expect(seen.size).toBeGreaterThanOrEqual(3);
@@ -387,7 +441,11 @@ describe('slice-2 work module (2D)', () => {
     await call('/api/v1/system/accounts', {
       method: 'POST',
       headers: { Cookie: cookie },
-      body: JSON.stringify({ username: `onlywork-${Date.now()}`, displayName: '仅工作台', temporaryPassword: 'LocalDevPassw0rd!' }),
+      body: JSON.stringify({
+        username: `onlywork-${Date.now()}`,
+        displayName: '仅工作台',
+        temporaryPassword: 'LocalDevPassw0rd!',
+      }),
     });
     void 0;
     // Admin grants permissions through direct DB write would violate API-first; instead verify
@@ -404,7 +462,15 @@ describe('slice-2 work module (2D)', () => {
       body: JSON.stringify({
         rowVersion: target.rowVersion,
         permissions: [
-          'customer_map','research','opportunity','work','contract','asset','service','dashboard','system',
+          'customer_map',
+          'research',
+          'opportunity',
+          'work',
+          'contract',
+          'asset',
+          'service',
+          'dashboard',
+          'system',
         ].map((module) => ({
           module,
           canView: module === 'work',
@@ -421,7 +487,10 @@ describe('slice-2 work module (2D)', () => {
     await call('/api/v1/auth/change-password', {
       method: 'POST',
       headers: { Cookie: forcedCookie },
-      body: JSON.stringify({ currentPassword: 'LocalDevPassw0rd!', newPassword: 'LocalDevPassw0rd!x' }),
+      body: JSON.stringify({
+        currentPassword: 'LocalDevPassw0rd!',
+        newPassword: 'LocalDevPassw0rd!x',
+      }),
     });
     const limitedLogin = await call('/api/v1/auth/login', {
       method: 'POST',
@@ -438,14 +507,14 @@ describe('slice-2 work module (2D)', () => {
   it('2D09/2D10: work permission coverage and audit presence', async () => {
     const unauthenticated = await call('/api/v1/tasks?page=1&pageSize=5');
     expect(unauthenticated.status).toBe(401);
-    const unauthenticatedTimeline = await call('/api/v1/timeline?entityType=organization_unit&entityId=1&limit=5');
+    const unauthenticatedTimeline = await call(
+      '/api/v1/timeline?entityType=organization_unit&entityId=1&limit=5',
+    );
     expect(unauthenticatedTimeline.status).toBe(401);
 
-    const audits = await env.DB
-      .prepare(
-        "SELECT COUNT(*) AS count FROM audit_log WHERE entity_type IN ('activity','task') AND action LIKE '%'",
-      )
-      .first<{ count: number }>();
+    const audits = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM audit_log WHERE entity_type IN ('activity','task') AND action LIKE '%'",
+    ).first<{ count: number }>();
     expect(audits?.count ?? 0).toBeGreaterThan(0);
   });
 });

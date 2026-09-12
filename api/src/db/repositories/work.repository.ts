@@ -20,6 +20,13 @@ export type ActivityRow = {
   archived_by_account_id: number | null;
 };
 
+export type ActivityListRow = ActivityRow & {
+  organization_name: string | null;
+  contact_name: string | null;
+  opportunity_title: string | null;
+  created_by_name: string;
+};
+
 export type TaskRow = {
   id: number;
   title: string;
@@ -64,17 +71,11 @@ export class WorkRepository {
   constructor(private readonly db: D1Database) {}
 
   findActivityById(id: number): Promise<ActivityRow | null> {
-    return this.db
-      .prepare('SELECT * FROM activity WHERE id = ?')
-      .bind(id)
-      .first<ActivityRow>();
+    return this.db.prepare('SELECT * FROM activity WHERE id = ?').bind(id).first<ActivityRow>();
   }
 
   findTaskById(id: number): Promise<TaskRow | null> {
-    return this.db
-      .prepare('SELECT * FROM task WHERE id = ?')
-      .bind(id)
-      .first<TaskRow>();
+    return this.db.prepare('SELECT * FROM task WHERE id = ?').bind(id).first<TaskRow>();
   }
 
   async listActivities(input: {
@@ -91,7 +92,7 @@ export class WorkRepository {
     sortColumn: string;
     page: number;
     pageSize: number;
-  }): Promise<{ rows: ActivityRow[]; total: number }> {
+  }): Promise<{ rows: ActivityListRow[]; total: number }> {
     const where: string[] = [];
     const params: unknown[] = [];
     if (input.id) {
@@ -138,11 +139,21 @@ export class WorkRepository {
       .first<{ count: number }>();
     const rows = await this.db
       .prepare(
-        `SELECT a.* FROM activity a ${whereClause}
+        `SELECT a.*,
+                org.name AS organization_name,
+                ct.name AS contact_name,
+                opp.title AS opportunity_title,
+                creator.display_name AS created_by_name
+         FROM activity a
+         LEFT JOIN opportunity opp ON opp.id = a.opportunity_id
+         LEFT JOIN organization_unit org ON org.id = COALESCE(a.organization_unit_id, opp.organization_unit_id)
+         LEFT JOIN contact ct ON ct.id = a.contact_id
+         JOIN account creator ON creator.id = a.created_by_account_id
+         ${whereClause}
          ORDER BY ${input.sortColumn} DESC, a.id DESC LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
-      .all<ActivityRow>();
+      .all<ActivityListRow>();
     return { rows: rows.results, total: countRow?.count ?? 0 };
   }
 
@@ -288,7 +299,7 @@ export class WorkRepository {
   }> {
     const { prevDayEndUtc: prevEnd } = input;
     const pendingAtPrev =
-      '(t.created_at < ? AND (t.status = \'pending\' OR t.completed_at >= ? OR (t.status = \'cancelled\' AND t.updated_at >= ?)))';
+      "(t.created_at < ? AND (t.status = 'pending' OR t.completed_at >= ? OR (t.status = 'cancelled' AND t.updated_at >= ?)))";
     const row = await this.db
       .prepare(
         `SELECT
@@ -358,7 +369,11 @@ export class WorkRepository {
       .then((row) => row?.value ?? null);
   }
 
-  async recomputeOpportunityLastMeaningful(db: D1Database, opportunityId: number, now: string): Promise<void> {
+  async recomputeOpportunityLastMeaningful(
+    db: D1Database,
+    opportunityId: number,
+    now: string,
+  ): Promise<void> {
     await db
       .prepare(
         `UPDATE opportunity SET
@@ -377,7 +392,11 @@ export class WorkRepository {
       .run();
   }
 
-  async recomputeContactLastContactAt(db: D1Database, contactId: number, now: string): Promise<void> {
+  async recomputeContactLastContactAt(
+    db: D1Database,
+    contactId: number,
+    now: string,
+  ): Promise<void> {
     await db
       .prepare(
         `UPDATE contact SET last_contact_at = (

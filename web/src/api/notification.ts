@@ -1,4 +1,4 @@
-import type { NotificationPublic } from '@ruiding/shared';
+import type { NotificationPublic, NotificationStats } from '@ruiding/shared';
 import { apiRequest } from './client';
 
 export interface ListResult<T> {
@@ -17,8 +17,14 @@ function query(params: Record<string, unknown>): string {
   return text ? `?${text}` : '';
 }
 
-export async function listNotifications(params: Record<string, unknown>) {
-  return apiRequest<ListResult<NotificationPublic>>(`/api/v1/notifications${query(params)}`);
+export async function listNotifications(params: Record<string, unknown>, signal?: AbortSignal) {
+  return apiRequest<ListResult<NotificationPublic>>(`/api/v1/notifications${query(params)}`, {
+    signal,
+  });
+}
+
+export async function getNotificationStats(signal?: AbortSignal) {
+  return apiRequest<NotificationStats>('/api/v1/notifications/stats', { signal });
 }
 
 export async function getUnreadNotificationCount() {
@@ -35,4 +41,25 @@ export async function markAllNotificationsRead() {
 
 export async function markNotificationUnread(id: number) {
   return apiRequest<NotificationPublic>(`/api/v1/notifications/${id}/unread`, { method: 'POST' });
+}
+
+export async function batchMarkNotificationsRead(ids: number[]) {
+  return apiRequest<{ updated: number }>('/api/v1/notifications/batch-read', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export async function batchMarkNotificationsUnread(ids: number[]) {
+  return apiRequest<{ updated: number }>('/api/v1/notifications/batch-unread', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export async function resolveNotification(id: number, reason?: string) {
+  return apiRequest<NotificationPublic>(`/api/v1/notifications/${id}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
 }

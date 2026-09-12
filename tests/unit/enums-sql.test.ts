@@ -17,6 +17,10 @@ const permissionMigration = readFileSync(
   path.join(process.cwd(), 'migrations', '0015_split_contract_payment_permissions.sql'),
   'utf8',
 );
+const orgTypeMigration = readFileSync(
+  path.join(process.cwd(), 'migrations', '0016_add_academy_organization_type.sql'),
+  'utf8',
+);
 
 function extractInList(column: string, source = migration): string[] {
   const match = source.match(new RegExp(`${column}[\\s\\S]*?IN \\(([\\s\\S]*?)\\)`));
@@ -34,7 +38,9 @@ describe('shared enums match SQL CHECK lists', () => {
   });
 
   it('matches organization types', () => {
-    expect(extractInList('type TEXT NOT NULL CHECK')).toEqual([...ORGANIZATION_TYPES]);
+    expect(extractInList('type TEXT NOT NULL CHECK', orgTypeMigration)).toEqual([
+      ...ORGANIZATION_TYPES,
+    ]);
   });
 
   it('matches organization importance', () => {

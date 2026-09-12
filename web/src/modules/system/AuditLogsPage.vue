@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import type { AuditLogPublic } from '@ruiding/shared';
 import { ENTITY_TYPE_LABELS, auditActionLabel, formatDisplayValue, labelOf } from '@ruiding/shared';
 import { listAuditLogs } from '../../api/foundation';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();

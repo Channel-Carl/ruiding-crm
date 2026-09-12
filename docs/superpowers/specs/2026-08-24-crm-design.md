@@ -136,7 +136,7 @@ flowchart LR
 | 字段 | 说明 |
 |---|---|
 | parent_id | 上级节点，可空；顶级节点通常为高校、研究所或企业 |
-| type | `university` / `research_institute` / `college` / `department` / `laboratory` / `research_group` / `station` / `enterprise` / `government` / `other` |
+| type | `university` / `research_institute` / `academy` / `college` / `department` / `laboratory` / `research_group` / `station` / `enterprise` / `government` / `other` |
 | name、short_name | 标准名称与简称 |
 | normalized_name | 用于重复预警，不直接作为全局唯一约束 |
 | province、city、address | 地理信息，子节点可继承上级展示 |
@@ -656,8 +656,9 @@ Workers Cron：每日生成站内通知和更新可计算摘要
 - 会话 Cookie 设置 `HttpOnly`、`Secure`、`SameSite=Lax`；所有变更请求校验 `Origin`，避免 CSRF。
 - 所有 SQL 参数化；枚举、金额、日期、文本长度同时在 API 和数据库约束层校验。
 - API 返回不包含密码哈希、会话哈希等敏感字段；日志不记录 Cookie、密码和完整个人联系方式。
-- 使用 Cloudflare D1 Time Travel 作为短期误操作恢复手段（免费计划保留 7 天）；每次生产迁移前获取并记录当前恢复书签，再验证迁移。
-- 每月通过运维命令导出加密备份至公司受控位置，至少保留最近 6 份；该备份不是用户侧 Excel 导出功能。
+- 使用 Cloudflare D1 Time Travel 作为短期误操作恢复手段（免费计划保留 7 天、付费计划保留 30 天）；该能力自动开启。每次生产迁移前仍获取并记录当前恢复书签，再验证迁移。
+- 独立备份 Worker 的 Cron Trigger 每天北京时间 02:30 创建 Cloudflare Workflow，将生产 D1 的完整 SQL 导出至私有 R2，文件不覆盖，保留 180 天。另每月至少下载一份加密备份至公司受控位置；这些备份不是用户侧 Excel 导出功能。
+- 主 CRM Worker 不绑定备份 R2；D1 导出 Token 仅保存在独立备份 Worker secret。恢复保持运维侧受控，禁止在业务网页提供一键覆盖生产库。
 - 手动部署前执行数据库迁移、自动测试和构建；迁移必须可重复执行且禁止直接修改已上线迁移文件。
 
 ## 11. 测试策略

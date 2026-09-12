@@ -6,6 +6,7 @@ import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   activitySortColumn,
   WorkRepository,
+  type ActivityListRow,
   type ActivityRow,
 } from '../../db/repositories/work.repository';
 
@@ -39,6 +40,16 @@ export function toPublicActivity(row: ActivityRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
+  };
+}
+
+function toActivityListItem(row: ActivityListRow) {
+  return {
+    ...toPublicActivity(row),
+    organizationName: row.organization_name,
+    contactName: row.contact_name,
+    opportunityTitle: row.opportunity_title,
+    createdByName: row.created_by_name,
   };
 }
 
@@ -96,8 +107,7 @@ export class ActivityService {
     const occurredAt = input.occurredAt ?? input.now;
     const subject = defaultText(input.subject, '跟进记录');
     const content = defaultText(input.content, '—');
-    const meaningfulProgress =
-      !!input.isMeaningfulProgress && !!input.opportunityId;
+    const meaningfulProgress = !!input.isMeaningfulProgress && !!input.opportunityId;
     if (input.createTask) {
       await this.validateAssignee(input.createTask.assigneeAccountId ?? input.actor.id);
     }
@@ -207,7 +217,12 @@ export class ActivityService {
       ...input,
       sortColumn: activitySortColumn(input.sort),
     });
-    return { items: rows.map(toPublicActivity), page: input.page, pageSize: input.pageSize, total };
+    return {
+      items: rows.map(toActivityListItem),
+      page: input.page,
+      pageSize: input.pageSize,
+      total,
+    };
   }
 
   /** Correction requires a reason and recomputes derived dates within one batch. */
@@ -236,9 +251,12 @@ export class ActivityService {
       type: input.type ?? current.type,
       occurredAt: input.occurredAt ?? current.occurred_at,
       organizationUnitId:
-        input.organizationUnitId === undefined ? current.organization_unit_id : input.organizationUnitId,
+        input.organizationUnitId === undefined
+          ? current.organization_unit_id
+          : input.organizationUnitId,
       contactId: input.contactId === undefined ? current.contact_id : input.contactId,
-      opportunityId: input.opportunityId === undefined ? current.opportunity_id : input.opportunityId,
+      opportunityId:
+        input.opportunityId === undefined ? current.opportunity_id : input.opportunityId,
       subject: input.subject === undefined ? current.subject : input.subject.trim(),
       content: input.content === undefined ? current.content : input.content,
       outcome: input.outcome === undefined ? current.outcome : input.outcome?.trim() || null,

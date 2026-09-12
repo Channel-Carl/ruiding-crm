@@ -326,6 +326,7 @@ export class DashboardService {
       sections.paymentPreview = paymentRows.map((row) => ({
         contractId: row.contractId,
         contractNo: row.contractNo,
+        contractTitle: row.contractTitle,
         organizationName: row.organizationName,
         outstandingCents: row.outstandingCents,
         dueDate: row.dueDate,

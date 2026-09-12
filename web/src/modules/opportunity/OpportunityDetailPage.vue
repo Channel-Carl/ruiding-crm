@@ -33,7 +33,8 @@ const notFound = ref(false);
 const editTitle = ref('');
 const trackingStatus = ref('');
 const customStatus = ref('');
-const sourceChannel = ref('');
+const sourceChoice = ref('');
+const customSourceLabel = ref('');
 const editAmountYuan = ref('');
 const editExpectedDate = ref('');
 const editProjectName = ref('');
@@ -46,14 +47,14 @@ const isOpen = computed(() => detail.value?.status === 'open' && !isArchived.val
 const isEditable = computed(() => canEdit.value && !isArchived.value);
 const isCoreEditable = computed(() => isEditable.value && isOpen.value);
 
-const SOURCE_PRESETS = ['展会', '转介绍', '主动开发', '老客户', '官网'] as const;
-const SOURCE_ENUM_BY_LABEL: Record<string, string> = {
-  展会: 'exhibition',
-  转介绍: 'referral',
-  主动开发: 'outbound',
-  老客户: 'existing_customer',
-  官网: 'website',
-};
+const SOURCE_OPTIONS = [
+  { label: '展会', value: 'exhibition' },
+  { label: '转介绍', value: 'referral' },
+  { label: '主动开发', value: 'outbound' },
+  { label: '老客户', value: 'existing_customer' },
+  { label: '官网', value: 'website' },
+  { label: '其他', value: 'other' },
+] as const;
 const LABEL_BY_SOURCE_ENUM: Record<string, string> = {
   exhibition: '展会',
   referral: '转介绍',
@@ -124,7 +125,16 @@ function hydrateForm(row: OpportunityDetail) {
     trackingStatus.value = blocker ? 'custom' : '';
     customStatus.value = blocker;
   }
-  sourceChannel.value = sourceLabelOf(row) === '未填写' ? '' : sourceLabelOf(row);
+  if (row.sourceLabel) {
+    sourceChoice.value = 'other';
+    customSourceLabel.value = row.sourceLabel;
+  } else if (row.source === 'other') {
+    sourceChoice.value = '';
+    customSourceLabel.value = '';
+  } else {
+    sourceChoice.value = row.source;
+    customSourceLabel.value = '';
+  }
   editAmountYuan.value =
     row.amountCents === null || row.amountCents === undefined
       ? ''
@@ -178,16 +188,20 @@ async function onSave() {
         payload.currentBlocker = nextBlocker;
       }
 
-      const trimmedSource = sourceChannel.value?.trim() || '';
-      if (!trimmedSource) {
+      if (!sourceChoice.value) {
         payload.source = 'other';
         payload.sourceLabel = null;
-      } else if (SOURCE_ENUM_BY_LABEL[trimmedSource]) {
-        payload.source = SOURCE_ENUM_BY_LABEL[trimmedSource];
-        payload.sourceLabel = null;
+      } else if (sourceChoice.value === 'other') {
+        const trimmedCustomSource = customSourceLabel.value?.trim() || '';
+        if (!trimmedCustomSource) {
+          ElMessage.warning('请填写其他来源');
+          return;
+        }
+        payload.source = 'other';
+        payload.sourceLabel = trimmedCustomSource;
       } else {
-        payload.source = 'other';
-        payload.sourceLabel = trimmedSource;
+        payload.source = sourceChoice.value;
+        payload.sourceLabel = null;
       }
 
       const trimmedAmount = editAmountYuan.value?.trim() ?? '';
@@ -317,7 +331,7 @@ async function onReopenFollowUp() {
 </script>
 
 <template>
-  <div class="opp-detail-page" v-loading="loading">
+  <div v-loading="loading" class="opp-detail-page">
     <el-button link :icon="ArrowLeft" class="back-link" @click="router.back()">
       返回销售机会列表
     </el-button>
@@ -484,16 +498,28 @@ async function onReopenFollowUp() {
 
                 <el-descriptions-item label="来源渠道">
                   <template v-if="isCoreEditable">
-                    <el-select
-                      v-model="sourceChannel"
-                      placeholder="可空"
-                      clearable
-                      allow-create
-                      filterable
-                      style="width: 160px"
-                    >
-                      <el-option v-for="item in SOURCE_PRESETS" :key="item" :label="item" :value="item" />
-                    </el-select>
+                    <div class="source-editor">
+                      <el-select
+                        v-model="sourceChoice"
+                        placeholder="可空"
+                        clearable
+                        style="width: 160px"
+                      >
+                        <el-option
+                          v-for="item in SOURCE_OPTIONS"
+                          :key="item.value"
+                          :label="item.label"
+                          :value="item.value"
+                        />
+                      </el-select>
+                      <el-input
+                        v-if="sourceChoice === 'other'"
+                        v-model="customSourceLabel"
+                        maxlength="200"
+                        placeholder="请填写其他来源"
+                        clearable
+                      />
+                    </div>
                   </template>
                   <template v-else>{{ sourceLabelOf(detail) }}</template>
                 </el-descriptions-item>
@@ -844,6 +870,14 @@ async function onReopenFollowUp() {
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.source-editor {
+  display: flex;
+  width: 100%;
+  max-width: 240px;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .track-form {

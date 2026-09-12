@@ -36,7 +36,7 @@ describe('slice-03 migration verification (3A01)', () => {
       )
       .run();
 
-    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(2, -2)); // 0003–0013
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(2, 13)); // 0003–0013
     const legacyOpp = await incr
       .prepare('SELECT row_version FROM opportunity WHERE id = 901')
       .first<{ row_version: number }>();
@@ -63,14 +63,15 @@ describe('slice-03 migration verification (3A01)', () => {
       'actual_amount_cents',
     );
 
-    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(-2, -1)); // 0014
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(13, 14)); // 0014
     const migratedContract = await incr
       .prepare(
         `SELECT amount_cents, actual_amount_cents FROM contract WHERE contract_no = 'RD260101001'`,
       )
       .first<{ amount_cents: number; actual_amount_cents: number }>();
     expect(migratedContract).toMatchObject({ amount_cents: 100, actual_amount_cents: 100 });
-    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(-1)); // 0015
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(14, 15)); // 0015
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(15)); // 0016+
     const migratedPermissions = await incr
       .prepare(
         `SELECT module, can_view, can_edit, can_archive,

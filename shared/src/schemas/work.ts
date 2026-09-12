@@ -32,6 +32,14 @@ export const activityPublicSchema = z.object({
 });
 export type ActivityPublic = z.infer<typeof activityPublicSchema>;
 
+export const activityListItemSchema = activityPublicSchema.extend({
+  organizationName: z.string().nullable(),
+  contactName: z.string().nullable(),
+  opportunityTitle: z.string().nullable(),
+  createdByName: z.string(),
+});
+export type ActivityListItem = z.infer<typeof activityListItemSchema>;
+
 export const createActivityTaskInputSchema = z.object({
   title: z.string().max(200).optional(),
   description: z.string().max(5000).nullable().optional(),

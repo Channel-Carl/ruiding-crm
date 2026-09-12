@@ -18,7 +18,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "pnpm --filter @ruiding/shared typecheck && pnpm --filter @ruiding/web typecheck && tsc -p api/tsconfig.json --noEmit",
+    "typecheck": "pnpm --filter @ruiding/shared typecheck && pnpm --filter @ruiding/web typecheck && tsc -p api/tsconfig.json --noEmit && pnpm --filter @ruiding/backup-worker typecheck",
     "test": "vitest run --config vitest.config.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:e2e": "playwright test",
@@ -31,6 +31,7 @@
     "deploy:dry-run": "pnpm build && wrangler deploy --dry-run --outdir .wrangler/dry-run --env=\"\"",
     "deploy:preview": "pnpm build && wrangler deploy --env preview",
     "deploy:prod": "pnpm build && wrangler deploy --env production",
+    "deploy:backup:prod": "pnpm --filter @ruiding/backup-worker run deploy",
     "ship:preview": "pnpm typecheck && pnpm db:migrate:preview && pnpm deploy:preview",
     "ship:prod": "pnpm typecheck && pnpm db:migrate:prod && pnpm deploy:prod",
     "cf-typegen": "wrangler types --env-interface Env api/src/worker-configuration.d.ts"

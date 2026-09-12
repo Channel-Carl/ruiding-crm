@@ -301,4 +301,18 @@ describe('organization map', () => {
     expect(targetFresh.data.rowVersion).toBe(preview.data.targetRowVersion);
     expect(sourceFresh.data.rowVersion).toBe(preview.data.sourceRowVersion);
   });
+
+  it('supports creating and updating an organization with academy type', async () => {
+    const cookie = await adminCookie();
+    const academy = await createOrg(cookie, {
+      type: 'academy',
+      name: '测试农业科学院',
+      shortName: '农科院',
+    });
+    const detail = await call(`/api/v1/organization-units/${academy.id}`, { headers: { Cookie: cookie } });
+    expect(detail.status).toBe(200);
+    const detailBody = (await detail.json()) as { data: { id: number; type: string; name: string; shortName: string } };
+    expect(detailBody.data.type).toBe('academy');
+    expect(detailBody.data.name).toBe('测试农业科学院');
+  });
 });

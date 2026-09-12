@@ -20,6 +20,7 @@ export type NotificationPublic = z.infer<typeof notificationPublicSchema>;
 export const notificationListQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  status: z.enum(['all', 'unread', 'read', 'resolved']).optional(),
   unreadOnly: z
     .enum(['true', 'false'])
     .transform((v) => v === 'true')
@@ -29,8 +30,24 @@ export const notificationListQuerySchema = z.object({
     .transform((v) => v === 'true')
     .optional(),
   type: notificationTypeSchema.optional(),
+  q: z.string().max(100).optional(),
+  category: z.string().max(50).optional(),
 });
 export type NotificationListQuery = z.infer<typeof notificationListQuerySchema>;
+
+export const notificationStatsSchema = z.object({
+  totalCount: z.number().int().nonnegative(),
+  unreadCount: z.number().int().nonnegative(),
+  readCount: z.number().int().nonnegative(),
+  pendingTaskCount: z.number().int().nonnegative(),
+  resolvedCount: z.number().int().nonnegative(),
+});
+export type NotificationStats = z.infer<typeof notificationStatsSchema>;
+
+export const notificationBatchReadRequestSchema = z.object({
+  ids: z.array(z.number().int().positive()).min(1).max(100),
+});
+export type NotificationBatchReadRequest = z.infer<typeof notificationBatchReadRequestSchema>;
 
 export const jobRunPublicSchema = z.object({
   id: z.number().int().positive(),

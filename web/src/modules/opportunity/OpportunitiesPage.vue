@@ -32,20 +32,11 @@ const form = ref({
   organizationUnitId: 0,
   organizationLabel: '',
   primaryContactId: '',
-  sourceChannel: '',
+  sourceChoice: '',
+  customSourceLabel: '',
   amountYuan: '',
   expectedCloseDate: '',
 });
-
-const SOURCE_PRESETS = ['展会', '转介绍', '主动开发', '老客户', '官网'] as const;
-
-const SOURCE_ENUM_BY_LABEL: Record<string, string> = {
-  展会: 'exhibition',
-  转介绍: 'referral',
-  主动开发: 'outbound',
-  老客户: 'existing_customer',
-  官网: 'website',
-};
 
 const SOURCE_FILTER_OPTIONS: Array<{ label: string; value: string }> = [
   { label: '展会', value: 'exhibition' },
@@ -73,13 +64,13 @@ const SORT_OPTIONS = [
   { label: '创建时间（新→旧）', value: 'createdAt' },
 ];
 
-function sourcePayload(label: string): { source?: string; sourceLabel?: string | null } {
-  const trimmed = label.trim();
-  if (!trimmed) return {};
-  if (SOURCE_ENUM_BY_LABEL[trimmed]) {
-    return { source: SOURCE_ENUM_BY_LABEL[trimmed] };
-  }
-  return { source: 'other', sourceLabel: trimmed };
+function sourcePayload(
+  source: string,
+  customLabel: string,
+): { source?: string; sourceLabel?: string | null } {
+  if (!source) return {};
+  if (source === 'other') return { source, sourceLabel: customLabel.trim() };
+  return { source, sourceLabel: null };
 }
 
 function sourceText(row: OpportunityListItem): string {
@@ -343,6 +334,10 @@ function yuanToCents(input: string): number | null {
 
 async function onCreate() {
   try {
+    if (form.value.sourceChoice === 'other' && !form.value.customSourceLabel.trim()) {
+      ElMessage.warning('请填写其他来源');
+      return;
+    }
     let organizationUnitId = form.value.organizationUnitId || undefined;
     if (!organizationUnitId && form.value.organizationLabel.trim()) {
       const hits = await searchOrgs({ q: form.value.organizationLabel.trim(), limit: '5' });
@@ -352,7 +347,7 @@ async function onCreate() {
       title: form.value.title || undefined,
       organizationUnitId,
       primaryContactId: form.value.primaryContactId ? Number(form.value.primaryContactId) : null,
-      ...sourcePayload(form.value.sourceChannel),
+      ...sourcePayload(form.value.sourceChoice, form.value.customSourceLabel),
       amountCents: yuanToCents(form.value.amountYuan),
       expectedCloseDate: form.value.expectedCloseDate || null,
     });
@@ -626,15 +621,23 @@ async function onCreate() {
           <el-input :model-value="prefillContactLabel" disabled />
         </el-form-item>
         <el-form-item label="来源渠道">
-          <el-select
-            v-model="form.sourceChannel"
-            placeholder="可空"
-            clearable
-            allow-create
-            filterable
-          >
-            <el-option v-for="item in SOURCE_PRESETS" :key="item" :label="item" :value="item" />
-          </el-select>
+          <div class="source-create-editor">
+            <el-select v-model="form.sourceChoice" placeholder="可空" clearable>
+              <el-option
+                v-for="item in SOURCE_FILTER_OPTIONS"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </el-select>
+            <el-input
+              v-if="form.sourceChoice === 'other'"
+              v-model="form.customSourceLabel"
+              maxlength="200"
+              placeholder="请填写其他来源"
+              clearable
+            />
+          </div>
         </el-form-item>
         <el-form-item label="预计金额（元）"
           ><el-input v-model="form.amountYuan" placeholder="可空"
@@ -684,6 +687,13 @@ async function onCreate() {
   margin: 4px 0 0;
   color: var(--rd-muted);
   font-size: 12px;
+}
+
+.source-create-editor {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .kpi-strip {

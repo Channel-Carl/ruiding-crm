@@ -19,6 +19,7 @@ export default tseslint.config(
       'test-results/**',
       'drizzle/**',
       'api/src/worker-configuration.d.ts',
+      'backup-worker/src/worker-configuration.d.ts',
     ],
   },
   eslint.configs.recommended,
