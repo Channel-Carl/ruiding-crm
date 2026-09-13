@@ -149,29 +149,3 @@ export const correctSerialRequestSchema = z.object({
   rowVersion: z.number().int().positive(),
 });
 export type CorrectSerialRequest = z.infer<typeof correctSerialRequestSchema>;
-
-export const directInitialStockInRequestSchema = z.object({
-  productId: z.number().int().positive('请选择产品'),
-  supplierId: z.number().int().positive().nullable().optional(),
-  intendedUse: inventoryIntendedUseSchema.default('sale'),
-  serialItems: z
-    .array(
-      z.object({
-        serialNo: z.string().min(1, '序列号不能为空').max(128),
-        brand: z.string().optional(),
-        model: z.string().optional(),
-      }),
-    )
-    .optional(),
-  batches: z
-    .array(
-      z.object({
-        batchNo: z.string().optional(),
-        quantity: z.number().int().positive('数量必须大于0'),
-      }),
-    )
-    .optional(),
-  notes: z.string().max(500).optional(),
-  idempotencyKey: z.string().min(1, '幂等键不能为空').max(128),
-});
-export type DirectInitialStockInRequest = z.infer<typeof directInitialStockInRequestSchema>;

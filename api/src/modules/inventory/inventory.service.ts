@@ -4,7 +4,6 @@ import {
   isItemSellable,
   normalizeSerialNo,
   type CorrectSerialRequest,
-  type DirectInitialStockInRequest,
   type InventoryBatchListQuery,
   type InventoryBatchPublic,
   type InventoryItemListQuery,
@@ -19,7 +18,6 @@ import {
   type InventoryItemRow,
   type InventoryMovementRow,
 } from '../../db/repositories/inventory.repository';
-import { ProductRepository } from '../../db/repositories/product.repository';
 import { auditStatement } from '../../db/transaction/audit-and-settings';
 
 function toPublicItem(row: InventoryItemRow): InventoryItemPublic {
@@ -272,161 +270,5 @@ export class InventoryService {
     };
   }
 
-  /**
-   * 期初库存录入（幂等、受控、记录不可变流水）：
-   */
-  async initialStockIn(
-    input: DirectInitialStockInRequest,
-    accountId: number,
-  ): Promise<{
-    success: boolean;
-    createdItemIds: number[];
-    createdBatchIds: number[];
-  }> {
-    const productRepo = new ProductRepository(this.db);
-    const product = await productRepo.findById(input.productId);
-    if (!product) {
-      throw new AppError('NOT_FOUND', '产品不存在');
-    }
-    if (!product.is_active) {
-      throw new AppError('VALIDATION_ERROR', '产品已停用，无法录入期初库存');
-    }
-    if (!product.inventory_mode) {
-      throw new AppError('PRODUCT_SUPPLY_UNCONFIGURED', '该产品尚未配置库存模式，请先在产品主数据中配置');
-    }
-    if (product.inventory_mode === 'none') {
-      throw new AppError('VALIDATION_ERROR', '非库存品产品不支持录入库存');
-    }
-
-    const repo = new InventoryRepository(this.db);
-    const now = new Date().toISOString();
-    const createdItemIds: number[] = [];
-    const createdBatchIds: number[] = [];
-
-    if (product.inventory_mode === 'serial') {
-      if (!input.serialItems || input.serialItems.length === 0) {
-        throw new AppError('VALIDATION_ERROR', '序列号管理商品必须至少录入一台设备序列号');
-      }
-
-      // Check in-payload duplicates
-      const seenSerials = new Set<string>();
-      for (const item of input.serialItems) {
-        const norm = normalizeSerialNo(item.serialNo);
-        if (!norm) {
-          throw new AppError('VALIDATION_ERROR', '序列号不能为空');
-        }
-        if (seenSerials.has(norm)) {
-          throw new AppError('INVENTORY_SERIAL_DUPLICATE', `录入明细中存在重复序列号: ${item.serialNo}`);
-        }
-        seenSerials.add(norm);
-
-        const brand = item.brand?.trim() || product.brand;
-        const existing = await repo.findItemByBrandAndNormalizedSerial(brand, norm);
-        if (existing) {
-          throw new AppError('INVENTORY_SERIAL_DUPLICATE', `系统已存在品牌 ${brand} 序列号为 ${item.serialNo} 的实物`);
-        }
-      }
-
-      for (const item of input.serialItems) {
-        const brand = item.brand?.trim() || product.brand;
-        const model = item.model?.trim() || product.model;
-        const norm = normalizeSerialNo(item.serialNo);
-
-        const itemId = await repo.insertItem({
-          brand,
-          model,
-          serialNo: item.serialNo.trim(),
-          normalizedSerialNo: norm,
-          productId: input.productId,
-          supplierId: input.supplierId,
-          ownership: 'company',
-          custodyStatus: 'company',
-          intendedUse: input.intendedUse,
-          qualityStatus: 'qualified',
-          createdAt: now,
-          updatedAt: now,
-        });
-        createdItemIds.push(itemId);
-
-        await repo.insertMovement({
-          movementType: 'receipt',
-          inventoryItemId: itemId,
-          quantity: 1,
-          fromCustodyStatus: 'supplier',
-          toCustodyStatus: 'company',
-          referenceType: 'initial_import',
-          referenceId: itemId,
-          createdByAccountId: accountId,
-          createdAt: now,
-        });
-      }
-    } else if (product.inventory_mode === 'batch') {
-      if (!input.batches || input.batches.length === 0) {
-        throw new AppError('VALIDATION_ERROR', '数量批次商品必须至少录入一条批次数量');
-      }
-
-      for (const b of input.batches) {
-        if (b.quantity <= 0) {
-          throw new AppError('VALIDATION_ERROR', '批次数量必须大于 0');
-        }
-
-        const batchNo = b.batchNo?.trim() || `INIT-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 1000)}`;
-        const existing = await repo.findBatchByNo(batchNo);
-        if (existing) {
-          throw new AppError('VALIDATION_ERROR', `批次号 ${batchNo} 已存在`);
-        }
-
-        const batchId = await repo.insertBatch({
-          batchNo,
-          productId: input.productId,
-          supplierId: input.supplierId,
-          onHandQuantity: b.quantity,
-          allocatedQuantity: 0,
-          ownership: 'company',
-          custodyStatus: 'company',
-          intendedUse: input.intendedUse,
-          qualityStatus: 'qualified',
-          createdAt: now,
-          updatedAt: now,
-        });
-        createdBatchIds.push(batchId);
-
-        await repo.insertMovement({
-          movementType: 'receipt',
-          inventoryBatchId: batchId,
-          quantity: b.quantity,
-          fromCustodyStatus: 'supplier',
-          toCustodyStatus: 'company',
-          referenceType: 'initial_import',
-          referenceId: batchId,
-          createdByAccountId: accountId,
-          createdAt: now,
-        });
-      }
-    }
-
-    const audit = auditStatement({
-      accountId,
-      action: 'inventory.initial_stock_in',
-      entityType: 'product',
-      entityId: input.productId,
-      after: {
-        createdItemIds,
-        createdBatchIds,
-        notes: input.notes,
-        idempotencyKey: input.idempotencyKey,
-      },
-      requestId: 'internal',
-      ipHash: null,
-      createdAt: now,
-    });
-    await this.db.prepare(audit.sql).bind(...audit.params).run();
-
-    return {
-      success: true,
-      createdItemIds,
-      createdBatchIds,
-    };
-  }
 }
 

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import {
   createSupplyAllocationSchema,
   releaseSupplyAllocationSchema,
+  reassignSupplyAllocationSchema,
   supplyAllocationQuerySchema,
   verifyFulfillmentBaselineSchema,
 } from '@ruiding/shared';
@@ -28,38 +29,62 @@ allocationRoutes.get('/contract-items/:id/supply', requireModule('contract', 'vi
   return c.json(success(data, c.get('requestId')));
 });
 
-allocationRoutes.post('/contract-items/:id/fulfillment-baseline', requireModule('contract', 'edit'), async (c) => {
-  const id = Number(c.req.param('id'));
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const body = await parseJson(c.req.raw, verifyFulfillmentBaselineSchema);
-  await new AllocationService(c.env.DB).verifyBaseline(id, body, actor.id);
-  return c.json(success({ ok: true }, c.get('requestId')));
-});
+allocationRoutes.post(
+  '/contract-items/:id/fulfillment-baseline',
+  requireModule('contract', 'edit'),
+  async (c) => {
+    const id = Number(c.req.param('id'));
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const body = await parseJson(c.req.raw, verifyFulfillmentBaselineSchema);
+    await new AllocationService(c.env.DB).verifyBaseline(id, body, actor.id);
+    return c.json(success({ ok: true }, c.get('requestId')));
+  },
+);
 
-allocationRoutes.get('/contracts/:id/supply-overview', requireModule('contract', 'view'), async (c) => {
-  const id = Number(c.req.param('id'));
-  const data = await new AllocationService(c.env.DB).getContractSupplyOverview(id);
-  return c.json(success(data, c.get('requestId')));
-});
+allocationRoutes.post(
+  '/supply-allocations/:id/reassign',
+  requireModule('inventory', 'edit'),
+  async (c) => {
+    const id = Number(c.req.param('id'));
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const body = await parseJson(c.req.raw, reassignSupplyAllocationSchema);
+    await new AllocationService(c.env.DB).reassignAllocation(id, body, actor.id);
+    return c.json(success({ ok: true }, c.get('requestId')));
+  },
+);
+
+allocationRoutes.get(
+  '/contracts/:id/supply-overview',
+  requireModule('contract', 'view'),
+  async (c) => {
+    const id = Number(c.req.param('id'));
+    const data = await new AllocationService(c.env.DB).getContractSupplyOverview(id);
+    return c.json(success(data, c.get('requestId')));
+  },
+);
 
 // --- Supply Allocations ---
 
-allocationRoutes.post('/supply-allocations', requireModule('supply_allocation', 'edit'), async (c) => {
+allocationRoutes.post('/supply-allocations', requireModule('inventory', 'edit'), async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createSupplyAllocationSchema);
   const id = await new AllocationService(c.env.DB).createAllocation(body, actor.id);
   return c.json(success({ id }, c.get('requestId')), 201);
 });
 
-allocationRoutes.post('/supply-allocations/:id/release', requireModule('supply_allocation', 'edit'), async (c) => {
-  const id = Number(c.req.param('id'));
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const body = await parseJson(c.req.raw, releaseSupplyAllocationSchema);
-  await new AllocationService(c.env.DB).releaseAllocation(id, body.reason, actor.id);
-  return c.json(success({ ok: true }, c.get('requestId')));
-});
+allocationRoutes.post(
+  '/supply-allocations/:id/release',
+  requireModule('inventory', 'edit'),
+  async (c) => {
+    const id = Number(c.req.param('id'));
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const body = await parseJson(c.req.raw, releaseSupplyAllocationSchema);
+    await new AllocationService(c.env.DB).releaseAllocation(id, body.reason, actor.id);
+    return c.json(success({ ok: true }, c.get('requestId')));
+  },
+);
 
-allocationRoutes.get('/supply-allocations', requireModule('supply_allocation', 'view'), async (c) => {
+allocationRoutes.get('/supply-allocations', requireModule('inventory', 'view'), async (c) => {
   const query = parseQuery(supplyAllocationQuerySchema, {
     contractItemId: c.req.query('contractItemId'),
     contractId: c.req.query('contractId'),

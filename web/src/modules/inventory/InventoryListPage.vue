@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Plus, Search, Refresh, Check, Warning } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import type {
   InventoryBatchPublic,
   InventoryItemPublic,
-  ProductPublic,
 } from '@ruiding/shared';
 import {
   INVENTORY_CUSTODY_STATUS_LABELS,
@@ -16,22 +14,14 @@ import {
   labelOf,
 } from '@ruiding/shared';
 import {
-  initialStockIn,
   listInventoryBatches,
   listInventoryItems,
   verifyBatchBalance,
 } from '../../api/inventory';
-import { listProducts } from '../../api/catalog';
-import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
-const auth = useAuthStore();
-
-const canEdit = computed(() => auth.canEdit('inventory'));
-const isAdmin = computed(() => auth.isAdmin);
-
 const activeTab = ref<'serial' | 'batch'>((route.query.tab as 'serial' | 'batch') || 'serial');
 
 const page = computed(() => Number(route.query.page) || 1);
@@ -106,101 +96,6 @@ function switchTab(tab: string | number) {
   setQuery({ tab: activeTab.value, page: 1 });
 }
 
-// Initial Stock In Dialog
-const stockInVisible = ref(false);
-const stockInSubmitting = ref(false);
-const stockInForm = ref({
-  productId: undefined as number | undefined,
-  mode: 'serial' as 'serial' | 'batch',
-  intendedUse: 'sale' as 'sale' | 'demo' | 'internal',
-  serialsText: '',
-  batchNo: '',
-  quantity: 1,
-  notes: '',
-});
-const productsList = ref<ProductPublic[]>([]);
-
-async function openStockInDialog() {
-  stockInForm.value = {
-    productId: undefined,
-    mode: 'serial',
-    intendedUse: 'sale',
-    serialsText: '',
-    batchNo: '',
-    quantity: 1,
-    notes: '',
-  };
-  stockInVisible.value = true;
-  try {
-    const res = await listProducts({ pageSize: 100 });
-    productsList.value = res.items.filter((p: ProductPublic) => p.inventoryMode && p.inventoryMode !== 'none');
-  } catch {
-    // ignore
-  }
-}
-
-function onProductChange(prodId: number) {
-  const p = productsList.value.find((x: ProductPublic) => x.id === prodId);
-  if (p && p.inventoryMode === 'batch') {
-    stockInForm.value.mode = 'batch';
-  } else {
-    stockInForm.value.mode = 'serial';
-  }
-}
-
-async function submitStockIn() {
-  if (!stockInForm.value.productId) {
-    ElMessage.warning('请选择产品');
-    return;
-  }
-  stockInSubmitting.value = true;
-  try {
-    if (stockInForm.value.mode === 'serial') {
-      const lines = stockInForm.value.serialsText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (lines.length === 0) {
-        ElMessage.warning('请至少输入一个设备序列号');
-        stockInSubmitting.value = false;
-        return;
-      }
-      await initialStockIn({
-        productId: stockInForm.value.productId,
-        intendedUse: stockInForm.value.intendedUse,
-        serialItems: lines.map((s) => ({ serialNo: s })),
-        notes: stockInForm.value.notes,
-        idempotencyKey: `init-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      });
-    } else {
-      if (stockInForm.value.quantity <= 0) {
-        ElMessage.warning('批次入库数量必须大于0');
-        stockInSubmitting.value = false;
-        return;
-      }
-      await initialStockIn({
-        productId: stockInForm.value.productId,
-        intendedUse: stockInForm.value.intendedUse,
-        batches: [
-          {
-            batchNo: stockInForm.value.batchNo.trim() || undefined,
-            quantity: stockInForm.value.quantity,
-          },
-        ],
-        notes: stockInForm.value.notes,
-        idempotencyKey: `init-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      });
-    }
-
-    ElMessage.success('期初库存登记入库成功');
-    stockInVisible.value = false;
-    void loadData();
-  } catch (err: any) {
-    ElMessage.error(err.message || '登记期初库存失败');
-  } finally {
-    stockInSubmitting.value = false;
-  }
-}
 
 async function onVerifyBatch(id: number) {
   try {
@@ -223,11 +118,6 @@ async function onVerifyBatch(id: number) {
         <div>
           <h1>库存台账与批次管理</h1>
           <p class="hint">按稳定实物（序列号一台一档）与数量批次双轨管理仪器库存，全生命周期不可变流水追溯。</p>
-        </div>
-        <div class="head-actions">
-          <el-button v-if="canEdit" type="primary" :icon="Plus" @click="openStockInDialog">
-            期初库存登记
-          </el-button>
         </div>
       </div>
     </MotionReveal>
@@ -446,71 +336,6 @@ async function onVerifyBatch(id: number) {
       </el-card>
     </MotionReveal>
 
-    <!-- Initial Stock In Dialog -->
-    <el-dialog
-      v-model="stockInVisible"
-      title="登记期初库存（受控登记）"
-      width="560px"
-      :close-on-click-modal="false"
-    >
-      <el-form :model="stockInForm" label-width="100px">
-        <el-form-item label="入库产品" required>
-          <el-select
-            v-model="stockInForm.productId"
-            placeholder="请选择需要录入库存的产品"
-            filterable
-            style="width: 100%"
-            @change="onProductChange"
-          >
-            <el-option
-              v-for="p in productsList"
-              :key="p.id"
-              :label="`[${p.brand}] ${p.model} - ${p.name} (${p.inventoryMode === 'serial' ? '序列号商品' : '数量批次'})`"
-              :value="p.id"
-            />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item label="库存用途">
-          <el-radio-group v-model="stockInForm.intendedUse">
-            <el-radio label="sale">待售商品</el-radio>
-            <el-radio label="demo">展示样机</el-radio>
-            <el-radio label="internal">内部自用</el-radio>
-          </el-radio-group>
-        </el-form-item>
-
-        <template v-if="stockInForm.mode === 'serial'">
-          <el-form-item label="设备序列号" required>
-            <el-input
-              v-model="stockInForm.serialsText"
-              type="textarea"
-              :rows="5"
-              placeholder="每行输入一个实物设备序列号，支持批量录入"
-            />
-          </el-form-item>
-        </template>
-
-        <template v-else>
-          <el-form-item label="批次编号">
-            <el-input v-model="stockInForm.batchNo" placeholder="选填，留空将由系统自动分配批次号" />
-          </el-form-item>
-          <el-form-item label="期初入库数量" required>
-            <el-input-number v-model="stockInForm.quantity" :min="1" :max="99999" style="width: 160px" />
-          </el-form-item>
-        </template>
-
-        <el-form-item label="备注说明">
-          <el-input v-model="stockInForm.notes" placeholder="选填，例如：上线前盘点实物录入" />
-        </el-form-item>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="stockInVisible = false">取消</el-button>
-        <el-button type="primary" :loading="stockInSubmitting" @click="submitStockIn">
-          确认入库
-        </el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 

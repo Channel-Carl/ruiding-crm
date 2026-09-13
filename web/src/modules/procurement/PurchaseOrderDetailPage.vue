@@ -10,6 +10,9 @@ import {
   updateLogisticsBatch,
   createGoodsReceipt,
   confirmGoodsReceipt,
+  cancelPurchaseOrderItemQuantity,
+  changePurchaseOrderItemPrice,
+  reverseGoodsReceipt,
   type PurchaseOrderDetailData,
 } from '../../api/procurement';
 import {
@@ -17,8 +20,10 @@ import {
   PURCHASE_LOGISTICS_BATCH_STATUS_LABELS,
   GOODS_RECEIPT_STATUS_LABELS,
   beijingToday,
+  formatCurrencyAmount,
+  parseCurrencyAmount,
+  type CurrencyCode,
 } from '@ruiding/shared';
-import { yuan } from '../../utils/format';
 import { useAuthStore } from '../../stores/auth';
 
 const route = useRoute();
@@ -44,6 +49,7 @@ const logisticsForm = ref({
 // 收货登记弹窗
 const showReceiptDialog = ref(false);
 const receiptSubmitting = ref(false);
+const receiptIdempotencyKey = ref('');
 const receiptDate = ref(beijingToday());
 const receiptItems = ref<Array<{
   purchaseOrderItemId: number;
@@ -151,7 +157,96 @@ function openReceiptDialog() {
     return;
   }
 
+  if (!receiptIdempotencyKey.value) receiptIdempotencyKey.value = crypto.randomUUID();
   showReceiptDialog.value = true;
+}
+
+function money(amount: number | undefined, currency = data.value?.order.currency): string {
+  if (amount === undefined || !currency) return '-';
+  return formatCurrencyAmount(amount, currency as CurrencyCode);
+}
+
+const pendingActionKeys = new Map<string, string>();
+
+function actionKey(action: string, entityId: number): string {
+  const mapKey = `${action}:${entityId}`;
+  const existing = pendingActionKeys.get(mapKey);
+  if (existing) return existing;
+  const created = crypto.randomUUID();
+  pendingActionKeys.set(mapKey, created);
+  return created;
+}
+
+async function handleCancelItemQuantity(row: PurchaseOrderDetailData['items'][number]) {
+  if (!data.value) return;
+  try {
+    const maxQuantity = Math.max(0, row.ordered_quantity - row.cancelled_quantity - row.received_quantity);
+    const { value: quantityText } = await ElMessageBox.prompt(`最多可撤销 ${maxQuantity} 件`, '撤销未履行数量', {
+      inputPattern: /^[1-9]\d*$/,
+      inputErrorMessage: '请输入正整数数量',
+    });
+    const { value: reason } = await ElMessageBox.prompt('请输入撤销原因', '撤销未履行数量', {
+      inputPattern: /\S+/,
+      inputErrorMessage: '原因不能为空',
+    });
+    await cancelPurchaseOrderItemQuantity(poId, row.id, {
+      cancelQuantity: Number(quantityText),
+      reason,
+      rowVersion: data.value.order.row_version,
+      idempotencyKey: actionKey('cancel-quantity', row.id),
+    });
+    pendingActionKeys.delete(`cancel-quantity:${row.id}`);
+    ElMessage.success('未履行数量已撤销');
+    await loadData();
+  } catch (err: any) {
+    if (err !== 'cancel') ElMessage.error(err.message || '撤销数量失败');
+  }
+}
+
+async function handleChangeItemPrice(row: PurchaseOrderDetailData['items'][number]) {
+  if (!data.value?.order.currency) return;
+  try {
+    const currency = data.value.order.currency as CurrencyCode;
+    const { value: priceText } = await ElMessageBox.prompt(`请输入新的 ${currency} 单价`, '变更采购价格', {
+      inputPattern: /\S+/,
+      inputErrorMessage: '价格不能为空',
+    });
+    const { value: reason } = await ElMessageBox.prompt('请输入价格变更原因', '变更采购价格', {
+      inputPattern: /\S+/,
+      inputErrorMessage: '原因不能为空',
+    });
+    await changePurchaseOrderItemPrice(poId, row.id, {
+      unitPriceCents: parseCurrencyAmount(priceText, currency),
+      reason,
+      rowVersion: data.value.order.row_version,
+      idempotencyKey: actionKey('change-price', row.id),
+    });
+    pendingActionKeys.delete(`change-price:${row.id}`);
+    ElMessage.success('采购价格已更新');
+    await loadData();
+  } catch (err: any) {
+    if (err !== 'cancel') ElMessage.error(err.message || '变更价格失败');
+  }
+}
+
+async function handleReverseReceipt(row: PurchaseOrderDetailData['goodsReceipts'][number]) {
+  try {
+    const { value: reason } = await ElMessageBox.prompt('仅无下游依赖的收货可冲销。请输入冲销原因：', '冲销收货', {
+      inputPattern: /\S+/,
+      inputErrorMessage: '冲销原因不能为空',
+      type: 'warning',
+    });
+    await reverseGoodsReceipt(row.id, {
+      reason,
+      rowVersion: row.row_version,
+      idempotencyKey: actionKey('reverse-receipt', row.id),
+    });
+    pendingActionKeys.delete(`reverse-receipt:${row.id}`);
+    ElMessage.success('收货已冲销');
+    await loadData();
+  } catch (err: any) {
+    if (err !== 'cancel') ElMessage.error(err.message || '冲销收货失败');
+  }
 }
 
 async function submitReceipt() {
@@ -180,7 +275,7 @@ async function submitReceipt() {
     const createRes = await createGoodsReceipt({
       purchaseOrderId: poId,
       receiptDate: receiptDate.value,
-      idempotencyKey: `gr-${poId}-${Date.now()}`,
+      idempotencyKey: receiptIdempotencyKey.value || (receiptIdempotencyKey.value = crypto.randomUUID()),
       items: activeItems.map((it) => ({
         purchaseOrderItemId: it.purchaseOrderItemId,
         quantity: it.receivingQuantity,
@@ -205,6 +300,7 @@ async function submitReceipt() {
     await confirmGoodsReceipt(createRes.id, confirmPayload);
 
     ElMessage.success('收货确认成功，已自动转入公司库存并记录流水！');
+    receiptIdempotencyKey.value = '';
     showReceiptDialog.value = false;
     loadData();
   } catch (err: any) {
@@ -263,7 +359,7 @@ onMounted(() => {
       </div>
 
       <div class="meta-grid">
-        <div class="meta-item">
+        <div v-if="authStore.canView('supply_cost')" class="meta-item">
           <span class="label">供应商：</span>
           <span class="val">{{ data.order.supplier_name }}</span>
         </div>
@@ -276,7 +372,7 @@ onMounted(() => {
         <div class="meta-item">
           <span class="label">总金额：</span>
           <span class="val mono">
-            {{ data.order.currency }} {{ yuan(data.order.total_amount_cents) }}
+            {{ money(data.order.total_amount_cents, data.order.currency) }}
           </span>
         </div>
         <div class="meta-item">
@@ -324,17 +420,23 @@ onMounted(() => {
             {{ Math.max(0, row.ordered_quantity - row.cancelled_quantity - row.received_quantity) }}
           </template>
         </el-table-column>
-        <el-table-column label="单价" width="120" align="right">
+        <el-table-column v-if="authStore.canView('supply_cost')" label="单价" width="120" align="right">
           <template #default="{ row }">
-            <span class="mono">{{ yuan(row.unit_price_cents) }}</span>
+            <span class="mono">{{ money(row.unit_price_cents, row.currency) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="行小计" width="130" align="right">
+        <el-table-column v-if="authStore.canView('supply_cost')" label="行小计" width="130" align="right">
           <template #default="{ row }">
-            <span class="mono">{{ yuan(row.total_price_cents) }}</span>
+            <span class="mono">{{ money(row.total_price_cents, row.currency) }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
+        <el-table-column v-if="data.order.status === 'ordered' && authStore.canEdit('procurement')" label="操作" width="190" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="warning" @click="handleCancelItemQuantity(row)">撤销数量</el-button>
+            <el-button v-if="authStore.canView('supply_cost')" link type="primary" @click="handleChangeItemPrice(row)">变更价格</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </div>
 
@@ -386,6 +488,11 @@ onMounted(() => {
         <el-table-column prop="remark" label="备注" min-width="150" />
         <el-table-column prop="created_at" label="登记时间" width="160">
           <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
+        </el-table-column>
+        <el-table-column v-if="authStore.isAdmin" label="操作" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="row.status === 'confirmed'" link type="danger" @click="handleReverseReceipt(row)">冲销</el-button>
+          </template>
         </el-table-column>
       </el-table>
     </div>

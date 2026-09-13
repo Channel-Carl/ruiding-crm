@@ -66,6 +66,7 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
         category: 'instrument',
         inventoryMode: 'serial',
         unit: '台',
+        createsCustomerAsset: false,
       }),
     });
     expect(prodRes.status).toBe(201);
@@ -207,6 +208,7 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
         recipientName: '上海测试客户收',
         recipientPhone: '13812345678',
         shippingAddress: '上海市张江高科园区创新大厦 5 楼',
+        idempotencyKey: 'sc06-delivery-create',
         items: [
           {
             contractItemId,
@@ -219,7 +221,13 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
     expect(delRes.status).toBe(201);
     const delId = ((await delRes.json()) as any).data.id;
 
-    // 执行出库发货
+    // 备货后执行出库发货
+    const readyRes = await call(`/api/v1/deliveries/${delId}/ready`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ rowVersion: 1, idempotencyKey: 'sc06-delivery-ready' }),
+    });
+    expect(readyRes.status).toBe(200);
     const shipRes = await call(`/api/v1/deliveries/${delId}/ship`, {
       method: 'POST',
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
@@ -227,7 +235,8 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
         carrierName: '顺丰速运',
         trackingNo: 'SF-SC06-PIPE-888',
         shippedDate: '2026-09-12',
-        rowVersion: 1,
+        rowVersion: 2,
+        idempotencyKey: 'sc06-delivery-ship',
       }),
     });
     expect(shipRes.status).toBe(200);
@@ -247,6 +256,8 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
             receivedQuantity: 1,
           },
         ],
+        rowVersion: 3,
+        idempotencyKey: 'sc06-delivery-receive',
       }),
     });
     expect(recRes.status).toBe(200);

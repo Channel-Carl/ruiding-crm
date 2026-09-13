@@ -4,6 +4,7 @@ import type {
   CreateDeliveryOrderInput,
   DeliveryOrderQuery,
   ReceiveDeliveryOrderInput,
+  ReadyDeliveryOrderInput,
   ReverseDeliveryOrderInput,
   ShipDeliveryOrderInput,
   UpdateDeliveryOrderInput,
@@ -106,6 +107,16 @@ export async function shipDeliveryOrder(
   input: ShipDeliveryOrderInput,
 ): Promise<{ ok: boolean }> {
   return apiRequest(`/api/v1/deliveries/${id}/ship`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function readyDeliveryOrder(
+  id: number,
+  input: ReadyDeliveryOrderInput,
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/v1/deliveries/${id}/ready`, {
     method: 'POST',
     body: JSON.stringify(input),
   });

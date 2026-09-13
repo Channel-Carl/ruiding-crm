@@ -6,6 +6,9 @@ import {
   SUPPORTED_CURRENCIES,
   EXCHANGE_RATE_BASE,
   CURRENCY_CONFIG,
+  formatExchangeRate,
+  parseCurrencyAmount,
+  parseExchangeRate,
 } from '@ruiding/shared';
 
 describe('currency and exchange rate utility', () => {
@@ -50,5 +53,20 @@ describe('currency and exchange rate utility', () => {
     expect(formatCurrencyAmount(123456, 'CNY')).toBe('¥1,234.56');
     expect(formatCurrencyAmount(50000, 'JPY')).toBe('円50,000');
     expect(formatCurrencyAmount(9999, 'USD')).toBe('$99.99');
+  });
+
+  it('parses original-currency amounts without passing through floating point', () => {
+    expect(parseCurrencyAmount('1234.56', 'USD')).toBe(123456);
+    expect(parseCurrencyAmount('50000', 'JPY')).toBe(50000);
+    expect(() => parseCurrencyAmount('50000.01', 'JPY')).toThrow('最多允许 0 位小数');
+    expect(() => parseCurrencyAmount('1.001', 'CNY')).toThrow('最多允许 2 位小数');
+  });
+
+  it('parses and formats exchange rates as fixed-8 integers', () => {
+    expect(parseExchangeRate('7.12345678')).toBe(712345678);
+    expect(parseExchangeRate('1')).toBe(100000000);
+    expect(formatExchangeRate(712345678)).toBe('7.12345678');
+    expect(() => parseExchangeRate('7.123456789')).toThrow('最多 8 位小数');
+    expect(() => parseExchangeRate('0')).toThrow('必须大于 0');
   });
 });

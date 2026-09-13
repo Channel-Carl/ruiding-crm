@@ -734,8 +734,14 @@ describe('slice-4 asset module', () => {
     let rowVersion = await contractRowVersion(cookie, data.contractId);
 
     await env.DB.prepare(`
-      INSERT INTO contract_shipment (contract_id, tracking_no, shipped_at, recipient_address, recipient_contact, row_version, created_at, updated_at)
-      VALUES (?, 'SF-CHECK-001', '2026-01-15', '北京市海淀区测试路 1 号', '测试收件人 13800000000', 1, '2026-01-15T00:00:00.000Z', '2026-01-15T00:00:00.000Z')
+      INSERT INTO delivery_order (
+        delivery_no, contract_id, status, carrier_name, tracking_no, shipped_date,
+        shipping_address, recipient_name, recipient_phone, row_version, created_at, updated_at
+      ) VALUES (
+        'DO-CHECK-001', ?, 'shipped', '顺丰', 'SF-CHECK-001', '2026-01-15',
+        '北京市海淀区测试路 1 号', '测试收件人', '13800000000', 1,
+        '2026-01-15T00:00:00.000Z', '2026-01-15T00:00:00.000Z'
+      )
     `).bind(data.contractId).run();
 
     const warranty = await call(`/api/v1/contracts/${data.contractId}/warranty`, {

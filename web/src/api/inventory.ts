@@ -1,7 +1,6 @@
 import { apiRequest, buildQuery } from './client';
 import type {
   CorrectSerialRequest,
-  DirectInitialStockInRequest,
   InventoryBatchListQuery,
   InventoryBatchPublic,
   InventoryItemListQuery,
@@ -96,14 +95,5 @@ export async function listInventoryMovements(
     referenceType: query.referenceType,
   });
   return apiRequest(`/api/v1/inventory/movements${qs}`);
-}
-
-export async function initialStockIn(
-  payload: DirectInitialStockInRequest,
-): Promise<{ success: boolean; createdItemIds: number[]; createdBatchIds: number[] }> {
-  return apiRequest('/api/v1/inventory/initial-stock-in', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
 }
 

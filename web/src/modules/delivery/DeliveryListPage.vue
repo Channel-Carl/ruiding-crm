@@ -29,6 +29,7 @@ const contractIdFilter = ref<number | undefined>(
 // 新建弹窗
 const showCreateDialog = ref(false);
 const submitting = ref(false);
+const createIdempotencyKey = ref('');
 const createForm = ref({
   contractId: undefined as number | undefined,
   carrierName: '',
@@ -41,6 +42,7 @@ const createForm = ref({
     {
       contractItemId: undefined as number | undefined,
       inventoryItemId: undefined as number | undefined,
+      inventoryBatchId: undefined as number | undefined,
       quantity: 1,
     },
   ],
@@ -74,6 +76,7 @@ watch(
 );
 
 function openCreate() {
+  createIdempotencyKey.value = crypto.randomUUID();
   createForm.value = {
     contractId: contractIdFilter.value,
     carrierName: '',
@@ -86,6 +89,7 @@ function openCreate() {
       {
         contractItemId: undefined,
         inventoryItemId: undefined,
+        inventoryBatchId: undefined,
         quantity: 1,
       },
     ],
@@ -97,6 +101,7 @@ function addItemRow() {
   createForm.value.items.push({
     contractItemId: undefined,
     inventoryItemId: undefined,
+    inventoryBatchId: undefined,
     quantity: 1,
   });
 }
@@ -113,8 +118,8 @@ async function submitCreate() {
     return;
   }
   for (const it of createForm.value.items) {
-    if (!it.contractItemId || !it.quantity) {
-      ElMessage.warning('请完整填写明细合同行ID和数量');
+    if (!it.contractItemId || !it.quantity || Boolean(it.inventoryItemId) === Boolean(it.inventoryBatchId)) {
+      ElMessage.warning('请完整填写合同明细、数量，并且只选择一个库存实物或批次');
       return;
     }
   }
@@ -130,9 +135,11 @@ async function submitCreate() {
       shippingAddress: createForm.value.shippingAddress || undefined,
       isDirectShip: false,
       remark: createForm.value.remark || undefined,
+      idempotencyKey: createIdempotencyKey.value,
       items: createForm.value.items.map((it) => ({
         contractItemId: it.contractItemId!,
         inventoryItemId: it.inventoryItemId || undefined,
+        inventoryBatchId: it.inventoryBatchId || undefined,
         quantity: it.quantity,
       })),
     });
@@ -310,6 +317,12 @@ onMounted(() => {
             placeholder="现货设备ID(可选)"
             :controls="false"
             style="width: 160px"
+          />
+          <el-input-number
+            v-model="it.inventoryBatchId"
+            placeholder="库存批次ID(二选一)"
+            :controls="false"
+            style="width: 170px"
           />
           <el-input-number
             v-model="it.quantity"

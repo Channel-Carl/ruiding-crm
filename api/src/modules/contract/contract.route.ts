@@ -10,7 +10,6 @@ import {
   putContractItemsRequestSchema,
   putContractOpportunitiesRequestSchema,
   putContractPartiesRequestSchema,
-  putContractShipmentsRequestSchema,
   signContractRequestSchema,
   updateContractWarrantyRequestSchema,
 } from '@ruiding/shared';

@@ -38,7 +38,6 @@ import {
   putItems,
   putOpportunities,
   putParties,
-  putShipments,
   restoreContract,
   signContract,
   startPerformance,
@@ -161,7 +160,6 @@ const completionSaving = ref(false);
 const completionCheck = ref<ContractCompletionCheck | null>(null);
 const completionNote = ref('');
 const completionOverride = ref(false);
-const shipmentSaving = ref(false);
 const warrantySaving = ref(false);
 const activeSection = ref('basic');
 const serviceCases = ref<ServiceCasePublic[]>([]);
@@ -617,31 +615,6 @@ async function onSaveActualAmount() {
   }, '实际合同额已保存');
 }
 
-async function onSaveShipments() {
-  if (!detail.value || shipmentSaving.value) return;
-  shipmentSaving.value = true;
-  try {
-    await putShipments(
-      detail.value.id,
-      shipmentRows.value.map((row) => ({
-        trackingNo: row.trackingNo || null,
-        shippedAt: row.shippedAt || null,
-        recipientAddress: row.recipientAddress || null,
-        recipientContact: row.recipientContact || null,
-        remark: row.remark || null,
-      })),
-      detail.value.rowVersion,
-    );
-    await invalidateContractViews();
-    ElMessage.success('发货信息已保存');
-    await load();
-  } catch (error) {
-    ElMessage.error(formatApiError(error, '操作失败'));
-  } finally {
-    shipmentSaving.value = false;
-  }
-}
-
 async function onUpdateWarranty() {
   if (!detail.value || warrantySaving.value) return;
   warrantySaving.value = true;
@@ -880,15 +853,6 @@ const canUpdateWarranty = computed(
       !detail.value.archivedAt &&
       !['completed', 'cancelled'].includes(detail.value.status) &&
       detail.value.items.length > 0,
-    ),
-);
-const isShipmentEditable = computed(
-  () =>
-    Boolean(
-      canEdit.value &&
-      detail.value &&
-      !detail.value.archivedAt &&
-      !['completed', 'cancelled'].includes(detail.value.status),
     ),
 );
 const canRegisterPayment = computed(

@@ -166,10 +166,11 @@ async function seedShippedContract(input: {
 
   for (const shippedAt of input.shipmentDates) {
     await env.DB.prepare(
-      `INSERT INTO contract_shipment (contract_id, shipped_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?)`,
+      `INSERT INTO delivery_order (
+         delivery_no, contract_id, status, shipped_date, row_version, created_at, updated_at
+       ) VALUES (?, ?, 'shipped', ?, 1, ?, ?)`,
     )
-      .bind(contractId, shippedAt, now, now)
+      .bind(`DO-${contractId}-${shippedAt}`, contractId, shippedAt, now, now)
       .run();
   }
 
@@ -194,8 +195,9 @@ async function seedShippedContract(input: {
 async function isContractOverdue(contractId: number, today: string): Promise<boolean> {
   const row = await env.DB.prepare(
     `SELECT c.amount_cents AS amountCents,
-      (SELECT MAX(s.shipped_at) FROM contract_shipment s
-        WHERE s.contract_id = c.id AND s.archived_at IS NULL AND s.shipped_at IS NOT NULL) AS latestShipment,
+      (SELECT MAX(d.shipped_date) FROM delivery_order d
+        WHERE d.contract_id = c.id AND d.archived_at IS NULL
+          AND d.shipped_date IS NOT NULL AND d.status IN ('shipped', 'delivered')) AS latestShipment,
       COALESCE((
         SELECT SUM(r.amount_cents) FROM payment_receipt r
         JOIN payment_installment receipt_installment ON receipt_installment.id = r.payment_installment_id

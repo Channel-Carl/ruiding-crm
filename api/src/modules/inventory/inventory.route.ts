@@ -1,7 +1,6 @@
 import { Hono } from 'hono';
 import {
   correctSerialRequestSchema,
-  directInitialStockInRequestSchema,
   inventoryBatchListQuerySchema,
   inventoryItemListQuerySchema,
   inventoryMovementListQuerySchema,
@@ -95,13 +94,5 @@ inventoryRoutes.get('/inventory/movements', requireModule('inventory', 'view'), 
 
   const data = await new InventoryService(c.env.DB).listMovements(query);
   return c.json(success(data, c.get('requestId')));
-});
-
-// --- Initial Stock In ---
-inventoryRoutes.post('/inventory/initial-stock-in', requireModule('inventory', 'edit'), async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const body = await parseJson(c.req.raw, directInitialStockInRequestSchema);
-  const data = await new InventoryService(c.env.DB).initialStockIn(body, actor.id);
-  return c.json(success(data, c.get('requestId')), 201);
 });
 

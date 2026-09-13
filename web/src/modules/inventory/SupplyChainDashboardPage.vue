@@ -45,100 +45,100 @@
     <!-- 2. 5 大业务域核心指标卡片 -->
     <div class="metrics-grid mb-4">
       <!-- 需求与缺口 -->
-      <div class="metric-card">
+      <div v-if="summary?.demandSummary" class="metric-card">
         <div class="metric-icon-wrap bg-blue">
           <span class="icon">📋</span>
         </div>
         <div class="metric-content">
           <div class="metric-label">合同需求与缺口</div>
           <div class="metric-main-value">
-            <span :class="{ 'text-danger': (summary?.demandSummary.totalGapQuantity ?? 0) > 0 }">
-              {{ summary?.demandSummary.totalGapQuantity ?? 0 }}
+            <span :class="{ 'text-danger': summary.demandSummary.totalGapQuantity > 0 }">
+              {{ summary.demandSummary.totalGapQuantity }}
             </span>
             <span class="metric-unit">台缺口</span>
           </div>
           <div class="metric-sub-info">
-            总需求: {{ summary?.demandSummary.totalContractDemand ?? 0 }} 台 | 
-            涉及 {{ summary?.demandSummary.contractsWithGap ?? 0 }} 份合同
+            总需求: {{ summary.demandSummary.totalContractDemand }} 台 |
+            涉及 {{ summary.demandSummary.contractsWithGap }} 份合同
           </div>
         </div>
         <router-link to="/contracts" class="metric-link">去履约分配 &rarr;</router-link>
       </div>
 
       <!-- 采购与在途 -->
-      <div class="metric-card">
+      <div v-if="summary?.procurementSummary" class="metric-card">
         <div class="metric-icon-wrap bg-orange">
           <span class="icon">🚢</span>
         </div>
         <div class="metric-content">
           <div class="metric-label">采购备货与在途</div>
           <div class="metric-main-value">
-            <span>{{ summary?.procurementSummary.activePoCount ?? 0 }}</span>
+            <span>{{ summary.procurementSummary.activePoCount }}</span>
             <span class="metric-unit">单采购中</span>
           </div>
           <div class="metric-sub-info">
-            在途批次: {{ summary?.procurementSummary.inTransitBatchCount ?? 0 }} | 
-            <span :class="{ 'text-danger': (summary?.procurementSummary.deliveryRiskCount ?? 0) > 0 }">
-              超期预警: {{ summary?.procurementSummary.deliveryRiskCount ?? 0 }}
+            在途批次: {{ summary.procurementSummary.inTransitBatchCount }} |
+            <span :class="{ 'text-danger': summary.procurementSummary.deliveryRiskCount > 0 }">
+              超期预警: {{ summary.procurementSummary.deliveryRiskCount }}
             </span>
           </div>
         </div>
-        <router-link to="/procurement/orders" class="metric-link">采购管理 &rarr;</router-link>
+        <router-link to="/purchase-orders" class="metric-link">采购管理 &rarr;</router-link>
       </div>
 
       <!-- 库存与品质 -->
-      <div class="metric-card">
+      <div v-if="summary?.inventorySummary" class="metric-card">
         <div class="metric-icon-wrap bg-green">
           <span class="icon">📦</span>
         </div>
         <div class="metric-content">
           <div class="metric-label">库存实物与品质</div>
           <div class="metric-main-value">
-            <span>{{ summary?.inventorySummary.qualifiedItems ?? 0 }}</span>
+            <span>{{ summary.inventorySummary.qualifiedItems }}</span>
             <span class="metric-unit">台合格在库</span>
           </div>
           <div class="metric-sub-info">
-            待检: {{ summary?.inventorySummary.pendingInspectionItems ?? 0 }} | 
-            报废: {{ summary?.inventorySummary.scrapItems ?? 0 }} | 
-            数量批次: {{ summary?.inventorySummary.totalBatches ?? 0 }}
+            待检: {{ summary.inventorySummary.pendingInspectionItems }} |
+            报废: {{ summary.inventorySummary.scrapItems }} |
+            数量批次: {{ summary.inventorySummary.totalBatches }}
           </div>
         </div>
-        <router-link to="/inventory/items" class="metric-link">库存台账 &rarr;</router-link>
+        <router-link to="/inventory" class="metric-link">库存台账 &rarr;</router-link>
       </div>
 
       <!-- 交付与签收 -->
-      <div class="metric-card">
+      <div v-if="summary?.deliverySummary" class="metric-card">
         <div class="metric-icon-wrap bg-purple">
           <span class="icon">🚚</span>
         </div>
         <div class="metric-content">
           <div class="metric-label">交付履行与签收</div>
           <div class="metric-main-value">
-            <span>{{ summary?.deliverySummary.pendingDispatchCount ?? 0 }}</span>
+            <span>{{ summary.deliverySummary.pendingDispatchCount }}</span>
             <span class="metric-unit">单待发货</span>
           </div>
           <div class="metric-sub-info">
-            配送在途: {{ summary?.deliverySummary.inTransitDeliveryCount ?? 0 }} | 
-            已签收完成: {{ summary?.deliverySummary.deliveredCount ?? 0 }}
+            配送在途: {{ summary.deliverySummary.inTransitDeliveryCount }} |
+            已签收完成: {{ summary.deliverySummary.deliveredCount }}
           </div>
         </div>
         <router-link to="/deliveries" class="metric-link">交付单列表 &rarr;</router-link>
       </div>
 
       <!-- 落地成本核算 -->
-      <div class="metric-card">
+      <div v-if="summary?.costSummary" class="metric-card">
         <div class="metric-icon-wrap bg-teal">
           <span class="icon">💰</span>
         </div>
         <div class="metric-content">
           <div class="metric-label">落地成本核算</div>
           <div class="metric-main-value">
-            <span>{{ summary?.costSummary.confirmedItemCount ?? 0 }}</span>
+            <span>{{ summary.costSummary.confirmedItemCount }}</span>
             <span class="metric-unit">台成本已确认</span>
           </div>
           <div class="metric-sub-info">
-            待确认: {{ summary?.costSummary.unconfirmedItemCount ?? 0 }} 台 | 
-            待分摊费用: {{ summary?.costSummary.unallocatedComponentCount ?? 0 }} 项
+            待确认: {{ summary.costSummary.unconfirmedItemCount }} 台 |
+            待分摊费用: {{ summary.costSummary.unallocatedComponentCount }} 项
           </div>
         </div>
         <router-link to="/inventory/returns-adjustments" class="metric-link">成本工作台 &rarr;</router-link>
@@ -149,27 +149,27 @@
     <div class="quick-nav-section">
       <h2 class="section-title">供应链快捷导航</h2>
       <div class="quick-nav-grid">
-        <router-link to="/procurement/suppliers" class="quick-nav-card">
+        <router-link v-if="summary?.procurementSummary" to="/suppliers" class="quick-nav-card">
           <div class="nav-title">🏢 供应商主数据</div>
           <div class="nav-desc">维护原厂、代理与货运服务商</div>
         </router-link>
-        <router-link to="/procurement/orders" class="quick-nav-card">
+        <router-link v-if="summary?.procurementSummary" to="/purchase-orders" class="quick-nav-card">
           <div class="nav-title">📝 采购订单与收货</div>
           <div class="nav-desc">外币汇率、分批到货与物流跟踪</div>
         </router-link>
-        <router-link to="/inventory/items" class="quick-nav-card">
+        <router-link v-if="summary?.inventorySummary" to="/inventory" class="quick-nav-card">
           <div class="nav-title">🔍 序列号实物管理</div>
           <div class="nav-desc">实物身份、序列号纠正与保管状态</div>
         </router-link>
-        <router-link to="/inventory/movements" class="quick-nav-card">
+        <router-link v-if="summary?.inventorySummary" to="/inventory/movements" class="quick-nav-card">
           <div class="nav-title">📊 不可变库存流水</div>
           <div class="nav-desc">全生命周期出入库不可逆审计日志</div>
         </router-link>
-        <router-link to="/deliveries" class="quick-nav-card">
+        <router-link v-if="summary?.deliverySummary" to="/deliveries" class="quick-nav-card">
           <div class="nav-title">📦 销售交付与绑定</div>
           <div class="nav-desc">合同发货、客户签收与设备台账绑定</div>
         </router-link>
-        <router-link to="/inventory/returns-adjustments" class="quick-nav-card">
+        <router-link v-if="summary?.costSummary || summary?.inventorySummary" to="/inventory/returns-adjustments" class="quick-nav-card">
           <div class="nav-title">⚙️ 退回、调整与成本核算</div>
           <div class="nav-desc">销售退回待检、采购退货、管理员调整与多版本落地成本分摊</div>
         </router-link>

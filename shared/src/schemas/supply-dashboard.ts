@@ -1,33 +1,43 @@
 import { z } from 'zod';
 
 export const supplyChainDashboardSummarySchema = z.object({
-  demandSummary: z.object({
-    totalContractDemand: z.number(),
-    totalGapQuantity: z.number(),
-    contractsWithGap: z.number(),
-  }),
-  procurementSummary: z.object({
-    activePoCount: z.number(),
-    inTransitBatchCount: z.number(),
-    deliveryRiskCount: z.number(),
-  }),
-  inventorySummary: z.object({
-    totalSerialItems: z.number(),
-    qualifiedItems: z.number(),
-    pendingInspectionItems: z.number(),
-    scrapItems: z.number(),
-    totalBatches: z.number(),
-  }),
-  deliverySummary: z.object({
-    pendingDispatchCount: z.number(),
-    inTransitDeliveryCount: z.number(),
-    deliveredCount: z.number(),
-  }),
-  costSummary: z.object({
-    unconfirmedItemCount: z.number(),
-    confirmedItemCount: z.number(),
-    unallocatedComponentCount: z.number(),
-  }),
+  demandSummary: z
+    .object({
+      totalContractDemand: z.number(),
+      totalGapQuantity: z.number(),
+      contractsWithGap: z.number(),
+    })
+    .optional(),
+  procurementSummary: z
+    .object({
+      activePoCount: z.number(),
+      inTransitBatchCount: z.number(),
+      deliveryRiskCount: z.number(),
+    })
+    .optional(),
+  inventorySummary: z
+    .object({
+      totalSerialItems: z.number(),
+      qualifiedItems: z.number(),
+      pendingInspectionItems: z.number(),
+      scrapItems: z.number(),
+      totalBatches: z.number(),
+    })
+    .optional(),
+  deliverySummary: z
+    .object({
+      pendingDispatchCount: z.number(),
+      inTransitDeliveryCount: z.number(),
+      deliveredCount: z.number(),
+    })
+    .optional(),
+  costSummary: z
+    .object({
+      unconfirmedItemCount: z.number(),
+      confirmedItemCount: z.number(),
+      unallocatedComponentCount: z.number(),
+    })
+    .optional(),
   riskItems: z.array(
     z.object({
       id: z.string(),

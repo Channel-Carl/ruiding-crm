@@ -3,6 +3,7 @@ import type {
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
   DeliveryOrderQuery,
+  ReadyDeliveryOrderInput,
   ReceiveDeliveryOrderInput,
   ReverseDeliveryOrderInput,
   ShipDeliveryOrderInput,
@@ -40,6 +41,10 @@ export class DeliveryService {
 
   async shipDeliveryOrder(id: number, input: ShipDeliveryOrderInput, actorAccountId: number) {
     return this.repo.shipDeliveryOrder(id, input, actorAccountId);
+  }
+
+  async readyDeliveryOrder(id: number, input: ReadyDeliveryOrderInput, actorAccountId: number) {
+    return this.repo.readyDeliveryOrder(id, input, actorAccountId);
   }
 
   async receiveDeliveryOrder(

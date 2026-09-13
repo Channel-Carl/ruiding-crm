@@ -2,6 +2,7 @@ import { apiRequest, buildQuery } from './client';
 import type {
   CreateSupplyAllocationInput,
   ReleaseSupplyAllocationInput,
+  ReassignSupplyAllocationInput,
   SupplyAllocationQuery,
   VerifyFulfillmentBaselineInput,
 } from '@ruiding/shared';
@@ -78,6 +79,16 @@ export async function releaseSupplyAllocation(
   input: ReleaseSupplyAllocationInput,
 ): Promise<{ ok: boolean }> {
   return apiRequest(`/api/v1/supply-allocations/${allocationId}/release`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function reassignSupplyAllocation(
+  allocationId: number,
+  input: ReassignSupplyAllocationInput,
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/v1/supply-allocations/${allocationId}/reassign`, {
     method: 'POST',
     body: JSON.stringify(input),
   });

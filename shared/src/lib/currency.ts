@@ -43,6 +43,60 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyConfig> = {
  */
 export const EXCHANGE_RATE_BASE = 100_000_000n;
 
+function assertSafeInteger(value: bigint, message: string): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error(message);
+  }
+  return Number(value);
+}
+
+/**
+ * Parse a non-negative amount entered in major currency units into the
+ * currency's smallest unit. String input is deliberate: converting through a
+ * JS floating-point number can silently change large or high-precision values.
+ */
+export function parseCurrencyAmount(value: string, currency: CurrencyCode): number {
+  const normalized = value.trim();
+  const decimals = CURRENCY_CONFIG[currency].decimals;
+  const pattern = decimals === 0
+    ? /^(?:0|[1-9]\d*)$/
+    : new RegExp(`^(?:0|[1-9]\\d*)(?:\\.\\d{1,${decimals}})?$`);
+  if (!pattern.test(normalized)) {
+    throw new Error(`${currency} 金额最多允许 ${decimals} 位小数`);
+  }
+
+  const [integerPart = '0', fractionalPart = ''] = normalized.split('.');
+  const scale = 10n ** BigInt(decimals);
+  const minorUnits = BigInt(integerPart) * scale
+    + BigInt(fractionalPart.padEnd(decimals, '0') || '0');
+  return assertSafeInteger(minorUnits, '金额超出系统可安全处理范围');
+}
+
+/** Parse a positive decimal exchange rate into the frozen 10^8 fixed-point representation. */
+export function parseExchangeRate(value: string): number {
+  const normalized = value.trim();
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/.test(normalized)) {
+    throw new Error('汇率必须是最多 8 位小数的正数');
+  }
+  const [integerPart = '0', fractionalPart = ''] = normalized.split('.');
+  const fixed = BigInt(integerPart) * EXCHANGE_RATE_BASE
+    + BigInt(fractionalPart.padEnd(8, '0') || '0');
+  if (fixed <= 0n) {
+    throw new Error('汇率必须大于 0');
+  }
+  return assertSafeInteger(fixed, '汇率超出系统可安全处理范围');
+}
+
+export function formatExchangeRate(rateFixed8: number | bigint): string {
+  const rate = BigInt(rateFixed8);
+  if (rate <= 0n) {
+    throw new Error('汇率定点值必须为正整数');
+  }
+  const integerPart = rate / EXCHANGE_RATE_BASE;
+  const fraction = (rate % EXCHANGE_RATE_BASE).toString().padStart(8, '0').replace(/0+$/, '');
+  return fraction ? `${integerPart}.${fraction}` : integerPart.toString();
+}
+
 /**
  * 汇率折算为目标金额（通常为人民币分）：
  * targetAmount = (originalAmount * exchangeRateFixed8) / EXCHANGE_RATE_BASE

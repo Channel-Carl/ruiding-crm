@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   getDeliveryOrder,
+  readyDeliveryOrder,
   shipDeliveryOrder,
   receiveDeliveryOrder,
   cancelDeliveryOrder,
@@ -24,6 +25,7 @@ const data = ref<DeliveryOrderDetailData | null>(null);
 // 发货弹窗
 const showShipDialog = ref(false);
 const shipSubmitting = ref(false);
+const shipIdempotencyKey = ref('');
 const shipForm = ref({
   shippedDate: beijingToday(),
   carrierName: '',
@@ -33,6 +35,7 @@ const shipForm = ref({
 // 签收弹窗
 const showReceiveDialog = ref(false);
 const receiveSubmitting = ref(false);
+const receiveIdempotencyKey = ref('');
 const receiveForm = ref({
   receiptDate: beijingToday(),
   recipientSignName: '',
@@ -61,6 +64,7 @@ async function loadData() {
 
 function openShipDialog() {
   if (!data.value) return;
+  shipIdempotencyKey.value = crypto.randomUUID();
   shipForm.value = {
     shippedDate: beijingToday(),
     carrierName: data.value.order.carrier_name || '',
@@ -82,6 +86,7 @@ async function submitShip() {
       shippedDate: shipForm.value.shippedDate,
       carrierName: shipForm.value.carrierName || undefined,
       trackingNo: shipForm.value.trackingNo || undefined,
+      idempotencyKey: shipIdempotencyKey.value,
       rowVersion: data.value.order.row_version,
     });
     ElMessage.success('发货确认成功，已扣减库存并绑定客户设备！');
@@ -94,8 +99,23 @@ async function submitShip() {
   }
 }
 
+async function handleReady() {
+  if (!data.value) return;
+  try {
+    await readyDeliveryOrder(deliveryId, {
+      rowVersion: data.value.order.row_version,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    ElMessage.success('备货校验通过，交付单已进入待发货状态');
+    await loadData();
+  } catch (err: any) {
+    ElMessage.error(err.message || '备货确认失败');
+  }
+}
+
 function openReceiveDialog() {
   if (!data.value) return;
+  receiveIdempotencyKey.value = crypto.randomUUID();
   receiveForm.value = {
     receiptDate: beijingToday(),
     recipientSignName: data.value.order.recipient_name || '',
@@ -137,6 +157,8 @@ async function submitReceive() {
         deliveryItemId: it.deliveryItemId,
         receivedQuantity: it.receivingQuantity,
       })),
+      rowVersion: data.value.order.row_version,
+      idempotencyKey: receiveIdempotencyKey.value,
     });
     ElMessage.success('签收成功，已更新设备验收与保修状态！');
     showReceiveDialog.value = false;
@@ -230,15 +252,14 @@ onMounted(() => {
           </div>
 
           <div v-if="authStore.canEdit('delivery')" class="action-buttons">
-            <el-button
-              v-if="data.order.status === 'draft' || data.order.status === 'ready'"
-              type="primary"
-              @click="openShipDialog"
-            >
+            <el-button v-if="data.order.status === 'draft'" type="primary" @click="handleReady">
+              确认备货
+            </el-button>
+            <el-button v-if="data.order.status === 'ready'" type="primary" @click="openShipDialog">
               确认发货出库
             </el-button>
             <el-button
-              v-if="data.order.status === 'shipped'"
+              v-if="authStore.isAdmin && data.order.status === 'shipped'"
               type="success"
               @click="openReceiveDialog"
             >

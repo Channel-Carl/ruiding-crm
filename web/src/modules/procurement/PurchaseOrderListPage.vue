@@ -10,9 +10,14 @@ import {
 import { listSuppliers } from '../../api/supplier';
 import { listProducts } from '../../api/catalog';
 import {
+  CURRENCY_CONFIG,
   PURCHASE_ORDER_STATUS_LABELS,
+  SUPPORTED_CURRENCIES,
+  formatCurrencyAmount,
+  parseCurrencyAmount,
+  parseExchangeRate,
+  type CurrencyCode,
 } from '@ruiding/shared';
-import { yuan } from '../../utils/format';
 import { useAuthStore } from '../../stores/auth';
 
 const router = useRouter();
@@ -33,14 +38,15 @@ const productsList = ref<Array<{ id: number; brand: string; model: string; name:
 
 const createForm = ref({
   supplierId: undefined as number | undefined,
-  currency: 'CNY' as const,
+  currency: 'CNY' as CurrencyCode,
+  fxRateText: '1',
   expectedDeliveryDate: '',
   remark: '',
   items: [
     {
       productId: undefined as number | undefined,
       orderedQuantity: 1,
-      unitPriceYuan: 0,
+      unitPriceText: '0',
       remark: '',
     },
   ],
@@ -72,7 +78,9 @@ async function openCreate() {
   }
   if (productsList.value.length === 0) {
     const pRes = await listProducts({ page: 1, pageSize: 100 });
-    productsList.value = pRes.items;
+    productsList.value = pRes.items.filter(
+      (product) => product.inventoryMode === 'serial' || product.inventoryMode === 'batch',
+    );
   }
 }
 
@@ -80,7 +88,7 @@ function addItemRow() {
   createForm.value.items.push({
     productId: undefined,
     orderedQuantity: 1,
-    unitPriceYuan: 0,
+    unitPriceText: '0',
     remark: '',
   });
 }
@@ -105,19 +113,22 @@ async function submitCreate() {
 
   submitting.value = true;
   try {
+    const fxRate = createForm.value.currency === 'CNY'
+      ? 100_000_000
+      : parseExchangeRate(createForm.value.fxRateText);
     const res = await createPurchaseOrder({
       supplierId: createForm.value.supplierId,
       currency: createForm.value.currency,
-      fxRate: 100_000_000,
+      fxRate,
       isDirectShip: false,
       expectedDeliveryDate: createForm.value.expectedDeliveryDate || undefined,
       remark: createForm.value.remark || undefined,
       items: createForm.value.items.map((it) => ({
         productId: it.productId!,
         orderedQuantity: it.orderedQuantity,
-        unitPriceCents: Math.round((it.unitPriceYuan || 0) * 100),
+        unitPriceCents: parseCurrencyAmount(it.unitPriceText, createForm.value.currency),
         currency: createForm.value.currency,
-        fxRate: 100_000_000,
+        fxRate,
         remark: it.remark || undefined,
       })),
     });
@@ -203,10 +214,12 @@ onMounted(() => {
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="采购金额" width="130" align="right">
+      <el-table-column v-if="authStore.canView('supply_cost')" label="采购金额" width="150" align="right">
         <template #default="{ row }">
           <span class="mono">
-            {{ row.currency }} {{ yuan(row.total_amount_cents) }}
+            {{ row.currency && row.total_amount_cents !== undefined
+              ? formatCurrencyAmount(row.total_amount_cents, row.currency as CurrencyCode)
+              : '-' }}
           </span>
         </template>
       </el-table-column>
@@ -253,14 +266,20 @@ onMounted(() => {
         </el-form-item>
         <el-form-item label="采购币种">
           <el-select v-model="createForm.currency" style="width: 140px">
-            <el-option label="CNY 人民币" value="CNY" />
-            <el-option label="USD 美元" value="USD" />
-            <el-option label="EUR 欧元" value="EUR" />
-            <el-option label="JPY 日元" value="JPY" />
-            <el-option label="GBP 英镑" value="GBP" />
-            <el-option label="CHF 瑞士法郎" value="CHF" />
-            <el-option label="HKD 港币" value="HKD" />
+            <el-option
+              v-for="currency in SUPPORTED_CURRENCIES"
+              :key="currency"
+              :label="`${currency} ${CURRENCY_CONFIG[currency].name}`"
+              :value="currency"
+            />
           </el-select>
+        </el-form-item>
+        <el-form-item v-if="createForm.currency !== 'CNY'" label="对人民币汇率" required>
+          <el-input
+            v-model="createForm.fxRateText"
+            placeholder="例如 7.12345678"
+            style="width: 180px"
+          />
         </el-form-item>
         <el-form-item label="预计交期">
           <el-date-picker
@@ -282,7 +301,8 @@ onMounted(() => {
         <div v-for="(it, idx) in createForm.items" :key="idx" class="item-row">
           <el-select
             v-model="it.productId"
-            placeholder="选择产品型号"
+            placeholder="选择可入库产品型号"
+            no-data-text="暂无可采购产品，请先在产品型号中配置库存模式"
             filterable
             style="flex: 2"
           >
@@ -299,11 +319,9 @@ onMounted(() => {
             placeholder="数量"
             style="width: 100px"
           />
-          <el-input-number
-            v-model="it.unitPriceYuan"
-            :min="0"
-            :precision="2"
-            placeholder="单价"
+          <el-input
+            v-model="it.unitPriceText"
+            :placeholder="`${createForm.currency} 单价`"
             style="width: 130px"
           />
           <el-button

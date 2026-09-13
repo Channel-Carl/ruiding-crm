@@ -56,8 +56,8 @@ export class ReturnsCostsService {
     return this.repo.listPurchaseReturns(query);
   }
 
-  async getPurchaseReturnDetail(id: number) {
-    const detail = await this.repo.getPurchaseReturnDetail(id);
+  async getPurchaseReturnDetail(id: number, includeCosts: boolean) {
+    const detail = await this.repo.getPurchaseReturnDetail(id, includeCosts);
     if (!detail) {
       throw new Error('采购退货单不存在');
     }
@@ -82,8 +82,8 @@ export class ReturnsCostsService {
   }
 
   // 4. 期初登记
-  async listOpeningBalances(query: QueryOpeningBalanceInput) {
-    return this.repo.listOpeningBalances(query);
+  async listOpeningBalances(query: QueryOpeningBalanceInput, includeCosts: boolean) {
+    return this.repo.listOpeningBalances(query, includeCosts);
   }
 
   async createOpeningBalance(input: CreateOpeningBalanceInput, actorAccountId: number) {

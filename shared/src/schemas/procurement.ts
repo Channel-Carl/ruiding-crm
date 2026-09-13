@@ -11,8 +11,8 @@ export const purchaseOrderItemInputSchema = z.object({
   productId: z.number().int().positive(),
   orderedQuantity: z.number().int().positive(),
   unitPriceCents: z.number().int().min(0),
-  currency: z.enum(SUPPORTED_CURRENCIES).optional().default('CNY'),
-  fxRate: z.number().int().positive().optional().default(100_000_000),
+  currency: z.enum(SUPPORTED_CURRENCIES).optional(),
+  fxRate: z.number().int().positive().optional(),
   expectedDate: z.string().trim().optional(),
   remark: z.string().trim().max(500).optional(),
 });
@@ -21,13 +21,47 @@ export type PurchaseOrderItemInput = z.infer<typeof purchaseOrderItemInputSchema
 export const createPurchaseOrderSchema = z.object({
   supplierId: z.number().int().positive(),
   currency: z.enum(SUPPORTED_CURRENCIES).optional().default('CNY'),
-  fxRate: z.number().int().positive().optional().default(100_000_000),
+  fxRate: z.number().int().positive().optional(),
   expectedDeliveryDate: z.string().trim().optional(),
   isDirectShip: z.boolean().optional().default(false),
   directContractId: z.number().int().positive().nullable().optional(),
   remark: z.string().trim().max(1000).optional(),
   items: z.array(purchaseOrderItemInputSchema).min(1, '至少添加一项采购明细'),
-});
+}).superRefine((input, ctx) => {
+  if (input.currency !== 'CNY' && input.fxRate === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['fxRate'],
+      message: '非人民币采购必须填写对人民币汇率',
+    });
+  }
+  if (input.currency === 'CNY' && input.fxRate !== undefined && input.fxRate !== 100_000_000) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['fxRate'],
+      message: '人民币汇率必须为 1.00000000',
+    });
+  }
+  input.items.forEach((item, index) => {
+    if (item.currency !== undefined && item.currency !== input.currency) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['items', index, 'currency'],
+        message: '采购明细币种必须与采购单一致',
+      });
+    }
+    if (item.fxRate !== undefined && item.fxRate !== (input.fxRate ?? 100_000_000)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['items', index, 'fxRate'],
+        message: '采购明细汇率必须与采购单一致',
+      });
+    }
+  });
+}).transform((input) => ({
+  ...input,
+  fxRate: input.fxRate ?? 100_000_000,
+}));
 export type CreatePurchaseOrderInput = z.infer<typeof createPurchaseOrderSchema>;
 
 export const updatePurchaseOrderSchema = z.object({
@@ -98,6 +132,29 @@ export const createGoodsReceiptSchema = z.object({
   idempotencyKey: z.string().trim().min(1, '需要幂等键'),
 });
 export type CreateGoodsReceiptInput = z.infer<typeof createGoodsReceiptSchema>;
+
+export const cancelPurchaseOrderItemQuantitySchema = z.object({
+  cancelQuantity: z.number().int().positive(),
+  reason: z.string().trim().min(1, '请输入变更原因').max(500),
+  rowVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1, '需要幂等键').max(128),
+});
+export type CancelPurchaseOrderItemQuantityInput = z.infer<typeof cancelPurchaseOrderItemQuantitySchema>;
+
+export const changePurchaseOrderItemPriceSchema = z.object({
+  unitPriceCents: z.number().int().min(0),
+  reason: z.string().trim().min(1, '请输入变更原因').max(500),
+  rowVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1, '需要幂等键').max(128),
+});
+export type ChangePurchaseOrderItemPriceInput = z.infer<typeof changePurchaseOrderItemPriceSchema>;
+
+export const reverseGoodsReceiptSchema = z.object({
+  reason: z.string().trim().min(1, '请输入冲销原因').max(500),
+  rowVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1, '需要幂等键').max(128),
+});
+export type ReverseGoodsReceiptInput = z.infer<typeof reverseGoodsReceiptSchema>;
 
 export const purchaseOrderQuerySchema = z.object({
   q: z.string().trim().optional(),

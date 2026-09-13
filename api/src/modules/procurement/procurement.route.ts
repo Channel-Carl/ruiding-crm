@@ -1,18 +1,26 @@
 import { Hono } from 'hono';
 import {
   cancelPurchaseOrderSchema,
+  cancelPurchaseOrderItemQuantitySchema,
+  changePurchaseOrderItemPriceSchema,
   createGoodsReceiptSchema,
   createLogisticsBatchSchema,
   createPurchaseOrderSchema,
   orderPurchaseOrderSchema,
   purchaseOrderQuerySchema,
+  reverseGoodsReceiptSchema,
   updateLogisticsBatchSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
 import { parseQuery } from '../../lib/parse-query';
-import { requireAuth, requireModule } from '../../middleware/session';
+import {
+  hasModulePermission,
+  requireAdmin,
+  requireAuth,
+  requireModule,
+} from '../../middleware/session';
 import { loadActor } from '../../lib/actor';
 import { ProcurementService } from './procurement.service';
 
@@ -42,13 +50,19 @@ procurementRoutes.get('/purchase-orders', requireModule('procurement', 'view'), 
     pageSize: c.req.query('pageSize'),
   });
 
-  const data = await new ProcurementService(c.env.DB).listPurchaseOrders(query);
+  const account = c.get('account')!;
+  const service = new ProcurementService(c.env.DB);
+  const includeCosts = await hasModulePermission(c.env.DB, account, 'supply_cost', 'view');
+  const data = await service.listPurchaseOrders(query, includeCosts);
   return c.json(success(data, c.get('requestId')));
 });
 
 procurementRoutes.get('/purchase-orders/:id', requireModule('procurement', 'view'), async (c) => {
   const id = Number(c.req.param('id'));
-  const data = await new ProcurementService(c.env.DB).getPurchaseOrder(id);
+  const account = c.get('account')!;
+  const service = new ProcurementService(c.env.DB);
+  const includeCosts = await hasModulePermission(c.env.DB, account, 'supply_cost', 'view');
+  const data = await service.getPurchaseOrder(id, includeCosts);
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -63,6 +77,34 @@ procurementRoutes.post('/purchase-orders/:id/cancel', requireModule('procurement
   const id = Number(c.req.param('id'));
   const body = await parseJson(c.req.raw, cancelPurchaseOrderSchema);
   await new ProcurementService(c.env.DB).cancelPurchaseOrder(id, body.reason, body.rowVersion);
+  return c.json(success({ ok: true }, c.get('requestId')));
+});
+
+procurementRoutes.post('/purchase-orders/:id/items/:itemId/cancel-quantity', requireModule('procurement', 'edit'), async (c) => {
+  const purchaseOrderId = Number(c.req.param('id'));
+  const itemId = Number(c.req.param('itemId'));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, cancelPurchaseOrderItemQuantitySchema);
+  await new ProcurementService(c.env.DB).cancelPurchaseOrderItemQuantity(
+    purchaseOrderId,
+    itemId,
+    body,
+    actor.id,
+  );
+  return c.json(success({ ok: true }, c.get('requestId')));
+});
+
+procurementRoutes.post('/purchase-orders/:id/items/:itemId/change-price', requireModule('procurement', 'edit'), async (c) => {
+  const purchaseOrderId = Number(c.req.param('id'));
+  const itemId = Number(c.req.param('itemId'));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, changePurchaseOrderItemPriceSchema);
+  await new ProcurementService(c.env.DB).changePurchaseOrderItemPrice(
+    purchaseOrderId,
+    itemId,
+    body,
+    actor.id,
+  );
   return c.json(success({ ok: true }, c.get('requestId')));
 });
 
@@ -116,5 +158,13 @@ procurementRoutes.post('/goods-receipts/:id/confirm', requireModule('procurement
     body.items ?? [],
     actor.id,
   );
+  return c.json(success({ ok: true }, c.get('requestId')));
+});
+
+procurementRoutes.post('/goods-receipts/:id/reverse', requireModule('procurement', 'edit'), requireAdmin, async (c) => {
+  const receiptId = Number(c.req.param('id'));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, reverseGoodsReceiptSchema);
+  await new ProcurementService(c.env.DB).reverseGoodsReceipt(receiptId, body, actor.id);
   return c.json(success({ ok: true }, c.get('requestId')));
 });

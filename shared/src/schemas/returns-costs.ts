@@ -7,6 +7,7 @@ import {
   SALES_RETURN_ACTIONS,
   SALES_RETURN_STATUSES,
 } from '../enums/returns-costs';
+import { currencyCodeSchema } from '../lib/currency';
 
 const paginationQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional().default(1),
@@ -106,8 +107,8 @@ export const createOpeningBalanceSchema = z.object({
   productId: z.number().int().positive(),
   inventoryMode: z.enum(['serial', 'batch']),
   quantity: z.number().int().positive(),
-  unitCostCents: z.number().int().nonnegative().default(0),
-  currency: z.string().trim().default('CNY'),
+  unitCostCents: z.number().int().nonnegative(),
+  currency: currencyCodeSchema.default('CNY'),
   notes: z.string().trim().max(500).optional(),
 });
 export type CreateOpeningBalanceInput = z.infer<typeof createOpeningBalanceSchema>;
@@ -124,9 +125,8 @@ export const createCostComponentSchema = z.object({
   goodsReceiptId: z.number().int().positive().optional(),
   deliveryOrderId: z.number().int().positive().optional(),
   amountCents: z.number().int().nonnegative(),
-  currency: z.string().trim().default('CNY'),
+  currency: currencyCodeSchema.default('CNY'),
   fxRate: z.number().int().positive().default(100000000),
-  cnyAmountCents: z.number().int().nonnegative(),
   isEstimated: z.boolean().default(false),
   evidenceNotes: z.string().trim().max(1000).optional(),
 });

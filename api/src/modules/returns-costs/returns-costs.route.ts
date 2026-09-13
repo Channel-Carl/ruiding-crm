@@ -20,7 +20,12 @@ import { loadActor } from '../../lib/actor';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
 import { parseQuery } from '../../lib/parse-query';
-import { requireAuth, requireModule } from '../../middleware/session';
+import {
+  hasModulePermission,
+  requireAdmin,
+  requireAuth,
+  requireModule,
+} from '../../middleware/session';
 import { ReturnsCostsService } from './returns-costs.service';
 
 export const returnsCostsRoutes = new Hono<AppBindings>();
@@ -97,7 +102,8 @@ returnsCostsRoutes.get('/purchase-returns', requireModule('procurement', 'view')
 
 returnsCostsRoutes.get('/purchase-returns/:id', requireModule('procurement', 'view'), async (c) => {
   const id = Number(c.req.param('id'));
-  const data = await new ReturnsCostsService(c.env.DB).getPurchaseReturnDetail(id);
+  const includeCosts = await hasModulePermission(c.env.DB, c.get('account'), 'supply_cost', 'view');
+  const data = await new ReturnsCostsService(c.env.DB).getPurchaseReturnDetail(id, includeCosts);
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -127,7 +133,7 @@ returnsCostsRoutes.get('/inventory-adjustments', requireModule('inventory', 'vie
   return c.json(success(data, c.get('requestId')));
 });
 
-returnsCostsRoutes.post('/inventory-adjustments', requireModule('inventory', 'edit'), async (c) => {
+returnsCostsRoutes.post('/inventory-adjustments', requireModule('inventory', 'edit'), requireAdmin, async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createInventoryAdjustmentSchema);
   const data = await new ReturnsCostsService(c.env.DB).createInventoryAdjustment(body, actor.id);
@@ -141,18 +147,19 @@ returnsCostsRoutes.get('/inventory/opening-balances', requireModule('inventory',
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
   });
-  const data = await new ReturnsCostsService(c.env.DB).listOpeningBalances(query);
+  const includeCosts = await hasModulePermission(c.env.DB, c.get('account'), 'supply_cost', 'view');
+  const data = await new ReturnsCostsService(c.env.DB).listOpeningBalances(query, includeCosts);
   return c.json(success(data, c.get('requestId')));
 });
 
-returnsCostsRoutes.post('/inventory/opening-balances', requireModule('inventory', 'edit'), async (c) => {
+returnsCostsRoutes.post('/inventory/opening-balances', requireModule('inventory', 'edit'), requireModule('supply_cost', 'edit'), async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, createOpeningBalanceSchema);
   const data = await new ReturnsCostsService(c.env.DB).createOpeningBalance(body, actor.id);
   return c.json(success(data, c.get('requestId')), 201);
 });
 
-returnsCostsRoutes.post('/inventory/opening-balances/:id/confirm', requireModule('inventory', 'edit'), async (c) => {
+returnsCostsRoutes.post('/inventory/opening-balances/:id/confirm', requireModule('inventory', 'edit'), requireModule('supply_cost', 'edit'), async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const id = Number(c.req.param('id'));
   await new ReturnsCostsService(c.env.DB).confirmOpeningBalance(id, actor.id);

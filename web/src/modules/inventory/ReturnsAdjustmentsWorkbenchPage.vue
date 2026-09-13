@@ -110,7 +110,7 @@
       <!-- Tab 3: 管理员库存调整 -->
       <el-tab-pane label="管理员库存调整" name="inventoryAdjustment">
         <div class="tab-toolbar">
-          <el-button type="danger" :icon="Plus" @click="showCreateAdjDialog = true">
+          <el-button v-if="authStore.isAdmin" type="danger" :icon="Plus" @click="showCreateAdjDialog = true">
             新建库存调整
           </el-button>
           <el-button :icon="Refresh" @click="loadAdjustments">刷新</el-button>
@@ -289,9 +289,11 @@ import {
   createInventoryAdjustment,
   fetchCostComponents,
 } from '@/api/returns-costs';
+import { useAuthStore } from '@/stores/auth';
 
 const activeTab = ref('salesReturn');
 const submitting = ref(false);
+const authStore = useAuthStore();
 
 // 1. 销售退回
 const srLoading = ref(false);

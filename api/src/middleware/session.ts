@@ -103,28 +103,34 @@ export const requireAdmin = createMiddleware<AppBindings>(async (c, next) => {
   await next();
 });
 
+export async function hasModulePermission(
+  db: D1Database,
+  account: { id: number; isAdmin: number } | undefined,
+  moduleName: string,
+  level: 'view' | 'edit' | 'archive',
+): Promise<boolean> {
+  if (!account) return false;
+  if (account.isAdmin === 1) return true;
+  const row = await db.prepare(
+      `SELECT can_view, can_edit, can_archive FROM account_permission
+       WHERE account_id = ? AND module = ?`,
+    )
+    .bind(account.id, moduleName)
+    .first<{ can_view: number; can_edit: number; can_archive: number }>();
+  return level === 'view'
+    ? row?.can_view === 1
+    : level === 'edit'
+      ? row?.can_edit === 1
+      : row?.can_archive === 1;
+}
+
 export function requireModule(moduleName: string, level: 'view' | 'edit' | 'archive') {
   return createMiddleware<AppBindings>(async (c, next) => {
     const account = c.get('account');
     if (!account) {
       throw new AppError('UNAUTHENTICATED', '请先登录后再操作。');
     }
-    if (account.isAdmin === 1) {
-      await next();
-      return;
-    }
-    const row = await c.env.DB.prepare(
-      `SELECT can_view, can_edit, can_archive FROM account_permission
-       WHERE account_id = ? AND module = ?`,
-    )
-      .bind(account.id, moduleName)
-      .first<{ can_view: number; can_edit: number; can_archive: number }>();
-    const allowed =
-      level === 'view'
-        ? row?.can_view === 1
-        : level === 'edit'
-          ? row?.can_edit === 1
-          : row?.can_archive === 1;
+    const allowed = await hasModulePermission(c.env.DB, account, moduleName, level);
     if (!allowed) {
       throw new AppError('FORBIDDEN', '没有权限做这件事。请联系管理员开通对应功能后再试。');
     }

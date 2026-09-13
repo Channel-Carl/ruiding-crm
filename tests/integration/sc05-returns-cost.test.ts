@@ -49,7 +49,19 @@ describe('SC-05: 异常退回、纠错、采购退货、管理员库存调整与
       VALUES (8851, 'sc05_admin', 'sc05_admin', 'pbkdf2-sha256', 1000, 's', 'h', 'SC05 管理员', 1, 1, 0, '${NOW}', 1, '${NOW}', '${NOW}');
     `).run();
 
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO account (id, username, username_normalized, password_algorithm, password_iterations,
+        password_salt, password_hash, display_name, is_admin, is_active, must_change_password,
+        password_changed_at, row_version, created_at, updated_at)
+      VALUES (8852, 'sc05_procurement_only', 'sc05_procurement_only', 'pbkdf2-sha256', 1000,
+        's', 'h', '仅采购角色', 0, 1, 0, '${NOW}', 1, '${NOW}', '${NOW}');
+      INSERT OR IGNORE INTO account_permission (
+        account_id, module, can_view, can_edit, can_archive, updated_at, updated_by_account_id
+      ) VALUES (8852, 'procurement', 1, 1, 0, '${NOW}', 8851);
+    `).run();
+
     await createTestSession(env.DB, 8851, 'token_sc05_admin');
+    await createTestSession(env.DB, 8852, 'token_sc05_procurement_only');
   });
 
   it('验证 migration 0022 & 0023 应用后外键检查为 0', async () => {
@@ -239,18 +251,18 @@ describe('SC-05: 异常退回、纠错、采购退货、管理员库存调整与
 
     // 设备 A：已被销售交付发给客户
     const invResA = await env.DB.prepare(`
-      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
-      VALUES ('RD', 'SC05-RET-01', 'SN-SC05-BLOCKED', 'SN-SC05-BLOCKED', (SELECT id FROM product LIMIT 1), ?, 'company', 'customer', 'sale', 'qualified', 1, '${NOW}', '${NOW}')
+      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, receipt_item_id, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
+      VALUES ('RD', 'SC05-RET-01', 'SN-SC05-BLOCKED', 'SN-SC05-BLOCKED', (SELECT id FROM product LIMIT 1), ?, ?, 'company', 'customer', 'sale', 'qualified', 1, '${NOW}', '${NOW}')
       RETURNING id
-    `).bind(supIdPr).first<{ id: number }>();
+    `).bind(supIdPr, griId).first<{ id: number }>();
     const invItemA = invResA!.id;
 
     // 设备 B：正常在库未被占用
     const invResB = await env.DB.prepare(`
-      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
-      VALUES ('RD', 'SC05-RET-01', 'SN-SC05-FREE', 'SN-SC05-FREE', (SELECT id FROM product LIMIT 1), ?, 'company', 'company', 'sale', 'qualified', 1, '${NOW}', '${NOW}')
+      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, receipt_item_id, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
+      VALUES ('RD', 'SC05-RET-01', 'SN-SC05-FREE', 'SN-SC05-FREE', (SELECT id FROM product LIMIT 1), ?, ?, 'company', 'company', 'sale', 'qualified', 1, '${NOW}', '${NOW}')
       RETURNING id
-    `).bind(supIdPr).first<{ id: number }>();
+    `).bind(supIdPr, griId).first<{ id: number }>();
     const invItemB = invResB!.id;
 
     // 2. 试图退货已在客户处或已被占用的设备 -> 守卫阻止抛错
@@ -284,6 +296,15 @@ describe('SC-05: 异常退回、纠错、采购退货、管理员库存调整与
     });
     expect(prRes.status).toBe(201);
     const prId = ((await prRes.json()) as any).data.id;
+
+    const redactedDetailRes = await call(`/api/v1/purchase-returns/${prId}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=token_sc05_procurement_only` },
+    });
+    expect(redactedDetailRes.status).toBe(200);
+    const redactedDetail = (await redactedDetailRes.json()) as {
+      data: { items: Array<Record<string, unknown>> };
+    };
+    expect(redactedDetail.data.items[0]).not.toHaveProperty('refund_amount_cents');
 
     // 4. 执行退货出库 (POST /api/v1/purchase-returns/:id/ship)
     const shipRes = await call(`/api/v1/purchase-returns/${prId}/ship`, {

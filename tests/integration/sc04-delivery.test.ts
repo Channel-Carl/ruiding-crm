@@ -158,6 +158,18 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
       RETURNING id
     `).bind(contractItemId).first<{ id: number }>();
     const assetId = aRes!.id;
+    await env.DB.prepare(`
+      INSERT INTO contract_item_fulfillment_baseline (
+        contract_item_id, historical_fulfilled_quantity, verified_by_account_id,
+        evidence_notes, verified_at, created_at, updated_at
+      ) VALUES (?, 0, 8841, '新合同无历史交付', '${NOW}', '${NOW}', '${NOW}')
+    `).bind(contractItemId).run();
+    await env.DB.prepare(`
+      INSERT INTO supply_allocation (
+        contract_item_id, allocation_source_type, inventory_item_id,
+        allocated_quantity, status, created_at, updated_at
+      ) VALUES (?, 'on_hand_item', ?, 1, 'active', '${NOW}', '${NOW}')
+    `).bind(contractItemId, invItemId).run();
 
     // 4. 创建交付单
     const createRes = await call('/api/v1/deliveries', {
@@ -170,6 +182,7 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
         recipientName: '张教授',
         recipientPhone: '13900008400',
         shippingAddress: '清华大学生命科学馆201',
+        idempotencyKey: 'sc04-create-delivery-1',
         items: [
           {
             contractItemId,
@@ -184,7 +197,13 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
     const deliveryId = createJson.data.id;
     expect(deliveryId).toBeDefined();
 
-    // 5. 发货确认
+    // 5. 备货并发货确认
+    const readyRes = await call(`/api/v1/deliveries/${deliveryId}/ready`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ rowVersion: 1, idempotencyKey: 'sc04-ready-delivery-1' }),
+    });
+    expect(readyRes.status).toBe(200);
     const shipRes = await call(`/api/v1/deliveries/${deliveryId}/ship`, {
       method: 'POST',
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
@@ -192,7 +211,8 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
         shippedDate: '2026-09-12',
         carrierName: '顺丰特快',
         trackingNo: 'SF8400001-FAST',
-        rowVersion: 1,
+        rowVersion: 2,
+        idempotencyKey: 'sc04-ship-delivery-1',
       }),
     });
     expect(shipRes.status).toBe(200);
@@ -230,6 +250,8 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
             receivedQuantity: 1,
           },
         ],
+        rowVersion: 3,
+        idempotencyKey: 'sc04-receive-delivery-1',
       }),
     });
     expect(receiveRes.status).toBe(200);
@@ -278,6 +300,18 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
       RETURNING id
     `).bind(contractItemId).first<{ id: number }>();
     const assetId = aRes!.id;
+    await env.DB.prepare(`
+      INSERT INTO contract_item_fulfillment_baseline (
+        contract_item_id, historical_fulfilled_quantity, verified_by_account_id,
+        evidence_notes, verified_at, created_at, updated_at
+      ) VALUES (?, 0, 8841, '新合同无历史交付', '${NOW}', '${NOW}', '${NOW}')
+    `).bind(contractItemId).run();
+    await env.DB.prepare(`
+      INSERT INTO supply_allocation (
+        contract_item_id, allocation_source_type, inventory_item_id,
+        allocated_quantity, status, created_at, updated_at
+      ) VALUES (?, 'on_hand_item', ?, 1, 'active', '${NOW}', '${NOW}')
+    `).bind(contractItemId, invItemId).run();
 
     // 2. 创建交付单并确认发货
     const createRes = await call('/api/v1/deliveries', {
@@ -286,16 +320,23 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
       body: JSON.stringify({
         contractId,
         items: [{ contractItemId, inventoryItemId: invItemId, quantity: 1 }],
+        idempotencyKey: 'sc04-create-delivery-2',
       }),
     });
     const deliveryId = ((await createRes.json()) as any).data.id;
 
+    await call(`/api/v1/deliveries/${deliveryId}/ready`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ rowVersion: 1, idempotencyKey: 'sc04-ready-delivery-2' }),
+    });
     await call(`/api/v1/deliveries/${deliveryId}/ship`, {
       method: 'POST',
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       body: JSON.stringify({
         shippedDate: '2026-09-12',
-        rowVersion: 1,
+        rowVersion: 2,
+        idempotencyKey: 'sc04-ship-delivery-2',
       }),
     });
 
@@ -309,7 +350,7 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       body: JSON.stringify({
         reason: '库房扫错条码，实际未发货出库',
-        rowVersion: 2,
+        rowVersion: 3,
       }),
     });
     expect(revRes.status).toBe(200);

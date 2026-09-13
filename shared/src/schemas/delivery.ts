@@ -7,6 +7,15 @@ export const deliveryItemInputSchema = z.object({
   inventoryBatchId: z.number().int().positive().optional(),
   targetAssetId: z.number().int().positive().optional(),
   quantity: z.number().int().positive(),
+}).superRefine((value, ctx) => {
+  const sourceCount = Number(value.inventoryItemId !== undefined) + Number(value.inventoryBatchId !== undefined);
+  if (sourceCount !== 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '交付明细必须且只能选择一个库存来源',
+      path: ['inventoryItemId'],
+    });
+  }
 });
 export type DeliveryItemInput = z.infer<typeof deliveryItemInputSchema>;
 
@@ -21,6 +30,15 @@ export const createDeliveryOrderSchema = z.object({
   directPurchaseOrderId: z.number().int().positive().nullable().optional(),
   remark: z.string().trim().max(1000).optional(),
   items: z.array(deliveryItemInputSchema).min(1, '至少添加一项交付明细'),
+  idempotencyKey: z.string().trim().min(1).max(128),
+}).superRefine((value, ctx) => {
+  if (value.isDirectShip !== Boolean(value.directPurchaseOrderId)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '厂家直发标记与直发采购单必须同时设置',
+      path: ['directPurchaseOrderId'],
+    });
+  }
 });
 export type CreateDeliveryOrderInput = z.infer<typeof createDeliveryOrderSchema>;
 
@@ -36,11 +54,17 @@ export const updateDeliveryOrderSchema = z.object({
 });
 export type UpdateDeliveryOrderInput = z.infer<typeof updateDeliveryOrderSchema>;
 
+export const readyDeliveryOrderSchema = z.object({
+  rowVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(128),
+});
+export type ReadyDeliveryOrderInput = z.infer<typeof readyDeliveryOrderSchema>;
+
 export const shipDeliveryOrderSchema = z.object({
   shippedDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, '发货日期格式应为 YYYY-MM-DD'),
   carrierName: z.string().trim().max(100).optional(),
   trackingNo: z.string().trim().max(100).optional(),
-  idempotencyKey: z.string().trim().max(128).optional(),
+  idempotencyKey: z.string().trim().min(1).max(128),
   rowVersion: z.number().int().positive(),
 });
 export type ShipDeliveryOrderInput = z.infer<typeof shipDeliveryOrderSchema>;
@@ -55,6 +79,20 @@ export const receiveDeliveryOrderSchema = z.object({
   recipientSignName: z.string().trim().max(100).optional(),
   notes: z.string().trim().max(1000).optional(),
   items: z.array(deliveryReceiptItemInputSchema).min(1, '至少包含一项签收明细'),
+  rowVersion: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(1).max(128),
+}).superRefine((value, ctx) => {
+  const ids = new Set<number>();
+  value.items.forEach((item, index) => {
+    if (ids.has(item.deliveryItemId)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '同一交付明细不能重复提交',
+        path: ['items', index, 'deliveryItemId'],
+      });
+    }
+    ids.add(item.deliveryItemId);
+  });
 });
 export type ReceiveDeliveryOrderInput = z.infer<typeof receiveDeliveryOrderSchema>;
 

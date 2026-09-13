@@ -1192,7 +1192,16 @@ export class ContractService {
         );
       }
     }
-    if (items.length > 0) {
+    const assetGeneratingItems = await this.db
+      .prepare(
+        `SELECT ci.id
+         FROM contract_item ci
+         JOIN product p ON p.id = ci.product_id
+         WHERE ci.contract_id = ? AND p.creates_customer_asset = 1`,
+      )
+      .bind(current.id)
+      .all<{ id: number }>();
+    if (assetGeneratingItems.results.length > 0) {
       const endUser = await this.db
         .prepare(
           `SELECT organization_unit_id FROM contract_party WHERE contract_id = ? AND role = 'end_user' LIMIT 1`,
@@ -1202,7 +1211,7 @@ export class ContractService {
       if (!endUser) {
         throw new AppError(
           'CONTRACT_SIGN_INCOMPLETE',
-          '合同已有产品明细，签署前需要指定最终用户，否则无法生成设备台账',
+          '合同包含需要生成设备台账的产品，签署前需要指定最终用户',
         );
       }
     }
@@ -1336,18 +1345,37 @@ export class ContractService {
       .bind(contractId)
       .first<{ organization_unit_id: number }>();
     if (!endUser) {
-      const items = await this.repo().items(contractId);
-      if (items.length > 0) {
+      const count = await this.db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM contract_item ci
+           JOIN product p ON p.id = ci.product_id
+           WHERE ci.contract_id = ? AND p.creates_customer_asset = 1`,
+        )
+        .bind(contractId)
+        .first<{ count: number }>();
+      if ((count?.count ?? 0) > 0) {
         warnings.push('未指定最终用户，已跳过设备台账占位');
       }
       return warnings;
     }
 
     const items = await this.repo().items(contractId);
+    const generatingRows = await this.db
+      .prepare(
+        `SELECT ci.id
+         FROM contract_item ci
+         JOIN product p ON p.id = ci.product_id
+         WHERE ci.contract_id = ? AND p.creates_customer_asset = 1`,
+      )
+      .bind(contractId)
+      .all<{ id: number }>();
+    const generatingItemIds = new Set(generatingRows.results.map((row) => row.id));
     const assetService = new AssetService(this.db);
     const assetRepo = new AssetRepository(this.db);
 
     for (const item of items) {
+      if (!generatingItemIds.has(item.id)) continue;
       const existing = await assetRepo.generatedQuantityForItem(item.id);
       const remaining = item.quantity - existing;
       if (remaining <= 0) continue;

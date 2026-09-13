@@ -5,8 +5,11 @@ import type {
   CreatePurchaseOrderInput,
   OrderPurchaseOrderInput,
   CancelPurchaseOrderInput,
+  CancelPurchaseOrderItemQuantityInput,
+  ChangePurchaseOrderItemPriceInput,
   PurchaseOrderQuery,
   UpdateLogisticsBatchInput,
+  ReverseGoodsReceiptInput,
 } from '@ruiding/shared';
 
 export interface PurchaseOrderListItem {
@@ -14,10 +17,10 @@ export interface PurchaseOrderListItem {
   order_no: string;
   supplier_id: number;
   supplier_name: string;
-  currency: string;
-  fx_rate: number;
+  currency?: string;
+  fx_rate?: number;
   status: string;
-  total_amount_cents: number;
+  total_amount_cents?: number;
   owner_account_id: number;
   owner_name: string;
   order_date: string | null;
@@ -42,10 +45,10 @@ export interface PurchaseOrderDetailData {
     ordered_quantity: number;
     cancelled_quantity: number;
     received_quantity: number;
-    unit_price_cents: number;
-    total_price_cents: number;
-    currency: string;
-    fx_rate: number;
+    unit_price_cents?: number;
+    total_price_cents?: number;
+    currency?: string;
+    fx_rate?: number;
     expected_date: string | null;
     remark: string | null;
   }>;
@@ -69,6 +72,7 @@ export interface PurchaseOrderDetailData {
     received_by_name: string;
     remark: string | null;
     created_at: string;
+    row_version: number;
   }>;
 }
 
@@ -169,5 +173,37 @@ export async function confirmGoodsReceipt(
   return apiRequest(`/api/v1/goods-receipts/${receiptId}/confirm`, {
     method: 'POST',
     body: JSON.stringify({ items }),
+  });
+}
+
+export async function cancelPurchaseOrderItemQuantity(
+  purchaseOrderId: number,
+  itemId: number,
+  input: CancelPurchaseOrderItemQuantityInput,
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/v1/purchase-orders/${purchaseOrderId}/items/${itemId}/cancel-quantity`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function changePurchaseOrderItemPrice(
+  purchaseOrderId: number,
+  itemId: number,
+  input: ChangePurchaseOrderItemPriceInput,
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/v1/purchase-orders/${purchaseOrderId}/items/${itemId}/change-price`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function reverseGoodsReceipt(
+  receiptId: number,
+  input: ReverseGoodsReceiptInput,
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/v1/goods-receipts/${receiptId}/reverse`, {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
 }
