@@ -13,6 +13,7 @@ const OPP_B = `3D商机B-${STAMP}`;
 const CONTRACT_TITLE = `3D合同-${STAMP}`;
 
 let sessionToken = '';
+let worldSequence = 0;
 
 async function ensureApiSession(page: Page): Promise<void> {
   if (sessionToken) return;
@@ -54,10 +55,12 @@ async function loginAdmin(page: Page) {
 async function seedWorld(
   page: Page,
 ): Promise<{ oppAId: number; oppBId: number; contractId: number }> {
+  const suffix = worldSequence === 0 ? '' : `-${worldSequence}`;
+  worldSequence += 1;
   const postOrg = await api<{ data?: { id: number }; error?: { message: string } }>(
     page,
     '/api/v1/organization-units',
-    { method: 'POST', data: { type: 'university', name: ORG } },
+    { method: 'POST', data: { type: 'university', name: `${ORG}${suffix}` } },
   );
   expect(postOrg.status, postOrg.data.error?.message ?? 'create org').toBe(201);
   const orgId = (postOrg.data as { data: { id: number } }).data.id;
@@ -71,15 +74,19 @@ async function seedWorld(
     expect(created.status, created.data.error?.message ?? 'create opp').toBe(201);
     return created.data.data.id;
   }
-  const oppAId = await createOpp(OPP_A);
-  const oppBId = await createOpp(OPP_B);
+  const oppAId = await createOpp(`${OPP_A}${suffix}`);
+  const oppBId = await createOpp(`${OPP_B}${suffix}`);
 
   const contract = await api<{ data: { id: number }; error?: { message: string } }>(
     page,
     '/api/v1/contracts',
     {
       method: 'POST',
-      data: { title: CONTRACT_TITLE, amountCents: 300000, opportunityIds: [oppAId, oppBId] },
+      data: {
+        title: `${CONTRACT_TITLE}${suffix}`,
+        amountCents: 300000,
+        opportunityIds: [oppAId, oppBId],
+      },
     },
   );
   expect(contract.status, contract.data.error?.message ?? 'create contract').toBe(201);
@@ -215,6 +222,64 @@ test('3D-1/2/5: draft with parties/items/plan, line totals stay synchronized the
     expect(opp.status).toBe('won');
     expect(opp.wonDate).not.toBeNull();
   }
+});
+
+test('3D-6: signing saves locally added product lines before the status transition', async ({
+  page,
+}) => {
+  await loginAdmin(page);
+  const world = await seedWorld(page);
+  const fetchDetail = async () =>
+    (
+      (await (
+        await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${world.contractId}`)
+      ).data) as { data: { rowVersion: number } }
+    ).data;
+  const detail = await fetchDetail();
+  const partiesPut = await api<{ error?: { message: string } }>(
+    page,
+    `/api/v1/contracts/${world.contractId}/parties`,
+    {
+      method: 'PUT',
+      data: {
+        parties: [
+          { organizationUnitId: 1, role: 'buyer', nameSnapshot: `买方-${STAMP}` },
+          { organizationUnitId: 1, role: 'end_user', nameSnapshot: `用户组-${STAMP}` },
+        ],
+        rowVersion: detail.rowVersion,
+      },
+    },
+  );
+  expect(partiesPut.status, partiesPut.data.error?.message ?? 'save parties').toBe(200);
+
+  await page.goto(`/contracts/${world.contractId}`);
+  await expect(page.getByRole('heading', { name: '产品明细' })).toBeVisible();
+  await page.getByRole('button', { name: '添加产品行' }).click();
+  const productInputs = page.locator('#contract-products input');
+  await productInputs.nth(0).fill('Auto');
+  await productInputs.nth(1).fill('Save-1');
+  await productInputs.nth(2).fill('签署时保存的产品');
+  await productInputs.nth(3).fill('2');
+  await productInputs.nth(4).fill('1500');
+
+  await page.getByRole('button', { name: '签署' }).click();
+  await page.getByRole('dialog').last().getByRole('button', { name: '确认签署' }).click();
+  await expect(page.getByRole('button', { name: '开始执行' })).toBeVisible({ timeout: 15_000 });
+
+  const signed = await api<{
+    data: {
+      amountCents: number;
+      items: Array<{ brandSnapshot: string; modelSnapshot: string; quantity: number }>;
+    };
+  }>(page, `/api/v1/contracts/${world.contractId}`);
+  expect(signed.status).toBe(200);
+  expect(signed.data.data.amountCents).toBe(300000);
+  expect(signed.data.data.items).toHaveLength(1);
+  expect(signed.data.data.items[0]).toMatchObject({
+    brandSnapshot: 'Auto',
+    modelSnapshot: 'Save-1',
+    quantity: 2,
+  });
 });
 
 test('3D-3/4: partial receipts, overdue second term, void and reversal keep facts straight', async ({

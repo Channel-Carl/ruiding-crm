@@ -61,7 +61,7 @@ const receiptItems = ref<Array<{
   receivedQuantity: number;
   receivingQuantity: number;
   qualityStatus: 'qualified' | 'pending_inspection' | 'unqualified';
-  serialNosText: string;
+  serialNos: string[];
   batchNo: string;
 }>>([]);
 
@@ -148,7 +148,10 @@ function openReceiptDialog() {
     receivedQuantity: it.received_quantity,
     receivingQuantity: Math.max(0, it.ordered_quantity - it.cancelled_quantity - it.received_quantity),
     qualityStatus: 'qualified' as const,
-    serialNosText: '',
+    serialNos: Array.from(
+      { length: Math.max(0, it.ordered_quantity - it.cancelled_quantity - it.received_quantity) },
+      () => '',
+    ),
     batchNo: '',
   })).filter((it) => it.receivingQuantity > 0);
 
@@ -159,6 +162,30 @@ function openReceiptDialog() {
 
   if (!receiptIdempotencyKey.value) receiptIdempotencyKey.value = crypto.randomUUID();
   showReceiptDialog.value = true;
+}
+
+function syncSerialRows(item: typeof receiptItems.value[number]) {
+  if (item.inventoryMode !== 'serial') return;
+
+  const targetLength = Math.max(0, item.receivingQuantity);
+  if (item.serialNos.length > targetLength) {
+    item.serialNos.splice(targetLength);
+  } else {
+    item.serialNos.push(...Array.from({ length: targetLength - item.serialNos.length }, () => ''));
+  }
+}
+
+function addSerialRow(item: typeof receiptItems.value[number]) {
+  const remainingQuantity = item.orderedQuantity - item.receivedQuantity;
+  if (item.receivingQuantity >= remainingQuantity) return;
+
+  item.receivingQuantity += 1;
+  syncSerialRows(item);
+}
+
+function removeSerialRow(item: typeof receiptItems.value[number], index: number) {
+  item.serialNos.splice(index, 1);
+  item.receivingQuantity -= 1;
 }
 
 function money(amount: number | undefined, currency = data.value?.order.currency): string {
@@ -259,12 +286,9 @@ async function submitReceipt() {
   // 验证序列号
   for (const it of activeItems) {
     if (it.inventoryMode === 'serial') {
-      const serials = it.serialNosText
-        .split(/[\n,;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const serials = it.serialNos.map((serialNo) => serialNo.trim()).filter(Boolean);
       if (serials.length !== it.receivingQuantity) {
-        ElMessage.warning(`型号 ${it.model} 填写的序列号数量 (${serials.length}) 与收货数量 (${it.receivingQuantity}) 不一致`);
+        ElMessage.warning(`请补全 ${it.model} 的 ${it.receivingQuantity} 个设备序列号`);
         return;
       }
     }
@@ -289,10 +313,7 @@ async function submitReceipt() {
       purchaseOrderItemId: it.purchaseOrderItemId,
       serialNos:
         it.inventoryMode === 'serial'
-          ? it.serialNosText
-              .split(/[\n,;]+/)
-              .map((s) => s.trim())
-              .filter(Boolean)
+          ? it.serialNos.map((serialNo) => serialNo.trim()).filter(Boolean)
           : undefined,
       batchNo: it.inventoryMode === 'batch' ? it.batchNo.trim() || undefined : undefined,
     }));
@@ -550,6 +571,7 @@ onMounted(() => {
                 v-model="it.receivingQuantity"
                 :min="0"
                 :max="it.orderedQuantity - it.receivedQuantity"
+                @change="syncSerialRows(it)"
               />
             </el-form-item>
             <el-form-item label="质检品质" label-width="80px">
@@ -562,15 +584,28 @@ onMounted(() => {
           </div>
 
           <div v-if="it.inventoryMode === 'serial' && it.receivingQuantity > 0" style="margin-top: 8px">
-            <div style="font-size: 13px; color: #4b5563; margin-bottom: 4px">
-              录入设备序列号（每行或逗号隔开一个，需正好 {{ it.receivingQuantity }} 个）：
+            <div class="serial-entry-header">
+              <div>
+                <div class="serial-entry-title">设备序列号</div>
+                <div class="serial-entry-tip">每台设备单独录入；当前 {{ it.receivingQuantity }} 台</div>
+              </div>
+              <el-button
+                text
+                type="primary"
+                :disabled="it.receivingQuantity >= it.orderedQuantity - it.receivedQuantity"
+                @click="addSerialRow(it)"
+              >
+                + 添加一台
+              </el-button>
             </div>
-            <el-input
-              v-model="it.serialNosText"
-              type="textarea"
-              :rows="3"
-              placeholder="例如：\nSN-2026-001\nSN-2026-002"
-            />
+            <div v-for="(_, index) in it.serialNos" :key="index" class="serial-entry-row">
+              <span class="serial-entry-index">{{ index + 1 }}</span>
+              <el-input
+                v-model="it.serialNos[index]"
+                :placeholder="`设备 ${index + 1} 的序列号，例如 SN-2026-00${index + 1}`"
+              />
+              <el-button text type="danger" @click="removeSerialRow(it, index)">删除</el-button>
+            </div>
           </div>
 
           <div v-else-if="it.inventoryMode === 'batch' && it.receivingQuantity > 0" style="margin-top: 8px">
@@ -672,5 +707,40 @@ onMounted(() => {
   font-size: 14px;
   margin-bottom: 8px;
   color: #1f2937;
+}
+.serial-entry-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.serial-entry-title {
+  font-size: 13px;
+  color: #374151;
+  font-weight: 600;
+}
+.serial-entry-tip {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #6b7280;
+}
+.serial-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.serial-entry-index {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #eaf2ff;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 600;
 }
 </style>

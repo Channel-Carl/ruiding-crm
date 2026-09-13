@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue';
+import { computed, ref, onMounted, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
@@ -7,8 +7,10 @@ import {
   createDeliveryOrder,
   type DeliveryOrderListItem,
 } from '../../api/delivery';
-import { DELIVERY_ORDER_STATUS_LABELS } from '@ruiding/shared';
+import { DELIVERY_ORDER_STATUS_LABELS, type ContractListItem } from '@ruiding/shared';
 import { useAuthStore } from '../../stores/auth';
+import { listContracts } from '../../api/contract';
+import { getContractSupplyOverview, type ContractItemSupplyOverview } from '../../api/allocation';
 
 const router = useRouter();
 const route = useRoute();
@@ -30,6 +32,8 @@ const contractIdFilter = ref<number | undefined>(
 const showCreateDialog = ref(false);
 const submitting = ref(false);
 const createIdempotencyKey = ref('');
+const contractOptions = ref<ContractListItem[]>([]);
+const supplyOverview = ref<ContractItemSupplyOverview[]>([]);
 const createForm = ref({
   contractId: undefined as number | undefined,
   carrierName: '',
@@ -43,10 +47,86 @@ const createForm = ref({
       contractItemId: undefined as number | undefined,
       inventoryItemId: undefined as number | undefined,
       inventoryBatchId: undefined as number | undefined,
+      sourceKey: '',
       quantity: 1,
     },
   ],
 });
+
+type DeliveryFormItem = typeof createForm.value.items[number];
+
+const deliveryContractItems = computed(() =>
+  supplyOverview.value.filter((item) =>
+    item.allocations.some((allocation) =>
+      allocation.allocationSourceType === 'on_hand_item' || allocation.allocationSourceType === 'on_hand_batch',
+    ),
+  ),
+);
+
+async function loadContractOptions() {
+  try {
+    const result = await listContracts({ page: 1, pageSize: 100, archived: 'false' });
+    contractOptions.value = result.items;
+  } catch (err: any) {
+    ElMessage.error(err.message || '加载合同选项失败');
+  }
+}
+
+async function handleContractChange(contractId?: number) {
+  supplyOverview.value = [];
+  createForm.value.items.forEach((item) => {
+    item.contractItemId = undefined;
+    item.inventoryItemId = undefined;
+    item.inventoryBatchId = undefined;
+    item.sourceKey = '';
+    item.quantity = 1;
+  });
+  if (!contractId) return;
+
+  try {
+    supplyOverview.value = await getContractSupplyOverview(contractId);
+  } catch (err: any) {
+    ElMessage.error(err.message || '加载可交付明细失败');
+  }
+}
+
+function handleContractItemChange(item: DeliveryFormItem) {
+  item.inventoryItemId = undefined;
+  item.inventoryBatchId = undefined;
+  item.sourceKey = '';
+  item.quantity = 1;
+}
+
+function sourceOptions(item: DeliveryFormItem) {
+  const overview = supplyOverview.value.find((entry) => entry.contractItemId === item.contractItemId);
+  if (!overview) return [];
+  return overview.allocations
+    .filter((allocation) => allocation.allocationSourceType === 'on_hand_item' || allocation.allocationSourceType === 'on_hand_batch')
+    .map((allocation) => {
+      const isSerial = allocation.allocationSourceType === 'on_hand_item';
+      const id = isSerial ? allocation.inventoryItemId : allocation.inventoryBatchId;
+      return {
+        key: `${isSerial ? 'item' : 'batch'}:${id}`,
+        inventoryItemId: isSerial ? id : undefined,
+        inventoryBatchId: isSerial ? undefined : id,
+        maxQuantity: allocation.allocatedQuantity,
+        label: isSerial
+          ? `序列号设备 #${id} · ${allocation.serialNo || '未录入序列号'}`
+          : `库存批次 #${id} · ${allocation.batchNo || '未命名批次'}（已分配 ${allocation.allocatedQuantity}）`,
+      };
+    });
+}
+
+function handleSourceChange(item: DeliveryFormItem) {
+  const selected = sourceOptions(item).find((option) => option.key === item.sourceKey);
+  item.inventoryItemId = selected?.inventoryItemId;
+  item.inventoryBatchId = selected?.inventoryBatchId;
+  item.quantity = selected?.inventoryItemId ? 1 : Math.min(item.quantity, selected?.maxQuantity ?? 1);
+}
+
+function selectedSource(item: DeliveryFormItem) {
+  return sourceOptions(item).find((option) => option.key === item.sourceKey);
+}
 
 async function loadData() {
   loading.value = true;
@@ -90,10 +170,12 @@ function openCreate() {
         contractItemId: undefined,
         inventoryItemId: undefined,
         inventoryBatchId: undefined,
+        sourceKey: '',
         quantity: 1,
       },
     ],
   };
+  if (createForm.value.contractId) void handleContractChange(createForm.value.contractId);
   showCreateDialog.value = true;
 }
 
@@ -102,6 +184,7 @@ function addItemRow() {
     contractItemId: undefined,
     inventoryItemId: undefined,
     inventoryBatchId: undefined,
+    sourceKey: '',
     quantity: 1,
   });
 }
@@ -155,6 +238,7 @@ async function submitCreate() {
 
 onMounted(() => {
   loadData();
+  loadContractOptions();
 });
 </script>
 
@@ -282,8 +366,22 @@ onMounted(() => {
     <!-- 新建交付单弹窗 -->
     <el-dialog v-model="showCreateDialog" title="新建交付单" width="680px">
       <el-form label-width="100px">
-        <el-form-item label="合同ID" required>
-          <el-input-number v-model="createForm.contractId" :controls="false" style="width: 200px" />
+        <el-form-item label="关联合同" required>
+          <el-select
+            v-model="createForm.contractId"
+            filterable
+            clearable
+            placeholder="选择关联合同"
+            style="width: 100%"
+            @change="handleContractChange"
+          >
+            <el-option
+              v-for="contract in contractOptions"
+              :key="contract.id"
+              :label="`${contract.contractNo} · ${contract.title || '未填写主题'}`"
+              :value="contract.id"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="收件人">
           <el-input v-model="createForm.recipientName" placeholder="收件人姓名" />
@@ -306,27 +404,38 @@ onMounted(() => {
 
         <div style="font-weight: 600; margin: 16px 0 8px">交付明细</div>
         <div v-for="(it, idx) in createForm.items" :key="idx" class="item-form-row">
-          <el-input-number
+          <el-select
             v-model="it.contractItemId"
-            placeholder="合同明细ID"
-            :controls="false"
-            style="width: 140px"
-          />
-          <el-input-number
-            v-model="it.inventoryItemId"
-            placeholder="现货设备ID(可选)"
-            :controls="false"
-            style="width: 160px"
-          />
-          <el-input-number
-            v-model="it.inventoryBatchId"
-            placeholder="库存批次ID(二选一)"
-            :controls="false"
-            style="width: 170px"
-          />
+            placeholder="选择合同明细"
+            style="width: 220px"
+            @change="handleContractItemChange(it)"
+          >
+            <el-option
+              v-for="contractItem in deliveryContractItems"
+              :key="contractItem.contractItemId"
+              :label="`第 ${contractItem.seqNo} 行 · ${contractItem.brandSnapshot} ${contractItem.modelSnapshot} · 待履约 ${contractItem.openGapQuantity ?? 0}`"
+              :value="contractItem.contractItemId"
+            />
+          </el-select>
+          <el-select
+            v-model="it.sourceKey"
+            placeholder="选择已分配库存"
+            :disabled="!it.contractItemId"
+            style="width: 260px"
+            @change="handleSourceChange(it)"
+          >
+            <el-option
+              v-for="source in sourceOptions(it)"
+              :key="source.key"
+              :label="source.label"
+              :value="source.key"
+            />
+          </el-select>
           <el-input-number
             v-model="it.quantity"
             :min="1"
+            :max="selectedSource(it)?.maxQuantity"
+            :disabled="!it.sourceKey"
             placeholder="数量"
             style="width: 110px"
           />

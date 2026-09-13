@@ -4,6 +4,7 @@ import { ref, watch } from 'vue';
 const props = defineProps<{
   modelValue: boolean;
   initialDate: string;
+  loading?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -54,7 +55,7 @@ function onConfirm() {
     </el-form>
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" @click="onConfirm">确认签署</el-button>
+      <el-button type="primary" :loading="loading" @click="onConfirm">确认签署</el-button>
     </template>
   </el-dialog>
 </template>

@@ -131,6 +131,10 @@ const endUserContactId = ref(0);
 const linkedOpportunityId = ref<number | null>(null);
 const linkedOpportunityLabel = ref('');
 const productRows = ref<ProductRow[]>([]);
+const draftSaving = ref(false);
+const signing = ref(false);
+let draftSavePromise: Promise<void> | null = null;
+let productSavePromise: Promise<void> | null = null;
 const assetSerialRows = ref<AssetSerialRow[]>([]);
 const assetSerialSaving = ref(false);
 const assetSerialPage = ref(1);
@@ -501,18 +505,67 @@ function warrantyMonthsFromDates(): number {
   return Math.max(0, months);
 }
 
-async function onSaveBasics() {
+function productItemsForSave() {
+  const months = warrantyMonthsFromDates();
+  return productRows.value
+    .filter((row) => row.brandSnapshot.trim() && row.modelSnapshot.trim())
+    .map((row, index) => {
+      const unitCents = Math.round(Number(row.unitPriceYuan || 0) * 100);
+      const qty = row.quantity > 0 ? row.quantity : 1;
+      return {
+        seqNo: index + 1,
+        productId: row.productId,
+        brandSnapshot: row.brandSnapshot.trim(),
+        modelSnapshot: row.modelSnapshot.trim(),
+        description: row.description.trim() || `${row.brandSnapshot} ${row.modelSnapshot}`,
+        quantity: qty,
+        unitPriceCents: unitCents,
+        warrantyMonths: months,
+        warrantyStartRule: warrantyStart.value ? ('specified' as const) : ('installation' as const),
+        specifiedWarrantyStartDate: warrantyStart.value || null,
+      };
+    });
+}
+
+async function persistProductRows() {
+  if (!detail.value || !canViewAmount.value) return;
+  if (productSavePromise) return productSavePromise;
+
+  const contractId = detail.value.id;
+  const rowVersion = detail.value.rowVersion;
+  const save = (async () => {
+    detail.value = await putItems(contractId, productItemsForSave(), rowVersion);
+    syncFromDetail();
+  })();
+  productSavePromise = save;
+  try {
+    await save;
+  } finally {
+    if (productSavePromise === save) productSavePromise = null;
+  }
+}
+
+async function persistDraft() {
   if (!detail.value) return;
-  await run(async () => {
+  if (draftSavePromise) return draftSavePromise;
+
+  const save = (async () => {
     let rowVersion = detail.value!.rowVersion;
     const actualAmountCents = Math.round(Number(editActualAmountYuan.value) * 100);
-    if (canViewActualAmount.value && (!Number.isSafeInteger(actualAmountCents) || actualAmountCents < 0)) {
+    if (
+      canViewActualAmount.value &&
+      (!Number.isSafeInteger(actualAmountCents) || actualAmountCents < 0)
+    ) {
       throw new Error('实际合同额必须是有效的非负金额');
     }
     await patchContract(detail.value!.id, {
       title: editTitle.value.trim() || '未命名合同',
       ...(canViewAmount.value
-        ? { amountCents: editAmountYuan.value.trim() ? Math.round(Number(editAmountYuan.value) * 100) : 0 }
+        ? {
+            amountCents: editAmountYuan.value.trim()
+              ? Math.round(Number(editAmountYuan.value) * 100)
+              : 0,
+          }
         : {}),
       ...(canViewActualAmount.value ? { actualAmountCents } : {}),
       rowVersion,
@@ -572,32 +625,23 @@ async function onSaveBasics() {
     detail.value = await getContract(detail.value.id);
     rowVersion = detail.value.rowVersion;
 
-    if (canViewAmount.value) {
-      const months = warrantyMonthsFromDates();
-      const items = productRows.value
-      .filter((row) => row.brandSnapshot.trim() && row.modelSnapshot.trim())
-      .map((row, index) => {
-        const unitCents = Math.round(Number(row.unitPriceYuan || 0) * 100);
-        const qty = row.quantity > 0 ? row.quantity : 1;
-        return {
-          seqNo: index + 1,
-          productId: row.productId,
-          brandSnapshot: row.brandSnapshot.trim(),
-          modelSnapshot: row.modelSnapshot.trim(),
-          description: row.description.trim() || `${row.brandSnapshot} ${row.modelSnapshot}`,
-          quantity: qty,
-          unitPriceCents: unitCents,
-          warrantyMonths: months,
-          warrantyStartRule: warrantyStart.value
-            ? ('specified' as const)
-            : ('installation' as const),
-          specifiedWarrantyStartDate: warrantyStart.value || null,
-        };
-      });
-      detail.value = await putItems(detail.value.id, items, rowVersion);
-    }
+    await persistProductRows();
     syncFromDetail();
-  }, '已保存');
+  })();
+  draftSavePromise = save;
+  draftSaving.value = true;
+  try {
+    await save;
+  } finally {
+    if (draftSavePromise === save) {
+      draftSavePromise = null;
+      draftSaving.value = false;
+    }
+  }
+}
+
+async function onSaveBasics() {
+  await run(persistDraft, '已保存');
 }
 
 async function onSaveActualAmount() {
@@ -699,12 +743,18 @@ function openSignDialog() {
 }
 
 async function onSign(newSignDate: string | null) {
-  if (!detail.value) return;
+  if (!detail.value || signing.value) return;
   if (!newSignDate) {
     ElMessage.warning('请选择签署日期');
     return;
   }
+  signing.value = true;
   try {
+    // 产品明细在本地编辑，签署前必须先提交，并使用最新版本号。
+    // 不顺带覆盖合同方、关联商机等其他编辑区，避免签署动作改写未编辑的关联数据。
+    if (draftSavePromise) await draftSavePromise;
+    await persistProductRows();
+    if (!detail.value) return;
     await signContract(detail.value.id, {
       signDate: newSignDate,
       markLinkedOpportunitiesWon: true,
@@ -716,6 +766,8 @@ async function onSign(newSignDate: string | null) {
     await load();
   } catch (error) {
     ElMessage.error(formatApiError(error, '操作失败'));
+  } finally {
+    signing.value = false;
   }
 }
 
@@ -938,7 +990,13 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
         <div class="header-actions">
           <template v-if="!detail.archivedAt">
             <template v-if="canEdit">
-              <el-button v-if="detail.status === 'draft'" type="primary" @click="openSignDialog">
+              <el-button
+                v-if="detail.status === 'draft'"
+                type="primary"
+                :loading="draftSaving || signing"
+                :disabled="draftSaving"
+                @click="openSignDialog"
+              >
                 <el-icon><CircleCheck /></el-icon>签署
               </el-button>
               <el-button v-if="detail.status === 'signed'" type="primary" @click="onStart">
@@ -1152,7 +1210,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
               </div>
             </el-form>
             <div v-if="isEditable" class="panel-actions">
-              <el-button type="primary" size="small" @click="onSaveBasics"
+              <el-button type="primary" size="small" :loading="draftSaving" @click="onSaveBasics"
                 >保存基本信息与产品</el-button
               >
             </div>
@@ -1372,6 +1430,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
     <ContractSignDialog
       v-model="signDialogOpen"
       :initial-date="signDate"
+      :loading="signing"
       @confirm="onSign"
     />
   </div>

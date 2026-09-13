@@ -11,7 +11,7 @@
       <!-- Tab 1: 销售退回 -->
       <el-tab-pane label="销售退回待检" name="salesReturn">
         <div class="tab-toolbar">
-          <el-button type="primary" :icon="Plus" @click="showCreateSrDialog = true">
+          <el-button type="primary" :icon="Plus" @click="openCreateSalesReturn">
             新建销售退回
           </el-button>
           <el-button :icon="Refresh" @click="loadSalesReturns">刷新</el-button>
@@ -187,11 +187,40 @@
     <!-- 新建销售退回弹窗 -->
     <el-dialog v-model="showCreateSrDialog" title="新建销售退回申请" width="600px">
       <el-form label-width="120px">
-        <el-form-item label="合同ID" required>
-          <el-input-number v-model="srForm.contractId" :min="1" style="width: 100%" />
+        <el-form-item label="关联合同" required>
+          <el-select
+            v-model="srForm.contractId"
+            filterable
+            clearable
+            placeholder="选择原交付所属合同"
+            style="width: 100%"
+            @change="handleSalesReturnContractChange"
+          >
+            <el-option
+              v-for="contract in contractOptions"
+              :key="contract.id"
+              :label="`${contract.contractNo} · ${contract.title || '未填写主题'}`"
+              :value="contract.id"
+            />
+          </el-select>
         </el-form-item>
-        <el-form-item label="原交付单ID" required>
-          <el-input-number v-model="srForm.deliveryOrderId" :min="1" style="width: 100%" />
+        <el-form-item label="原交付单" required>
+          <el-select
+            v-model="srForm.deliveryOrderId"
+            filterable
+            clearable
+            placeholder="选择已发货或已签收的交付单"
+            :disabled="!srForm.contractId"
+            style="width: 100%"
+            @change="handleSalesReturnDeliveryChange"
+          >
+            <el-option
+              v-for="delivery in salesReturnDeliveryOptions"
+              :key="delivery.id"
+              :label="`${delivery.delivery_no} · ${delivery.recipient_name || '未填写收件人'}`"
+              :value="delivery.id"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="退回日期" required>
           <el-date-picker v-model="srForm.returnDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
@@ -207,14 +236,33 @@
           <el-input v-model="srForm.reason" type="textarea" :rows="3" placeholder="填写退回原因" />
         </el-form-item>
         <el-divider>退回明细</el-divider>
-        <el-form-item label="交付明细ID" required>
-          <el-input-number v-model="srItemForm.deliveryItemId" :min="1" style="width: 100%" />
+        <el-form-item label="交付明细" required>
+          <el-select
+            v-model="srItemForm.deliveryItemId"
+            placeholder="选择需要退回的交付明细"
+            :disabled="!srForm.deliveryOrderId"
+            style="width: 100%"
+            @change="handleSalesReturnItemChange"
+          >
+            <el-option
+              v-for="deliveryItem in salesReturnDeliveryItems"
+              :key="deliveryItem.id"
+              :label="salesReturnItemLabel(deliveryItem)"
+              :value="deliveryItem.id"
+            />
+          </el-select>
         </el-form-item>
-        <el-form-item label="设备库存ID">
-          <el-input-number v-model="srItemForm.inventoryItemId" :min="1" style="width: 100%" placeholder="若是序列号商品请填写" />
+        <el-form-item label="对应库存">
+          <el-input :model-value="selectedSalesReturnInventoryLabel" disabled />
         </el-form-item>
         <el-form-item label="退回数量" required>
-          <el-input-number v-model="srItemForm.quantity" :min="1" style="width: 100%" />
+          <el-input-number
+            v-model="srItemForm.quantity"
+            :min="1"
+            :max="selectedSalesReturnDeliveryItem?.quantity"
+            :disabled="!srItemForm.deliveryItemId"
+            style="width: 100%"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -268,7 +316,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { Plus, Refresh } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -277,6 +325,7 @@ import {
   PURCHASE_RETURN_STATUS_LABELS,
   INVENTORY_ADJUSTMENT_TYPE_LABELS,
   COST_COMPONENT_TYPE_LABELS,
+  type ContractListItem,
 } from '@ruiding/shared';
 import {
   fetchSalesReturns,
@@ -290,6 +339,13 @@ import {
   fetchCostComponents,
 } from '@/api/returns-costs';
 import { useAuthStore } from '@/stores/auth';
+import { listContracts } from '@/api/contract';
+import {
+  getDeliveryOrder,
+  listDeliveryOrders,
+  type DeliveryOrderDetailData,
+  type DeliveryOrderListItem,
+} from '@/api/delivery';
 
 const activeTab = ref('salesReturn');
 const submitting = ref(false);
@@ -299,6 +355,9 @@ const authStore = useAuthStore();
 const srLoading = ref(false);
 const srList = ref<any[]>([]);
 const showCreateSrDialog = ref(false);
+const contractOptions = ref<ContractListItem[]>([]);
+const salesReturnDeliveryOptions = ref<DeliveryOrderListItem[]>([]);
+const salesReturnDeliveryItems = ref<DeliveryOrderDetailData['items']>([]);
 const srForm = ref({
   contractId: undefined as number | undefined,
   deliveryOrderId: undefined as number | undefined,
@@ -311,6 +370,90 @@ const srItemForm = ref({
   inventoryItemId: undefined as number | undefined,
   quantity: 1,
 });
+
+const selectedSalesReturnDeliveryItem = computed(() =>
+  salesReturnDeliveryItems.value.find((item) => item.id === srItemForm.value.deliveryItemId),
+);
+
+const selectedSalesReturnInventoryLabel = computed(() => {
+  const item = selectedSalesReturnDeliveryItem.value;
+  if (!item) return '选择交付明细后自动带出';
+  if (item.inventory_item_id) return `序列号设备 #${item.inventory_item_id} · ${item.serial_no || '未录入序列号'}`;
+  return `库存批次 #${item.inventory_batch_id} · ${item.batch_no || '未命名批次'}`;
+});
+
+async function loadContractOptions() {
+  try {
+    const result = await listContracts({ page: 1, pageSize: 100, archived: 'false' });
+    contractOptions.value = result.items;
+  } catch (err: any) {
+    ElMessage.error(err.message || '加载合同选项失败');
+  }
+}
+
+function resetSalesReturnItem() {
+  srItemForm.value = {
+    deliveryItemId: undefined,
+    inventoryItemId: undefined,
+    quantity: 1,
+  };
+  salesReturnDeliveryItems.value = [];
+}
+
+function openCreateSalesReturn() {
+  srForm.value = {
+    contractId: undefined,
+    deliveryOrderId: undefined,
+    returnDate: new Date().toISOString().slice(0, 10),
+    reason: '',
+    actionAfterInspection: 'refulfill',
+  };
+  salesReturnDeliveryOptions.value = [];
+  resetSalesReturnItem();
+  showCreateSrDialog.value = true;
+}
+
+async function handleSalesReturnContractChange(contractId?: number) {
+  srForm.value.deliveryOrderId = undefined;
+  salesReturnDeliveryOptions.value = [];
+  resetSalesReturnItem();
+  if (!contractId) return;
+
+  try {
+    const [shipped, delivered] = await Promise.all([
+      listDeliveryOrders({ contractId, status: 'shipped', page: 1, pageSize: 100 }),
+      listDeliveryOrders({ contractId, status: 'delivered', page: 1, pageSize: 100 }),
+    ]);
+    salesReturnDeliveryOptions.value = [...shipped.items, ...delivered.items];
+  } catch (err: any) {
+    ElMessage.error(err.message || '加载可退回交付单失败');
+  }
+}
+
+async function handleSalesReturnDeliveryChange(deliveryOrderId?: number) {
+  resetSalesReturnItem();
+  if (!deliveryOrderId) return;
+
+  try {
+    const detail = await getDeliveryOrder(deliveryOrderId);
+    salesReturnDeliveryItems.value = detail.items;
+  } catch (err: any) {
+    ElMessage.error(err.message || '加载交付明细失败');
+  }
+}
+
+function handleSalesReturnItemChange() {
+  const item = selectedSalesReturnDeliveryItem.value;
+  srItemForm.value.inventoryItemId = item?.inventory_item_id ?? undefined;
+  srItemForm.value.quantity = item?.inventory_item_id ? 1 : Math.min(srItemForm.value.quantity, item?.quantity ?? 1);
+}
+
+function salesReturnItemLabel(item: DeliveryOrderDetailData['items'][number]) {
+  const source = item.inventory_item_id
+    ? `序列号 ${item.serial_no || '未录入'}`
+    : `批次 ${item.batch_no || '未命名'}`;
+  return `#${item.id} · ${item.brand_snapshot || ''} ${item.model_snapshot || ''} · ${source} · 数量 ${item.quantity}`;
+}
 
 function getSrTag(status: string) {
   if (status === 'completed') return 'success';
@@ -484,6 +627,7 @@ async function loadCostComponents() {
 }
 
 onMounted(() => {
+  loadContractOptions();
   loadSalesReturns();
   loadPurchaseReturns();
   loadAdjustments();
