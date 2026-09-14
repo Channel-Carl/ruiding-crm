@@ -79,7 +79,7 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     expect(resAdmin.status).toBe(200);
   });
 
-  it('期初库存成本字段只向 supply_cost:view 开放，成本写入同时要求成本编辑权', async () => {
+  it('期初库存成本字段随库存模块权限开放，具备库存编辑权即可登记成本', async () => {
     await env.DB.prepare(`
       INSERT INTO account (id, username, username_normalized, password_algorithm, password_iterations,
         password_salt, password_hash, display_name, is_admin, is_active, must_change_password,
@@ -108,8 +108,8 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     });
     expect(list.status).toBe(200);
     const body = (await list.json()) as { data: { items: Array<Record<string, unknown>> } };
-    expect(body.data.items[0]).not.toHaveProperty('unit_cost_cents');
-    expect(body.data.items[0]).not.toHaveProperty('currency');
+    expect(body.data.items[0].unitCostCents).toBe(12345);
+    expect(body.data.items[0].currency).toBe('CNY');
 
     const create = await call('/api/v1/inventory/opening-balances', {
       method: 'POST',
@@ -122,10 +122,10 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
         currency: 'CNY',
       }),
     });
-    expect(create.status).toBe(403);
+    expect(create.status).toBe(201);
   });
 
-  it('序列号期初汇总不会伪造实物：缺少逐台序列号时拒绝创建草稿', async () => {
+  it('序列号期初必须逐台登记真实序列号：数量不符/重复/复用既有身份被拒，确认后生成实物与不可变流水', async () => {
     const adminToken = 'token_sc02_admin';
 
     // 创建测试产品（序列号商品）
@@ -136,7 +136,8 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     `).first<{ id: number }>();
     const productId = prodRes!.id;
 
-    const stockInRes = await call('/api/v1/inventory/opening-balances', {
+    // 草稿先只登记数量，序列号在确认时逐台提交
+    const draftRes = await call('/api/v1/inventory/opening-balances', {
       method: 'POST',
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       body: JSON.stringify({
@@ -148,14 +149,84 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
         notes: '期初盘点录入光谱仪',
       }),
     });
-    expect(stockInRes.status).toBe(422);
+    expect(draftRes.status).toBe(201);
+    const draftId = ((await draftRes.json()) as { data: { id: number } }).data.id;
 
+    // 提交序列号数量与期初数量不一致
+    const wrongCountRes = await call(`/api/v1/inventory/opening-balances/${draftId}/confirm`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ serialNos: ['VX70-001'] }),
+    });
+    expect(wrongCountRes.status).toBe(422);
+
+    // 清单内规范化后重复
+    const duplicateRes = await call(`/api/v1/inventory/opening-balances/${draftId}/confirm`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ serialNos: ['VX70-001', ' vx70-001 '] }),
+    });
+    expect(duplicateRes.status).toBe(409);
+
+    // 逐台登记真实序列号后确认建账
+    const confirmRes = await call(`/api/v1/inventory/opening-balances/${draftId}/confirm`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ serialNos: ['VX70-001', 'VX70-002'] }),
+    });
+    expect(confirmRes.status).toBe(200);
+
+    // 生成 2 台合格且可售的库存实物
     const listRes = await call(`/api/v1/inventory/items?productId=${productId}`, {
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
     });
     expect(listRes.status).toBe(200);
     const listData = ((await listRes.json()) as { data: { items: InventoryItemPublic[]; total: number } }).data;
-    expect(listData.total).toBe(0);
+    expect(listData.total).toBe(2);
+    expect(
+      listData.items.every((item) => item.qualityStatus === 'qualified' && item.isSellable),
+    ).toBe(true);
+
+    // 每台都有期初入库的不可变流水
+    const moveRes = await call(`/api/v1/inventory/movements?inventoryItemId=${listData.items[0]!.id}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    expect(moveRes.status).toBe(200);
+    const moveData = ((await moveRes.json()) as { data: { items: InventoryMovementPublic[]; total: number } }).data;
+    expect(moveData.total).toBe(1);
+    expect(moveData.items[0].movementType).toBe('adjustment');
+    expect(moveData.items[0].referenceType).toBe('initial_import');
+    expect(moveData.items[0].toCustodyStatus).toBe('company');
+
+    // 已确认的期初不能重复确认
+    const reConfirmRes = await call(`/api/v1/inventory/opening-balances/${draftId}/confirm`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ serialNos: ['VX70-001', 'VX70-002'] }),
+    });
+    expect(reConfirmRes.status).toBe(409);
+
+    // 复用已被占用的序列号（大小写与空格差异同样识别）
+    const conflictDraftRes = await call('/api/v1/inventory/opening-balances', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({
+        productId,
+        inventoryMode: 'serial',
+        quantity: 1,
+        unitCostCents: 100,
+        currency: 'CNY',
+      }),
+    });
+    expect(conflictDraftRes.status).toBe(201);
+    const conflictDraftId = ((await conflictDraftRes.json()) as { data: { id: number } }).data.id;
+
+    const conflictRes = await call(`/api/v1/inventory/opening-balances/${conflictDraftId}/confirm`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ serialNos: [' vx70-001 '] }),
+    });
+    expect(conflictRes.status).toBe(409);
   });
 
   it('唯一性防重：相同品牌和序列号被拒绝，归档后也不得复用身份 (409)', async () => {
@@ -263,6 +334,7 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     const confirmRes = await call(`/api/v1/inventory/opening-balances/${openingId}/confirm`, {
       method: 'POST',
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({}),
     });
     expect(confirmRes.status).toBe(200);
     const batch = await env.DB.prepare(

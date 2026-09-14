@@ -1,13 +1,9 @@
 import { beijingToday, normalizeSerialNo } from '@ruiding/shared';
 import type {
-  CancelPurchaseOrderItemQuantityInput,
-  ChangePurchaseOrderItemPriceInput,
   CreateGoodsReceiptInput,
-  CreateLogisticsBatchInput,
   CreatePurchaseOrderInput,
   PurchaseOrderQuery,
   ReverseGoodsReceiptInput,
-  UpdateLogisticsBatchInput,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import {
@@ -308,10 +304,9 @@ export class ProcurementRepository {
     throw new AppError('INTERNAL_ERROR', '创建采购单失败');
   }
 
-  async findPurchaseOrderById(id: number, includeCosts = true): Promise<{
+  async findPurchaseOrderById(id: number): Promise<{
     order: PurchaseOrderRow | null;
     items: PurchaseOrderItemRow[];
-    logisticsBatches: any[];
     goodsReceipts: any[];
   }> {
     const order = await this.db
@@ -329,7 +324,7 @@ export class ProcurementRepository {
       .first<PurchaseOrderRow>();
 
     if (!order) {
-      return { order: null, items: [], logisticsBatches: [], goodsReceipts: [] };
+      return { order: null, items: [], goodsReceipts: [] };
     }
 
     const itemsRes = await this.db
@@ -354,13 +349,6 @@ export class ProcurementRepository {
       .bind(id)
       .all<PurchaseOrderItemRow>();
 
-    const logisticsRes = await this.db
-      .prepare(
-        `SELECT * FROM purchase_logistics_batch WHERE purchase_order_id = ? ORDER BY id ASC`,
-      )
-      .bind(id)
-      .all<any>();
-
     const receiptsRes = await this.db
       .prepare(
         `SELECT gr.*, a.display_name AS received_by_name
@@ -372,29 +360,14 @@ export class ProcurementRepository {
       .bind(id)
       .all<any>();
 
-    const publicOrder = { ...order };
-    const publicItems = (itemsRes.results ?? []).map((item) => ({ ...item }));
-    if (!includeCosts) {
-      delete publicOrder.currency;
-      delete publicOrder.fx_rate;
-      delete publicOrder.total_amount_cents;
-      for (const item of publicItems) {
-        delete item.unit_price_cents;
-        delete item.total_price_cents;
-        delete item.currency;
-        delete item.fx_rate;
-      }
-    }
-
     return {
-      order: publicOrder,
-      items: publicItems,
-      logisticsBatches: logisticsRes.results ?? [],
+      order,
+      items: itemsRes.results ?? [],
       goodsReceipts: receiptsRes.results ?? [],
     };
   }
 
-  async listPurchaseOrders(filters: PurchaseOrderQuery, includeCosts = true): Promise<{
+  async listPurchaseOrders(filters: PurchaseOrderQuery): Promise<{
     items: PurchaseOrderRow[];
     total: number;
   }> {
@@ -437,16 +410,8 @@ export class ProcurementRepository {
       .bind(...params, filters.pageSize, offset)
       .all<PurchaseOrderRow>();
 
-    const items = (res.results ?? []).map((row) => ({ ...row }));
-    if (!includeCosts) {
-      for (const row of items) {
-        delete row.currency;
-        delete row.fx_rate;
-        delete row.total_amount_cents;
-      }
-    }
     return {
-      items,
+      items: res.results ?? [],
       total,
     };
   }
@@ -518,71 +483,6 @@ export class ProcurementRepository {
     return (res.meta?.changes ?? 0) > 0;
   }
 
-  async createLogisticsBatch(input: CreateLogisticsBatchInput): Promise<number> {
-    const now = new Date().toISOString();
-    const countRes = await this.db
-      .prepare(`SELECT COUNT(*) AS c FROM purchase_logistics_batch WHERE purchase_order_id = ?`)
-      .bind(input.purchaseOrderId)
-      .first<{ c: number }>();
-    const batchNo = `LOG-${input.purchaseOrderId}-${(countRes?.c ?? 0) + 1}`;
-
-    const res = await this.db
-      .prepare(
-        `INSERT INTO purchase_logistics_batch (
-          purchase_order_id, batch_no, carrier_name, tracking_no, is_cross_border,
-          shipped_date, estimated_arrival_date, status, remark, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        RETURNING id`,
-      )
-      .bind(
-        input.purchaseOrderId,
-        batchNo,
-        input.carrierName ?? null,
-        input.trackingNo ?? null,
-        input.isCrossBorder ? 1 : 0,
-        input.shippedDate ?? null,
-        input.estimatedArrivalDate ?? null,
-        input.status ?? 'pending',
-        input.remark ?? null,
-        now,
-        now,
-      )
-      .first<{ id: number }>();
-
-    return res!.id;
-  }
-
-  async updateLogisticsBatch(id: number, input: UpdateLogisticsBatchInput): Promise<void> {
-    const now = new Date().toISOString();
-    await this.db
-      .prepare(
-        `UPDATE purchase_logistics_batch
-        SET carrier_name = COALESCE(?, carrier_name),
-            tracking_no = COALESCE(?, tracking_no),
-            is_cross_border = COALESCE(?, is_cross_border),
-            shipped_date = COALESCE(?, shipped_date),
-            estimated_arrival_date = COALESCE(?, estimated_arrival_date),
-            actual_arrival_date = COALESCE(?, actual_arrival_date),
-            status = COALESCE(?, status),
-            remark = COALESCE(?, remark),
-            updated_at = ?
-        WHERE id = ?`,
-      )
-      .bind(
-        input.carrierName ?? null,
-        input.trackingNo ?? null,
-        input.isCrossBorder !== undefined ? (input.isCrossBorder ? 1 : 0) : null,
-        input.shippedDate ?? null,
-        input.estimatedArrivalDate ?? null,
-        input.actualArrivalDate ?? null,
-        input.status ?? null,
-        input.remark ?? null,
-        now,
-        id,
-      )
-      .run();
-  }
-
   async createGoodsReceipt(
     input: CreateGoodsReceiptInput,
     actorId: number,
@@ -590,7 +490,6 @@ export class ProcurementRepository {
     const now = new Date().toISOString();
     const fingerprint = stableFingerprint({
       purchaseOrderId: input.purchaseOrderId,
-      logisticsBatchId: input.logisticsBatchId ?? null,
       receiptDate: input.receiptDate,
       remark: input.remark ?? null,
       items: [...input.items]
@@ -615,19 +514,6 @@ export class ProcurementRepository {
     if (!po) throw new AppError('NOT_FOUND', '采购单不存在');
     if (po.status !== 'ordered') {
       throw new AppError('PURCHASE_ORDER_STATUS_INVALID', '采购单未处于已下单状态，无法收货');
-    }
-
-    if (input.logisticsBatchId !== null && input.logisticsBatchId !== undefined) {
-      const logistics = await this.db
-        .prepare(`SELECT purchase_order_id, status FROM purchase_logistics_batch WHERE id = ?`)
-        .bind(input.logisticsBatchId)
-        .first<{ purchase_order_id: number; status: string }>();
-      if (!logistics || logistics.purchase_order_id !== input.purchaseOrderId) {
-        throw new AppError('VALIDATION_ERROR', '物流批次不属于当前采购单');
-      }
-      if (logistics.status === 'cancelled') {
-        throw new AppError('VALIDATION_ERROR', '已取消的物流批次不能用于收货');
-      }
     }
 
     const uniqueItemIds = [...new Set(input.items.map((item) => item.purchaseOrderItemId))];
@@ -691,14 +577,13 @@ export class ProcurementRepository {
         this.db
           .prepare(
             `INSERT INTO goods_receipt (
-              receipt_no, purchase_order_id, logistics_batch_id, receipt_date,
+              receipt_no, purchase_order_id, receipt_date,
               status, received_by_account_id, remark, row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'draft', ?, ?, 1, ?, ?)`,
+            ) VALUES (?, ?, ?, 'draft', ?, ?, 1, ?, ?)`,
           )
           .bind(
             receiptNo,
             input.purchaseOrderId,
-            input.logisticsBatchId ?? null,
             input.receiptDate,
             actorId,
             input.remark ?? null,
@@ -1021,11 +906,6 @@ export class ProcurementRepository {
                  ), purchase_order_item_id = NULL, allocated_quantity = 1, updated_at = ?
                  WHERE id = ? AND status = 'active' AND allocation_source_type = 'purchase_item'`,
               ).bind(item.brand, first.normalized, now, allocation.id),
-              this.db.prepare(
-                `INSERT INTO supply_allocation_event (
-                  supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-                ) VALUES (?, 'converted_to_on_hand', 1, '采购收货自动转现货锁定', ?, ?)`,
-              ).bind(allocation.id, actorId, now),
             );
             for (const extra of assigned.slice(1)) {
               statements.push(
@@ -1037,14 +917,6 @@ export class ProcurementRepository {
                     SELECT id FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?
                   ), 1, 'active', ?, ?)`,
                 ).bind(allocation.contract_item_id, item.brand, extra.normalized, now, now),
-                this.db.prepare(
-                  `INSERT INTO supply_allocation_event (
-                    supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-                  ) VALUES ((SELECT id FROM supply_allocation WHERE inventory_item_id = (
-                    SELECT id FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?
-                  ) AND status = 'active' ORDER BY id DESC LIMIT 1),
-                    'converted_to_on_hand', 1, '采购收货自动转现货锁定', ?, ?)`,
-                ).bind(item.brand, extra.normalized, actorId, now),
               );
             }
           } else {
@@ -1065,14 +937,6 @@ export class ProcurementRepository {
                     SELECT id FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?
                   ), 1, 'active', ?, ?)`,
                 ).bind(allocation.contract_item_id, item.brand, extra.normalized, now, now),
-                this.db.prepare(
-                  `INSERT INTO supply_allocation_event (
-                    supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-                  ) VALUES ((SELECT id FROM supply_allocation WHERE inventory_item_id = (
-                    SELECT id FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?
-                  ) AND status = 'active' ORDER BY id DESC LIMIT 1),
-                    'converted_to_on_hand', 1, '采购收货自动转现货锁定', ?, ?)`,
-                ).bind(item.brand, extra.normalized, actorId, now),
               );
             }
           }
@@ -1118,11 +982,6 @@ export class ProcurementRepository {
                ), purchase_order_item_id = NULL, updated_at = ?
                WHERE id = ? AND status = 'active' AND allocation_source_type = 'purchase_item'`,
             ).bind(batchNo, now, allocation.id));
-            statements.push(this.db.prepare(
-              `INSERT INTO supply_allocation_event (
-                supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-              ) VALUES (?, 'converted_to_on_hand', ?, '采购收货自动转现货批次锁定', ?, ?)`,
-            ).bind(allocation.id, converting, actorId, now));
           } else {
             statements.push(this.db.prepare(
               `UPDATE supply_allocation SET allocated_quantity = allocated_quantity - ?, updated_at = ?
@@ -1136,15 +995,6 @@ export class ProcurementRepository {
               ) VALUES (?, 'on_hand_batch', (SELECT id FROM inventory_batch WHERE batch_no = ?),
                 ?, 'active', ?, ?)`,
             ).bind(allocation.contract_item_id, batchNo, converting, now, now));
-            statements.push(this.db.prepare(
-              `INSERT INTO supply_allocation_event (
-                supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-              ) VALUES ((SELECT id FROM supply_allocation
-                WHERE inventory_batch_id = (SELECT id FROM inventory_batch WHERE batch_no = ?)
-                  AND contract_item_id = ? AND status = 'active'
-                ORDER BY id DESC LIMIT 1),
-                'converted_to_on_hand', ?, '采购收货自动转现货批次锁定', ?, ?)`,
-            ).bind(batchNo, allocation.contract_item_id, converting, actorId, now));
           }
         }
         if (convertedTotal > 0) {
@@ -1210,195 +1060,6 @@ export class ProcurementRepository {
     }
   }
 
-  async cancelPurchaseOrderItemQuantity(
-    purchaseOrderId: number,
-    itemId: number,
-    input: CancelPurchaseOrderItemQuantityInput,
-    actorId: number,
-  ): Promise<void> {
-    const action = 'purchase_order_item.cancel_quantity';
-    const fingerprint = stableFingerprint({ purchaseOrderId, itemId, ...input, idempotencyKey: undefined });
-    const replay = await this.findIdempotencyRecord(action, input.idempotencyKey);
-    if (replay) {
-      this.assertIdempotencyReplay(replay, fingerprint);
-      return;
-    }
-
-    const row = await this.db.prepare(
-      `SELECT poi.*, po.status AS po_status, po.row_version AS po_row_version,
-              COALESCE((
-                SELECT SUM(gri.quantity)
-                FROM goods_receipt_item gri
-                JOIN goods_receipt gr ON gr.id = gri.goods_receipt_id
-                WHERE gri.purchase_order_item_id = poi.id AND gr.status = 'confirmed'
-              ), 0) AS received_quantity,
-              COALESCE((
-                SELECT SUM(sa.allocated_quantity)
-                FROM supply_allocation sa
-                WHERE sa.purchase_order_item_id = poi.id
-                  AND sa.status = 'active' AND sa.allocation_source_type = 'purchase_item'
-              ), 0) AS allocated_quantity
-       FROM purchase_order_item poi
-       JOIN purchase_order po ON po.id = poi.purchase_order_id
-       WHERE poi.id = ? AND poi.purchase_order_id = ?`,
-    ).bind(itemId, purchaseOrderId).first<any>();
-    if (!row) throw new AppError('NOT_FOUND', '采购明细不存在');
-    if (row.po_status !== 'ordered') {
-      throw new AppError('PURCHASE_ORDER_STATUS_INVALID', '只有已下单的采购单可以撤销剩余数量');
-    }
-    if (row.po_row_version !== input.rowVersion) {
-      throw new AppError('STALE_WRITE', '采购单已被其他人修改，请刷新后重试');
-    }
-    const maxCancellable = row.ordered_quantity - row.cancelled_quantity
-      - row.received_quantity - row.allocated_quantity;
-    if (input.cancelQuantity > maxCancellable) {
-      throw new AppError('RECEIPT_QUANTITY_EXCEEDED', `最多只能撤销 ${maxCancellable} 个未收货且未分配的数量`);
-    }
-    const now = new Date().toISOString();
-    const newCancelled = row.cancelled_quantity + input.cancelQuantity;
-    const previousNet = row.ordered_quantity - row.cancelled_quantity;
-    const nextNet = row.ordered_quantity - newCancelled;
-    const guardSql = `(SELECT status FROM purchase_order WHERE id = ?) = 'ordered'
-      AND (SELECT row_version FROM purchase_order WHERE id = ?) = ?
-      AND ? <= (
-        SELECT poi.ordered_quantity - poi.cancelled_quantity
-          - COALESCE((SELECT SUM(gri.quantity) FROM goods_receipt_item gri
-            JOIN goods_receipt gr ON gr.id = gri.goods_receipt_id
-            WHERE gri.purchase_order_item_id = poi.id AND gr.status = 'confirmed'), 0)
-          - COALESCE((SELECT SUM(sa.allocated_quantity) FROM supply_allocation sa
-            WHERE sa.purchase_order_item_id = poi.id AND sa.status = 'active'
-              AND sa.allocation_source_type = 'purchase_item'), 0)
-        FROM purchase_order_item poi WHERE poi.id = ? AND poi.purchase_order_id = ?
-      )`;
-    const statements = [
-      this.idempotencyGuardStatement({
-        action,
-        key: input.idempotencyKey,
-        fingerprint,
-        actorId,
-        entityType: 'purchase_order_item',
-        entityId: itemId,
-        reason: input.reason,
-        now,
-        additionalConditionSql: guardSql,
-        additionalConditionParams: [purchaseOrderId, purchaseOrderId, input.rowVersion, input.cancelQuantity, itemId, purchaseOrderId],
-      }),
-      this.db.prepare(
-        `INSERT INTO purchase_item_change (
-          purchase_order_item_id, change_type, previous_quantity, new_quantity,
-          previous_price_cents, new_price_cents, reason, changed_by_account_id, created_at
-        ) VALUES (?, 'quantity_cancel', ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(itemId, previousNet, nextNet, row.unit_price_cents, row.unit_price_cents, input.reason, actorId, now),
-      this.db.prepare(
-        `UPDATE purchase_order_item
-         SET cancelled_quantity = ?, total_price_cents = ? * unit_price_cents, updated_at = ?
-         WHERE id = ? AND purchase_order_id = ?`,
-      ).bind(newCancelled, nextNet, now, itemId, purchaseOrderId),
-      this.db.prepare(
-        `UPDATE purchase_order
-         SET total_amount_cents = (SELECT SUM((ordered_quantity - cancelled_quantity) * unit_price_cents)
-                                   FROM purchase_order_item WHERE purchase_order_id = ?),
-             row_version = row_version + 1, updated_at = ?
-         WHERE id = ? AND row_version = ? AND status = 'ordered'`,
-      ).bind(purchaseOrderId, now, purchaseOrderId, input.rowVersion),
-    ];
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      if (isGuardedAuditFailure(error)) {
-        const existing = await this.findIdempotencyRecord(action, input.idempotencyKey);
-        if (existing) {
-          this.assertIdempotencyReplay(existing, fingerprint);
-          return;
-        }
-        throw new AppError('STALE_WRITE', '采购数量或分配已变更，请刷新后重试');
-      }
-      throw error;
-    }
-  }
-
-  async changePurchaseOrderItemPrice(
-    purchaseOrderId: number,
-    itemId: number,
-    input: ChangePurchaseOrderItemPriceInput,
-    actorId: number,
-  ): Promise<void> {
-    const action = 'purchase_order_item.change_price';
-    const fingerprint = stableFingerprint({ purchaseOrderId, itemId, ...input, idempotencyKey: undefined });
-    const replay = await this.findIdempotencyRecord(action, input.idempotencyKey);
-    if (replay) {
-      this.assertIdempotencyReplay(replay, fingerprint);
-      return;
-    }
-    const row = await this.db.prepare(
-      `SELECT poi.*, po.status AS po_status, po.row_version AS po_row_version
-       FROM purchase_order_item poi JOIN purchase_order po ON po.id = poi.purchase_order_id
-       WHERE poi.id = ? AND poi.purchase_order_id = ?`,
-    ).bind(itemId, purchaseOrderId).first<any>();
-    if (!row) throw new AppError('NOT_FOUND', '采购明细不存在');
-    if (row.po_status !== 'ordered') {
-      throw new AppError('PURCHASE_ORDER_STATUS_INVALID', '只有已下单的采购单可以变更价格');
-    }
-    if (row.po_row_version !== input.rowVersion) {
-      throw new AppError('STALE_WRITE', '采购单已被其他人修改，请刷新后重试');
-    }
-    if (row.unit_price_cents === input.unitPriceCents) {
-      throw new AppError('VALIDATION_ERROR', '新价格与当前价格相同，无需变更');
-    }
-    const netQuantity = row.ordered_quantity - row.cancelled_quantity;
-    const total = BigInt(netQuantity) * BigInt(input.unitPriceCents);
-    if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new AppError('VALIDATION_ERROR', '采购明细金额超出安全范围');
-    }
-    const now = new Date().toISOString();
-    const statements = [
-      this.idempotencyGuardStatement({
-        action,
-        key: input.idempotencyKey,
-        fingerprint,
-        actorId,
-        entityType: 'purchase_order_item',
-        entityId: itemId,
-        reason: input.reason,
-        now,
-        additionalConditionSql: `(SELECT status FROM purchase_order WHERE id = ?) = 'ordered'
-          AND (SELECT row_version FROM purchase_order WHERE id = ?) = ?`,
-        additionalConditionParams: [purchaseOrderId, purchaseOrderId, input.rowVersion],
-      }),
-      this.db.prepare(
-        `INSERT INTO purchase_item_change (
-          purchase_order_item_id, change_type, previous_quantity, new_quantity,
-          previous_price_cents, new_price_cents, reason, changed_by_account_id, created_at
-        ) VALUES (?, 'price_change', ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(itemId, netQuantity, netQuantity, row.unit_price_cents, input.unitPriceCents, input.reason, actorId, now),
-      this.db.prepare(
-        `UPDATE purchase_order_item
-         SET unit_price_cents = ?, total_price_cents = ?, updated_at = ?
-         WHERE id = ? AND purchase_order_id = ?`,
-      ).bind(input.unitPriceCents, Number(total), now, itemId, purchaseOrderId),
-      this.db.prepare(
-        `UPDATE purchase_order
-         SET total_amount_cents = (SELECT SUM((ordered_quantity - cancelled_quantity) * unit_price_cents)
-                                   FROM purchase_order_item WHERE purchase_order_id = ?),
-             row_version = row_version + 1, updated_at = ?
-         WHERE id = ? AND row_version = ? AND status = 'ordered'`,
-      ).bind(purchaseOrderId, now, purchaseOrderId, input.rowVersion),
-    ];
-    try {
-      await this.db.batch(statements);
-    } catch (error) {
-      if (isGuardedAuditFailure(error)) {
-        const existing = await this.findIdempotencyRecord(action, input.idempotencyKey);
-        if (existing) {
-          this.assertIdempotencyReplay(existing, fingerprint);
-          return;
-        }
-        throw new AppError('STALE_WRITE', '采购单已变更，请刷新后重试');
-      }
-      throw error;
-    }
-  }
-
   async reverseGoodsReceipt(
     receiptId: number,
     input: ReverseGoodsReceiptInput,
@@ -1451,30 +1112,23 @@ export class ProcurementRepository {
     const batchPlaceholders = batchIds.length ? batchIds.map(() => '?').join(', ') : 'NULL';
     const dependency = await this.db.prepare(
       `SELECT
-        EXISTS(SELECT 1 FROM cost_component WHERE goods_receipt_id = ?) AS has_cost,
         EXISTS(SELECT 1 FROM supply_allocation WHERE status = 'active'
           AND (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))) AS has_allocation,
         EXISTS(SELECT 1 FROM delivery_item
           WHERE inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders})) AS has_delivery,
-        EXISTS(SELECT 1 FROM purchase_return_item pri
-          JOIN purchase_return pr ON pr.id = pri.purchase_return_id
-          WHERE pr.status != 'cancelled'
-            AND (pri.inventory_item_id IN (${serialPlaceholders}) OR pri.inventory_batch_id IN (${batchPlaceholders}))) AS has_return,
         EXISTS(SELECT 1 FROM asset_inventory_item_link
           WHERE is_active = 1 AND inventory_item_id IN (${serialPlaceholders})) AS has_asset,
         EXISTS(SELECT 1 FROM inventory_movement
           WHERE (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))
             AND NOT (reference_type = 'goods_receipt' AND reference_id = ? AND movement_type = 'receipt')) AS has_downstream`,
     ).bind(
-      receiptId,
-      ...serialIds, ...batchIds,
       ...serialIds, ...batchIds,
       ...serialIds, ...batchIds,
       ...serialIds,
       ...serialIds, ...batchIds, receiptId,
     ).first<Record<string, number>>();
     if (dependency && Object.values(dependency).some((value) => value === 1)) {
-      throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '收货已产生分配、交付、退货、设备或成本等下游依赖，不能直接冲销');
+      throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '收货已产生分配、交付、设备或下游库存变动，不能直接冲销');
     }
     for (const batch of batchRows) {
       if (batch.allocated_quantity !== 0 || batch.on_hand_quantity < batch.received_quantity) {
@@ -1485,22 +1139,17 @@ export class ProcurementRepository {
     const now = new Date().toISOString();
     const dependencyGuardSql = `(SELECT status FROM goods_receipt WHERE id = ?) = 'confirmed'
       AND (SELECT row_version FROM goods_receipt WHERE id = ?) = ?
-      AND NOT EXISTS (SELECT 1 FROM cost_component WHERE goods_receipt_id = ?)
       AND NOT EXISTS (SELECT 1 FROM supply_allocation WHERE status = 'active'
         AND (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders})))
       AND NOT EXISTS (SELECT 1 FROM delivery_item
         WHERE inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))
-      AND NOT EXISTS (SELECT 1 FROM purchase_return_item pri JOIN purchase_return pr ON pr.id = pri.purchase_return_id
-        WHERE pr.status != 'cancelled'
-          AND (pri.inventory_item_id IN (${serialPlaceholders}) OR pri.inventory_batch_id IN (${batchPlaceholders})))
       AND NOT EXISTS (SELECT 1 FROM asset_inventory_item_link
         WHERE is_active = 1 AND inventory_item_id IN (${serialPlaceholders}))
       AND NOT EXISTS (SELECT 1 FROM inventory_movement
         WHERE (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))
           AND NOT (reference_type = 'goods_receipt' AND reference_id = ? AND movement_type = 'receipt'))`;
     const dependencyGuardParams = [
-      receiptId, receiptId, input.rowVersion, receiptId,
-      ...serialIds, ...batchIds,
+      receiptId, receiptId, input.rowVersion,
       ...serialIds, ...batchIds,
       ...serialIds, ...batchIds,
       ...serialIds,

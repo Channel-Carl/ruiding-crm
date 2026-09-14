@@ -189,8 +189,8 @@ async function draftContract(opts?: {
 }
 
 describe('closed-loop fixes', () => {
-  it('keeps the contract and receivables totals in sync when draft product items change', async () => {
-    const fx = await draftContract({ withEndUser: true, withItems: true, withPlan: true });
+  it('preserves explicit contract amounts when draft product items change', async () => {
+    const fx = await draftContract({ withEndUser: true, withItems: false, withPlan: true });
     const response = await call(`/api/v1/contracts/${fx.contractId}/items`, {
       method: 'PUT',
       headers: { Cookie: fx.cookie },
@@ -226,13 +226,13 @@ describe('closed-loop fixes', () => {
         };
       };
     }>(response);
-    expect(body.data.amountCents).toBe(130000);
-    expect(body.data.actualAmountCents).toBe(130000);
+    expect(body.data.amountCents).toBe(100000);
+    expect(body.data.actualAmountCents).toBe(100000);
     expect(body.data.derived.itemTotalCents).toBe(130000);
-    expect(body.data.derived.outstandingCents).toBe(130000);
-    expect(body.data.derived.amountDifferenceCents).toBe(0);
+    expect(body.data.derived.outstandingCents).toBe(100000);
+    expect(body.data.derived.amountDifferenceCents).toBe(30000);
     expect(body.data.derived.plannedTotalCents).toBe(100000);
-    expect(body.data.derived.planDifferenceCents).toBe(-30000);
+    expect(body.data.derived.planDifferenceCents).toBe(0);
   });
 
   it('defaults the actual contract amount and lets signed contracts edit it independently', async () => {
@@ -262,12 +262,21 @@ describe('closed-loop fixes', () => {
       data: {
         amountCents: number;
         actualAmountCents: number;
+        rowVersion: number;
         derived: { outstandingCents: number };
       };
     }>(updated);
     expect(updatedBody.data.amountCents).toBe(100000);
     expect(updatedBody.data.actualAmountCents).toBe(88000);
-    expect(updatedBody.data.derived.outstandingCents).toBe(100000);
+    expect(updatedBody.data.derived.outstandingCents).toBe(88000);
+
+    const adjustedPlan = await env.DB.prepare(
+      `SELECT id, amount_cents FROM payment_installment
+       WHERE contract_id = ? AND cancelled_at IS NULL`,
+    )
+      .bind(fx.contractId)
+      .first<{ id: number; amount_cents: number }>();
+    expect(adjustedPlan).toMatchObject({ amount_cents: 88000 });
 
     expect(
       await env.DB.prepare(
@@ -278,11 +287,37 @@ describe('closed-loop fixes', () => {
         .bind(fx.contractId)
         .first<{ count: number }>(),
     ).toMatchObject({ count: 1 });
+
+    const receipt = await call(`/api/v1/payment-installments/${adjustedPlan?.id}/receipts`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        receivedDate: '2026-09-06',
+        amountCents: 80000,
+        method: 'bank_transfer',
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+    expect(receipt.status).toBe(201);
+
+    const belowReceived = await call(`/api/v1/contracts/${fx.contractId}`, {
+      method: 'PATCH',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        actualAmountCents: 70000,
+        rowVersion: updatedBody.data.rowVersion,
+      }),
+    });
+    expect(belowReceived.status).toBe(422);
+    expect((await json<{ error: { code: string } }>(belowReceived)).error.code).toBe(
+      'PAYMENT_OVER_RECEIPT',
+    );
   });
 
   it('groups a later receipt into the contract signing month in the twelve-month trend', async () => {
     const before = await json<{
       data: {
+        outstandingTotalCents: number;
         months: Array<{
           month: string;
           signedCents: number;
@@ -308,19 +343,16 @@ describe('closed-loop fixes', () => {
         headers: { Cookie: fx.cookie },
       }),
     );
-    const receipt = await call(
-      `/api/v1/payment-installments/${plan.data.items[0]!.id}/receipts`,
-      {
-        method: 'POST',
-        headers: { Cookie: fx.cookie },
-        body: JSON.stringify({
-          receivedDate: '2026-07-15',
-          amountCents: 25000,
-          method: 'bank_transfer',
-          idempotencyKey: crypto.randomUUID(),
-        }),
-      },
-    );
+    const receipt = await call(`/api/v1/payment-installments/${plan.data.items[0]!.id}/receipts`, {
+      method: 'POST',
+      headers: { Cookie: fx.cookie },
+      body: JSON.stringify({
+        receivedDate: '2026-07-15',
+        amountCents: 25000,
+        method: 'bank_transfer',
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
     expect(receipt.status).toBe(201);
 
     const response = await call('/api/v1/contracts/receivables/summary', {
@@ -340,7 +372,7 @@ describe('closed-loop fixes', () => {
       };
     }>(response);
     expect(body.data.contractCount).toBeGreaterThan(0);
-    expect(body.data.outstandingTotalCents).toBeGreaterThanOrEqual(100000);
+    expect(body.data.outstandingTotalCents).toBe(before.data.outstandingTotalCents + 75000);
     expect(body.data.months).toHaveLength(12);
     expect(body.data.months.every((month) => /^\d{4}-\d{2}$/.test(month.month))).toBe(true);
     const beforeJune = before.data.months.find((month) => month.month === '2026-06');
@@ -983,9 +1015,8 @@ describe('closed-loop fixes', () => {
       .bind('loop-root')
       .first<{ id: number }>();
     const baselineResponse = await call('/api/v1/contracts/stats', { headers: { Cookie: cookie } });
-    const baseline = (
-      await json<{ data: { yearSignedActualCents: number } }>(baselineResponse)
-    ).data.yearSignedActualCents;
+    const baseline = (await json<{ data: { yearSignedActualCents: number } }>(baselineResponse))
+      .data.yearSignedActualCents;
     const marker = `进度排序-${Date.now()}-${Math.random()}`;
     const baseDigits = String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0');
     const now = new Date().toISOString();
@@ -1055,9 +1086,8 @@ describe('closed-loop fixes', () => {
     ).toEqual(['draft', 'signed', 'performing', 'completed', 'cancelled']);
 
     const afterResponse = await call('/api/v1/contracts/stats', { headers: { Cookie: cookie } });
-    const after = (
-      await json<{ data: { yearSignedActualCents: number } }>(afterResponse)
-    ).data.yearSignedActualCents;
+    const after = (await json<{ data: { yearSignedActualCents: number } }>(afterResponse)).data
+      .yearSignedActualCents;
     expect(after - baseline).toBe(20101 + 20102 + 20103);
   });
 });

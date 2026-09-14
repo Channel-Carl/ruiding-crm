@@ -1,22 +1,17 @@
 import { Hono } from 'hono';
 import {
   cancelPurchaseOrderSchema,
-  cancelPurchaseOrderItemQuantitySchema,
-  changePurchaseOrderItemPriceSchema,
   createGoodsReceiptSchema,
-  createLogisticsBatchSchema,
   createPurchaseOrderSchema,
   orderPurchaseOrderSchema,
   purchaseOrderQuerySchema,
   reverseGoodsReceiptSchema,
-  updateLogisticsBatchSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
 import { parseQuery } from '../../lib/parse-query';
 import {
-  hasModulePermission,
   requireAdmin,
   requireAuth,
   requireModule,
@@ -30,7 +25,6 @@ procurementRoutes.use('/purchase-orders', requireAuth);
 procurementRoutes.use('/purchase-orders/*', requireAuth);
 procurementRoutes.use('/goods-receipts', requireAuth);
 procurementRoutes.use('/goods-receipts/*', requireAuth);
-procurementRoutes.use('/purchase-logistics-batches/*', requireAuth);
 
 // --- Purchase Orders ---
 
@@ -50,19 +44,15 @@ procurementRoutes.get('/purchase-orders', requireModule('procurement', 'view'), 
     pageSize: c.req.query('pageSize'),
   });
 
-  const account = c.get('account')!;
   const service = new ProcurementService(c.env.DB);
-  const includeCosts = await hasModulePermission(c.env.DB, account, 'supply_cost', 'view');
-  const data = await service.listPurchaseOrders(query, includeCosts);
+  const data = await service.listPurchaseOrders(query);
   return c.json(success(data, c.get('requestId')));
 });
 
 procurementRoutes.get('/purchase-orders/:id', requireModule('procurement', 'view'), async (c) => {
   const id = Number(c.req.param('id'));
-  const account = c.get('account')!;
   const service = new ProcurementService(c.env.DB);
-  const includeCosts = await hasModulePermission(c.env.DB, account, 'supply_cost', 'view');
-  const data = await service.getPurchaseOrder(id, includeCosts);
+  const data = await service.getPurchaseOrder(id);
   return c.json(success(data, c.get('requestId')));
 });
 
@@ -80,55 +70,10 @@ procurementRoutes.post('/purchase-orders/:id/cancel', requireModule('procurement
   return c.json(success({ ok: true }, c.get('requestId')));
 });
 
-procurementRoutes.post('/purchase-orders/:id/items/:itemId/cancel-quantity', requireModule('procurement', 'edit'), async (c) => {
-  const purchaseOrderId = Number(c.req.param('id'));
-  const itemId = Number(c.req.param('itemId'));
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const body = await parseJson(c.req.raw, cancelPurchaseOrderItemQuantitySchema);
-  await new ProcurementService(c.env.DB).cancelPurchaseOrderItemQuantity(
-    purchaseOrderId,
-    itemId,
-    body,
-    actor.id,
-  );
-  return c.json(success({ ok: true }, c.get('requestId')));
-});
-
-procurementRoutes.post('/purchase-orders/:id/items/:itemId/change-price', requireModule('procurement', 'edit'), async (c) => {
-  const purchaseOrderId = Number(c.req.param('id'));
-  const itemId = Number(c.req.param('itemId'));
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const body = await parseJson(c.req.raw, changePurchaseOrderItemPriceSchema);
-  await new ProcurementService(c.env.DB).changePurchaseOrderItemPrice(
-    purchaseOrderId,
-    itemId,
-    body,
-    actor.id,
-  );
-  return c.json(success({ ok: true }, c.get('requestId')));
-});
-
 procurementRoutes.post('/purchase-orders/:id/close', requireModule('procurement', 'edit'), async (c) => {
   const id = Number(c.req.param('id'));
   const body = await c.req.json<{ rowVersion: number }>();
   await new ProcurementService(c.env.DB).closePurchaseOrder(id, body.rowVersion);
-  return c.json(success({ ok: true }, c.get('requestId')));
-});
-
-// --- Logistics Batches ---
-
-procurementRoutes.post('/purchase-orders/:id/logistics', requireModule('procurement', 'edit'), async (c) => {
-  const poId = Number(c.req.param('id'));
-  const rawBody = await c.req.json();
-  const body = createLogisticsBatchSchema.parse({ ...rawBody, purchaseOrderId: poId });
-  const id = await new ProcurementService(c.env.DB).createLogisticsBatch(body);
-  return c.json(success({ id }, c.get('requestId')), 201);
-});
-
-procurementRoutes.put('/purchase-logistics-batches/:id', requireModule('procurement', 'edit'), async (c) => {
-  const id = Number(c.req.param('id'));
-  const body = await parseJson(c.req.raw, updateLogisticsBatchSchema);
-  await new ProcurementService(c.env.DB).updateLogisticsBatch(id, body);
   return c.json(success({ ok: true }, c.get('requestId')));
 });
 

@@ -243,8 +243,8 @@ async function onVerifyBatch(id: number) {
           </el-table-column>
           <el-table-column label="现货可售" width="100">
             <template #default="{ row }">
-              <el-tag :type="row.isSellable ? 'success' : 'info'" size="small">
-                {{ row.isSellable ? '可售现货' : '不可售' }}
+              <el-tag :type="row.isSellable ? 'success' : row.isAllocated ? 'warning' : 'info'" size="small">
+                {{ row.isSellable ? '可售现货' : row.isAllocated ? '已锁定' : '不可售' }}
               </el-tag>
             </template>
           </el-table-column>

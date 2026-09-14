@@ -83,23 +83,21 @@ describe('SC-03 整改：采购成本隔离、收货守卫与关键动作', () =
     buyerToken = await createSession(BUYER_ID, 'token-sc03-fix-buyer');
   });
 
-  it('没有 supply_cost:view 的采购账号只能读取非成本字段', async () => {
+  it('采购账号正常读取采购单金额与明细价格', async () => {
     const listResponse = await call('/api/v1/purchase-orders?page=1&pageSize=20&q=PO-SC03-FIX', buyerToken);
     expect(listResponse.status).toBe(200);
     const list = (await listResponse.json()) as { data: { items: Array<Record<string, unknown>> } };
     expect(list.data.items).toHaveLength(1);
-    expect(list.data.items[0]).not.toHaveProperty('currency');
-    expect(list.data.items[0]).not.toHaveProperty('fx_rate');
-    expect(list.data.items[0]).not.toHaveProperty('total_amount_cents');
+    expect(list.data.items[0].currency).toBe('USD');
+    expect(list.data.items[0].total_amount_cents).toBe(24690);
 
     const detailResponse = await call(`/api/v1/purchase-orders/${PO_ID}`, buyerToken);
     expect(detailResponse.status).toBe(200);
     const detail = (await detailResponse.json()) as {
       data: { order: Record<string, unknown>; items: Array<Record<string, unknown>> };
     };
-    expect(detail.data.order).not.toHaveProperty('currency');
-    expect(detail.data.items[0]).not.toHaveProperty('unit_price_cents');
-    expect(detail.data.items[0]).not.toHaveProperty('fx_rate');
+    expect(detail.data.order.currency).toBe('USD');
+    expect(detail.data.items[0].unit_price_cents).toBe(12345);
 
     const adminResponse = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken);
     const adminDetail = (await adminResponse.json()) as { data: { order: Record<string, unknown> } };

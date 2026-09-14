@@ -89,35 +89,6 @@ export const purchaseOrderItem = sqliteTable(
   ],
 );
 
-export const purchaseLogisticsBatch = sqliteTable(
-  'purchase_logistics_batch',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    purchaseOrderId: integer('purchase_order_id')
-      .notNull()
-      .references(() => purchaseOrder.id, { onDelete: 'restrict' }),
-    batchNo: text('batch_no').notNull(),
-    carrierName: text('carrier_name'),
-    trackingNo: text('tracking_no'),
-    isCrossBorder: integer('is_cross_border').notNull().default(0),
-    shippedDate: text('shipped_date'),
-    estimatedArrivalDate: text('estimated_arrival_date'),
-    actualArrivalDate: text('actual_arrival_date'),
-    status: text('status').notNull().default('pending'),
-    remark: text('remark'),
-    createdAt: text('created_at').notNull(),
-    updatedAt: text('updated_at').notNull(),
-  },
-  (table) => [
-    index('idx_po_logistics_order').on(table.purchaseOrderId),
-    check('po_logistics_cross_border', sql`${table.isCrossBorder} IN (0,1)`),
-    check(
-      'po_logistics_status',
-      sql`${table.status} IN ('pending','in_transit','customs','arrived','cancelled')`,
-    ),
-  ],
-);
-
 export const goodsReceipt = sqliteTable(
   'goods_receipt',
   {
@@ -126,10 +97,6 @@ export const goodsReceipt = sqliteTable(
     purchaseOrderId: integer('purchase_order_id')
       .notNull()
       .references(() => purchaseOrder.id, { onDelete: 'restrict' }),
-    logisticsBatchId: integer('logistics_batch_id').references(
-      () => purchaseLogisticsBatch.id,
-      { onDelete: 'restrict' },
-    ),
     receiptDate: text('receipt_date').notNull(),
     status: text('status').notNull().default('draft'),
     receivedByAccountId: integer('received_by_account_id')
@@ -173,29 +140,5 @@ export const goodsReceiptItem = sqliteTable(
       sql`${table.qualityStatus} IN ('pending_inspection','qualified','unqualified')`,
     ),
     check('gr_item_inventory_mode', sql`${table.inventoryMode} IN ('serial','batch')`),
-  ],
-);
-
-export const purchaseItemChange = sqliteTable(
-  'purchase_item_change',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    purchaseOrderItemId: integer('purchase_order_item_id')
-      .notNull()
-      .references(() => purchaseOrderItem.id, { onDelete: 'restrict' }),
-    changeType: text('change_type').notNull(),
-    previousQuantity: integer('previous_quantity').notNull(),
-    newQuantity: integer('new_quantity').notNull(),
-    previousPriceCents: integer('previous_price_cents').notNull(),
-    newPriceCents: integer('new_price_cents').notNull(),
-    reason: text('reason').notNull(),
-    changedByAccountId: integer('changed_by_account_id')
-      .notNull()
-      .references(() => account.id, { onDelete: 'restrict' }),
-    createdAt: text('created_at').notNull(),
-  },
-  (table) => [
-    index('idx_po_item_change_item').on(table.purchaseOrderItemId),
-    check('po_item_change_type', sql`${table.changeType} IN ('quantity_cancel','price_change')`),
   ],
 );

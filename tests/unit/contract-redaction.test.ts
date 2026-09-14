@@ -7,6 +7,7 @@ import {
 
 const full = { amount: true, actualAmount: true, buyer: true, paymentStatus: true };
 const noAmount = { ...full, amount: false };
+const noActualAmount = { ...full, actualAmount: false };
 const paymentStatusOnly = { amount: false, actualAmount: false, buyer: false, paymentStatus: true };
 
 describe('contract redaction: received vs amount permissions', () => {
@@ -32,20 +33,21 @@ describe('contract redaction: received vs amount permissions', () => {
 });
 
 describe('installment redaction', () => {
-  it('zeroes planned and outstanding amounts without contract-amount permission', () => {
+  it('zeroes planned and outstanding amounts without actual-contract-amount permission', () => {
     const item = { id: 1, amountCents: 500000, outstandingCents: 500000, receivedCents: 0 };
-    expect(redactInstallmentAmounts(item, noAmount)).toEqual({
+    expect(redactInstallmentAmounts(item, noActualAmount)).toEqual({
       id: 1,
       amountCents: 0,
       outstandingCents: 0,
       receivedCents: 0,
     });
+    expect(redactInstallmentAmounts(item, noAmount)).toEqual(item);
     expect(redactInstallmentAmounts(item, full)).toEqual(item);
   });
 });
 
 describe('redactReceivableSummary months', () => {
-  it('gates signed by amount and received by payment status independently', () => {
+  it('gates receivables by actual amount and received by payment status independently', () => {
     const value = {
       months: [{ month: '2026-09', signedCents: 100, receivedCents: 40 }],
       collectionPeriods: [{ dueCents: 100 }],
@@ -62,7 +64,7 @@ describe('redactReceivableSummary months', () => {
 
     const neither = redactReceivableSummary(value, {
       ...full,
-      amount: false,
+      actualAmount: false,
       paymentStatus: false,
     });
     expect(neither.months[0]).toEqual({ month: '2026-09', signedCents: 0, receivedCents: 0 });

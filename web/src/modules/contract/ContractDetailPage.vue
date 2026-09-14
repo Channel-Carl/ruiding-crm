@@ -59,7 +59,7 @@ import EntityTimeline from '../../components/EntityTimeline.vue';
 import ContractSummaryCards from './components/ContractSummaryCards.vue';
 import ContractSignDialog from './components/ContractSignDialog.vue';
 import ContractCompletionDialog from './components/ContractCompletionDialog.vue';
-import ContractShipmentPanel from './components/ContractShipmentPanel.vue';
+import ContractShipmentPanel, { type ShipmentRow } from './components/ContractShipmentPanel.vue';
 import ContractWarrantyForm from './components/ContractWarrantyForm.vue';
 import ContractProductSection from './components/ContractProductSection.vue';
 import ContractPaymentSection from './components/ContractPaymentSection.vue';
@@ -141,15 +141,7 @@ const assetSerialPage = ref(1);
 const ASSET_SERIAL_PAGE_SIZE = 6;
 const warrantyStart = ref('');
 const warrantyEnd = ref('');
-const shipmentRows = ref<
-  Array<{
-    trackingNo: string;
-    shippedAt: string;
-    recipientAddress: string;
-    recipientContact: string;
-    remark: string;
-  }>
->([]);
+const shipmentRows = ref<ShipmentRow[]>([]);
 
 const receipts = ref<ReceiptPublic[]>([]);
 const installments = ref<InstallmentWithDerived[]>([]);
@@ -203,8 +195,7 @@ function scrollToSection(section: string) {
 
 const payableInstallments = computed(() =>
   installments.value.filter(
-    (item) =>
-      !item.cancelledAt && (!canViewAmount.value || item.outstandingCents > 0),
+    (item) => !item.cancelledAt && (!canViewActualAmount.value || item.outstandingCents > 0),
   ),
 );
 
@@ -307,10 +298,15 @@ function syncFromDetail() {
     warrantyEnd.value = '';
   }
   shipmentRows.value = (detail.value.shipments ?? []).map((row) => ({
+    id: row.id,
+    deliveryNo: row.deliveryNo,
+    status: row.status,
+    carrierName: row.carrierName ?? '',
     trackingNo: row.trackingNo ?? '',
     shippedAt: row.shippedAt ?? '',
     recipientAddress: row.recipientAddress ?? '',
     recipientContact: row.recipientContact ?? '',
+    recipientPhone: row.recipientPhone ?? '',
     remark: row.remark ?? '',
   }));
 }
@@ -399,6 +395,12 @@ function invalidateContractViews() {
     queryClient.invalidateQueries({ queryKey: ['service-cases'] }),
     queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
   ]);
+}
+
+async function onShipmentCreated() {
+  await invalidateContractViews();
+  ElMessage.success('发货记录已保存');
+  await load();
 }
 
 async function run(action: () => Promise<unknown>, successText: string) {
@@ -558,7 +560,7 @@ async function persistDraft() {
     ) {
       throw new Error('实际合同额必须是有效的非负金额');
     }
-    await patchContract(detail.value!.id, {
+    detail.value = await patchContract(detail.value!.id, {
       title: editTitle.value.trim() || '未命名合同',
       ...(canViewAmount.value
         ? {
@@ -570,7 +572,6 @@ async function persistDraft() {
       ...(canViewActualAmount.value ? { actualAmountCents } : {}),
       rowVersion,
     });
-    detail.value = await getContract(detail.value!.id);
     rowVersion = detail.value.rowVersion;
 
     const parties = detail.value.parties
@@ -613,16 +614,14 @@ async function persistDraft() {
           : (existingEndUser?.contactSnapshot ?? null),
       });
     }
-    await putParties(detail.value.id, parties, rowVersion);
-    detail.value = await getContract(detail.value.id);
+    detail.value = await putParties(detail.value.id, parties, rowVersion);
     rowVersion = detail.value.rowVersion;
 
-    await putOpportunities(
+    detail.value = await putOpportunities(
       detail.value.id,
       linkedOpportunityId.value ? [linkedOpportunityId.value] : [],
       rowVersion,
     );
-    detail.value = await getContract(detail.value.id);
     rowVersion = detail.value.rowVersion;
 
     await persistProductRows();
@@ -897,27 +896,33 @@ const isActualAmountEditable = computed(
     !['completed', 'cancelled'].includes(detail.value.status),
 );
 const isProductEditable = computed(() => Boolean(isEditable.value && canViewAmount.value));
-const canUpdateWarranty = computed(
-  () =>
-    Boolean(
-      canEdit.value &&
-      detail.value &&
-      !detail.value.archivedAt &&
-      !['completed', 'cancelled'].includes(detail.value.status) &&
-      detail.value.items.length > 0,
-    ),
+const canUpdateWarranty = computed(() =>
+  Boolean(
+    canEdit.value &&
+    detail.value &&
+    !detail.value.archivedAt &&
+    !['completed', 'cancelled'].includes(detail.value.status) &&
+    detail.value.items.length > 0,
+  ),
 );
-const canRegisterPayment = computed(
-  () =>
-    Boolean(
-      canEditPayment.value &&
-      detail.value &&
-      !detail.value.archivedAt &&
-      !['completed', 'cancelled'].includes(detail.value.status) &&
-      // 未收金额对无合同金额权限的财务角色会被脱敏为 0，此时仍须可见；
-      // 超收由服务端在登记时拦截。
-      (canViewAmount.value ? detail.value.derived.outstandingCents > 0 : true),
-    ),
+const canCreateShipment = computed(() =>
+  Boolean(
+    auth.canEdit('delivery') &&
+    detail.value &&
+    !detail.value.archivedAt &&
+    ['signed', 'performing'].includes(detail.value.status),
+  ),
+);
+const canRegisterPayment = computed(() =>
+  Boolean(
+    canEditPayment.value &&
+    detail.value &&
+    !detail.value.archivedAt &&
+    !['completed', 'cancelled'].includes(detail.value.status) &&
+    // 未收金额对无实际合同额权限的财务角色会被脱敏为 0，此时仍须可见；
+    // 超收由服务端在登记时拦截。
+    (canViewActualAmount.value ? detail.value.derived.outstandingCents > 0 : true),
+  ),
 );
 const canEditAssetSerials = computed(
   () =>
@@ -1048,6 +1053,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
         :outstanding-cents="detail.derived.outstandingCents"
         :warranty-end="warrantyEnd"
         :can-view-amount="canViewAmount"
+        :can-view-actual-amount="canViewActualAmount"
         :can-view-payment-status="canViewPaymentStatus"
       />
 
@@ -1230,7 +1236,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
           <ContractPaymentSection
             v-if="canViewPayment && detail"
             ref="paymentSectionRef"
-            :amount-cents="detail.amountCents"
+            :amount-cents="detail.actualAmountCents"
             :received-total-cents="detail.derived.receivedTotalCents"
             :outstanding-cents="detail.derived.outstandingCents"
             :receipts="receipts"
@@ -1313,8 +1319,11 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
               :class="{ 'delivery-warranty-grid--single': !hasShipmentInfo }"
             >
               <ContractShipmentPanel
-                v-model="shipmentRows"
+                :model-value="shipmentRows"
                 :contract-id="detail.id"
+                :contract-label="`${detail.contractNo} · ${detail.title || '未填写主题'}`"
+                :can-create="canCreateShipment"
+                @created="onShipmentCreated"
               />
 
               <ContractWarrantyForm

@@ -137,18 +137,6 @@ describe('SC-03: 采购、收货、合同履约缺口与供应分配集成测试
     });
     expect(orderRes.status).toBe(200);
 
-    // 6. 登记在途物流批次
-    const logRes = await call(`/api/v1/purchase-orders/${poId}/logistics`, {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        carrierName: '顺丰速运',
-        trackingNo: 'SF1234567890',
-        status: 'in_transit',
-        shippedDate: '2026-09-12',
-      }),
-    });
-    expect(logRes.status).toBe(201);
 
     // 7. 收货登记第一台 (分批收货)
     const grRes = await call('/api/v1/goods-receipts', {
@@ -206,7 +194,7 @@ describe('SC-03: 采购、收货、合同履约缺口与供应分配集成测试
     expect(updatedPo.order.status).toBe('ordered');
   });
 
-  it('合同供应保障与缺口控制：未核对基线阻止分配 -> 核对基线 -> 锁定现货 -> 防重锁定 -> 采购在途转现货', async () => {
+  it('合同供应保障与缺口控制：直接计算缺口 -> 锁定现货 -> 防重锁定 -> 释放锁定', async () => {
     const adminToken = 'token_sc03_admin';
 
     // 1. 创建测试合同和合同明细
@@ -232,52 +220,19 @@ describe('SC-03: 采购、收货、合同履约缺口与供应分配集成测试
     `).bind(productId).first<{ id: number }>();
     const contractItemId = ciRes!.id;
 
-    // 2. 查询供应缺口：未核对历史基线
+    // 2. 查询供应缺口：直接反映合同总数量 2 台
     const gapRes1 = await call(`/api/v1/contract-items/${contractItemId}/supply`, {
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
     });
     expect(gapRes1.status).toBe(200);
     const gap1 = ((await gapRes1.json()) as { data: any }).data;
-    expect(gap1.baselineStatus).toBe('unverified');
-    expect(gap1.openGapQuantity).toBeNull();
+    expect(gap1.pendingFulfillmentQuantity).toBe(2);
+    expect(gap1.openGapQuantity).toBe(2);
 
-    // 3. 尝试未核对基线直接锁定供应：被系统拒绝 (500/400)
+    // 3. 锁定第 1 台现货
     const invItem = await env.DB.prepare(`SELECT id FROM inventory_item WHERE serial_no = 'AG-GC-2026-001'`).first<{ id: number }>();
     const invItemId = invItem!.id;
 
-    const badLockRes = await call('/api/v1/supply-allocations', {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        contractItemId,
-        allocationSourceType: 'on_hand_item',
-        inventoryItemId: invItemId,
-        allocatedQuantity: 1,
-      }),
-    });
-    expect(badLockRes.status).toBeGreaterThanOrEqual(400);
-
-    // 4. 核对历史基线（该合同历史已履约 0 台）
-    const verifyRes = await call(`/api/v1/contract-items/${contractItemId}/fulfillment-baseline`, {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        historicalFulfilledQuantity: 0,
-        evidenceNotes: '查验档案，该新签合同尚未发货，历史已履约0台',
-      }),
-    });
-    expect(verifyRes.status).toBe(200);
-
-    // 5. 再次查询缺口：未落实缺口为 2 台
-    const gapRes2 = await call(`/api/v1/contract-items/${contractItemId}/supply`, {
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-    });
-    const gap2 = ((await gapRes2.json()) as { data: any }).data;
-    expect(gap2.baselineStatus).toBe('verified');
-    expect(gap2.pendingFulfillmentQuantity).toBe(2);
-    expect(gap2.openGapQuantity).toBe(2);
-
-    // 6. 成功锁定第 1 台现货
     const lockRes = await call('/api/v1/supply-allocations', {
       method: 'POST',
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
@@ -290,6 +245,20 @@ describe('SC-03: 采购、收货、合同履约缺口与供应分配集成测试
     });
     expect(lockRes.status).toBe(201);
     const allocId = ((await lockRes.json()) as { data: { id: number } }).data.id;
+
+    // 锁定即时反映到库存台账，不再把同一台实物标为可售现货
+    const lockedInventoryRes = await call('/api/v1/inventory/items?q=AG-GC-2026-001', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    const lockedInventory = ((await lockedInventoryRes.json()) as { data: { items: any[] } }).data.items[0];
+    expect(lockedInventory.isAllocated).toBe(true);
+    expect(lockedInventory.isSellable).toBe(false);
+
+    const sellableInventoryRes = await call(
+      '/api/v1/inventory/items?q=AG-GC-2026-001&sellableOnly=true',
+      { headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` } },
+    );
+    expect(((await sellableInventoryRes.json()) as { data: { total: number } }).data.total).toBe(0);
 
     // 7. 防重冲突：尝试将同一台现货锁定给其他合同明细被拒绝
     const dupLockRes = await call('/api/v1/supply-allocations', {
@@ -321,6 +290,13 @@ describe('SC-03: 采购、收货、合同履约缺口与供应分配集成测试
       }),
     });
     expect(releaseRes.status).toBe(200);
+
+    const releasedInventoryRes = await call('/api/v1/inventory/items?q=AG-GC-2026-001', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    const releasedInventory = ((await releasedInventoryRes.json()) as { data: { items: any[] } }).data.items[0];
+    expect(releasedInventory.isAllocated).toBe(false);
+    expect(releasedInventory.isSellable).toBe(true);
 
     // 10. 缺口恢复为 2 台
     const gapRes4 = await call(`/api/v1/contract-items/${contractItemId}/supply`, {

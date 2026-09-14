@@ -99,7 +99,7 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
     expect(res.status).toBe(409);
     const body = (await res.json()) as any;
     expect(body.error.code).toBe('DELIVERY_DISPATCH_CONFLICT');
-    expect(body.error.message).toContain('发货记录入口已升级为进销存交付单');
+    expect(body.error.message).toContain('请使用统一发货记录入口');
   });
 
   it('交付出库完整闭环：建交付单 -> 确认发货(扣库存/写流水/绑设备) -> 客户签收 -> 验收更新', async () => {
@@ -159,12 +159,6 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
     `).bind(contractItemId).first<{ id: number }>();
     const assetId = aRes!.id;
     await env.DB.prepare(`
-      INSERT INTO contract_item_fulfillment_baseline (
-        contract_item_id, historical_fulfilled_quantity, verified_by_account_id,
-        evidence_notes, verified_at, created_at, updated_at
-      ) VALUES (?, 0, 8841, '新合同无历史交付', '${NOW}', '${NOW}', '${NOW}')
-    `).bind(contractItemId).run();
-    await env.DB.prepare(`
       INSERT INTO supply_allocation (
         contract_item_id, allocation_source_type, inventory_item_id,
         allocated_quantity, status, created_at, updated_at
@@ -196,6 +190,24 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
     const createJson = (await createRes.json()) as any;
     const deliveryId = createJson.data.id;
     expect(deliveryId).toBeDefined();
+
+    // 合同详情直接返回同一发货事实，供合同页原位展示和继续办理。
+    const contractDetailRes = await call(`/api/v1/contracts/${contractId}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    expect(contractDetailRes.status).toBe(200);
+    const contractDetail = (await contractDetailRes.json()) as any;
+    expect(contractDetail.data.shipments).toContainEqual(
+      expect.objectContaining({
+        id: deliveryId,
+        deliveryNo: createJson.data.deliveryNo,
+        status: 'draft',
+        carrierName: '顺丰速运',
+        trackingNo: 'SF8400001',
+        recipientContact: '张教授',
+        recipientPhone: '13900008400',
+      }),
+    );
 
     // 5. 备货并发货确认
     const readyRes = await call(`/api/v1/deliveries/${deliveryId}/ready`, {
@@ -300,12 +312,6 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
       RETURNING id
     `).bind(contractItemId).first<{ id: number }>();
     const assetId = aRes!.id;
-    await env.DB.prepare(`
-      INSERT INTO contract_item_fulfillment_baseline (
-        contract_item_id, historical_fulfilled_quantity, verified_by_account_id,
-        evidence_notes, verified_at, created_at, updated_at
-      ) VALUES (?, 0, 8841, '新合同无历史交付', '${NOW}', '${NOW}', '${NOW}')
-    `).bind(contractItemId).run();
     await env.DB.prepare(`
       INSERT INTO supply_allocation (
         contract_item_id, allocation_source_type, inventory_item_id,

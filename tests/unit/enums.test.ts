@@ -13,7 +13,7 @@ describe('slice 1 shared enums', () => {
     for (const moduleName of PERMISSION_MODULES) {
       expect(permissionMigration).toContain(`'${moduleName}'`);
     }
-    expect(PERMISSION_MODULES).toHaveLength(14);
+    expect(PERMISSION_MODULES).toHaveLength(13);
   });
 
   it('maps every error code to a status', () => {

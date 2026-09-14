@@ -64,7 +64,6 @@ type ContractItemRow = {
   inventory_mode: string | null;
   creates_customer_asset: number | null;
   product_is_active: number | null;
-  historical_fulfilled_quantity: number | null;
 };
 type InventoryItemRow = {
   id: number;
@@ -194,7 +193,7 @@ export class DeliveryRepository {
       .first<ContractRow>();
     if (!contract || contract.archived_at) throw new AppError('NOT_FOUND', '关联合同不存在或已归档');
     if (!['signed', 'performing'].includes(contract.status)) {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有已签署或执行中的合同可以创建和备货交付单');
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有已签署或执行中的合同可以新增和备货发货记录');
     }
     return contract;
   }
@@ -206,12 +205,12 @@ export class DeliveryRepository {
   }): Promise<void> {
     if (!order.is_direct_ship) {
       if (order.direct_purchase_order_id !== null) {
-        throw new AppError('DELIVERY_ITEM_MISMATCH', '非厂家直发交付单不能关联直发采购单');
+        throw new AppError('DELIVERY_ITEM_MISMATCH', '非厂家直发记录不能关联直发采购单');
       }
       return;
     }
     if (!order.direct_purchase_order_id) {
-      throw new AppError('DELIVERY_ITEM_MISMATCH', '厂家直发交付单必须关联直发采购单');
+      throw new AppError('DELIVERY_ITEM_MISMATCH', '厂家直发记录必须关联直发采购单');
     }
     const purchaseOrder = await this.db
       .prepare(
@@ -228,11 +227,9 @@ export class DeliveryRepository {
     const row = await this.db
       .prepare(
         `SELECT ci.id, ci.contract_id, ci.product_id, ci.quantity,
-                p.inventory_mode, p.creates_customer_asset, p.is_active AS product_is_active,
-                b.historical_fulfilled_quantity
+                p.inventory_mode, p.creates_customer_asset, p.is_active AS product_is_active
          FROM contract_item ci
          LEFT JOIN product p ON p.id = ci.product_id
-         LEFT JOIN contract_item_fulfillment_baseline b ON b.contract_item_id = ci.id
          WHERE ci.id = ?`,
       )
       .bind(contractItemId)
@@ -240,9 +237,6 @@ export class DeliveryRepository {
     if (!row) throw new AppError('DELIVERY_ITEM_MISMATCH', '合同明细不存在');
     if (!row.product_id || row.product_is_active !== 1 || !['serial', 'batch'].includes(row.inventory_mode ?? '')) {
       throw new AppError('PRODUCT_SUPPLY_UNCONFIGURED', '合同明细产品未配置可用库存模式，不能交付');
-    }
-    if (row.historical_fulfilled_quantity === null) {
-      throw new AppError('FULFILLMENT_BASELINE_REQUIRED', '合同明细历史履约基线尚未核对，不能交付');
     }
     return row;
   }
@@ -327,7 +321,7 @@ export class DeliveryRepository {
         ? `item:${item.inventoryItemId}`
         : `batch:${item.contractItemId}:${item.inventoryBatchId}`;
       if (usedLineSources.has(sourceKey)) {
-        throw new AppError('DELIVERY_ITEM_MISMATCH', '同一库存来源不能在交付单中重复填写');
+        throw new AppError('DELIVERY_ITEM_MISMATCH', '同一库存来源不能在发货记录中重复填写');
       }
       usedLineSources.add(sourceKey);
 
@@ -413,7 +407,7 @@ export class DeliveryRepository {
         )
         .bind(contractItemId, order.id)
         .first<{ quantity: number }>();
-      if ((contractItem.historical_fulfilled_quantity ?? 0) + (committed?.quantity ?? 0) + orderQuantity > contractItem.quantity) {
+      if ((committed?.quantity ?? 0) + orderQuantity > contractItem.quantity) {
         throw new AppError('DELIVERY_ITEM_MISMATCH', '交付数量超过合同明细剩余可履约数量');
       }
     }
@@ -486,14 +480,12 @@ export class DeliveryRepository {
     for (const [contractItemId, orderQuantity] of contractItemTotals) {
       conditions.push(
         `(SELECT ci.quantity FROM contract_item ci WHERE ci.id = ?) >=
-          COALESCE((SELECT b.historical_fulfilled_quantity FROM contract_item_fulfillment_baseline b
-                    WHERE b.contract_item_id = ?), -1)
-          + COALESCE((SELECT SUM(di.quantity) FROM delivery_item di
+          COALESCE((SELECT SUM(di.quantity) FROM delivery_item di
               JOIN delivery_order delivery ON delivery.id = di.delivery_order_id
               WHERE di.contract_item_id = ? AND delivery.id <> ?
                 AND delivery.status IN ('ready', 'shipped', 'delivered')), 0) + ?`,
       );
-      params.push(contractItemId, contractItemId, contractItemId, excludeOrderId, orderQuantity);
+      params.push(contractItemId, contractItemId, excludeOrderId, orderQuantity);
     }
     return { conditions, params };
   }
@@ -647,10 +639,10 @@ export class DeliveryRepository {
         now,
       }));
       try {
-        await runGuardedBatch(this.db, statements, '交付单创建条件已变化，请刷新后重试');
+        await runGuardedBatch(this.db, statements, '发货记录创建条件已变化，请刷新后重试');
         const created = await this.db.prepare(`SELECT id FROM delivery_order WHERE delivery_no = ?`)
           .bind(deliveryNo).first<{ id: number }>();
-        if (!created) throw new AppError('INTERNAL_ERROR', '交付单没有创建成功');
+        if (!created) throw new AppError('INTERNAL_ERROR', '发货记录没有创建成功');
         return { id: created.id, deliveryNo };
       } catch (error) {
         const concurrentReplay = await this.findReplay('delivery_order.created', input.idempotencyKey);
@@ -664,15 +656,15 @@ export class DeliveryRepository {
         throw error;
       }
     }
-    throw new AppError('DELIVERY_DISPATCH_CONFLICT', '交付单号并发占用，请重试');
+    throw new AppError('DELIVERY_DISPATCH_CONFLICT', '发货记录编号并发占用，请重试');
   }
 
   async updateDeliveryOrder(id: number, input: UpdateDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
     const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '交付单不存在');
+    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
     if (order.status !== 'draft') {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿交付单可以修改，待发货单请先取消后重建');
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿发货记录可以修改，待发货记录请先取消后重建');
     }
     if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '数据已被他人修改，请刷新后重试');
     const items = input.items ? await this.validateItems(order, input.items) : null;
@@ -725,7 +717,7 @@ export class DeliveryRepository {
         ));
       }
     }
-    await runGuardedBatch(this.db, statements, '交付单已变化，请刷新后重试');
+    await runGuardedBatch(this.db, statements, '发货记录已变化，请刷新后重试');
     return true;
   }
 
@@ -735,8 +727,8 @@ export class DeliveryRepository {
     if (replay) { this.assertReplay(replay, id, signature); return true; }
     const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '交付单不存在');
-    if (order.status !== 'draft') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿交付单可以进入待发货');
+    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
+    if (order.status !== 'draft') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿发货记录可以进入待发货');
     if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '数据已被他人修改，请刷新后重试');
     const rows = await this.db.prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
       .bind(id).all<{ id: number; contract_item_id: number; inventory_item_id: number | null; inventory_batch_id: number | null; target_asset_id: number | null; quantity: number }>();
@@ -745,7 +737,7 @@ export class DeliveryRepository {
       inventoryBatchId: row.inventory_batch_id ?? undefined, targetAssetId: row.target_asset_id ?? undefined,
       quantity: row.quantity,
     }));
-    if (rawItems.length === 0) throw new AppError('DELIVERY_ITEM_MISMATCH', '交付单无明细，不能备货');
+    if (rawItems.length === 0) throw new AppError('DELIVERY_ITEM_MISMATCH', '发货记录无明细，不能备货');
     const items = await this.validateItems(order, rawItems);
     const sourceGuards = this.sourceGuardConditions(items, id, true);
     const now = new Date().toISOString();
@@ -795,13 +787,6 @@ export class DeliveryRepository {
               `UPDATE supply_allocation SET allocated_quantity = allocated_quantity - ?, updated_at = ?
                WHERE id = ? AND status = 'active' AND allocated_quantity = ?`,
             ).bind(consumed, now, allocation.id, allocation.allocated_quantity),
-        this.db.prepare(
-          `INSERT INTO supply_allocation_event (
-            supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-          ) VALUES (?, 'consumed', ?, ?, ?, ?)`,
-        ).bind(
-          allocation.id, consumed, `交付单#${deliveryOrderId}/明细#${item.id}发货消耗`, actorAccountId, now,
-        ),
       );
       remaining -= consumed;
     }
@@ -815,8 +800,8 @@ export class DeliveryRepository {
     if (replay) { this.assertReplay(replay, id, signature); return true; }
     const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '交付单不存在');
-    if (order.status !== 'ready') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '交付单必须先完成备货，才能确认发货');
+    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
+    if (order.status !== 'ready') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '发货记录必须先完成备货，才能确认发货');
     if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '数据已被他人修改，请刷新后重试');
     const rows = await this.db.prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
       .bind(id).all<{ id: number; contract_item_id: number; inventory_item_id: number | null; inventory_batch_id: number | null; target_asset_id: number | null; quantity: number }>();
@@ -825,7 +810,7 @@ export class DeliveryRepository {
       inventoryBatchId: row.inventory_batch_id ?? undefined, targetAssetId: row.target_asset_id ?? undefined,
       quantity: row.quantity,
     }));
-    if (rawItems.length === 0) throw new AppError('DELIVERY_ITEM_MISMATCH', '交付单无明细，不能发货');
+    if (rawItems.length === 0) throw new AppError('DELIVERY_ITEM_MISMATCH', '发货记录无明细，不能发货');
     const items = await this.validateItems(order, rawItems);
     const sourceGuards = this.sourceGuardConditions(items, id, false);
     const now = new Date().toISOString();
@@ -931,11 +916,11 @@ export class DeliveryRepository {
     if (replay) { this.assertReplay(replay, id, signature); return true; }
     const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '交付单不存在');
+    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
     if (!['shipped', 'delivered'].includes(order.status)) {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '交付单尚未发货，不能登记签收');
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '发货记录尚未确认发货，不能登记签收');
     }
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '交付单已被他人修改，请刷新后重试');
+    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
 
     const receiptItems: Array<{
       deliveryItemId: number; receivedQuantity: number; quantity: number;
@@ -949,7 +934,7 @@ export class DeliveryRepository {
          WHERE di.id = ? AND di.delivery_order_id = ? GROUP BY di.id`,
       ).bind(requested.deliveryItemId, id)
         .first<{ id: number; quantity: number; target_asset_id: number | null; received: number }>();
-      if (!item) throw new AppError('DELIVERY_ITEM_MISMATCH', '签收明细不属于当前交付单');
+      if (!item) throw new AppError('DELIVERY_ITEM_MISMATCH', '签收明细不属于当前发货记录');
       if (item.received + requested.receivedQuantity > item.quantity) {
         throw new AppError('DELIVERY_ITEM_MISMATCH', '累计签收数量不能超过发货数量');
       }
@@ -1020,7 +1005,7 @@ export class DeliveryRepository {
        WHERE id = ? AND row_version = ? AND status IN ('shipped', 'delivered')`,
     ).bind(becomesDelivered ? 'delivered' : 'shipped', now, id, input.rowVersion));
     try {
-      await runGuardedBatch(this.db, statements, '签收数量或交付单版本已变化，请刷新后重试');
+      await runGuardedBatch(this.db, statements, '签收数量或发货记录版本已变化，请刷新后重试');
       return true;
     } catch (error) {
       const concurrentReplay = await this.findReplay('delivery_order.received', input.idempotencyKey);
@@ -1033,11 +1018,11 @@ export class DeliveryRepository {
     const order = await this.db
       .prepare(`SELECT status, row_version FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id).first<{ status: string; row_version: number }>();
-    if (!order) throw new AppError('NOT_FOUND', '交付单不存在');
+    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
     if (!['draft', 'ready'].includes(order.status)) {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿或待发货交付单可以取消');
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿或待发货的发货记录可以取消');
     }
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '交付单已被他人修改，请刷新后重试');
+    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
     const now = new Date().toISOString();
     await runGuardedBatch(this.db, [
       this.actionGuard({
@@ -1055,41 +1040,18 @@ export class DeliveryRepository {
     return true;
   }
 
-  private async loadReversalAllocationEvents(
-    deliveryOrderId: number,
-    item: { id: number; contract_item_id: number; inventory_item_id: number | null; inventory_batch_id: number | null; quantity: number },
-  ): Promise<Array<{ allocation_id: number; quantity: number; allocation_status: string; allocated_quantity: number }>> {
-    const rows = await this.db.prepare(
-      `SELECT sae.supply_allocation_id AS allocation_id, sae.quantity,
-              sa.status AS allocation_status, sa.allocated_quantity
-       FROM supply_allocation_event sae JOIN supply_allocation sa ON sa.id = sae.supply_allocation_id
-       WHERE sae.event_type = 'consumed' AND sae.reason = ? AND sa.contract_item_id = ?
-         AND ${item.inventory_item_id ? 'sa.inventory_item_id' : 'sa.inventory_batch_id'} = ? ORDER BY sae.id`,
-    ).bind(
-      `交付单#${deliveryOrderId}/明细#${item.id}发货消耗`, item.contract_item_id,
-      item.inventory_item_id ?? item.inventory_batch_id,
-    ).all<{ allocation_id: number; quantity: number; allocation_status: string; allocated_quantity: number }>();
-    const events = rows.results ?? [];
-    if (events.reduce((sum, event) => sum + event.quantity, 0) !== item.quantity) {
-      throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '无法准确还原原发货占用，已阻止冲销以避免账实不一致');
-    }
-    return events;
-  }
-
   async reverseDeliveryOrder(id: number, input: ReverseDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
     const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '交付单不存在');
-    if (order.status !== 'shipped') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有未签收的已发货交付单可以冲销');
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '交付单已被他人修改，请刷新后重试');
+    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
+    if (order.status !== 'shipped') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有未签收的已发货记录可以冲销');
+    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
     const receipt = await this.db.prepare(`SELECT id FROM delivery_receipt WHERE delivery_order_id = ? LIMIT 1`)
       .bind(id).first<{ id: number }>();
-    if (receipt) throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '该交付单已有签收记录，请走销售退回流程');
+    if (receipt) throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '该发货记录已有签收信息，不能冲销');
     const itemResult = await this.db.prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
       .bind(id).all<{ id: number; contract_item_id: number; inventory_item_id: number | null; inventory_batch_id: number | null; target_asset_id: number | null; quantity: number }>();
     const items = itemResult.results ?? [];
-    const eventsByItem = new Map<number, Array<{ allocation_id: number; quantity: number; allocation_status: string; allocated_quantity: number }>>();
-    for (const item of items) eventsByItem.set(item.id, await this.loadReversalAllocationEvents(id, item));
     const now = new Date().toISOString();
     const conditions = [
       `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status = 'shipped' AND archived_at IS NULL)`,
@@ -1119,24 +1081,55 @@ export class DeliveryRepository {
     ];
     const batchTotals = new Map<number, number>();
     for (const item of items) {
-      for (const event of eventsByItem.get(item.id) ?? []) {
-        if (event.allocation_status === 'consumed') {
+      if (item.inventory_item_id) {
+        const consumedAlloc = await this.db.prepare(
+          `SELECT id FROM supply_allocation
+           WHERE contract_item_id = ? AND inventory_item_id = ? AND status = 'consumed'
+           ORDER BY id DESC LIMIT 1`,
+        ).bind(item.contract_item_id, item.inventory_item_id).first<{ id: number }>();
+        if (consumedAlloc) {
           statements.push(this.db.prepare(
             `UPDATE supply_allocation SET status = 'active', updated_at = ? WHERE id = ? AND status = 'consumed'`,
-          ).bind(now, event.allocation_id));
-        } else if (event.allocation_status === 'active') {
+          ).bind(now, consumedAlloc.id));
+        } else {
+          statements.push(this.db.prepare(
+            `INSERT INTO supply_allocation (
+              contract_item_id, allocation_source_type, inventory_item_id,
+              allocated_quantity, status, created_at, updated_at
+            ) VALUES (?, 'on_hand_item', ?, 1, 'active', ?, ?)`,
+          ).bind(item.contract_item_id, item.inventory_item_id, now, now));
+        }
+      } else if (item.inventory_batch_id) {
+        const activeAlloc = await this.db.prepare(
+          `SELECT id FROM supply_allocation
+           WHERE contract_item_id = ? AND inventory_batch_id = ? AND status = 'active'
+           ORDER BY id DESC LIMIT 1`,
+        ).bind(item.contract_item_id, item.inventory_batch_id).first<{ id: number }>();
+        if (activeAlloc) {
           statements.push(this.db.prepare(
             `UPDATE supply_allocation SET allocated_quantity = allocated_quantity + ?, updated_at = ?
-             WHERE id = ? AND status = 'active' AND allocated_quantity = ?`,
-          ).bind(event.quantity, now, event.allocation_id, event.allocated_quantity));
+             WHERE id = ? AND status = 'active'`,
+          ).bind(item.quantity, now, activeAlloc.id));
         } else {
-          throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '原供应占用已释放或改变，不能安全冲销');
+          const consumedAlloc = await this.db.prepare(
+            `SELECT id FROM supply_allocation
+             WHERE contract_item_id = ? AND inventory_batch_id = ? AND status = 'consumed'
+             ORDER BY id DESC LIMIT 1`,
+          ).bind(item.contract_item_id, item.inventory_batch_id).first<{ id: number }>();
+          if (consumedAlloc) {
+            statements.push(this.db.prepare(
+              `UPDATE supply_allocation SET status = 'active', allocated_quantity = ?, updated_at = ?
+               WHERE id = ? AND status = 'consumed'`,
+            ).bind(item.quantity, now, consumedAlloc.id));
+          } else {
+            statements.push(this.db.prepare(
+              `INSERT INTO supply_allocation (
+                contract_item_id, allocation_source_type, inventory_batch_id,
+                allocated_quantity, status, created_at, updated_at
+              ) VALUES (?, 'on_hand_batch', ?, ?, 'active', ?, ?)`,
+            ).bind(item.contract_item_id, item.inventory_batch_id, item.quantity, now, now));
+          }
         }
-        statements.push(this.db.prepare(
-          `INSERT INTO supply_allocation_event (
-            supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-          ) VALUES (?, 'reassigned', ?, ?, ?, ?)`,
-        ).bind(event.allocation_id, event.quantity, `交付单#${id}冲销恢复占用`, actorAccountId, now));
       }
       if (item.inventory_item_id) {
         statements.push(
@@ -1197,7 +1190,7 @@ export class DeliveryRepository {
          WHERE id = ? AND row_version = ? AND status = 'shipped'`,
       ).bind(now, id, input.rowVersion),
     );
-    await runGuardedBatch(this.db, statements, '交付单或下游事实已变化，请刷新后重试');
+    await runGuardedBatch(this.db, statements, '发货记录或下游事实已变化，请刷新后重试');
     return true;
   }
 }

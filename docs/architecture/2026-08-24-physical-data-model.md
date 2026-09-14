@@ -638,7 +638,7 @@ CHECK：
 | sign_date | TEXT NULL |
 | effective_date | TEXT NULL |
 | amount_cents | INTEGER NOT NULL CHECK >= 0 |
-| actual_amount_cents | INTEGER NOT NULL CHECK >= 0；默认由服务层取 `amount_cents`，可独立编辑 |
+| actual_amount_cents | INTEGER NOT NULL CHECK >= 0；默认由服务层取 `amount_cents`，可独立编辑；作为回款计划、应收、结清与逾期口径 |
 | owner_account_id | INTEGER NOT NULL FK account RESTRICT |
 | payment_terms | TEXT NULL |
 | delivery_requirement | TEXT NULL |
@@ -716,6 +716,8 @@ CHECK：
 CHECK：`warranty_start_rule='specified'` 当且仅当 `specified_warranty_start_date` 非空。
 
 唯一：`UNIQUE(contract_id, seq_no)`。
+
+服务约束：未取消期次的 `amount_cents` 合计必须等于合同 `actual_amount_cents`；修改实际合同额时在同一原子批次中同步回款计划，并保证调整后金额不低于有效实收。
 
 索引：`idx_contract_item_product(product_id, contract_id)`。
 

@@ -175,17 +175,6 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
     `).bind(contractId, prodId).first<{ id: number }>();
     const contractItemId = ciRes!.id;
 
-    // 核对基线
-    const baseRes = await call(`/api/v1/contract-items/${contractItemId}/fulfillment-baseline`, {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        historicalFulfilledQuantity: 0,
-        evidenceNotes: '历史未发货，全新执行',
-      }),
-    });
-    expect(baseRes.status).toBe(200);
-
     // 锁定第 1 台现货
     const allocRes = await call('/api/v1/supply-allocations', {
       method: 'POST',
@@ -265,64 +254,5 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
     // 验证实物已交付至客户
     const item1After = await env.DB.prepare(`SELECT custody_status FROM inventory_item WHERE id = ?`).bind(item1Id).first<any>();
     expect(item1After.custody_status).toBe('customer');
-
-    // 7. 多版本落地成本与最大余数分摊
-    const costCompRes = await call('/api/v1/supply-costs/components', {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        purchaseOrderId: poId,
-        componentType: 'freight_insurance',
-        amountCents: 10000, // ¥100
-        currency: 'CNY',
-        fxRate: 100000000,
-        cnyAmountCents: 10000,
-        isEstimated: false,
-        evidenceNotes: '顺丰大件运费保价发票',
-      }),
-    });
-    expect(costCompRes.status).toBe(201);
-    const costCompId = ((await costCompRes.json()) as any).data.id;
-
-    // 分摊至两台设备 (5,000 / 5,000)
-    const costAllocRes = await call('/api/v1/supply-costs/allocation-versions', {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        costComponentId: costCompId,
-        allocationMethod: 'purchase_amount_ratio',
-        entries: [
-          { targetType: 'inventory_item', inventoryItemId: item1Id, allocatedCnyCents: 5000 },
-          { targetType: 'inventory_item', inventoryItemId: item2Id, allocatedCnyCents: 5000 },
-        ],
-      }),
-    });
-    expect(costAllocRes.status).toBe(201);
-
-    // 最终落地成本确认
-    const confRes = await call('/api/v1/supply-costs/confirmations', {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        targetType: 'inventory_item',
-        targetId: item1Id,
-        confirmationStatus: 'confirmed',
-        totalCostCnyCents: 305000, // 3,000 原价 + 50 运费
-        notes: 'SC06 落地全成本确认',
-      }),
-    });
-    expect(confRes.status).toBe(201);
-
-    // 8. 综合供应链看板聚合统计测试
-    const dashRes = await call('/api/v1/supply-chain/dashboard', {
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-    });
-    expect(dashRes.status).toBe(200);
-    const dashData = ((await dashRes.json()) as any).data;
-
-    expect(dashData.inventorySummary.totalSerialItems).toBeGreaterThanOrEqual(2);
-    expect(dashData.deliverySummary.deliveredCount).toBeGreaterThanOrEqual(1);
-    expect(dashData.costSummary.confirmedItemCount).toBeGreaterThanOrEqual(1);
-    expect(Array.isArray(dashData.riskItems)).toBe(true);
   });
 });

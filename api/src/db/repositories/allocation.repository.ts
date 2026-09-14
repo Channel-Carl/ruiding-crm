@@ -4,39 +4,25 @@ import {
   type CreateSupplyAllocationInput,
   type ReassignSupplyAllocationInput,
   type SupplyAllocationQuery,
-  type VerifyFulfillmentBaselineInput,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 
 const ALLOCATION_GUARD_FAILURE = /NOT NULL constraint failed: supply_allocation\.contract_item_id/i;
-const ALLOCATION_EVENT_GUARD_FAILURE =
-  /NOT NULL constraint failed: supply_allocation_event\.supply_allocation_id/i;
 
 function isAllocationGuardFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return ALLOCATION_GUARD_FAILURE.test(message) || ALLOCATION_EVENT_GUARD_FAILURE.test(message);
+  return ALLOCATION_GUARD_FAILURE.test(message);
 }
 
 const NET_DELIVERED_QUANTITY_SQL = `
-  MAX(0,
-    COALESCE((
-      SELECT SUM(di.quantity)
-      FROM delivery_item di
-      JOIN delivery_order delivery ON delivery.id = di.delivery_order_id
-      WHERE di.contract_item_id = ci.id
-        AND delivery.status IN ('shipped', 'delivered')
-        AND delivery.archived_at IS NULL
-    ), 0)
-    - COALESCE((
-      SELECT SUM(sri.quantity)
-      FROM sales_return_item sri
-      JOIN sales_return sr ON sr.id = sri.sales_return_id
-      JOIN delivery_item returned_di ON returned_di.id = sri.delivery_item_id
-      WHERE returned_di.contract_item_id = ci.id
-        AND sr.status IN ('received', 'inspected', 'completed')
-        AND sr.action_after_inspection = 'refulfill'
-    ), 0)
-  )`;
+  COALESCE((
+    SELECT SUM(di.quantity)
+    FROM delivery_item di
+    JOIN delivery_order delivery ON delivery.id = di.delivery_order_id
+    WHERE di.contract_item_id = ci.id
+      AND delivery.status IN ('shipped', 'delivered')
+      AND delivery.archived_at IS NULL
+  ), 0)`;
 
 const ACTIVE_ALLOCATED_QUANTITY_SQL = `
   COALESCE((
@@ -52,13 +38,12 @@ const CONTRACT_GAP_GUARD_SQL = `
     FROM contract_item ci
     JOIN contract c ON c.id = ci.contract_id
     JOIN product p ON p.id = ci.product_id
-    JOIN contract_item_fulfillment_baseline baseline ON baseline.contract_item_id = ci.id
     WHERE ci.id = ?
       AND c.status IN ('signed', 'performing')
       AND c.archived_at IS NULL
       AND p.is_active = 1
       AND p.inventory_mode IN ('serial', 'batch')
-      AND ci.quantity - baseline.historical_fulfilled_quantity
+      AND ci.quantity
           - ${NET_DELIVERED_QUANTITY_SQL}
           - ${ACTIVE_ALLOCATED_QUANTITY_SQL} >= ?
   )`;
@@ -71,12 +56,6 @@ export interface ContractItemSupplyDetail extends ContractItemSupplyGapCalculati
   modelSnapshot: string;
   description: string;
   contractQuantity: number;
-  baseline: {
-    historicalFulfilledQuantity: number;
-    evidenceNotes: string;
-    verifiedAt: string;
-    verifiedByName?: string;
-  } | null;
   allocations: Array<{
     id: number;
     allocationSourceType: string;
@@ -121,17 +100,6 @@ export class AllocationRepository {
       item.product_is_active &&
       (item.product_inventory_mode === 'serial' || item.product_inventory_mode === 'batch'),
     );
-
-    // 历史核对基线
-    const baseline = await this.db
-      .prepare(
-        `SELECT b.*, a.display_name AS verified_by_name
-        FROM contract_item_fulfillment_baseline b
-        JOIN account a ON a.id = b.verified_by_account_id
-        WHERE b.contract_item_id = ?`,
-      )
-      .bind(contractItemId)
-      .first<any>();
 
     // 有效分配
     const allocRes = await this.db
@@ -179,7 +147,6 @@ export class AllocationRepository {
 
     const gapCalc = calculateContractItemSupplyGap({
       contractQuantity: item.quantity,
-      baselineFulfilledQuantity: baseline ? baseline.historical_fulfilled_quantity : null,
       deliveredQuantity: delivered?.delivered_quantity ?? 0,
       activeOnHandAllocated,
       activePurchaseAllocated,
@@ -194,14 +161,6 @@ export class AllocationRepository {
       modelSnapshot: item.model_snapshot,
       description: item.description,
       contractQuantity: item.quantity,
-      baseline: baseline
-        ? {
-            historicalFulfilledQuantity: baseline.historical_fulfilled_quantity,
-            evidenceNotes: baseline.evidence_notes,
-            verifiedAt: baseline.verified_at,
-            verifiedByName: baseline.verified_by_name,
-          }
-        : null,
       allocations: activeAllocations.map((a: any) => ({
         id: a.id,
         allocationSourceType: a.allocation_source_type,
@@ -254,50 +213,6 @@ export class AllocationRepository {
     return results;
   }
 
-  async verifyBaseline(
-    contractItemId: number,
-    input: VerifyFulfillmentBaselineInput,
-    actorId: number,
-  ): Promise<void> {
-    const now = new Date().toISOString();
-
-    const item = await this.db
-      .prepare(`SELECT quantity FROM contract_item WHERE id = ?`)
-      .bind(contractItemId)
-      .first<{ quantity: number }>();
-
-    if (!item) throw new Error('合同明细不存在');
-    if (input.historicalFulfilledQuantity > item.quantity) {
-      throw new Error(
-        `历史履约数量 ${input.historicalFulfilledQuantity} 不能超出合同明细数量 ${item.quantity}`,
-      );
-    }
-
-    await this.db
-      .prepare(
-        `INSERT INTO contract_item_fulfillment_baseline (
-          contract_item_id, historical_fulfilled_quantity, verified_by_account_id,
-          evidence_notes, verified_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(contract_item_id) DO UPDATE SET
-          historical_fulfilled_quantity = excluded.historical_fulfilled_quantity,
-          verified_by_account_id = excluded.verified_by_account_id,
-          evidence_notes = excluded.evidence_notes,
-          verified_at = excluded.verified_at,
-          updated_at = excluded.updated_at`,
-      )
-      .bind(
-        contractItemId,
-        input.historicalFulfilledQuantity,
-        actorId,
-        input.evidenceNotes,
-        now,
-        now,
-        now,
-      )
-      .run();
-  }
-
   async createSupplyAllocation(
     input: CreateSupplyAllocationInput,
     actorId: number,
@@ -311,13 +226,6 @@ export class AllocationRepository {
       throw new AppError(
         'PRODUCT_SUPPLY_UNCONFIGURED',
         '该合同明细关联的产品未配置、已停用或不管理库存，不可锁定供应',
-      );
-    }
-
-    if (overview.baselineStatus !== 'verified') {
-      throw new AppError(
-        'SUPPLY_ALLOCATION_CONFLICT',
-        '历史履约基线尚未核对，系统拒绝分配供应（防止超额采购或交付）',
       );
     }
 
@@ -429,10 +337,7 @@ export class AllocationRepository {
           now,
           now,
         );
-      statements = [
-        insert,
-        this.allocationEventForLastInsert(input.allocatedQuantity, actorId, now),
-      ];
+      statements = [insert];
     } else if (input.allocationSourceType === 'on_hand_batch') {
       if (!input.inventoryBatchId) throw new AppError('VALIDATION_ERROR', '必须指定现货批次 ID');
       if (contractItem.inventory_mode !== 'batch') {
@@ -504,7 +409,6 @@ export class AllocationRepository {
       statements = [
         reserveBatch,
         insert,
-        this.allocationEventForLastInsert(input.allocatedQuantity, actorId, now),
       ];
       allocationResultIndex = 1;
     } else if (input.allocationSourceType === 'purchase_item') {
@@ -603,10 +507,7 @@ export class AllocationRepository {
           now,
           now,
         );
-      statements = [
-        insert,
-        this.allocationEventForLastInsert(input.allocatedQuantity, actorId, now),
-      ];
+      statements = [insert];
     } else {
       throw new AppError('VALIDATION_ERROR', '不支持的供应来源类型');
     }
@@ -628,16 +529,6 @@ export class AllocationRepository {
       }
       throw error;
     }
-  }
-
-  private allocationEventForLastInsert(quantity: number, actorId: number, now: string) {
-    return this.db
-      .prepare(
-        `INSERT INTO supply_allocation_event (
-           supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-         ) VALUES (last_insert_rowid(), 'locked', ?, '锁定供应分配', ?, ?)`,
-      )
-      .bind(quantity, actorId, now);
   }
 
   async releaseSupplyAllocation(
@@ -686,16 +577,6 @@ export class AllocationRepository {
              WHERE id = ? AND status = 'active' AND changes() = 1`,
           )
           .bind(now, allocationId),
-        this.db
-          .prepare(
-            `INSERT INTO supply_allocation_event (
-               supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-             ) VALUES (
-               CASE WHEN changes() = 1 THEN ? ELSE NULL END,
-               'released', ?, ?, ?, ?
-             )`,
-          )
-          .bind(allocationId, alloc.allocated_quantity, reason, actorId, now),
       ];
     } else {
       statements = [
@@ -704,22 +585,22 @@ export class AllocationRepository {
             `UPDATE supply_allocation SET status = 'released', updated_at = ? WHERE id = ? AND status = 'active'`,
           )
           .bind(now, allocationId),
-        this.db
-          .prepare(
-            `INSERT INTO supply_allocation_event (
-               supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-             ) VALUES (
-               CASE WHEN changes() = 1 THEN ? ELSE NULL END,
-               'released', ?, ?, ?, ?
-             )`,
-          )
-          .bind(allocationId, alloc.allocated_quantity, reason, actorId, now),
       ];
     }
 
     try {
-      await this.db.batch(statements);
+      const results = await this.db.batch(statements);
+      if (alloc.allocation_source_type === 'on_hand_batch' && alloc.inventory_batch_id) {
+        const changes = (results[0]?.meta as any)?.changes ?? (results[0] as any)?.changes ?? 0;
+        if (changes === 0) {
+          throw new AppError(
+            'SUPPLY_ALLOCATION_CONFLICT',
+            '占用数量与批次账面余额不一致，已拒绝释放，请先核对库存流水',
+          );
+        }
+      }
     } catch (error) {
+      if (error instanceof AppError) throw error;
       if (isAllocationGuardFailure(error)) {
         throw new AppError(
           'SUPPLY_ALLOCATION_CONFLICT',
@@ -790,16 +671,6 @@ export class AllocationRepository {
           now,
           allocationId,
         ),
-      this.db
-        .prepare(
-          `INSERT INTO supply_allocation_event (
-             supply_allocation_id, event_type, quantity, reason, created_by_account_id, created_at
-           ) VALUES (
-             CASE WHEN changes() = 1 THEN ? ELSE NULL END,
-             'reassigned', ?, ?, ?, ?
-           )`,
-        )
-        .bind(allocationId, allocation.allocated_quantity, input.reason, actorId, now),
     ];
     try {
       await this.db.batch(statements);

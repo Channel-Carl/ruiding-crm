@@ -70,8 +70,30 @@ describe('slice-03 migration verification (3A01)', () => {
       )
       .first<{ amount_cents: number; actual_amount_cents: number }>();
     expect(migratedContract).toMatchObject({ amount_cents: 100, actual_amount_cents: 100 });
+    await incr
+      .prepare(`UPDATE contract SET actual_amount_cents = 250 WHERE contract_no = 'RD260101001'`)
+      .run();
+    await incr
+      .prepare(
+        `INSERT INTO payment_installment (
+           contract_id, seq_no, name, due_date, amount_cents, row_version, created_at, updated_at
+         )
+         SELECT id, 1, '合同到款', '2026-12-31', 100, 1, '${NOW}', '${NOW}'
+         FROM contract WHERE contract_no = 'RD260101001'`,
+      )
+      .run();
     await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(14, 15)); // 0015
     await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(15)); // 0016+
+    const migratedInstallment = await incr
+      .prepare(
+        `SELECT amount_cents, row_version
+         FROM payment_installment
+         WHERE contract_id = (
+           SELECT id FROM contract WHERE contract_no = 'RD260101001'
+         ) AND cancelled_at IS NULL`,
+      )
+      .first<{ amount_cents: number; row_version: number }>();
+    expect(migratedInstallment).toEqual({ amount_cents: 250, row_version: 2 });
     const migratedPermissions = await incr
       .prepare(
         `SELECT module, can_view, can_edit, can_archive,
@@ -204,7 +226,9 @@ describe('slice-03 database constraint rejections (3A03)', () => {
       expect(threw).toBe(true);
     }
     const partialOk = await db
-      .prepare(`UPDATE payment_installment SET cancelled_at = ?, cancelled_by_account_id = 1, cancel_reason = '计划作废' WHERE id = 1`)
+      .prepare(
+        `UPDATE payment_installment SET cancelled_at = ?, cancelled_by_account_id = 1, cancel_reason = '计划作废' WHERE id = 1`,
+      )
       .bind(NOW)
       .run();
     expect(partialOk.meta.changes).toBe(1);
@@ -249,7 +273,9 @@ describe('slice-03 database constraint rejections (3A03)', () => {
       )
       .run();
     const rows = await db
-      .prepare("SELECT COUNT(*) AS count FROM business_number_counter WHERE business_date = '2026-08-24'")
+      .prepare(
+        "SELECT COUNT(*) AS count FROM business_number_counter WHERE business_date = '2026-08-24'",
+      )
       .first<{ count: number }>();
     expect(rows?.count ?? 0).toBe(2);
   });
@@ -260,7 +286,9 @@ describe('slice-03 database constraint rejections (3A03)', () => {
 });
 
 async function seedAccountAndOrg(db: D1Database): Promise<void> {
-  const existing = await db.prepare('SELECT COUNT(*) AS count FROM account').first<{ count: number }>();
+  const existing = await db
+    .prepare('SELECT COUNT(*) AS count FROM account')
+    .first<{ count: number }>();
   if ((existing?.count ?? 0) > 0) return;
   await db
     .prepare(

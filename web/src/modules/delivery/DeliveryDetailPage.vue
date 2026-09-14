@@ -56,7 +56,7 @@ async function loadData() {
     const res = await getDeliveryOrder(deliveryId);
     data.value = res;
   } catch (err: any) {
-    ElMessage.error(err.message || '加载交付单详情失败');
+    ElMessage.error(err.message || '加载发货记录详情失败');
   } finally {
     loading.value = false;
   }
@@ -106,7 +106,7 @@ async function handleReady() {
       rowVersion: data.value.order.row_version,
       idempotencyKey: crypto.randomUUID(),
     });
-    ElMessage.success('备货校验通过，交付单已进入待发货状态');
+    ElMessage.success('备货校验通过，发货记录已进入待发货状态');
     await loadData();
   } catch (err: any) {
     ElMessage.error(err.message || '备货确认失败');
@@ -173,7 +173,7 @@ async function submitReceive() {
 async function handleCancel() {
   if (!data.value) return;
   try {
-    const { value: reason } = await ElMessageBox.prompt('请输入取消原因：', '取消交付单', {
+    const { value: reason } = await ElMessageBox.prompt('请输入取消原因：', '取消发货记录', {
       inputPattern: /\S+/,
       inputErrorMessage: '取消原因不能为空',
     });
@@ -181,7 +181,7 @@ async function handleCancel() {
       reason,
       rowVersion: data.value.order.row_version,
     });
-    ElMessage.success('交付单已取消');
+    ElMessage.success('发货记录已取消');
     loadData();
   } catch (err: any) {
     if (err !== 'cancel') ElMessage.error(err.message || '取消失败');
@@ -279,7 +279,7 @@ onMounted(() => {
               plain
               @click="handleCancel"
             >
-              取消交付单
+              取消发货记录
             </el-button>
           </div>
         </div>
@@ -314,16 +314,16 @@ onMounted(() => {
 
         <!-- 冲销提示 -->
         <div v-if="data.reversal" class="reversal-box">
-          <div style="font-weight: 600; color: #b91c1c; margin-bottom: 4px">该交付单已冲销退库</div>
+          <div style="font-weight: 600; color: #b91c1c; margin-bottom: 4px">该发货记录已冲销退库</div>
           <div style="font-size: 13px; color: #4b5563">
             原因：{{ data.reversal.reason }} (操作人: {{ data.reversal.reversed_by_account_name }} 时间: {{ data.reversal.created_at }})
           </div>
         </div>
       </div>
 
-      <!-- 交付明细 -->
+      <!-- 发货明细 -->
       <div class="section-card">
-        <h3 class="section-title">交付明细与出库实物</h3>
+        <h3 class="section-title">发货明细与出库实物</h3>
         <el-table :data="data.items" border stripe style="width: 100%">
           <el-table-column label="合同明细" min-width="200">
             <template #default="{ row }">

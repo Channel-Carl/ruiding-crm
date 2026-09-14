@@ -297,7 +297,7 @@ describe('slice-5 dashboard (5A)', () => {
     expect(response.status).toBe(403);
   });
 
-  it('does not expose payment preview without contract amount permission', async () => {
+  it('does not expose payment preview without actual contract amount permission', async () => {
     const cookie = await adminCookie();
     const limitedCookie = await limitedUser(
       cookie,

@@ -1,12 +1,14 @@
 import { apiRequest, buildQuery } from './client';
 import type {
   CorrectSerialRequest,
+  CreateOpeningBalanceInput,
   InventoryBatchListQuery,
   InventoryBatchPublic,
   InventoryItemListQuery,
   InventoryItemPublic,
   InventoryMovementListQuery,
   InventoryMovementPublic,
+  OpeningBalanceListResponse,
 } from '@ruiding/shared';
 
 export async function listInventoryItems(
@@ -95,5 +97,37 @@ export async function listInventoryMovements(
     referenceType: query.referenceType,
   });
   return apiRequest(`/api/v1/inventory/movements${qs}`);
+}
+
+export async function listOpeningBalances(query: {
+  productId?: number;
+  page?: number;
+  pageSize?: number;
+}): Promise<OpeningBalanceListResponse> {
+  const qs = buildQuery({
+    productId: query.productId,
+    page: query.page,
+    pageSize: query.pageSize,
+  });
+  return apiRequest(`/api/v1/inventory/opening-balances${qs}`);
+}
+
+export async function createOpeningBalance(
+  payload: CreateOpeningBalanceInput,
+): Promise<{ id: number }> {
+  return apiRequest('/api/v1/inventory/opening-balances', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmOpeningBalance(
+  id: number,
+  payload: { serialNos?: string[] } = {},
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/v1/inventory/opening-balances/${id}/confirm`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 

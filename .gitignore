@@ -52,6 +52,7 @@ Thumbs.db
 *.log
 npm-debug.log*
 pnpm-debug.log*
+.codex/
 
 # Generated seed (contains derived hashes, still not for production)
 tests/fixtures/.generated-seed.sql

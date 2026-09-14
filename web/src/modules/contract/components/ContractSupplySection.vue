@@ -3,7 +3,6 @@ import { ref, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   getContractSupplyOverview,
-  verifyContractItemBaseline,
   createSupplyAllocation,
   releaseSupplyAllocation,
   type ContractItemSupplyOverview,
@@ -21,15 +20,6 @@ const props = defineProps<{
 const authStore = useAuthStore();
 const loading = ref(false);
 const items = ref<ContractItemSupplyOverview[]>([]);
-
-// 基线核对弹窗
-const showBaselineDialog = ref(false);
-const baselineSubmitting = ref(false);
-const currentItemId = ref<number | null>(null);
-const baselineForm = ref({
-  historicalFulfilledQuantity: 0,
-  evidenceNotes: '',
-});
 
 // 锁定现货弹窗
 const showLockDialog = ref(false);
@@ -49,38 +39,6 @@ async function loadData() {
     ElMessage.error(err.message || '加载合同供应状况失败');
   } finally {
     loading.value = false;
-  }
-}
-
-function openBaselineDialog(item: ContractItemSupplyOverview) {
-  currentItemId.value = item.contractItemId;
-  baselineForm.value = {
-    historicalFulfilledQuantity: item.baseline ? item.baseline.historicalFulfilledQuantity : 0,
-    evidenceNotes: item.baseline ? item.baseline.evidenceNotes : '',
-  };
-  showBaselineDialog.value = true;
-}
-
-async function submitBaseline() {
-  if (!currentItemId.value) return;
-  if (!baselineForm.value.evidenceNotes.trim()) {
-    ElMessage.warning('请输入基线核对证据说明');
-    return;
-  }
-
-  baselineSubmitting.value = true;
-  try {
-    await verifyContractItemBaseline(currentItemId.value, {
-      historicalFulfilledQuantity: baselineForm.value.historicalFulfilledQuantity,
-      evidenceNotes: baselineForm.value.evidenceNotes.trim(),
-    });
-    ElMessage.success('历史履约基线核对成功');
-    showBaselineDialog.value = false;
-    loadData();
-  } catch (err: any) {
-    ElMessage.error(err.message || '基线核对失败');
-  } finally {
-    baselineSubmitting.value = false;
   }
 }
 
@@ -169,12 +127,6 @@ onMounted(() => {
         <div class="header-tags">
           <el-tag v-if="!it.hasConfiguredProduct" type="danger" size="small">产品未配置</el-tag>
           <el-tag
-            :type="it.baselineStatus === 'verified' ? 'success' : 'warning'"
-            size="small"
-          >
-            {{ it.baselineStatus === 'verified' ? '基线已核对' : '历史基线待核对' }}
-          </el-tag>
-          <el-tag
             v-if="it.openGapQuantity !== null"
             :type="it.openGapQuantity === 0 ? 'success' : 'danger'"
             size="small"
@@ -191,20 +143,12 @@ onMounted(() => {
           <div class="m-val">{{ it.contractQuantity }}</div>
         </div>
         <div class="metric-box">
-          <div class="m-lbl">历史核对履约</div>
-          <div class="m-val">
-            <template v-if="it.baseline">
-              {{ it.baseline.historicalFulfilledQuantity }}
-              <span style="font-size: 11px; color: #6b7280">({{ it.baseline.verifiedByName }})</span>
-            </template>
-            <template v-else>
-              <span style="color: #f59e0b">未核对</span>
-            </template>
-          </div>
+          <div class="m-lbl">已发货交付</div>
+          <div class="m-val">{{ it.deliveredQuantity }}</div>
         </div>
         <div class="metric-box">
           <div class="m-lbl">待履约净数量</div>
-          <div class="m-val">{{ it.pendingFulfillmentQuantity ?? '待核对' }}</div>
+          <div class="m-val">{{ it.pendingFulfillmentQuantity }}</div>
         </div>
         <div class="metric-box">
           <div class="m-lbl">现货锁定</div>
@@ -217,7 +161,7 @@ onMounted(() => {
         <div class="metric-box highlight">
           <div class="m-lbl">未落实缺口</div>
           <div class="m-val" :style="{ color: it.openGapQuantity && it.openGapQuantity > 0 ? '#ef4444' : '#10b981' }">
-            {{ it.openGapQuantity ?? '待核对' }}
+            {{ it.openGapQuantity }}
           </div>
         </div>
       </div>
@@ -225,14 +169,7 @@ onMounted(() => {
       <!-- 操作工具栏 -->
       <div class="item-actions">
         <el-button
-          v-if="authStore.canEdit('contract')"
-          size="small"
-          @click="openBaselineDialog(it)"
-        >
-          {{ it.baseline ? '重新核对基线' : '核对历史履约基线' }}
-        </el-button>
-        <el-button
-          v-if="it.baselineStatus === 'verified' && (it.openGapQuantity ?? 0) > 0 && authStore.canEdit('inventory')"
+          v-if="(it.openGapQuantity ?? 0) > 0 && authStore.canEdit('inventory')"
           type="primary"
           size="small"
           @click="openLockDialog(it)"
@@ -278,33 +215,6 @@ onMounted(() => {
         </el-table>
       </div>
     </div>
-
-    <!-- 核对基线弹窗 -->
-    <el-dialog v-model="showBaselineDialog" title="核对历史履约基线" width="500px">
-      <el-form label-width="120px">
-        <el-form-item label="历史已履约数量" required>
-          <el-input-number
-            v-model="baselineForm.historicalFulfilledQuantity"
-            :min="0"
-            style="width: 160px"
-          />
-        </el-form-item>
-        <el-form-item label="核对依据说明" required>
-          <el-input
-            v-model="baselineForm.evidenceNotes"
-            type="textarea"
-            :rows="3"
-            placeholder="例如：查验纸质送货单已于2025年发货1台，客户已签收"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="showBaselineDialog = false">取消</el-button>
-        <el-button type="primary" :loading="baselineSubmitting" @click="submitBaseline">
-          保存核对结论
-        </el-button>
-      </template>
-    </el-dialog>
 
     <!-- 锁定现货弹窗 -->
     <el-dialog v-model="showLockDialog" title="锁定可用现货" width="600px">

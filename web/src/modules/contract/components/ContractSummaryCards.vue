@@ -8,6 +8,7 @@ defineProps<{
   outstandingCents: number;
   warrantyEnd: string | null;
   canViewAmount: boolean;
+  canViewActualAmount: boolean;
   canViewPaymentStatus: boolean;
 }>();
 
@@ -33,7 +34,10 @@ function displayDate(value: string | null): string {
         <strong>{{ yuan(receivedTotalCents) }} <small>元</small></strong>
       </div>
     </article>
-    <article v-if="canViewPaymentStatus" class="summary-card summary-card--outstanding">
+    <article
+      v-if="canViewPaymentStatus && canViewActualAmount"
+      class="summary-card summary-card--outstanding"
+    >
       <span class="summary-card__icon"><Coin /></span>
       <div>
         <span class="summary-card__label">未收款</span>

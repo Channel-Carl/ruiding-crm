@@ -129,23 +129,23 @@
 
 
 
-#### U-01 应收台账未做合同金额字段脱敏（P0）
+#### U-01 应收台账金额字段脱敏（P0）
 
 - **类别：** 权限 / 安全
 - **工作量：** S
 - **设计变更：** 否（对齐 0015 已有字段权限）
 - **Migration：** 否
-- **业务决定（2026-09-07）：** 维持公司现有特殊权限规则。`payment` 查看权限**不自动包含**合同金额权限；本项按下述脱敏方案执行，不再扩大回款权限。
-- **问题：** `GET /api/v1/contracts/receivables` 与 `/receivables/summary` 只要求 `payment` 查看，**没有**走 `redactContractData`。有回款权限、无「合同额」字段权限的账号，可在 `/payments` 看到 `amount_cents` / 未收额 / 汇总图。合同列表/详情已按 `canViewAmount` 隐藏。
+- **业务决定（2026-09-14 更新）：** `payment` 查看权限不自动包含金额字段权限；合同金额按 `canViewAmount` 脱敏，应收、未收和回款计划金额按 `canViewActualAmount` 脱敏。
+- **问题：** `GET /api/v1/contracts/receivables` 与 `/receivables/summary` 只要求 `payment` 查看时，仍须分别保护合同金额与实际合同额，避免通过未收额、汇总图或百分比反推受控字段。
 - **证据：**
   - `api/src/modules/contract/contract.route.ts` 约 89–107：`paymentView` 后直接 `success(data)`。
   - 同文件列表/详情走 `visibleContract` / `redactContractData`。
   - `web/src/modules/contract/PaymentsLedgerPage.vue` 无 `canViewContractField('canViewAmount')`。
 - **改法：**
   1. 应收列表/汇总复用合同详情的 `fieldAccess`，但应写适配应收 DTO 的专用 redactor；不要把形状不同的对象盲目传给 `redactContractData`。
-  2. 无合同额权限时同时隐藏 `amountCents`、`outstandingCents`、签约额、基于合同额计算的百分比/状态等可反推出合同额的数据；`receivedTotalCents` 仍由 `payment` 权限控制并可保留。
+  2. 无合同额权限时隐藏 `amountCents`；无实际合同额权限时隐藏 `actualAmountCents`、`outstandingCents`、应收趋势、基于实际合同额计算的百分比/状态等可反推实际合同额的数据；`receivedTotalCents` 仍由 `payment` 权限控制并可保留。
   3. 搜索/排序不得用被脱敏字段做旁路（合同列表已有先例，照抄）。
-- **验收：** 集成测试：仅 `payment` 查看、关闭 `canViewAmount` 时，receivables 响应不含合同额明文；有金额权限则完整。前端对应列不渲染。
+- **验收：** 集成测试分别关闭 `canViewAmount` 与 `canViewActualAmount`，receivables 响应不泄露对应金额；有相应权限时完整。前端对应列不渲染。
 - **测试：** 扩 `tests/integration/permissions.test.ts`（或合同权限套件）两条用例。
 - **注意：** 回款模块本身就是看钱的。先保持「合同额」脱敏、「有效实收」仍给 payment 权限；若用户要求回款页也完全不看合同额，再收紧。
 

@@ -111,7 +111,7 @@ defineExpose({
       <strong>{{ paymentProgress }}% <small>已回款</small></strong>
     </div>
     <div class="payment-summary">
-      <span>合同 {{ yuan(amountCents) }} 元</span>
+      <span>实际合同额 {{ yuan(amountCents) }} 元</span>
       <span>已回 {{ yuan(receivedTotalCents) }} 元</span>
       <span>未收 {{ yuan(outstandingCents) }} 元</span>
     </div>
@@ -122,9 +122,7 @@ defineExpose({
         <template #default="{ row }">{{ yuan(receiptAmountCents(row)) }}</template>
       </el-table-column>
       <el-table-column label="方式" min-width="100">
-        <template #default="{ row }">{{
-          labelOf(PAYMENT_METHOD_LABELS, row.method)
-        }}</template>
+        <template #default="{ row }">{{ labelOf(PAYMENT_METHOD_LABELS, row.method) }}</template>
       </el-table-column>
       <el-table-column label="性质" min-width="100">
         <template #default="{ row }">{{ receiptNature(row) }}</template>

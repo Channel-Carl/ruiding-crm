@@ -1,21 +1,28 @@
 import { Hono } from 'hono';
 import {
+  confirmOpeningBalanceSchema,
   correctSerialRequestSchema,
+  createInventoryAdjustmentSchema,
+  createOpeningBalanceSchema,
   inventoryBatchListQuerySchema,
   inventoryItemListQuerySchema,
   inventoryMovementListQuerySchema,
+  queryInventoryAdjustmentSchema,
+  queryOpeningBalanceSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
 import { parseQuery } from '../../lib/parse-query';
-import { requireAuth, requireModule } from '../../middleware/session';
+import { requireAdmin, requireAuth, requireModule } from '../../middleware/session';
 import { loadActor } from '../../lib/actor';
 import { InventoryService } from './inventory.service';
 
 export const inventoryRoutes = new Hono<AppBindings>();
 
 inventoryRoutes.use('/inventory/*', requireAuth);
+inventoryRoutes.use('/inventory-adjustments', requireAuth);
+inventoryRoutes.use('/inventory-adjustments/*', requireAuth);
 
 // --- Items ---
 inventoryRoutes.get('/inventory/items', requireModule('inventory', 'view'), async (c) => {
@@ -96,3 +103,46 @@ inventoryRoutes.get('/inventory/movements', requireModule('inventory', 'view'), 
   return c.json(success(data, c.get('requestId')));
 });
 
+// --- Inventory Adjustments (Admin) ---
+inventoryRoutes.get('/inventory-adjustments', requireModule('inventory', 'view'), async (c) => {
+  const query = parseQuery(queryInventoryAdjustmentSchema, {
+    adjustmentType: c.req.query('adjustmentType'),
+    page: c.req.query('page'),
+    pageSize: c.req.query('pageSize'),
+  });
+  const data = await new InventoryService(c.env.DB).listInventoryAdjustments(query);
+  return c.json(success(data, c.get('requestId')));
+});
+
+inventoryRoutes.post('/inventory-adjustments', requireModule('inventory', 'edit'), requireAdmin, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, createInventoryAdjustmentSchema);
+  const data = await new InventoryService(c.env.DB).createInventoryAdjustment(body, actor.id);
+  return c.json(success(data, c.get('requestId')), 201);
+});
+
+// --- Opening Balances ---
+inventoryRoutes.get('/inventory/opening-balances', requireModule('inventory', 'view'), async (c) => {
+  const query = parseQuery(queryOpeningBalanceSchema, {
+    productId: c.req.query('productId'),
+    page: c.req.query('page'),
+    pageSize: c.req.query('pageSize'),
+  });
+  const data = await new InventoryService(c.env.DB).listOpeningBalances(query);
+  return c.json(success(data, c.get('requestId')));
+});
+
+inventoryRoutes.post('/inventory/opening-balances', requireModule('inventory', 'edit'), async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, createOpeningBalanceSchema);
+  const data = await new InventoryService(c.env.DB).createOpeningBalance(body, actor.id);
+  return c.json(success(data, c.get('requestId')), 201);
+});
+
+inventoryRoutes.post('/inventory/opening-balances/:id/confirm', requireModule('inventory', 'edit'), async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const id = Number(c.req.param('id'));
+  const body = await parseJson(c.req.raw, confirmOpeningBalanceSchema);
+  await new InventoryService(c.env.DB).confirmOpeningBalance(id, actor.id, body.serialNos);
+  return c.json(success({ ok: true }, c.get('requestId')));
+});

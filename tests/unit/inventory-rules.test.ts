@@ -22,6 +22,7 @@ describe('SC-02 库存规则与判定单源测试', () => {
       custodyStatus: 'company',
       intendedUse: 'sale',
       qualityStatus: 'qualified',
+      isAllocated: false,
       archivedAt: null,
     };
 
@@ -53,6 +54,10 @@ describe('SC-02 库存规则与判定单源测试', () => {
 
     it('已归档实物不可售', () => {
       expect(isItemSellable({ ...baseItem, archivedAt: '2026-09-12T12:00:00Z' })).toBe(false);
+    });
+
+    it('已被有效供应分配锁定的实物不可售', () => {
+      expect(isItemSellable({ ...baseItem, isAllocated: true })).toBe(false);
     });
   });
 

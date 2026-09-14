@@ -36,15 +36,11 @@ export {
 export {
   purchaseOrder,
   purchaseOrderItem,
-  purchaseLogisticsBatch,
   goodsReceipt,
   goodsReceiptItem,
-  purchaseItemChange,
 } from './procurement';
 export {
-  contractItemFulfillmentBaseline,
   supplyAllocation,
-  supplyAllocationEvent,
 } from './allocation';
 export {
   deliveryOrder,
@@ -54,18 +50,6 @@ export {
   deliveryReversal,
 } from './delivery';
 export {
-  salesReturn,
-  salesReturnItem,
-  purchaseReturn,
-  purchaseReturnItem,
   inventoryAdjustment,
   inventoryOpeningBalance,
 } from './returns-adjustments';
-export {
-  costComponent,
-  costAllocationVersion,
-  costAllocationEntry,
-  costConfirmationEvent,
-} from './supply-cost';
-
-

@@ -12,7 +12,6 @@ export const PERMISSION_MODULES = [
   'procurement',
   'inventory',
   'delivery',
-  'supply_cost',
 ] as const;
 
 export type PermissionModule = (typeof PERMISSION_MODULES)[number];

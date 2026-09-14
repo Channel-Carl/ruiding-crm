@@ -108,6 +108,18 @@ export class DashboardService {
     return row?.can_view_contract_amount === 1;
   }
 
+  private async canViewActualContractAmount(actor: AccountRow): Promise<boolean> {
+    if (actor.is_admin === 1) return true;
+    const row = await this.db
+      .prepare(
+        `SELECT can_view_actual_contract_amount FROM account_permission
+         WHERE account_id = ? AND module = 'contract'`,
+      )
+      .bind(actor.id)
+      .first<{ can_view_actual_contract_amount: number }>();
+    return row?.can_view_actual_contract_amount === 1;
+  }
+
   private envelope(
     asOf: string,
     nowIso: string,
@@ -277,7 +289,7 @@ export class DashboardService {
     perms: Record<ModuleName, boolean>,
     ctx: DashboardContext,
     nowIso: string,
-    canViewContractAmount: boolean,
+    canViewActualContractAmount: boolean,
   ): Promise<HomeBoardSections> {
     const repo = this.repo();
     const sections: HomeBoardSections = {};
@@ -322,7 +334,7 @@ export class DashboardService {
         drillDown: { warrantyExpiring: 'true' },
       }));
     }
-    if (perms.payment && canViewContractAmount) {
+    if (perms.payment && canViewActualContractAmount) {
       const paymentRows = await repo.paymentDuePreview(shanghaiToday(nowIso));
       sections.paymentPreview = paymentRows.map((row) => ({
         contractId: row.contractId,
@@ -378,7 +390,7 @@ export class DashboardService {
     };
   }
 
-  private contractWidgets(nowIso: string, canViewContractAmount: boolean): WidgetLoader {
+  private contractWidgets(nowIso: string, canViewActualContractAmount: boolean): WidgetLoader {
     return async () => {
       const totals = await this.repo().financeTotals(shanghaiToday(nowIso));
       const widgets: Record<string, DashboardWidgetValue> = {
@@ -387,7 +399,7 @@ export class DashboardService {
           drillDown: {},
         },
       };
-      if (canViewContractAmount) {
+      if (canViewActualContractAmount) {
         widgets.receivable = {
           value: totals.receivableCents,
           drillDown: {},
@@ -433,10 +445,11 @@ export class DashboardService {
     nowIso: string,
     requestId: string,
   ): Promise<DashboardResponse> {
-    const [perms, ctx, canViewContractAmount] = await Promise.all([
+    const [perms, ctx, canViewContractAmount, canViewActualContractAmount] = await Promise.all([
       this.permissions(actor),
       this.context(asOf, nowIso),
       this.canViewContractAmount(actor),
+      this.canViewActualContractAmount(actor),
     ]);
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
     const canSales = perms.opportunity || perms.research;
@@ -477,7 +490,7 @@ export class DashboardService {
     }
     const [{ widgets, partial }, sections] = await Promise.all([
       this.loadWidgets(loaders, perms, requestId),
-      this.loadHomeSections(perms, ctx, nowIso, canViewContractAmount).catch(() => ({})),
+      this.loadHomeSections(perms, ctx, nowIso, canViewActualContractAmount).catch(() => ({})),
     ]);
     return this.envelope(asOf, nowIso, widgets, partial, undefined, sections);
   }
@@ -557,15 +570,15 @@ export class DashboardService {
     nowIso: string,
     requestId: string,
   ): Promise<DashboardResponse> {
-    const [perms, canViewContractAmount] = await Promise.all([
+    const [perms, canViewActualContractAmount] = await Promise.all([
       this.permissions(actor),
-      this.canViewContractAmount(actor),
+      this.canViewActualContractAmount(actor),
     ]);
     if (!perms.payment) {
       return this.envelope(asOf, nowIso, {});
     }
     const { widgets, partial } = await this.loadWidgets(
-      [{ module: 'payment', run: this.contractWidgets(nowIso, canViewContractAmount) }],
+      [{ module: 'payment', run: this.contractWidgets(nowIso, canViewActualContractAmount) }],
       perms,
       requestId,
     );

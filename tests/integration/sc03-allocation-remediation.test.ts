@@ -111,14 +111,6 @@ async function createContractItem(
   )
     .bind(contract!.id, productId, quantity, NOW, NOW)
     .first<{ id: number }>();
-  await env.DB.prepare(
-    `INSERT INTO contract_item_fulfillment_baseline (
-         contract_item_id, historical_fulfilled_quantity, verified_by_account_id,
-         evidence_notes, verified_at, created_at, updated_at
-       ) VALUES (?, 0, ?, '新合同无历史交付', ?, ?, ?)`,
-  )
-    .bind(item!.id, actorId, NOW, NOW, NOW)
-    .run();
   return { contractId: contract!.id, contractItemId: item!.id };
 }
 
@@ -349,122 +341,6 @@ describe('SC-03 审计整改：供应分配、履约缺口和首页权限', () =
     expect(stillActive?.status).toBe('active');
   });
 
-  it('缺口统一扣减历史基线、新交付净额与有效占用，首页不产生联表倍增', async () => {
-    const user = await createUser(['contract', 'inventory']);
-    await env.DB.prepare(
-      `UPDATE contract SET status = 'completed' WHERE status IN ('signed', 'performing')`,
-    ).run();
-    const productId = await createProduct('NET-GAP');
-    const { contractId, contractItemId } = await createContractItem(
-      user.accountId,
-      productId,
-      8,
-      9105,
-    );
-    await env.DB.prepare(
-      `UPDATE contract_item_fulfillment_baseline SET historical_fulfilled_quantity = 1 WHERE contract_item_id = ?`,
-    )
-      .bind(contractItemId)
-      .run();
-    const delivery = await env.DB.prepare(
-      `INSERT INTO delivery_order (
-         delivery_no, contract_id, status, shipped_date, row_version, created_at, updated_at
-       ) VALUES ('DO-NET-GAP', ?, 'shipped', '2026-09-12', 1, ?, ?) RETURNING id`,
-    )
-      .bind(contractId, NOW, NOW)
-      .first<{ id: number }>();
-    const deliveryItemIds: number[] = [];
-    for (let index = 0; index < 2; index += 1) {
-      const deliveryItem = await env.DB.prepare(
-        `INSERT INTO delivery_item (
-           delivery_order_id, contract_item_id, quantity, created_at, updated_at
-         ) VALUES (?, ?, 1, ?, ?) RETURNING id`,
-      )
-        .bind(delivery!.id, contractItemId, NOW, NOW)
-        .first<{ id: number }>();
-      deliveryItemIds.push(deliveryItem!.id);
-    }
-    for (let index = 0; index < 3; index += 1) {
-      const source = await env.DB.prepare(
-        `INSERT INTO inventory_item (
-           brand, model, serial_no, normalized_serial_no, product_id, ownership,
-           custody_status, intended_use, quality_status, row_version, created_at, updated_at
-         ) VALUES ('RB', 'M', ?, ?, ?, 'company', 'company', 'sale', 'qualified', 1, ?, ?)
-         RETURNING id`,
-      )
-        .bind(`NET-GAP-${index}`, `NET-GAP-${index}`, productId, NOW, NOW)
-        .first<{ id: number }>();
-      await env.DB.prepare(
-        `INSERT INTO supply_allocation (
-           contract_item_id, allocation_source_type, inventory_item_id,
-           allocated_quantity, status, created_at, updated_at
-         ) VALUES (?, 'on_hand_item', ?, 1, 'active', ?, ?)`,
-      )
-        .bind(contractItemId, source!.id, NOW, NOW)
-        .run();
-    }
-
-    const overview = await call(`/api/v1/contract-items/${contractItemId}/supply`, {
-      headers: { Cookie: user.cookie },
-    });
-    expect(overview.status).toBe(200);
-    const overviewData = ((await overview.json()) as any).data;
-    expect(overviewData.pendingFulfillmentQuantity).toBe(5);
-    expect(overviewData.totalAllocatedQuantity).toBe(3);
-    expect(overviewData.openGapQuantity).toBe(2);
-
-    const salesReturn = await env.DB.prepare(
-      `INSERT INTO sales_return (
-         return_no, contract_id, delivery_order_id, status, return_date, reason,
-         action_after_inspection, row_version, created_at, updated_at
-       ) VALUES ('SR-NET-GAP', ?, ?, 'received', '2026-09-12', '客户退回后重新履约',
-                 'refulfill', 1, ?, ?) RETURNING id`,
-    )
-      .bind(contractId, delivery!.id, NOW, NOW)
-      .first<{ id: number }>();
-    await env.DB.prepare(
-      `INSERT INTO sales_return_item (
-         sales_return_id, delivery_item_id, quantity, quality_status, created_at
-       ) VALUES (?, ?, 1, 'pending_inspection', ?)`,
-    )
-      .bind(salesReturn!.id, deliveryItemIds[0], NOW)
-      .run();
-
-    const afterReturn = await call(`/api/v1/contract-items/${contractItemId}/supply`, {
-      headers: { Cookie: user.cookie },
-    });
-    const afterReturnData = ((await afterReturn.json()) as any).data;
-    expect(afterReturnData.pendingFulfillmentQuantity).toBe(6);
-    expect(afterReturnData.openGapQuantity).toBe(3);
-
-    const dashboard = await call('/api/v1/supply-chain/dashboard', {
-      headers: { Cookie: user.cookie },
-    });
-    expect(dashboard.status).toBe(200);
-    const dashboardData = ((await dashboard.json()) as any).data;
-    expect(dashboardData.demandSummary.totalContractDemand).toBe(8);
-    expect(dashboardData.demandSummary.totalGapQuantity).toBe(3);
-    expect(dashboardData.inventorySummary).toBeDefined();
-    expect(dashboardData.procurementSummary).toBeUndefined();
-    expect(dashboardData.deliverySummary).toBeUndefined();
-    expect(dashboardData.costSummary).toBeUndefined();
-  });
-
-  it('仅成本权限角色只收到成本摘要，其他模块不伪装为 0', async () => {
-    const user = await createUser(['supply_cost']);
-    const dashboard = await call('/api/v1/supply-chain/dashboard', {
-      headers: { Cookie: user.cookie },
-    });
-    expect(dashboard.status).toBe(200);
-    const data = ((await dashboard.json()) as any).data;
-    expect(data.costSummary).toBeDefined();
-    expect(data.demandSummary).toBeUndefined();
-    expect(data.procurementSummary).toBeUndefined();
-    expect(data.inventorySummary).toBeUndefined();
-    expect(data.deliverySummary).toBeUndefined();
-    expect(data.riskItems.every((item: any) => item.type === 'unconfirmed_cost')).toBe(true);
-  });
-
   it('有效供应分配可原子重分配到相同产品且仍有缺口的合同明细', async () => {
     const user = await createUser(['inventory']);
     const productId = await createProduct('REASSIGN');
@@ -503,10 +379,5 @@ describe('SC-03 审计整改：供应分配、履约缺口和首页权限', () =
       `SELECT contract_item_id FROM supply_allocation WHERE id = ?`,
     ).bind(allocationId).first<{ contract_item_id: number }>();
     expect(allocation?.contract_item_id).toBe(targetContract.contractItemId);
-    const event = await env.DB.prepare(
-      `SELECT event_type, reason FROM supply_allocation_event
-       WHERE supply_allocation_id = ? ORDER BY id DESC LIMIT 1`,
-    ).bind(allocationId).first<{ event_type: string; reason: string }>();
-    expect(event).toEqual({ event_type: 'reassigned', reason: '调整合同履约优先级' });
   });
 });

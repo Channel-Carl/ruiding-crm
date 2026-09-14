@@ -29,6 +29,10 @@ import { escapeLike } from '../../lib/query';
 import { computeWarrantyUntil } from '../../lib/warranty';
 import { AssetService } from '../asset/asset.service';
 import { AssetRepository } from '../../db/repositories/asset.repository';
+import {
+  EFFECTIVE_RECEIPT_WHERE_CLAUSE,
+  contractReceivableTargetCents,
+} from '../../lib/payment-sql';
 
 export interface ServiceBase {
   actor: AccountRow;
@@ -157,11 +161,15 @@ export function toPublicParty(row: ContractPartyRow) {
 export function toPublicShipment(row: ContractShipmentRow) {
   return {
     id: row.id,
+    deliveryNo: row.delivery_no,
     contractId: row.contract_id,
+    status: row.status,
+    carrierName: row.carrier_name,
     trackingNo: row.tracking_no,
     shippedAt: row.shipped_at,
     recipientAddress: row.recipient_address,
     recipientContact: row.recipient_contact,
+    recipientPhone: row.recipient_phone,
     remark: row.remark,
     rowVersion: row.row_version,
     createdAt: row.created_at,
@@ -195,6 +203,7 @@ export class ContractService {
     const plannedTotal = installments
       .filter((installment) => installment.cancelled_at === null)
       .reduce((sum, installment) => sum + installment.amount_cents, 0);
+    const receivableTarget = contractReceivableTargetCents(row);
     const missingRoles = items.length
       ? REQUIRED_SIGN_PARTY_ROLES.filter((role) => !parties.some((party) => party.role === role))
       : [];
@@ -206,7 +215,7 @@ export class ContractService {
       if (items.length === 0) warnings.push('尚无产品明细');
       else if (itemTotal !== row.amount_cents) warnings.push('明细总额与合同金额不一致');
       if (installments.length === 0) warnings.push('尚无回款计划');
-      else if (plannedTotal !== row.amount_cents) warnings.push('回款计划总额与合同金额不一致');
+      else if (plannedTotal !== receivableTarget) warnings.push('回款计划总额与实际合同额不一致');
     }
     if (receivedTotal > plannedTotal && row.status !== 'draft') {
       warnings.push('有效实收超过未取消计划总额，请核查');
@@ -221,9 +230,9 @@ export class ContractService {
         itemTotalCents: itemTotal,
         plannedTotalCents: plannedTotal,
         receivedTotalCents: receivedTotal,
-        outstandingCents: Math.max(0, row.amount_cents - receivedTotal),
+        outstandingCents: Math.max(0, receivableTarget - receivedTotal),
         amountDifferenceCents: items.length === 0 ? null : itemTotal - row.amount_cents,
-        planDifferenceCents: installments.length === 0 ? null : plannedTotal - row.amount_cents,
+        planDifferenceCents: installments.length === 0 ? null : plannedTotal - receivableTarget,
         missingRoles,
       },
       warnings,
@@ -315,7 +324,8 @@ export class ContractService {
       }
     }
 
-    const outstandingCents = Math.max(0, row.amount_cents - receivedCents);
+    const receivableTarget = contractReceivableTargetCents(row);
+    const outstandingCents = Math.max(0, receivableTarget - receivedCents);
     const settled = outstandingCents === 0;
     if (!settled)
       addMissing('payment_settlement', `回款未结清（尚差 ${formatYuan(outstandingCents)} 元）`);
@@ -325,7 +335,7 @@ export class ContractService {
       isComplete: missingItems.length === 0,
       missingItems,
       payment: {
-        amountCents: row.amount_cents,
+        amountCents: receivableTarget,
         receivedCents,
         outstandingCents,
         settled,
@@ -346,15 +356,13 @@ export class ContractService {
       ...input,
       q: input.q ? escapeLike(input.q.trim()) : undefined,
     });
-    const partyNames = input.includeBuyer
-      ? await repo.partyNames(rows.map((row) => row.id))
-      : null;
+    const partyNames = input.includeBuyer ? await repo.partyNames(rows.map((row) => row.id)) : null;
     return {
       items: rows.map((row) => ({
         ...toPublicContract(row),
         buyerName: partyNames?.buyerNames.get(row.id) ?? null,
         receivedTotalCents: row.received_cents,
-        outstandingCents: Math.max(0, row.amount_cents - row.received_cents),
+        outstandingCents: Math.max(0, contractReceivableTargetCents(row) - row.received_cents),
       })),
       page: input.page,
       pageSize: input.pageSize,
@@ -414,8 +422,8 @@ export class ContractService {
       items: rows.map((row) => {
         const receivedCents = receivedTotals.get(row.id) ?? 0;
         const receivedPct =
-          row.amount_cents > 0
-            ? Math.min(100, Math.round((receivedCents * 100) / row.amount_cents))
+          row.actual_amount_cents > 0
+            ? Math.min(100, Math.round((receivedCents * 100) / row.actual_amount_cents))
             : 0;
         const opportunity = opportunityTitles.get(row.id);
         return {
@@ -700,40 +708,94 @@ export class ContractService {
       (input.amountCents !== undefined && current.actual_amount_cents === current.amount_cents
         ? nextAmountCents
         : current.actual_amount_cents);
-
-    const updateResult = await this.db
-      .prepare(
-        `UPDATE contract SET title = ?, owner_account_id = ?, payment_terms = ?,
-           delivery_requirement = ?, acceptance_requirement = ?, completion_note = ?,
-           amount_cents = ?, actual_amount_cents = ?, updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
-      )
-      .bind(
-        input.title === undefined ? current.title : input.title.trim(),
-        input.ownerAccountId ?? current.owner_account_id,
-        input.paymentTerms === undefined
-          ? current.payment_terms
-          : input.paymentTerms?.trim() || null,
-        input.deliveryRequirement === undefined
-          ? current.delivery_requirement
-          : input.deliveryRequirement?.trim() || null,
-        input.acceptanceRequirement === undefined
-          ? current.acceptance_requirement
-          : input.acceptanceRequirement?.trim() || null,
-        input.completionNote === undefined
-          ? current.completion_note
-          : input.completionNote?.trim() || null,
-        nextAmountCents,
-        nextActualAmountCents,
-        input.now,
-        input.id,
-        input.rowVersion,
-      )
-      .run();
-    if ((updateResult.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    const actualAmountTouched =
+      input.actualAmountCents !== undefined ||
+      nextActualAmountCents !== current.actual_amount_cents;
+    if (signedLocked && nextActualAmountCents <= 0) {
+      throw new AppError(
+        'CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE',
+        '已签署合同的实际合同额必须大于 0 元。',
+      );
     }
-    const statement = auditStatement({
+
+    const activeInstallments = actualAmountTouched
+      ? (await repo.installments(current.id)).filter((item) => item.cancelled_at === null)
+      : [];
+    const activePlanTotal = activeInstallments.reduce((sum, item) => sum + item.amount_cents, 0);
+    const targetInstallment = activeInstallments.at(-1);
+    const targetAmountCents = targetInstallment
+      ? targetInstallment.amount_cents + nextActualAmountCents - activePlanTotal
+      : null;
+    if (targetAmountCents !== null && targetAmountCents <= 0) {
+      throw new AppError(
+        'PAYMENT_PLAN_TOTAL_MISMATCH',
+        '实际合同额调整幅度超过末期回款计划金额，请先重新安排回款计划。',
+      );
+    }
+
+    if (actualAmountTouched) {
+      const receivedTotal = await repo.effectiveReceivedCents(current.id);
+      if (receivedTotal > nextActualAmountCents) {
+        throw new AppError(
+          'PAYMENT_OVER_RECEIPT',
+          `实际合同额不能低于已收金额 ${formatYuan(receivedTotal)} 元。`,
+        );
+      }
+      if (targetInstallment && targetAmountCents !== null) {
+        const targetReceived = await this.db
+          .prepare(
+            `SELECT COALESCE(SUM(r.amount_cents), 0) AS total
+             FROM payment_receipt r
+             WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}`,
+          )
+          .bind(targetInstallment.id)
+          .first<{ total: number }>();
+        if ((targetReceived?.total ?? 0) > targetAmountCents) {
+          throw new AppError(
+            'PAYMENT_OVER_RECEIPT',
+            `实际合同额调整后，末期计划金额不能低于该期已收金额 ${formatYuan(targetReceived?.total ?? 0)} 元。`,
+          );
+        }
+      }
+    }
+
+    const guards = [
+      { table: 'contract', id: current.id, expectedRowVersion: input.rowVersion },
+      ...(targetInstallment
+        ? [
+            {
+              table: 'payment_installment',
+              id: targetInstallment.id,
+              expectedRowVersion: targetInstallment.row_version,
+            },
+          ]
+        : []),
+    ];
+    const amountGuardSql: string[] = [];
+    const amountGuardParams: unknown[] = [];
+    if (actualAmountTouched) {
+      if (targetInstallment) {
+        amountGuardSql.push(
+          '(SELECT COUNT(*) FROM payment_installment WHERE contract_id = ? AND cancelled_at IS NULL) = ?',
+          '(SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment WHERE contract_id = ? AND cancelled_at IS NULL) = ?',
+        );
+        amountGuardParams.push(current.id, activeInstallments.length, current.id, activePlanTotal);
+      }
+      amountGuardSql.push(
+        `? >= COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
+          JOIN payment_installment i ON i.id = r.payment_installment_id
+          WHERE i.contract_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0)`,
+      );
+      amountGuardParams.push(nextActualAmountCents, current.id);
+      if (targetInstallment && targetAmountCents !== null) {
+        amountGuardSql.push(
+          `? >= COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
+            WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0)`,
+        );
+        amountGuardParams.push(targetAmountCents, targetInstallment.id);
+      }
+    }
+    const statement = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'contract.update',
       entityType: 'contract',
@@ -747,16 +809,82 @@ export class ContractService {
         title: input.title === undefined ? current.title : input.title.trim(),
         amountCents: nextAmountCents,
         actualAmountCents: nextActualAmountCents,
+        ...(targetInstallment && targetAmountCents !== null
+          ? {
+              adjustedInstallmentId: targetInstallment.id,
+              adjustedInstallmentAmountCents: targetAmountCents,
+            }
+          : {}),
       },
-      reason: null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards,
+      ...(actualAmountTouched
+        ? {
+            requireCondition: {
+              sql: amountGuardSql.join('\n              AND '),
+              params: amountGuardParams,
+            },
+          }
+        : {}),
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare(statement.sql).bind(...statement.params),
+      this.db
+        .prepare(
+          `UPDATE contract SET title = ?, owner_account_id = ?, payment_terms = ?,
+             delivery_requirement = ?, acceptance_requirement = ?, completion_note = ?,
+             amount_cents = ?, actual_amount_cents = ?, updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
+        )
+        .bind(
+          input.title === undefined ? current.title : input.title.trim(),
+          input.ownerAccountId ?? current.owner_account_id,
+          input.paymentTerms === undefined
+            ? current.payment_terms
+            : input.paymentTerms?.trim() || null,
+          input.deliveryRequirement === undefined
+            ? current.delivery_requirement
+            : input.deliveryRequirement?.trim() || null,
+          input.acceptanceRequirement === undefined
+            ? current.acceptance_requirement
+            : input.acceptanceRequirement?.trim() || null,
+          input.completionNote === undefined
+            ? current.completion_note
+            : input.completionNote?.trim() || null,
+          nextAmountCents,
+          nextActualAmountCents,
+          input.now,
+          input.id,
+          input.rowVersion,
+        ),
+    ];
+    if (targetInstallment && targetAmountCents !== null) {
+      statements.push(
+        this.db
+          .prepare(
+            `UPDATE payment_installment
+             SET amount_cents = ?, updated_at = ?, row_version = row_version + 1
+             WHERE id = ? AND row_version = ? AND cancelled_at IS NULL`,
+          )
+          .bind(targetAmountCents, input.now, targetInstallment.id, targetInstallment.row_version),
+      );
+    }
+    try {
+      await runGuardedBatch(this.db, statements);
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'STALE_WRITE' && actualAmountTouched) {
+        const receivedTotal = await repo.effectiveReceivedCents(current.id);
+        if (receivedTotal > nextActualAmountCents) {
+          throw new AppError(
+            'PAYMENT_OVER_RECEIPT',
+            `实际合同额不能低于已收金额 ${formatYuan(receivedTotal)} 元。`,
+          );
+        }
+      }
+      throw error;
+    }
     return this.get(input.id);
   }
 
@@ -898,9 +1026,10 @@ export class ContractService {
   /**
    * Draft-only replacement of line items with row-level math validation.
    *
-   * The contract amount is the commercial total shown by the contract and
-   * receivables views.  Keep it in the same guarded batch as the item
-   * replacement so a detail-page save can never leave the two out of sync.
+   * Contract amounts are explicit contract fields. Line-item totals remain
+   * independent draft data and are compared with the contract amount when the
+   * contract is signed; replacing items must not silently rewrite either
+   * amount field.
    */
   async replaceItems(
     input: ServiceBase & {
@@ -1014,30 +1143,18 @@ export class ContractService {
       this.db
         .prepare(
           `UPDATE contract
-           SET actual_amount_cents = CASE
-                 WHEN actual_amount_cents = amount_cents THEN ?
-                 ELSE actual_amount_cents
-               END,
-               amount_cents = ?, updated_at = ?, row_version = row_version + 1
+           SET updated_at = ?, row_version = row_version + 1
            WHERE id = ? AND row_version = ?`,
         )
-        .bind(itemTotalCents, itemTotalCents, input.now, current.id, input.rowVersion),
+        .bind(input.now, current.id, input.rowVersion),
     );
     const audit = this.guardedContractAudit({
       ...input,
       action: 'contract.items',
       entityId: current.id,
-      before: {
-        amountCents: current.amount_cents,
-        actualAmountCents: current.actual_amount_cents,
-      },
       after: {
         count: input.items.length,
-        amountCents: itemTotalCents,
-        actualAmountCents:
-          current.actual_amount_cents === current.amount_cents
-            ? itemTotalCents
-            : current.actual_amount_cents,
+        itemTotalCents,
       },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
@@ -1152,7 +1269,7 @@ export class ContractService {
   async replaceShipments(_input: unknown) {
     throw new AppError(
       'DELIVERY_DISPATCH_CONFLICT',
-      '发货记录入口已升级为进销存交付单（/api/v1/deliveries），旧版发货整组覆盖接口已停用',
+      '旧版发货整组覆盖接口已停用，请使用统一发货记录入口',
     );
   }
 
@@ -1181,6 +1298,13 @@ export class ContractService {
       throw new AppError(
         'CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE',
         '合同金额是 0 元，不能签署。请先填写合同金额。',
+      );
+    }
+    const receivableTarget = contractReceivableTargetCents(current);
+    if (receivableTarget <= 0) {
+      throw new AppError(
+        'CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE',
+        '实际合同额是 0 元，不能签署。请先填写实际合同额。',
       );
     }
     if (items.length > 0) {
@@ -1230,10 +1354,10 @@ export class ContractService {
       .first<{ active_count: number; active_total: number; max_seq: number }>();
     const activePlanCount = planSummary?.active_count ?? 0;
     const activePlanTotal = planSummary?.active_total ?? 0;
-    if (activePlanCount > 0 && activePlanTotal !== current.amount_cents) {
+    if (activePlanCount > 0 && activePlanTotal !== receivableTarget) {
       throw new AppError(
         'PAYMENT_PLAN_TOTAL_MISMATCH',
-        `未取消回款计划合计 ${formatYuan(activePlanTotal)}，合同金额 ${formatYuan(current.amount_cents)}，两边必须一致。请先调整回款计划再签署。`,
+        `未取消回款计划合计 ${formatYuan(activePlanTotal)}，实际合同额 ${formatYuan(receivableTarget)}，两边必须一致。请先调整回款计划再签署。`,
       );
     }
 
@@ -1249,7 +1373,7 @@ export class ContractService {
             current.id,
             (planSummary?.max_seq ?? 0) + 1,
             input.signDate,
-            current.amount_cents,
+            receivableTarget,
             input.now,
             input.now,
           ),
@@ -1273,7 +1397,7 @@ export class ContractService {
       requireCondition: {
         sql: `(SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment
                WHERE contract_id = ? AND cancelled_at IS NULL)
-              = (SELECT amount_cents FROM contract WHERE id = ?)`,
+              = (SELECT actual_amount_cents FROM contract WHERE id = ?)`,
         params: [current.id, current.id],
       },
     });
@@ -1314,7 +1438,7 @@ export class ContractService {
             )
             .bind(current.id)
             .first<{ total: number }>();
-          if ((latestPlan?.total ?? 0) !== latest.amount_cents) {
+          if ((latestPlan?.total ?? 0) !== contractReceivableTargetCents(latest)) {
             throw new AppError(
               'PAYMENT_PLAN_TOTAL_MISMATCH',
               '回款计划在签署过程中发生变化，请核对计划总额后重试',
@@ -1449,7 +1573,7 @@ export class ContractService {
     }
     const isAdmin = input.actor.is_admin === 1;
     const receivedTotal = await this.repo().effectiveReceivedCents(current.id);
-    const settled = receivedTotal >= current.amount_cents;
+    const settled = receivedTotal >= contractReceivableTargetCents(current);
     const note = input.completionNote?.trim() || null;
     const unmet = !settled;
     if (unmet) {
@@ -1457,7 +1581,7 @@ export class ContractService {
       if (!canOverride) {
         throw new AppError(
           'CONTRACT_HAS_EFFECTIVE_RECEIPTS',
-          '到款还没达到合同金额，不能完成。管理员可填写原因后提前完成。',
+          '到款还没达到实际合同额，不能完成。管理员可填写原因后提前完成。',
         );
       }
     }

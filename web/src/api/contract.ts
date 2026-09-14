@@ -46,11 +46,15 @@ export interface ContractDetail extends ContractPublic {
   warnings: string[];
   shipments?: Array<{
     id: number;
+    deliveryNo: string;
     contractId: number;
+    status: string;
+    carrierName: string | null;
     trackingNo: string | null;
     shippedAt: string | null;
     recipientAddress: string | null;
     recipientContact: string | null;
+    recipientPhone: string | null;
     remark: string | null;
     rowVersion: number;
     createdAt: string;
@@ -133,13 +137,6 @@ export async function updateWarranty(
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/warranty`, {
     method: 'PUT',
     body: JSON.stringify(input),
-  });
-}
-
-export async function putShipments(id: number, items: unknown[], rowVersion: number) {
-  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/shipments`, {
-    method: 'PUT',
-    body: JSON.stringify({ items, rowVersion }),
   });
 }
 

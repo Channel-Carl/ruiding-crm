@@ -2,7 +2,6 @@ import type { InventoryCustodyStatus, InventoryIntendedUse, InventoryOwnership, 
 
 export interface ContractItemSupplyGapCalculationInput {
   contractQuantity: number;
-  baselineFulfilledQuantity: number | null;
   deliveredQuantity: number;
   activeOnHandAllocated: number;
   activePurchaseAllocated: number;
@@ -11,7 +10,6 @@ export interface ContractItemSupplyGapCalculationInput {
 
 export interface ContractItemSupplyGapCalculationResult {
   hasConfiguredProduct: boolean;
-  baselineStatus: 'verified' | 'unverified';
   pendingFulfillmentQuantity: number | null;
   activeOnHandAllocated: number;
   activePurchaseAllocated: number;
@@ -25,7 +23,6 @@ export function calculateContractItemSupplyGap(
 ): ContractItemSupplyGapCalculationResult {
   const {
     contractQuantity,
-    baselineFulfilledQuantity,
     deliveredQuantity,
     activeOnHandAllocated,
     activePurchaseAllocated,
@@ -37,20 +34,6 @@ export function calculateContractItemSupplyGap(
   if (!hasConfiguredProduct) {
     return {
       hasConfiguredProduct: false,
-      baselineStatus: baselineFulfilledQuantity !== null ? 'verified' : 'unverified',
-      pendingFulfillmentQuantity: null,
-      activeOnHandAllocated,
-      activePurchaseAllocated,
-      totalAllocatedQuantity: totalAllocated,
-      openGapQuantity: null,
-      isFullyCovered: false,
-    };
-  }
-
-  if (baselineFulfilledQuantity === null) {
-    return {
-      hasConfiguredProduct: true,
-      baselineStatus: 'unverified',
       pendingFulfillmentQuantity: null,
       activeOnHandAllocated,
       activePurchaseAllocated,
@@ -62,13 +45,12 @@ export function calculateContractItemSupplyGap(
 
   const pendingFulfillment = Math.max(
     0,
-    contractQuantity - baselineFulfilledQuantity - deliveredQuantity,
+    contractQuantity - deliveredQuantity,
   );
   const openGap = Math.max(0, pendingFulfillment - totalAllocated);
 
   return {
     hasConfiguredProduct: true,
-    baselineStatus: 'verified',
     pendingFulfillmentQuantity: pendingFulfillment,
     activeOnHandAllocated,
     activePurchaseAllocated,

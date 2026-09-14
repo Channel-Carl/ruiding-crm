@@ -1,5 +1,6 @@
 import type { ContractStatus } from '@ruiding/shared';
 import {
+  CONTRACT_RECEIVABLE_TARGET_SQL,
   EFFECTIVE_CONTRACT_RECEIVED_SQL,
   EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL,
 } from '../../lib/payment-sql';
@@ -70,11 +71,15 @@ export type InstallmentRow = {
 
 export type ContractShipmentRow = {
   id: number;
+  delivery_no: string;
   contract_id: number;
+  status: string;
+  carrier_name: string | null;
   tracking_no: string | null;
   shipped_at: string | null;
   recipient_address: string | null;
   recipient_contact: string | null;
+  recipient_phone: string | null;
   remark: string | null;
   row_version: number;
   created_at: string;
@@ -207,14 +212,14 @@ export class ContractRepository {
       params.push(input.signDateTo);
     }
     if (input.hasOverdue && input.shipmentCutoff) {
-      // 回款逾期口径：最近一次发货满 90 天，且累计有效到款仍不足合同金额。
+      // 回款逾期口径：最近一次发货满 90 天，且累计有效到款仍不足实际合同额。
       where.push(
         `c.status IN ('signed', 'performing', 'completed')
          AND EXISTS (SELECT 1 FROM payment_installment oi WHERE oi.contract_id = c.id AND oi.cancelled_at IS NULL)
           AND (SELECT MAX(d.shipped_date) FROM delivery_order d
                WHERE d.contract_id = c.id AND d.archived_at IS NULL
                  AND d.shipped_date IS NOT NULL AND d.status IN ('shipped', 'delivered')) <= ?
-          AND c.amount_cents > ${EFFECTIVE_CONTRACT_RECEIVED_SQL}`,
+          AND ${CONTRACT_RECEIVABLE_TARGET_SQL} > ${EFFECTIVE_CONTRACT_RECEIVED_SQL}`,
       );
       params.push(input.shipmentCutoff);
     }
@@ -276,11 +281,15 @@ export class ContractRepository {
       .prepare(
         `SELECT
            id,
+           delivery_no,
            contract_id,
+           status,
+           carrier_name,
            tracking_no,
            shipped_date AS shipped_at,
            shipping_address AS recipient_address,
            recipient_name AS recipient_contact,
+           recipient_phone,
            remark,
            row_version,
            created_at,
@@ -336,11 +345,11 @@ export class ContractRepository {
     }
     const receivedSubquery = EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL;
     if (input.outstandingOnly) {
-      where.push(`c.amount_cents > COALESCE(rec.received_cents, 0)`);
+      where.push(`${CONTRACT_RECEIVABLE_TARGET_SQL} > COALESCE(rec.received_cents, 0)`);
     }
     const whereClause = `WHERE ${where.join(' AND ')}`;
     const orderBy = input.orderByOutstanding
-      ? '(c.amount_cents - COALESCE(rec.received_cents, 0)) DESC, c.sign_date DESC, c.id DESC'
+      ? `(${CONTRACT_RECEIVABLE_TARGET_SQL} - COALESCE(rec.received_cents, 0)) DESC, c.sign_date DESC, c.id DESC`
       : 'c.sign_date DESC, c.id DESC';
     const countRow = await this.db
       .prepare(
@@ -378,10 +387,10 @@ export class ContractRepository {
         this.db
           .prepare(
             `SELECT COUNT(*) AS contract_count,
-               COALESCE(SUM(CASE WHEN c.amount_cents <= COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS paid_contract_count,
-               COALESCE(SUM(CASE WHEN COALESCE(rec.received_cents, 0) > 0 AND c.amount_cents > COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS partial_contract_count,
-               COALESCE(SUM(CASE WHEN c.amount_cents > COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS outstanding_contract_count,
-               COALESCE(SUM(c.amount_cents), 0) AS contract_total_cents,
+               COALESCE(SUM(CASE WHEN ${CONTRACT_RECEIVABLE_TARGET_SQL} <= COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS paid_contract_count,
+               COALESCE(SUM(CASE WHEN COALESCE(rec.received_cents, 0) > 0 AND ${CONTRACT_RECEIVABLE_TARGET_SQL} > COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS partial_contract_count,
+               COALESCE(SUM(CASE WHEN ${CONTRACT_RECEIVABLE_TARGET_SQL} > COALESCE(rec.received_cents, 0) THEN 1 ELSE 0 END), 0) AS outstanding_contract_count,
+               COALESCE(SUM(${CONTRACT_RECEIVABLE_TARGET_SQL}), 0) AS contract_total_cents,
                COALESCE(SUM(COALESCE(rec.received_cents, 0)), 0) AS received_total_cents
              FROM contract c
              LEFT JOIN ${receivedSubquery} rec ON rec.contract_id = c.id
@@ -390,7 +399,7 @@ export class ContractRepository {
           .first<ContractReceivableSummaryRow>(),
         this.db
           .prepare(
-            `SELECT substr(c.sign_date, 1, 7) AS month, COALESCE(SUM(c.amount_cents), 0) AS signed_cents
+            `SELECT substr(c.sign_date, 1, 7) AS month, COALESCE(SUM(${CONTRACT_RECEIVABLE_TARGET_SQL}), 0) AS signed_cents
              FROM contract c
              WHERE ${activeContracts} AND c.sign_date >= ? AND c.sign_date < ?
              GROUP BY substr(c.sign_date, 1, 7)`,

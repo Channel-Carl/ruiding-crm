@@ -393,7 +393,7 @@ Cloudflare Cron 使用 UTC，因此北京时间每日 07:00 配置为 `0 23 * * 
 `scheduled()` 只负责调度以下独立 job：
 
 1. `warranty_expiry`：未来 30 天保修到期。
-2. `payment_overdue`：合同最近一次有效发货已满 90 天（供应链切换后统一读取 `delivery_order` 有效发货事实），且合同累计有效到款仍低于合同金额；无发货记录不提醒。
+2. `payment_overdue`：合同最近一次有效发货已满 90 天（供应链切换后统一读取 `delivery_order` 有效发货事实），且合同累计有效到款仍低于实际合同额；无发货记录不提醒。
 3. `task_due`：今日到期或已逾期待办。
 4. `opportunity_stale`：达到当前阶段停滞阈值或缺少下一步。
 5. `service_schedule`：次日售后预约。

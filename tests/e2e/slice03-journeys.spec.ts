@@ -95,7 +95,7 @@ async function seedWorld(
   return { oppAId, oppBId, contractId };
 }
 
-test('3D-1/2/5: draft with parties/items/plan, line totals stay synchronized then sign succeeds', async ({
+test('3D-1/2/5: draft preserves explicit amounts, reports mismatches, then signs after correction', async ({
   page,
 }) => {
   await ensureBootstrap(page);
@@ -127,7 +127,8 @@ test('3D-1/2/5: draft with parties/items/plan, line totals stay synchronized the
   );
   expect(partiesPut.status, JSON.stringify(partiesPut.data)).toBe(200);
 
-  // Replacing product lines atomically synchronizes the draft contract amount.
+  // Replacing product lines preserves the explicit contract amount, so the
+  // temporary mismatch remains visible until the line items are corrected.
   detail = await fetchDetail();
   await api(page, `/api/v1/contracts/${world.contractId}/items`, {
     method: 'PUT',
@@ -148,7 +149,7 @@ test('3D-1/2/5: draft with parties/items/plan, line totals stay synchronized the
 
   await page.goto(`/contracts/${world.contractId}`);
   await expect(page.getByRole('heading', { name: '基本信息' })).toBeVisible();
-  await expect(page.getByText('明细总额与合同金额不一致')).toHaveCount(0);
+  await expect(page.getByText('明细总额与合同金额不一致')).toBeVisible();
 
   // Fix items to match, then sign through the UI dialog.
   detail = await fetchDetail();
@@ -279,6 +280,72 @@ test('3D-6: signing saves locally added product lines before the status transiti
     brandSnapshot: 'Auto',
     modelSnapshot: 'Save-1',
     quantity: 2,
+  });
+});
+
+test('3D-7: draft edit chains write responses instead of stale cross-request reads', async ({
+  page,
+}) => {
+  await loginAdmin(page);
+  const world = await seedWorld(page);
+  const detailPath = `/api/v1/contracts/${world.contractId}`;
+  const staleEnvelope = (await api<unknown>(page, detailPath)).data;
+
+  await page.goto(detailPath.replace('/api/v1', ''));
+  await expect(page.getByRole('heading', { name: '基本信息' })).toBeVisible();
+
+  let writeCount = 0;
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (
+      url.pathname.startsWith(detailPath) &&
+      ['PATCH', 'PUT'].includes(request.method())
+    ) {
+      writeCount += 1;
+    }
+  });
+  await page.route(`**${detailPath}`, async (route) => {
+    if (route.request().method() === 'GET' && writeCount > 0 && writeCount < 4) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(staleEnvelope),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  const basic = page.locator('#contract-basic');
+  await basic
+    .locator('.el-form-item')
+    .filter({ hasText: '合同主题' })
+    .locator('input')
+    .fill(`连续保存-${STAMP}`);
+  await basic
+    .locator('.el-form-item')
+    .filter({ hasText: '合同金额' })
+    .locator('input')
+    .fill('4321');
+  await basic
+    .locator('.el-form-item')
+    .filter({ hasText: '实际合同额' })
+    .locator('input')
+    .fill('4000');
+
+  await basic.getByRole('button', { name: '保存基本信息与产品' }).click();
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.waitForLoadState('networkidle');
+  expect(writeCount).toBe(4);
+
+  const saved = await api<{
+    data: { title: string; amountCents: number; actualAmountCents: number };
+  }>(page, detailPath);
+  expect(saved.status).toBe(200);
+  expect(saved.data.data).toMatchObject({
+    title: `连续保存-${STAMP}`,
+    amountCents: 432100,
+    actualAmountCents: 400000,
   });
 });
 

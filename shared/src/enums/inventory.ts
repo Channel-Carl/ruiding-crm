@@ -42,3 +42,15 @@ export const INVENTORY_REFERENCE_TYPE = [
   'initial_import',
 ] as const;
 export type InventoryReferenceType = (typeof INVENTORY_REFERENCE_TYPE)[number];
+
+export const INVENTORY_ADJUSTMENT_TYPES = [
+  'stock_in_opening',
+  'stock_in_found',
+  'stock_out_loss',
+  'stock_out_scrap',
+  'quantity_correction',
+] as const;
+export type InventoryAdjustmentType = (typeof INVENTORY_ADJUSTMENT_TYPES)[number];
+
+export const OPENING_BALANCE_STATUSES = ['draft', 'confirmed'] as const;
+export type OpeningBalanceStatus = (typeof OPENING_BALANCE_STATUSES)[number];

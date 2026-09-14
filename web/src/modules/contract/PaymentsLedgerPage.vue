@@ -16,6 +16,7 @@ const auth = useAuthStore();
 const canViewContract = computed(() => auth.canView('contract'));
 const canViewBuyer = computed(() => auth.canViewContractField('canViewBuyer'));
 const canViewAmount = computed(() => auth.canViewContractField('canViewAmount'));
+const canViewActualAmount = computed(() => auth.canViewContractField('canViewActualAmount'));
 const rows = ref<ContractReceivablePublic[]>([]);
 const total = ref(0);
 const summary = ref<ContractReceivableSummary | null>(null);
@@ -25,7 +26,7 @@ const forbiddenEmpty = ref(false);
 const selectedCollectionPeriod = ref<'year' | 'month' | 'week'>('year');
 const hoveredMonth = ref<string | null>(null);
 const outstandingOnly = computed(
-  () => canViewAmount.value && route.query.outstandingOnly === 'true',
+  () => canViewActualAmount.value && route.query.outstandingOnly === 'true',
 );
 const q = computed(() => String(route.query.q ?? ''));
 const page = computed(() => Number(route.query.page ?? '1') || 1);
@@ -34,7 +35,7 @@ const collectionPeriod = computed(() =>
   summary.value?.collectionPeriods.find((period) => period.key === selectedCollectionPeriod.value),
 );
 const collectionRate = computed(() => {
-  if (!canViewAmount.value || !collectionPeriod.value?.dueCents) return 0;
+  if (!canViewActualAmount.value || !collectionPeriod.value?.dueCents) return 0;
   return Math.min(
     100,
     Math.round((collectionPeriod.value.receivedCents / collectionPeriod.value.dueCents) * 100),
@@ -44,7 +45,7 @@ const progressBackground = computed(
   () => `conic-gradient(var(--collection-blue) ${collectionRate.value * 3.6}deg, #e8eef8 0deg)`,
 );
 const trendMaxCents = computed(() => {
-  if (!canViewAmount.value) {
+  if (!canViewActualAmount.value) {
     const actuals = summary.value?.months.map((month) => month.actualReceivedCents) ?? [0];
     return Math.max(1, ...actuals);
   }
@@ -126,7 +127,8 @@ const COLLECTION_PERIODS = ['year', 'month', 'week'] as const;
 function exportCurrentRows() {
   const headers = ['合同号', '标题'];
   if (canViewBuyer.value) headers.push('合同甲方');
-  if (canViewAmount.value) headers.push('合同金额（元）', '未收（元）');
+  if (canViewAmount.value) headers.push('合同金额（元）');
+  if (canViewActualAmount.value) headers.push('实际合同额（元）', '未收（元）');
   headers.push('已到款（元）', '状态', '签约日');
   const lines = [
     headers.join(','),
@@ -135,11 +137,12 @@ function exportCurrentRows() {
         row.contractNo,
         `"${row.title.replaceAll('"', '""')}"`,
         ...(canViewBuyer.value ? [`"${(row.buyerName ?? '').replaceAll('"', '""')}"`] : []),
-        ...(canViewAmount.value
-          ? [yuan(row.amountCents), yuan(row.outstandingCents)]
+        ...(canViewAmount.value ? [yuan(row.amountCents)] : []),
+        ...(canViewActualAmount.value
+          ? [yuan(row.actualAmountCents), yuan(row.outstandingCents)]
           : []),
         yuan(row.receivedTotalCents),
-        canViewAmount.value ? STATUS_LABELS[receivableStatus(row)] : '—',
+        canViewActualAmount.value ? STATUS_LABELS[receivableStatus(row)] : '—',
         row.signDate ?? '',
       ].join(','),
     ),
@@ -165,7 +168,9 @@ function exportCurrentRows() {
       </div>
       <div class="heading-actions">
         <el-button :icon="Download" @click="exportCurrentRows">导出本页</el-button>
-        <el-button v-if="canViewContract" type="primary" @click="router.push('/contracts')">查看合同台账</el-button>
+        <el-button v-if="canViewContract" type="primary" @click="router.push('/contracts')"
+          >查看合同台账</el-button
+        >
       </div>
     </header>
 
@@ -179,8 +184,8 @@ function exportCurrentRows() {
               <h2>合同回款进度与到账趋势</h2>
             </div>
             <div class="trend-key">
-              <span v-if="canViewAmount"><i class="signed-key" />当月签约额</span
-              ><span v-if="canViewAmount"><i class="received-key" />累计已回款</span
+              <span v-if="canViewActualAmount"><i class="signed-key" />当月实际合同额</span
+              ><span v-if="canViewActualAmount"><i class="received-key" />累计已回款</span
               ><span><i class="actual-received-key" />当月到账</span>
             </div>
           </div>
@@ -200,10 +205,12 @@ function exportCurrentRows() {
             >
               <div v-if="hoveredMonth === point.month" class="trend-tooltip" role="status">
                 <strong>{{ point.month }}</strong>
-                <span v-if="canViewAmount">当月签约额 ¥{{ yuan(point.signedCents) }}</span>
-                <span v-if="canViewAmount">累计已回款 ¥{{ yuan(point.receivedCents) }}</span>
+                <span v-if="canViewActualAmount"
+                  >当月实际合同额 ¥{{ yuan(point.signedCents) }}</span
+                >
+                <span v-if="canViewActualAmount">累计已回款 ¥{{ yuan(point.receivedCents) }}</span>
                 <span>当月实际到账 ¥{{ yuan(point.actualReceivedCents) }}</span>
-                <span v-if="canViewAmount"
+                <span v-if="canViewActualAmount"
                   >回款进度
                   {{
                     point.signedCents
@@ -214,11 +221,11 @@ function exportCurrentRows() {
               </div>
               <div class="bar-area">
                 <span
-                  v-if="canViewAmount"
+                  v-if="canViewActualAmount"
                   class="signed-bar"
                   :style="{ height: barHeight(point.signedCents) }"
                 /><span
-                  v-if="canViewAmount"
+                  v-if="canViewActualAmount"
                   class="received-bar"
                   :style="{ height: barHeight(point.receivedCents) }"
                 />
@@ -244,7 +251,7 @@ function exportCurrentRows() {
           </div>
         </section>
 
-        <section v-if="canViewAmount" class="analytics-card outstanding-card">
+        <section v-if="canViewActualAmount" class="analytics-card outstanding-card">
           <div class="outstanding-orb">￥</div>
           <div>
             <p>当前待收（元）</p>
@@ -253,7 +260,7 @@ function exportCurrentRows() {
           </div>
         </section>
 
-        <section v-if="canViewAmount" class="analytics-card progress-card">
+        <section v-if="canViewActualAmount" class="analytics-card progress-card">
           <div class="card-heading compact-heading">
             <div>
               <p class="card-kicker">COLLECTION RATE</p>
@@ -306,13 +313,15 @@ function exportCurrentRows() {
           全部 <span>{{ summary?.contractCount ?? 0 }}</span>
         </button>
         <button
-          v-if="canViewAmount"
+          v-if="canViewActualAmount"
           :class="{ active: view === 'outstanding' }"
           @click="selectView('outstanding')"
         >
           待收款 <span>{{ summary?.outstandingContractCount ?? 0 }}</span>
         </button>
-        <span v-if="canViewAmount" class="tab-note">部分收款 {{ summary?.partialContractCount ?? 0 }} 份</span>
+        <span v-if="canViewActualAmount" class="tab-note"
+          >部分收款 {{ summary?.partialContractCount ?? 0 }} 份</span
+        >
       </div>
       <div class="ledger-toolbar">
         <el-input
@@ -323,7 +332,7 @@ function exportCurrentRows() {
           @update:model-value="setQuery({ q: $event, page: 1 })"
         />
         <el-button :icon="RefreshRight" @click="resetFilters">重置</el-button>
-        <span v-if="canViewAmount" class="toolbar-summary"
+        <span v-if="canViewActualAmount" class="toolbar-summary"
           >本页待收
           <strong>{{
             compactYuan(rows.reduce((sum, row) => sum + row.outstandingCents, 0))
@@ -348,7 +357,10 @@ function exportCurrentRows() {
           <el-table
             :data="rows"
             class="receivables-table"
-            @row-click="(row: ContractReceivablePublic) => canViewContract && router.push(`/contracts/${row.id}`)"
+            @row-click="
+              (row: ContractReceivablePublic) =>
+                canViewContract && router.push(`/contracts/${row.id}`)
+            "
           >
             <el-table-column prop="contractNo" label="合同号" min-width="142" />
             <el-table-column prop="title" label="合同主题" min-width="190" show-overflow-tooltip />
@@ -360,30 +372,31 @@ function exportCurrentRows() {
             >
               <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
             </el-table-column>
+            <el-table-column v-if="canViewAmount" label="合同金额（元）" width="145" align="right"
+              ><template #default="{ row }">{{ yuan(row.amountCents) }}</template></el-table-column
+            >
             <el-table-column
-              v-if="canViewAmount"
-              label="合同金额（元）"
+              v-if="canViewActualAmount"
+              label="实际合同额（元）"
               width="145"
               align="right"
-              ><template #default="{ row }">{{ yuan(row.amountCents) }}</template></el-table-column
+              ><template #default="{ row }">{{
+                yuan(row.actualAmountCents)
+              }}</template></el-table-column
             >
             <el-table-column label="已到款（元）" width="130" align="right"
               ><template #default="{ row }">{{
                 yuan(row.receivedTotalCents)
               }}</template></el-table-column
             >
-            <el-table-column
-              v-if="canViewAmount"
-              label="未收（元）"
-              width="130"
-              align="right"
+            <el-table-column v-if="canViewActualAmount" label="未收（元）" width="130" align="right"
               ><template #default="{ row }"
                 ><span :class="{ 'text-alert': row.outstandingCents > 0 }">{{
                   yuan(row.outstandingCents)
                 }}</span></template
               ></el-table-column
             >
-            <el-table-column v-if="canViewAmount" label="状态" width="112" align="center"
+            <el-table-column v-if="canViewActualAmount" label="状态" width="112" align="center"
               ><template #default="{ row }"
                 ><el-tag
                   :type="
@@ -517,7 +530,8 @@ function exportCurrentRows() {
   width: 14px !important;
   height: 6px !important;
   border-radius: 0 !important;
-  background: radial-gradient(circle, #168b72 0 2px, transparent 2.5px),
+  background:
+    radial-gradient(circle, #168b72 0 2px, transparent 2.5px),
     linear-gradient(transparent 2px, #168b72 2px 4px, transparent 4px);
 }
 .trend-chart {

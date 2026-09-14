@@ -6,7 +6,10 @@ import { NotificationService } from '../modules/notification/notification.servic
 import { addUtcDays } from '../lib/constants';
 import { isMissingNextAction } from '../lib/opportunity-math';
 import { shanghaiToday } from '../lib/payment-status';
-import { EFFECTIVE_CONTRACT_RECEIVED_SQL } from '../lib/payment-sql';
+import {
+  CONTRACT_RECEIVABLE_TARGET_SQL,
+  EFFECTIVE_CONTRACT_RECEIVED_SQL,
+} from '../lib/payment-sql';
 
 const BATCH_SIZE = 200;
 const ERROR_SUMMARY_MAX = 2000;
@@ -99,9 +102,7 @@ function shanghaiTomorrowBounds(nowIso: string): { start: string; end: string } 
 }
 
 async function loadActiveAccountIds(db: D1Database): Promise<Set<number>> {
-  const rows = await db
-    .prepare('SELECT id FROM account WHERE is_active = 1')
-    .all<{ id: number }>();
+  const rows = await db.prepare('SELECT id FROM account WHERE is_active = 1').all<{ id: number }>();
   return new Set(rows.results.map((row) => row.id));
 }
 
@@ -269,7 +270,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
   while (true) {
     const rows = await ctx.db
       .prepare(
-        `SELECT c.id AS contract_id, c.contract_no, c.title, c.amount_cents,
+        `SELECT c.id AS contract_id, c.contract_no, c.title, c.actual_amount_cents,
                 c.owner_account_id,
                 ${LATEST_CONTRACT_SHIPMENT_SQL} AS latest_shipped_at,
                 ${ACTIVE_INSTALLMENT_ID_SQL} AS installment_id,
@@ -277,11 +278,11 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
          FROM contract c
          WHERE c.archived_at IS NULL
            AND c.status IN ('signed', 'performing', 'completed')
-           AND c.amount_cents > 0
+           AND ${CONTRACT_RECEIVABLE_TARGET_SQL} > 0
            AND c.id > ?
            AND ${LATEST_CONTRACT_SHIPMENT_SQL} <= ?
            AND ${ACTIVE_INSTALLMENT_ID_SQL} IS NOT NULL
-           AND ${EFFECTIVE_CONTRACT_RECEIVED_SQL} < c.amount_cents
+           AND ${EFFECTIVE_CONTRACT_RECEIVED_SQL} < ${CONTRACT_RECEIVABLE_TARGET_SQL}
          ORDER BY c.id ASC
          LIMIT ?`,
       )
@@ -290,7 +291,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
         contract_id: number;
         contract_no: string;
         title: string | null;
-        amount_cents: number;
+        actual_amount_cents: number;
         owner_account_id: number;
         latest_shipped_at: string;
         installment_id: number;
@@ -352,7 +353,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
       try {
         const contract = await ctx.db
           .prepare(
-            `SELECT c.id, c.status, c.amount_cents, c.archived_at,
+            `SELECT c.id, c.status, c.actual_amount_cents, c.archived_at,
                     ${LATEST_CONTRACT_SHIPMENT_SQL} AS latest_shipped_at,
                     ${ACTIVE_INSTALLMENT_ID_SQL} AS installment_id,
                     ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received
@@ -364,7 +365,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
           .first<{
             id: number;
             status: string;
-            amount_cents: number;
+            actual_amount_cents: number;
             archived_at: string | null;
             latest_shipped_at: string | null;
             installment_id: number | null;
@@ -378,11 +379,11 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
           contract !== null &&
           contract.archived_at === null &&
           ['signed', 'performing', 'completed'].includes(contract.status) &&
-          contract.amount_cents > 0 &&
+          contract.actual_amount_cents > 0 &&
           contract.latest_shipped_at !== null &&
           contract.latest_shipped_at <= shipmentCutoff &&
           contract.installment_id !== null &&
-          contract.received < contract.amount_cents &&
+          contract.received < contract.actual_amount_cents &&
           row.dedup_key === expectedKey;
         if (!stillOverdue) {
           const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);

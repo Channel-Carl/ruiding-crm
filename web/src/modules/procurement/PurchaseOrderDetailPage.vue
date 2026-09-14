@@ -6,22 +6,16 @@ import {
   getPurchaseOrder,
   orderPurchaseOrder,
   cancelPurchaseOrder,
-  createLogisticsBatch,
-  updateLogisticsBatch,
   createGoodsReceipt,
   confirmGoodsReceipt,
-  cancelPurchaseOrderItemQuantity,
-  changePurchaseOrderItemPrice,
   reverseGoodsReceipt,
   type PurchaseOrderDetailData,
 } from '../../api/procurement';
 import {
   PURCHASE_ORDER_STATUS_LABELS,
-  PURCHASE_LOGISTICS_BATCH_STATUS_LABELS,
   GOODS_RECEIPT_STATUS_LABELS,
   beijingToday,
   formatCurrencyAmount,
-  parseCurrencyAmount,
   type CurrencyCode,
 } from '@ruiding/shared';
 import { useAuthStore } from '../../stores/auth';
@@ -33,18 +27,6 @@ const poId = Number(route.params.id);
 
 const loading = ref(false);
 const data = ref<PurchaseOrderDetailData | null>(null);
-
-// 物流批次弹窗
-const showLogisticsDialog = ref(false);
-const logisticsForm = ref({
-  carrierName: '',
-  trackingNo: '',
-  isCrossBorder: false,
-  shippedDate: '',
-  estimatedArrivalDate: '',
-  status: 'pending' as const,
-  remark: '',
-});
 
 // 收货登记弹窗
 const showReceiptDialog = ref(false);
@@ -112,29 +94,6 @@ async function handleCancel() {
   }
 }
 
-function openLogisticsDialog() {
-  logisticsForm.value = {
-    carrierName: '',
-    trackingNo: '',
-    isCrossBorder: false,
-    shippedDate: '',
-    estimatedArrivalDate: '',
-    status: 'pending',
-    remark: '',
-  };
-  showLogisticsDialog.value = true;
-}
-
-async function submitLogistics() {
-  try {
-    await createLogisticsBatch(poId, logisticsForm.value);
-    ElMessage.success('在途物流批次创建成功');
-    showLogisticsDialog.value = false;
-    loadData();
-  } catch (err: any) {
-    ElMessage.error(err.message || '创建物流批次失败');
-  }
-}
 
 function openReceiptDialog() {
   if (!data.value) return;
@@ -204,57 +163,6 @@ function actionKey(action: string, entityId: number): string {
   return created;
 }
 
-async function handleCancelItemQuantity(row: PurchaseOrderDetailData['items'][number]) {
-  if (!data.value) return;
-  try {
-    const maxQuantity = Math.max(0, row.ordered_quantity - row.cancelled_quantity - row.received_quantity);
-    const { value: quantityText } = await ElMessageBox.prompt(`最多可撤销 ${maxQuantity} 件`, '撤销未履行数量', {
-      inputPattern: /^[1-9]\d*$/,
-      inputErrorMessage: '请输入正整数数量',
-    });
-    const { value: reason } = await ElMessageBox.prompt('请输入撤销原因', '撤销未履行数量', {
-      inputPattern: /\S+/,
-      inputErrorMessage: '原因不能为空',
-    });
-    await cancelPurchaseOrderItemQuantity(poId, row.id, {
-      cancelQuantity: Number(quantityText),
-      reason,
-      rowVersion: data.value.order.row_version,
-      idempotencyKey: actionKey('cancel-quantity', row.id),
-    });
-    pendingActionKeys.delete(`cancel-quantity:${row.id}`);
-    ElMessage.success('未履行数量已撤销');
-    await loadData();
-  } catch (err: any) {
-    if (err !== 'cancel') ElMessage.error(err.message || '撤销数量失败');
-  }
-}
-
-async function handleChangeItemPrice(row: PurchaseOrderDetailData['items'][number]) {
-  if (!data.value?.order.currency) return;
-  try {
-    const currency = data.value.order.currency as CurrencyCode;
-    const { value: priceText } = await ElMessageBox.prompt(`请输入新的 ${currency} 单价`, '变更采购价格', {
-      inputPattern: /\S+/,
-      inputErrorMessage: '价格不能为空',
-    });
-    const { value: reason } = await ElMessageBox.prompt('请输入价格变更原因', '变更采购价格', {
-      inputPattern: /\S+/,
-      inputErrorMessage: '原因不能为空',
-    });
-    await changePurchaseOrderItemPrice(poId, row.id, {
-      unitPriceCents: parseCurrencyAmount(priceText, currency),
-      reason,
-      rowVersion: data.value.order.row_version,
-      idempotencyKey: actionKey('change-price', row.id),
-    });
-    pendingActionKeys.delete(`change-price:${row.id}`);
-    ElMessage.success('采购价格已更新');
-    await loadData();
-  } catch (err: any) {
-    if (err !== 'cancel') ElMessage.error(err.message || '变更价格失败');
-  }
-}
 
 async function handleReverseReceipt(row: PurchaseOrderDetailData['goodsReceipts'][number]) {
   try {
@@ -363,12 +271,6 @@ onMounted(() => {
             收货登记
           </el-button>
           <el-button
-            v-if="data.order.status === 'ordered' && authStore.canEdit('procurement')"
-            @click="openLogisticsDialog"
-          >
-            + 记录在途物流
-          </el-button>
-          <el-button
             v-if="['draft', 'ordered'].includes(data.order.status) && authStore.canEdit('procurement')"
             type="danger"
             plain
@@ -380,7 +282,7 @@ onMounted(() => {
       </div>
 
       <div class="meta-grid">
-        <div v-if="authStore.canView('supply_cost')" class="meta-item">
+        <div class="meta-item">
           <span class="label">供应商：</span>
           <span class="val">{{ data.order.supplier_name }}</span>
         </div>
@@ -441,54 +343,17 @@ onMounted(() => {
             {{ Math.max(0, row.ordered_quantity - row.cancelled_quantity - row.received_quantity) }}
           </template>
         </el-table-column>
-        <el-table-column v-if="authStore.canView('supply_cost')" label="单价" width="120" align="right">
+        <el-table-column label="单价" width="120" align="right">
           <template #default="{ row }">
             <span class="mono">{{ money(row.unit_price_cents, row.currency) }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="authStore.canView('supply_cost')" label="行小计" width="130" align="right">
+        <el-table-column label="行小计" width="130" align="right">
           <template #default="{ row }">
             <span class="mono">{{ money(row.total_price_cents, row.currency) }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
-        <el-table-column v-if="data.order.status === 'ordered' && authStore.canEdit('procurement')" label="操作" width="190" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="warning" @click="handleCancelItemQuantity(row)">撤销数量</el-button>
-            <el-button v-if="authStore.canView('supply_cost')" link type="primary" @click="handleChangeItemPrice(row)">变更价格</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
-
-    <!-- 在途物流批次 -->
-    <div v-if="data && data.logisticsBatches.length > 0" class="content-section">
-      <h3 class="section-title">在途物流批次</h3>
-      <el-table :data="data.logisticsBatches" border stripe style="width: 100%">
-        <el-table-column prop="batch_no" label="物流批次号" width="140" />
-        <el-table-column prop="carrier_name" label="承运商" width="130">
-          <template #default="{ row }">{{ row.carrier_name || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="tracking_no" label="运单号" width="160">
-          <template #default="{ row }">{{ row.tracking_no || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="物流状态" width="110">
-          <template #default="{ row }">
-            <el-tag size="small">
-              {{ PURCHASE_LOGISTICS_BATCH_STATUS_LABELS[row.status] || row.status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="shipped_date" label="发运日期" width="110">
-          <template #default="{ row }">{{ row.shipped_date || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="estimated_arrival_date" label="预计到达" width="110">
-          <template #default="{ row }">{{ row.estimated_arrival_date || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="actual_arrival_date" label="实际到达" width="110">
-          <template #default="{ row }">{{ row.actual_arrival_date || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="remark" label="备注" min-width="140" />
       </el-table>
     </div>
 
@@ -517,41 +382,6 @@ onMounted(() => {
         </el-table-column>
       </el-table>
     </div>
-
-    <!-- 添加物流批次弹窗 -->
-    <el-dialog v-model="showLogisticsDialog" title="登记在途物流批次" width="540px">
-      <el-form label-width="100px">
-        <el-form-item label="承运物流商">
-          <el-input v-model="logisticsForm.carrierName" placeholder="例如：顺丰速运 / DHL" />
-        </el-form-item>
-        <el-form-item label="物流运单号">
-          <el-input v-model="logisticsForm.trackingNo" placeholder="运单号" />
-        </el-form-item>
-        <el-form-item label="发运日期">
-          <el-date-picker v-model="logisticsForm.shippedDate" type="date" value-format="YYYY-MM-DD" />
-        </el-form-item>
-        <el-form-item label="预计到达">
-          <el-date-picker v-model="logisticsForm.estimatedArrivalDate" type="date" value-format="YYYY-MM-DD" />
-        </el-form-item>
-        <el-form-item label="物流状态">
-          <el-select v-model="logisticsForm.status" style="width: 100%">
-            <el-option
-              v-for="(lbl, val) in PURCHASE_LOGISTICS_BATCH_STATUS_LABELS"
-              :key="val"
-              :label="lbl"
-              :value="val"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="备注说明">
-          <el-input v-model="logisticsForm.remark" type="textarea" :rows="2" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="showLogisticsDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitLogistics">保存</el-button>
-      </template>
-    </el-dialog>
 
     <!-- 收货确认弹窗 -->
     <el-dialog v-model="showReceiptDialog" title="到货签收与入库录入" width="760px">

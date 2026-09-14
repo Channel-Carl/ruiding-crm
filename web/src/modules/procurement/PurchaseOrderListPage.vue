@@ -9,6 +9,8 @@ import {
 } from '../../api/procurement';
 import { listSuppliers } from '../../api/supplier';
 import { listProducts } from '../../api/catalog';
+import ProductQuickCreateDialog from '../../components/ProductQuickCreateDialog.vue';
+import type { ProductPublic } from '@ruiding/shared';
 import {
   CURRENCY_CONFIG,
   PURCHASE_ORDER_STATUS_LABELS,
@@ -93,6 +95,22 @@ function addItemRow() {
   });
 }
 
+const quickCreateOpen = ref(false);
+const quickCreateRow = ref(0);
+
+function openQuickCreate(index: number) {
+  quickCreateRow.value = index;
+  quickCreateOpen.value = true;
+}
+
+function onProductCreated(product: ProductPublic) {
+  productsList.value.push(product);
+  const row = createForm.value.items[quickCreateRow.value];
+  if (row) {
+    row.productId = product.id;
+  }
+}
+
 function removeItemRow(index: number) {
   if (createForm.value.items.length > 1) {
     createForm.value.items.splice(index, 1);
@@ -152,7 +170,7 @@ onMounted(() => {
     <div class="header-section">
       <div>
         <h2 class="title">采购管理</h2>
-        <p class="subtitle">管理设备与物料采购订单、分批收货与物流在途追踪</p>
+        <p class="subtitle">管理设备与物料采购订单与分批收货</p>
       </div>
       <div v-if="authStore.canEdit('procurement')">
         <el-button type="primary" @click="openCreate">新建采购单</el-button>
@@ -214,7 +232,7 @@ onMounted(() => {
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="authStore.canView('supply_cost')" label="采购金额" width="150" align="right">
+      <el-table-column label="采购金额" width="150" align="right">
         <template #default="{ row }">
           <span class="mono">
             {{ row.currency && row.total_amount_cents !== undefined
@@ -313,6 +331,7 @@ onMounted(() => {
               :value="p.id"
             />
           </el-select>
+          <el-button link type="primary" @click="openQuickCreate(idx)">新建</el-button>
           <el-input-number
             v-model="it.orderedQuantity"
             :min="1"
@@ -340,6 +359,12 @@ onMounted(() => {
         <el-button type="primary" :loading="submitting" @click="submitCreate">保存草稿</el-button>
       </template>
     </el-dialog>
+
+    <ProductQuickCreateDialog
+      v-model="quickCreateOpen"
+      context="采购产品"
+      @created="onProductCreated"
+    />
   </div>
 </template>
 

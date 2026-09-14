@@ -34,3 +34,10 @@ export const EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL = `(
   WHERE ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}
   GROUP BY i.contract_id
 )`;
+
+/** Receivable, settlement, and payment progress are based on the actual contract amount. */
+export const CONTRACT_RECEIVABLE_TARGET_SQL = 'c.actual_amount_cents';
+
+export function contractReceivableTargetCents(contract: { actual_amount_cents: number }): number {
+  return contract.actual_amount_cents;
+}

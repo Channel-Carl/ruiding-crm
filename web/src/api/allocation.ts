@@ -4,7 +4,6 @@ import type {
   ReleaseSupplyAllocationInput,
   ReassignSupplyAllocationInput,
   SupplyAllocationQuery,
-  VerifyFulfillmentBaselineInput,
 } from '@ruiding/shared';
 
 export interface ContractItemSupplyOverview {
@@ -16,19 +15,13 @@ export interface ContractItemSupplyOverview {
   description: string;
   contractQuantity: number;
   hasConfiguredProduct: boolean;
-  baselineStatus: 'verified' | 'unverified';
+  deliveredQuantity: number;
   pendingFulfillmentQuantity: number | null;
   activeOnHandAllocated: number;
   activePurchaseAllocated: number;
   totalAllocatedQuantity: number;
   openGapQuantity: number | null;
   isFullyCovered: boolean;
-  baseline: {
-    historicalFulfilledQuantity: number;
-    evidenceNotes: string;
-    verifiedAt: string;
-    verifiedByName?: string;
-  } | null;
   allocations: Array<{
     id: number;
     allocationSourceType: string;
@@ -53,16 +46,6 @@ export async function getContractSupplyOverview(
   contractId: number,
 ): Promise<ContractItemSupplyOverview[]> {
   return apiRequest(`/api/v1/contracts/${contractId}/supply-overview`);
-}
-
-export async function verifyContractItemBaseline(
-  contractItemId: number,
-  input: VerifyFulfillmentBaselineInput,
-): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/v1/contract-items/${contractItemId}/fulfillment-baseline`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
 }
 
 export async function createSupplyAllocation(

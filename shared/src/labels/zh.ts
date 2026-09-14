@@ -40,8 +40,7 @@ export const PERMISSION_MODULE_LABELS: Record<string, string> = {
   system: '系统管理',
   procurement: '采购管理',
   inventory: '库存管理',
-  delivery: '交付发货',
-  supply_cost: '采购成本',
+  delivery: '发货记录',
 };
 
 export const ORGANIZATION_TYPE_LABELS: Record<string, string> = {
@@ -419,7 +418,7 @@ export const INVENTORY_CUSTODY_STATUS_LABELS: Record<string, string> = {
 };
 
 export const INVENTORY_INTENDED_USE_LABELS: Record<string, string> = {
-  sale: '待售商品',
+  sale: '销售商品',
   demo: '展示样机',
   internal: '内部自用',
 };
@@ -443,25 +442,28 @@ export const INVENTORY_MOVEMENT_TYPE_LABELS: Record<string, string> = {
 
 export const INVENTORY_REFERENCE_TYPE_LABELS: Record<string, string> = {
   goods_receipt: '采购收货',
-  delivery_order: '交付发货',
+  delivery_order: '发货记录',
   sales_return: '销售退回',
   purchase_return: '采购退货',
   inventory_adjustment: '库存调整',
   initial_import: '期初入库',
 };
 
+export const INVENTORY_MODE_LABELS: Record<string, string> = {
+  serial: '序列号实物',
+  batch: '数量批次',
+  none: '非库存品',
+};
+
+export const OPENING_BALANCE_STATUS_LABELS: Record<string, string> = {
+  draft: '待确认',
+  confirmed: '已确认',
+};
+
 export const PURCHASE_ORDER_STATUS_LABELS: Record<string, string> = {
   draft: '草稿',
   ordered: '已下单',
   closed: '已关闭',
-  cancelled: '已取消',
-};
-
-export const PURCHASE_LOGISTICS_BATCH_STATUS_LABELS: Record<string, string> = {
-  pending: '待发运',
-  in_transit: '运输中',
-  customs: '清关中',
-  arrived: '已送达',
   cancelled: '已取消',
 };
 
@@ -489,14 +491,6 @@ export const SUPPLY_ALLOCATION_STATUS_LABELS: Record<string, string> = {
   consumed: '已出库消耗',
 };
 
-export const SUPPLY_ALLOCATION_EVENT_TYPE_LABELS: Record<string, string> = {
-  locked: '锁定占用',
-  released: '释放占用',
-  converted_to_on_hand: '在途转现货',
-  reassigned: '重新调拨',
-  consumed: '出库核销',
-};
-
 export const DELIVERY_ORDER_STATUS_LABELS: Record<string, string> = {
   draft: '草稿',
   ready: '待发货',
@@ -506,27 +500,6 @@ export const DELIVERY_ORDER_STATUS_LABELS: Record<string, string> = {
   reversed: '已冲销',
 };
 
-export const SALES_RETURN_STATUS_LABELS: Record<string, string> = {
-  draft: '草稿',
-  received: '已退回',
-  inspected: '已质检',
-  completed: '已完成',
-  cancelled: '已取消',
-};
-
-export const SALES_RETURN_ACTION_LABELS: Record<string, string> = {
-  refulfill: '重新履约',
-  cancel_order: '取消订单',
-  unsettled: '待定',
-};
-
-export const PURCHASE_RETURN_STATUS_LABELS: Record<string, string> = {
-  draft: '草稿',
-  shipped: '已发出退货',
-  completed: '已完成',
-  cancelled: '已取消',
-};
-
 export const INVENTORY_ADJUSTMENT_TYPE_LABELS: Record<string, string> = {
   stock_in_opening: '期初入库',
   stock_in_found: '盘盈入库',
@@ -534,26 +507,4 @@ export const INVENTORY_ADJUSTMENT_TYPE_LABELS: Record<string, string> = {
   stock_out_scrap: '报废出库',
   quantity_correction: '数量纠偏',
 };
-
-export const COST_COMPONENT_TYPE_LABELS: Record<string, string> = {
-  purchase_price: '采购采购价',
-  freight_insurance: '国际运保费',
-  customs_duty: '关税税费',
-  customs_clearance: '报关代理费',
-  domestic_logistics: '国内物流运费',
-  other_direct: '其他直接费用',
-};
-
-export const COST_ALLOCATION_STATUS_LABELS: Record<string, string> = {
-  draft: '草稿',
-  confirmed: '已生效',
-  superseded: '已作废',
-};
-
-export const COST_CONFIRMATION_STATUS_LABELS: Record<string, string> = {
-  pending: '待补费用',
-  estimated: '暂估成本',
-  confirmed: '最终确认',
-};
-
 

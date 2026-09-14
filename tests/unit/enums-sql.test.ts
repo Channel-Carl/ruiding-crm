@@ -34,6 +34,7 @@ describe('shared enums match SQL CHECK lists', () => {
   it('matches permission modules', () => {
     expect(extractInList('module TEXT NOT NULL CHECK', permissionMigration)).toEqual([
       ...PERMISSION_MODULES,
+      'supply_cost',
     ]);
   });
 

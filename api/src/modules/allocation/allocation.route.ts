@@ -4,7 +4,6 @@ import {
   releaseSupplyAllocationSchema,
   reassignSupplyAllocationSchema,
   supplyAllocationQuerySchema,
-  verifyFulfillmentBaselineSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -29,17 +28,6 @@ allocationRoutes.get('/contract-items/:id/supply', requireModule('contract', 'vi
   return c.json(success(data, c.get('requestId')));
 });
 
-allocationRoutes.post(
-  '/contract-items/:id/fulfillment-baseline',
-  requireModule('contract', 'edit'),
-  async (c) => {
-    const id = Number(c.req.param('id'));
-    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-    const body = await parseJson(c.req.raw, verifyFulfillmentBaselineSchema);
-    await new AllocationService(c.env.DB).verifyBaseline(id, body, actor.id);
-    return c.json(success({ ok: true }, c.get('requestId')));
-  },
-);
 
 allocationRoutes.post(
   '/supply-allocations/:id/reassign',

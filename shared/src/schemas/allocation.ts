@@ -1,12 +1,6 @@
 import { z } from 'zod';
 import { SUPPLY_ALLOCATION_SOURCE_TYPES, SUPPLY_ALLOCATION_STATUSES } from '../enums/allocation';
 
-export const verifyFulfillmentBaselineSchema = z.object({
-  historicalFulfilledQuantity: z.number().int().min(0, '历史履约数量不能为负数'),
-  evidenceNotes: z.string().trim().min(1, '请输入核对证据说明'),
-});
-export type VerifyFulfillmentBaselineInput = z.infer<typeof verifyFulfillmentBaselineSchema>;
-
 export const createSupplyAllocationSchema = z
   .object({
     contractItemId: z.number().int().positive(),

@@ -135,6 +135,7 @@ describe('slice-06 organization overview (customer map 360)', () => {
       await post<{ data: { id: number; rowVersion: number } }>('/api/v1/contracts', {
         title: `总览合同-${stamp}`,
         amountCents: 300000,
+        actualAmountCents: 280000,
         opportunityIds: [opp.id],
       })
     ).data.data;
@@ -182,7 +183,7 @@ describe('slice-06 organization overview (customer map 360)', () => {
       body: JSON.stringify({
         items: [
           { seqNo: 1, name: '首付', dueDate: '2026-09-30', amountCents: 100000 },
-          { seqNo: 2, name: '尾款', dueDate: '2026-12-31', amountCents: 200000 },
+          { seqNo: 2, name: '尾款', dueDate: '2026-12-31', amountCents: 180000 },
         ],
         rowVersion: rv,
       }),
@@ -255,8 +256,8 @@ describe('slice-06 organization overview (customer map 360)', () => {
     ).toBeTypeOf('number');
     const contractHit = overview.contracts.items.find((item) => item.contractNo.startsWith('RD'));
     expect(contractHit).toBeDefined();
-    // 应收口径：合同额 − 已到款 = 300000 − 100000（整数分）。
-    expect(contractHit?.outstandingCents).toBe(200000);
+    // 应收口径：实际合同额 − 已到款 = 280000 − 100000（整数分）。
+    expect(contractHit?.outstandingCents).toBe(180000);
     expect(overview.assets.items.length).toBeGreaterThanOrEqual(1);
     expect(overview.serviceCases.total).toBeGreaterThanOrEqual(1);
   });
@@ -353,45 +354,39 @@ describe('slice-06 organization overview (customer map 360)', () => {
   it('shows service cases on customer 360 when the user has service but not asset permission', async () => {
     const cookie = await adminCookie();
     const stamp = `${Date.now()}`;
-    const org = (
-      await (
-        await call('/api/v1/organization-units', {
-          method: 'POST',
-          headers: { Cookie: cookie },
-          body: JSON.stringify({ type: 'university', name: `售后可见-${stamp}` }),
-        })
-      ).json()
-    ) as { data: { id: number } };
-    const asset = (
-      await (
-        await call('/api/v1/assets', {
-          method: 'POST',
-          headers: { Cookie: cookie },
-          body: JSON.stringify({
-            sourceType: 'unknown',
-            brand: `SC-${stamp}`,
-            model: 'M1',
-            ownerOrganizationUnitId: org.data.id,
-            installedOrganizationUnitId: org.data.id,
-            lifecycleStatus: 'active',
-          }),
-        })
-      ).json()
-    ) as { data: { id: number } };
-    const serviceCase = (
-      await (
-        await call('/api/v1/service-cases', {
-          method: 'POST',
-          headers: { Cookie: cookie },
-          body: JSON.stringify({
-            assetId: asset.data.id,
-            type: 'repair',
-            subject: `售后可见工单-${stamp}`,
-            problemDescription: '测试',
-          }),
-        })
-      ).json()
-    ) as { data: { id: number } };
+    const org = (await (
+      await call('/api/v1/organization-units', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({ type: 'university', name: `售后可见-${stamp}` }),
+      })
+    ).json()) as { data: { id: number } };
+    const asset = (await (
+      await call('/api/v1/assets', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({
+          sourceType: 'unknown',
+          brand: `SC-${stamp}`,
+          model: 'M1',
+          ownerOrganizationUnitId: org.data.id,
+          installedOrganizationUnitId: org.data.id,
+          lifecycleStatus: 'active',
+        }),
+      })
+    ).json()) as { data: { id: number } };
+    const serviceCase = (await (
+      await call('/api/v1/service-cases', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({
+          assetId: asset.data.id,
+          type: 'repair',
+          subject: `售后可见工单-${stamp}`,
+          problemDescription: '测试',
+        }),
+      })
+    ).json()) as { data: { id: number } };
     expect(serviceCase.data.id).toBeGreaterThan(0);
 
     await call('/api/v1/system/accounts', {

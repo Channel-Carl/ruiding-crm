@@ -1,7 +1,7 @@
 import type { OrganizationOverview } from '@ruiding/shared';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import { loadContractFieldAccess } from '../../middleware/session';
-import { EFFECTIVE_RECEIPT_SUM } from '../../lib/payment-sql';
+import { CONTRACT_RECEIVABLE_TARGET_SQL, EFFECTIVE_RECEIPT_SUM } from '../../lib/payment-sql';
 
 const PER_BLOCK_LIMIT = 10;
 
@@ -129,7 +129,7 @@ export class OrganizationOverviewService {
       id: actor.id,
       isAdmin: actor.is_admin,
     });
-    const paymentStatusVisible = access.amount && access.paymentStatus;
+    const paymentStatusVisible = access.actualAmount && access.paymentStatus;
     if (ids.length === 0) {
       return { items: [], total: 0 };
     }
@@ -147,7 +147,7 @@ export class OrganizationOverviewService {
     const rows = await this.db
       .prepare(
         `SELECT c.id, c.contract_no, c.title,
-                MAX(c.amount_cents - ${EFFECTIVE_RECEIPT_SUM}) AS outstanding_cents
+                MAX(${CONTRACT_RECEIVABLE_TARGET_SQL} - ${EFFECTIVE_RECEIPT_SUM}) AS outstanding_cents
          FROM contract c
          JOIN contract_party p ON p.contract_id = c.id
          WHERE c.archived_at IS NULL AND c.status IN ('signed','performing','completed')

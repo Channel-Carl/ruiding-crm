@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { Tickets } from '@element-plus/icons-vue';
-import { ElMessage } from 'element-plus';
 import type { ProductPublic } from '@ruiding/shared';
-import { createProduct, listProducts } from '../../../api/catalog';
+import { listProducts } from '../../../api/catalog';
+import ProductQuickCreateDialog from '../../../components/ProductQuickCreateDialog.vue';
 import { yuan } from '@/utils/format';
 
 export interface ProductRow {
@@ -31,7 +31,6 @@ const productPickerRow = ref(0);
 const productSearchQ = ref('');
 const productHits = ref<ProductPublic[]>([]);
 const quickProductOpen = ref(false);
-const quickProduct = ref({ brand: '', model: '', name: '' });
 
 function productLineTotalYuan(row: ProductRow): string {
   const unitPriceCents = Math.round(Number(row.unitPriceYuan || 0) * 100);
@@ -88,23 +87,8 @@ function pickProduct(product: ProductPublic) {
   productPickerOpen.value = false;
 }
 
-async function onQuickCreateProduct() {
-  try {
-    const created = await createProduct({
-      brand: quickProduct.value.brand.trim(),
-      model: quickProduct.value.model.trim(),
-      name:
-        quickProduct.value.name.trim() || `${quickProduct.value.brand} ${quickProduct.value.model}`,
-      category: 'instrument',
-    });
-    pickProduct(created);
-    quickProductOpen.value = false;
-    quickProduct.value = { brand: '', model: '', name: '' };
-    ElMessage.success('产品已加入产品库');
-  } catch (error) {
-    console.error('[ContractProductSection] 创建失败:', error);
-    ElMessage.error('创建失败');
-  }
+function onProductCreated(product: ProductPublic) {
+  pickProduct(product);
 }
 </script>
 
@@ -190,19 +174,11 @@ async function onQuickCreateProduct() {
       </el-button>
     </el-dialog>
 
-    <el-dialog v-model="quickProductOpen" title="新建产品" width="400px" append-to-body>
-      <el-form label-position="top">
-        <el-form-item label="品牌"><el-input v-model="quickProduct.brand" /></el-form-item>
-        <el-form-item label="型号"><el-input v-model="quickProduct.model" /></el-form-item>
-        <el-form-item label="名称">
-          <el-input v-model="quickProduct.name" placeholder="可空，默认品牌+型号" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="quickProductOpen = false">取消</el-button>
-        <el-button type="primary" @click="onQuickCreateProduct">保存并选用</el-button>
-      </template>
-    </el-dialog>
+    <ProductQuickCreateDialog
+      v-model="quickProductOpen"
+      context="合同产品"
+      @created="onProductCreated"
+    />
   </section>
 </template>
 

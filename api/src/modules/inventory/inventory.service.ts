@@ -4,12 +4,17 @@ import {
   isItemSellable,
   normalizeSerialNo,
   type CorrectSerialRequest,
+  type CreateInventoryAdjustmentInput,
+  type CreateOpeningBalanceInput,
   type InventoryBatchListQuery,
   type InventoryBatchPublic,
   type InventoryItemListQuery,
   type InventoryItemPublic,
   type InventoryMovementListQuery,
   type InventoryMovementPublic,
+  type OpeningBalancePublic,
+  type QueryInventoryAdjustmentInput,
+  type QueryOpeningBalanceInput,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import {
@@ -21,6 +26,7 @@ import {
 import { auditStatement } from '../../db/transaction/audit-and-settings';
 
 function toPublicItem(row: InventoryItemRow): InventoryItemPublic {
+  const isAllocated = row.is_allocated === 1;
   return {
     id: row.id,
     brand: row.brand,
@@ -42,11 +48,13 @@ function toPublicItem(row: InventoryItemRow): InventoryItemPublic {
     updatedAt: row.updated_at,
     archivedAt: row.archived_at,
     archivedByAccountId: row.archived_by_account_id,
+    isAllocated,
     isSellable: isItemSellable({
       ownership: row.ownership,
       custodyStatus: row.custody_status,
       intendedUse: row.intended_use,
       qualityStatus: row.quality_status,
+      isAllocated,
       archivedAt: row.archived_at,
     }),
     activeAssetId: row.active_asset_id ?? null,
@@ -270,5 +278,50 @@ export class InventoryService {
     };
   }
 
+  async listInventoryAdjustments(query: QueryInventoryAdjustmentInput) {
+    return new InventoryRepository(this.db).listInventoryAdjustments(query);
+  }
+
+  async createInventoryAdjustment(input: CreateInventoryAdjustmentInput, actorId: number) {
+    return new InventoryRepository(this.db).createInventoryAdjustment(input, actorId);
+  }
+
+  async listOpeningBalances(
+    query: QueryOpeningBalanceInput,
+  ): Promise<{ items: OpeningBalancePublic[]; total: number; page: number; pageSize: number }> {
+    const { items, total, page, pageSize } = await new InventoryRepository(this.db).listOpeningBalances(
+      query,
+    );
+    return {
+      items: items.map((row) => ({
+        id: row.id,
+        productId: row.product_id,
+        productBrand: row.brand,
+        productModel: row.model,
+        productName: row.product_name,
+        inventoryMode: row.inventory_mode as OpeningBalancePublic['inventoryMode'],
+        quantity: row.quantity,
+        unitCostCents: row.unit_cost_cents,
+        currency: row.currency,
+        status: row.status as OpeningBalancePublic['status'],
+        confirmedByAccountId: row.confirmed_by_account_id,
+        confirmedByAccountName: row.confirmed_by_account_name ?? null,
+        notes: row.notes,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      })),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  async createOpeningBalance(input: CreateOpeningBalanceInput, actorId: number) {
+    return new InventoryRepository(this.db).createOpeningBalance(input, actorId);
+  }
+
+  async confirmOpeningBalance(id: number, actorId: number, serialNos?: string[]) {
+    return new InventoryRepository(this.db).confirmOpeningBalance(id, actorId, serialNos);
+  }
 }
 

@@ -3,7 +3,6 @@ import { SUPPORTED_CURRENCIES } from '../lib/currency';
 import {
   GOODS_RECEIPT_QUALITY_STATUSES,
   GOODS_RECEIPT_STATUSES,
-  PURCHASE_LOGISTICS_BATCH_STATUSES,
   PURCHASE_ORDER_STATUSES,
 } from '../enums/procurement';
 
@@ -89,30 +88,6 @@ export const cancelPurchaseOrderSchema = z.object({
 });
 export type CancelPurchaseOrderInput = z.infer<typeof cancelPurchaseOrderSchema>;
 
-export const createLogisticsBatchSchema = z.object({
-  purchaseOrderId: z.number().int().positive(),
-  carrierName: z.string().trim().max(100).optional(),
-  trackingNo: z.string().trim().max(100).optional(),
-  isCrossBorder: z.boolean().optional().default(false),
-  shippedDate: z.string().trim().optional(),
-  estimatedArrivalDate: z.string().trim().optional(),
-  status: z.enum(PURCHASE_LOGISTICS_BATCH_STATUSES).optional().default('pending'),
-  remark: z.string().trim().max(500).optional(),
-});
-export type CreateLogisticsBatchInput = z.infer<typeof createLogisticsBatchSchema>;
-
-export const updateLogisticsBatchSchema = z.object({
-  carrierName: z.string().trim().max(100).optional(),
-  trackingNo: z.string().trim().max(100).optional(),
-  isCrossBorder: z.boolean().optional(),
-  shippedDate: z.string().trim().nullable().optional(),
-  estimatedArrivalDate: z.string().trim().nullable().optional(),
-  actualArrivalDate: z.string().trim().nullable().optional(),
-  status: z.enum(PURCHASE_LOGISTICS_BATCH_STATUSES).optional(),
-  remark: z.string().trim().max(500).nullable().optional(),
-});
-export type UpdateLogisticsBatchInput = z.infer<typeof updateLogisticsBatchSchema>;
-
 export const goodsReceiptItemInputSchema = z.object({
   purchaseOrderItemId: z.number().int().positive(),
   quantity: z.number().int().positive(),
@@ -125,29 +100,12 @@ export type GoodsReceiptItemInput = z.infer<typeof goodsReceiptItemInputSchema>;
 
 export const createGoodsReceiptSchema = z.object({
   purchaseOrderId: z.number().int().positive(),
-  logisticsBatchId: z.number().int().positive().nullable().optional(),
   receiptDate: z.string().trim().min(1, '请输入收货日期'),
   remark: z.string().trim().max(500).optional(),
   items: z.array(goodsReceiptItemInputSchema).min(1, '至少包含一项收货明细'),
   idempotencyKey: z.string().trim().min(1, '需要幂等键'),
 });
 export type CreateGoodsReceiptInput = z.infer<typeof createGoodsReceiptSchema>;
-
-export const cancelPurchaseOrderItemQuantitySchema = z.object({
-  cancelQuantity: z.number().int().positive(),
-  reason: z.string().trim().min(1, '请输入变更原因').max(500),
-  rowVersion: z.number().int().positive(),
-  idempotencyKey: z.string().trim().min(1, '需要幂等键').max(128),
-});
-export type CancelPurchaseOrderItemQuantityInput = z.infer<typeof cancelPurchaseOrderItemQuantitySchema>;
-
-export const changePurchaseOrderItemPriceSchema = z.object({
-  unitPriceCents: z.number().int().min(0),
-  reason: z.string().trim().min(1, '请输入变更原因').max(500),
-  rowVersion: z.number().int().positive(),
-  idempotencyKey: z.string().trim().min(1, '需要幂等键').max(128),
-});
-export type ChangePurchaseOrderItemPriceInput = z.infer<typeof changePurchaseOrderItemPriceSchema>;
 
 export const reverseGoodsReceiptSchema = z.object({
   reason: z.string().trim().min(1, '请输入冲销原因').max(500),

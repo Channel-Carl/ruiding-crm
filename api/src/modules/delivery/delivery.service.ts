@@ -23,7 +23,7 @@ export class DeliveryService {
 
   async getDeliveryOrder(id: number) {
     const res = await this.repo.getDeliveryOrder(id);
-    if (!res) throw new Error('交付单不存在');
+    if (!res) throw new Error('发货记录不存在');
     return res;
   }
 

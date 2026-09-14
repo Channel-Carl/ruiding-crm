@@ -1,14 +1,10 @@
 import { apiRequest, buildQuery } from './client';
 import type {
   CreateGoodsReceiptInput,
-  CreateLogisticsBatchInput,
   CreatePurchaseOrderInput,
   OrderPurchaseOrderInput,
   CancelPurchaseOrderInput,
-  CancelPurchaseOrderItemQuantityInput,
-  ChangePurchaseOrderItemPriceInput,
   PurchaseOrderQuery,
-  UpdateLogisticsBatchInput,
   ReverseGoodsReceiptInput,
 } from '@ruiding/shared';
 
@@ -50,18 +46,6 @@ export interface PurchaseOrderDetailData {
     currency?: string;
     fx_rate?: number;
     expected_date: string | null;
-    remark: string | null;
-  }>;
-  logisticsBatches: Array<{
-    id: number;
-    batch_no: string;
-    carrier_name: string | null;
-    tracking_no: string | null;
-    is_cross_border: number;
-    shipped_date: string | null;
-    estimated_arrival_date: string | null;
-    actual_arrival_date: string | null;
-    status: string;
     remark: string | null;
   }>;
   goodsReceipts: Array<{
@@ -132,26 +116,6 @@ export async function closePurchaseOrder(
   });
 }
 
-export async function createLogisticsBatch(
-  poId: number,
-  input: Partial<CreateLogisticsBatchInput>,
-): Promise<{ id: number }> {
-  return apiRequest(`/api/v1/purchase-orders/${poId}/logistics`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function updateLogisticsBatch(
-  id: number,
-  input: UpdateLogisticsBatchInput,
-): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/v1/purchase-logistics-batches/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
-}
-
 export async function createGoodsReceipt(
   input: CreateGoodsReceiptInput,
 ): Promise<{ id: number }> {
@@ -173,28 +137,6 @@ export async function confirmGoodsReceipt(
   return apiRequest(`/api/v1/goods-receipts/${receiptId}/confirm`, {
     method: 'POST',
     body: JSON.stringify({ items }),
-  });
-}
-
-export async function cancelPurchaseOrderItemQuantity(
-  purchaseOrderId: number,
-  itemId: number,
-  input: CancelPurchaseOrderItemQuantityInput,
-): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/v1/purchase-orders/${purchaseOrderId}/items/${itemId}/cancel-quantity`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function changePurchaseOrderItemPrice(
-  purchaseOrderId: number,
-  itemId: number,
-  input: ChangePurchaseOrderItemPriceInput,
-): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/v1/purchase-orders/${purchaseOrderId}/items/${itemId}/change-price`, {
-    method: 'POST',
-    body: JSON.stringify(input),
   });
 }
 

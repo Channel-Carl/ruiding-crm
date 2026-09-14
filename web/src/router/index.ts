@@ -206,6 +206,12 @@ export const router = createRouter({
           meta: { module: 'inventory' },
         },
         {
+          path: 'inventory/opening-balances',
+          name: 'inventory-opening-balances',
+          component: () => import('../modules/inventory/OpeningBalancesPage.vue'),
+          meta: { module: 'inventory' },
+        },
+        {
           path: 'deliveries',
           name: 'deliveries',
           component: () => import('../modules/delivery/DeliveryListPage.vue'),
@@ -216,18 +222,6 @@ export const router = createRouter({
           name: 'delivery-detail',
           component: () => import('../modules/delivery/DeliveryDetailPage.vue'),
           meta: { module: 'delivery' },
-        },
-        {
-          path: 'inventory/returns-adjustments',
-          name: 'returns-adjustments',
-          component: () => import('../modules/inventory/ReturnsAdjustmentsWorkbenchPage.vue'),
-          meta: { module: 'inventory' },
-        },
-        {
-          path: 'supply-chain/dashboard',
-          name: 'supply-chain-dashboard',
-          component: () => import('../modules/inventory/SupplyChainDashboardPage.vue'),
-          meta: { module: ['procurement', 'inventory', 'delivery', 'supply_cost'] },
         },
       ],
     },

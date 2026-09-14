@@ -10,6 +10,7 @@ export interface ItemStatusLike {
   custodyStatus: InventoryCustodyStatus | string;
   intendedUse: InventoryIntendedUse | string;
   qualityStatus: InventoryQualityStatus | string;
+  isAllocated: boolean;
   archivedAt?: string | null;
 }
 
@@ -28,6 +29,7 @@ export interface BatchStatusLike {
  * 3. 用途为待售商品 (sale)
  * 4. 品质为合格 (qualified)
  * 5. 未归档 (archivedAt == null)
+ * 6. 未被有效供应分配锁定
  */
 export function isItemSellable(item: ItemStatusLike): boolean {
   if (item.archivedAt) {
@@ -37,7 +39,8 @@ export function isItemSellable(item: ItemStatusLike): boolean {
     item.ownership === 'company' &&
     item.custodyStatus === 'company' &&
     item.intendedUse === 'sale' &&
-    item.qualityStatus === 'qualified'
+    item.qualityStatus === 'qualified' &&
+    !item.isAllocated
   );
 }
 

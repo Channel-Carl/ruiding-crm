@@ -23,14 +23,17 @@ import {
   listContracts,
   putItems,
   putParties,
-  putShipments,
 } from '../../api/contract';
 import { getOrg } from '../../api/organization';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { getOpp, listOpps } from '../../api/opportunity';
 import { listProducts, createProduct } from '../../api/catalog';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import {
+  contentEmptyDescription,
+  formatApiError,
+  parseContentLoadFailure,
+} from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
@@ -81,14 +84,7 @@ const form = ref({
   warrantyStart: '',
   warrantyEnd: '',
 });
-type ShipmentRow = {
-  trackingNo: string;
-  recipientContact: string;
-  recipientAddress: string;
-};
-
 const equipmentRows = ref<EquipmentRow[]>([]);
-const shipmentRows = ref<ShipmentRow[]>([]);
 const productPickerOpen = ref(false);
 const productPickerRow = ref(-1);
 const productSearchQ = ref('');
@@ -357,26 +353,6 @@ function resetFilters() {
   });
 }
 
-function emptyShipmentRow(): ShipmentRow {
-  return { trackingNo: '', recipientContact: '', recipientAddress: '' };
-}
-
-function addShipmentRow() {
-  shipmentRows.value.push(emptyShipmentRow());
-}
-
-function removeShipmentRow(index: number) {
-  shipmentRows.value.splice(index, 1);
-}
-
-function filledShipments() {
-  return shipmentRows.value.filter(
-    (row) => row.trackingNo.trim() || row.recipientContact.trim() || row.recipientAddress.trim(),
-  );
-}
-
-const hasShipmentInfo = computed(() => filledShipments().length > 0);
-
 function emptyEquipmentRow(): EquipmentRow {
   return {
     productId: null,
@@ -478,12 +454,14 @@ async function onCreate() {
       const qty = row.quantity > 0 ? row.quantity : 1;
       return sum + unit * qty;
     }, 0);
-    const amountCents = canViewAmount.value && form.value.amountCentsYuan.trim()
-      ? Math.round(Number(form.value.amountCentsYuan) * 100)
-      : itemTotalCents;
-    const actualAmountCents = canViewActualAmount.value && form.value.actualAmountCentsYuan.trim()
-      ? Math.round(Number(form.value.actualAmountCentsYuan) * 100)
-      : amountCents;
+    const amountCents =
+      canViewAmount.value && form.value.amountCentsYuan.trim()
+        ? Math.round(Number(form.value.amountCentsYuan) * 100)
+        : itemTotalCents;
+    const actualAmountCents =
+      canViewActualAmount.value && form.value.actualAmountCentsYuan.trim()
+        ? Math.round(Number(form.value.actualAmountCentsYuan) * 100)
+        : amountCents;
     if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
       throw new Error('合同总金额必须是有效的非负金额');
     }
@@ -554,19 +532,6 @@ async function onCreate() {
       );
     }
 
-    const shipments = filledShipments();
-    if (shipments.length) {
-      created = await putShipments(
-        created.id,
-        shipments.map((row) => ({
-          trackingNo: row.trackingNo.trim() || null,
-          recipientContact: row.recipientContact.trim() || null,
-          recipientAddress: row.recipientAddress.trim() || null,
-        })),
-        created.rowVersion,
-      );
-    }
-
     editorOpen.value = false;
     await invalidateContracts();
     void router.push(`/contracts/${created.id}`);
@@ -591,7 +556,6 @@ function openCreate() {
     warrantyEnd: '',
   };
   equipmentRows.value = [emptyEquipmentRow()];
-  shipmentRows.value = [emptyShipmentRow()];
   editorOpen.value = true;
 }
 
@@ -678,17 +642,17 @@ const statCards = computed<StatCardView[]>(() => {
       return true;
     })
     .map((card) => {
-    if (card.key === 'warranty') {
-      return {
-        ...card,
-        display: String(s?.warrantyExpiringCount ?? 0),
-        deltaLabel: '',
-        pct: '',
-        arrow: '暂无对比',
-        tone: 'flat' as const,
-        showDelta: false,
-      };
-    }
+      if (card.key === 'warranty') {
+        return {
+          ...card,
+          display: String(s?.warrantyExpiringCount ?? 0),
+          deltaLabel: '',
+          pct: '',
+          arrow: '暂无对比',
+          tone: 'flat' as const,
+          showDelta: false,
+        };
+      }
       return card;
     });
 });
@@ -831,7 +795,12 @@ function openDetail(row: ContractPublic) {
             <el-table-column prop="title" label="标题" min-width="170" show-overflow-tooltip>
               <template #default="{ row }">{{ row.title || '未填写' }}</template>
             </el-table-column>
-            <el-table-column v-if="canViewBuyer" label="合同甲方" min-width="150" show-overflow-tooltip>
+            <el-table-column
+              v-if="canViewBuyer"
+              label="合同甲方"
+              min-width="150"
+              show-overflow-tooltip
+            >
               <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
             </el-table-column>
             <el-table-column label="实际使用者" min-width="150" show-overflow-tooltip>
@@ -858,7 +827,12 @@ function openDetail(row: ContractPublic) {
             <el-table-column v-if="canViewAmount" label="合同金额（元）" width="130" align="right">
               <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
             </el-table-column>
-            <el-table-column v-if="canViewActualAmount" label="实际合同额（元）" width="140" align="right">
+            <el-table-column
+              v-if="canViewActualAmount"
+              label="实际合同额（元）"
+              width="140"
+              align="right"
+            >
               <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
             </el-table-column>
             <el-table-column label="签约日期" width="110">
@@ -867,7 +841,11 @@ function openDetail(row: ContractPublic) {
             <el-table-column label="质保截止" width="110">
               <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
             </el-table-column>
-            <el-table-column v-if="canViewPaymentStatus" label="回款进度" width="130">
+            <el-table-column
+              v-if="canViewPaymentStatus && canViewActualAmount"
+              label="回款进度"
+              width="130"
+            >
               <template #default="{ row }">
                 <span class="pay-cell">
                   <el-progress
@@ -985,42 +963,42 @@ function openDetail(row: ContractPublic) {
         </div>
 
         <template v-if="canViewAmount">
-        <h4 class="section-title">设备 / 产品</h4>
-        <el-table :data="equipmentRows" size="small" class="drawer-table">
-          <el-table-column label="产品名称" min-width="120">
-            <template #default="{ row }">
-              <el-input v-model="row.description" size="small" placeholder="名称" />
-            </template>
-          </el-table-column>
-          <el-table-column label="品牌" width="84">
-            <template #default="{ row }">
-              <el-input v-model="row.brandSnapshot" size="small" />
-            </template>
-          </el-table-column>
-          <el-table-column label="型号" width="84">
-            <template #default="{ row }">
-              <el-input v-model="row.modelSnapshot" size="small" />
-            </template>
-          </el-table-column>
-          <el-table-column label="数量" width="62">
-            <template #default="{ row }">
-              <el-input v-model.number="row.quantity" size="small" type="number" />
-            </template>
-          </el-table-column>
-          <el-table-column label="成交单价（元）" width="110">
-            <template #default="{ row }">
-              <el-input v-model="row.unitPriceYuan" size="small" />
-            </template>
-          </el-table-column>
-          <el-table-column label="成交总价（元）" width="110" align="right">
-            <template #default="{ row }">{{ equipmentLineTotalYuan(row) }}</template>
-          </el-table-column>
-          <el-table-column label="" width="40">
-            <template #default="{ $index }">
-              <el-button link type="danger" :icon="Close" @click="removeEquipmentRow($index)" />
-            </template>
-          </el-table-column>
-        </el-table>
+          <h4 class="section-title">设备 / 产品</h4>
+          <el-table :data="equipmentRows" size="small" class="drawer-table">
+            <el-table-column label="产品名称" min-width="120">
+              <template #default="{ row }">
+                <el-input v-model="row.description" size="small" placeholder="名称" />
+              </template>
+            </el-table-column>
+            <el-table-column label="品牌" width="84">
+              <template #default="{ row }">
+                <el-input v-model="row.brandSnapshot" size="small" />
+              </template>
+            </el-table-column>
+            <el-table-column label="型号" width="84">
+              <template #default="{ row }">
+                <el-input v-model="row.modelSnapshot" size="small" />
+              </template>
+            </el-table-column>
+            <el-table-column label="数量" width="62">
+              <template #default="{ row }">
+                <el-input v-model.number="row.quantity" size="small" type="number" />
+              </template>
+            </el-table-column>
+            <el-table-column label="成交单价（元）" width="110">
+              <template #default="{ row }">
+                <el-input v-model="row.unitPriceYuan" size="small" />
+              </template>
+            </el-table-column>
+            <el-table-column label="成交总价（元）" width="110" align="right">
+              <template #default="{ row }">{{ equipmentLineTotalYuan(row) }}</template>
+            </el-table-column>
+            <el-table-column label="" width="40">
+              <template #default="{ $index }">
+                <el-button link type="danger" :icon="Close" @click="removeEquipmentRow($index)" />
+              </template>
+            </el-table-column>
+          </el-table>
         </template>
         <div v-if="canViewAmount" class="drawer-links">
           <el-button link type="primary" :icon="Plus" @click="openProductPickerForNewRow"
@@ -1029,42 +1007,7 @@ function openDetail(row: ContractPublic) {
           <el-button link type="primary" :icon="Plus" @click="addEquipmentRow">添加一行</el-button>
         </div>
 
-        <h4 class="section-title">快递 / 发货</h4>
-        <el-table :data="shipmentRows" size="small" class="drawer-table">
-          <el-table-column label="快递单号" min-width="120">
-            <template #default="{ row }">
-              <el-input v-model="row.trackingNo" size="small" placeholder="可空" />
-            </template>
-          </el-table-column>
-          <el-table-column label="收件联系人" width="110">
-            <template #default="{ row }">
-              <el-input v-model="row.recipientContact" size="small" placeholder="可空" />
-            </template>
-          </el-table-column>
-          <el-table-column label="收货地址" min-width="130">
-            <template #default="{ row }">
-              <el-input v-model="row.recipientAddress" size="small" placeholder="可空" />
-            </template>
-          </el-table-column>
-          <el-table-column label="" width="40">
-            <template #default="{ $index }">
-              <el-button
-                v-if="shipmentRows.length > 1"
-                link
-                type="danger"
-                :icon="Close"
-                @click="removeShipmentRow($index)"
-              />
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="drawer-links">
-          <el-button link type="primary" :icon="Plus" @click="addShipmentRow"
-            >添加发货记录</el-button
-          >
-        </div>
-
-        <div v-if="hasShipmentInfo" class="warranty-panel">
+        <div class="warranty-panel">
           <h4 class="section-title">质保信息</h4>
           <div class="form-grid">
             <div class="form-item">

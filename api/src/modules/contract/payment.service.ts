@@ -1,6 +1,11 @@
 import { formatYuan, type InstallmentViewStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
-import { EFFECTIVE_RECEIPT_WHERE_CLAUSE } from '../../lib/payment-sql';
+import {
+  CONTRACT_RECEIVABLE_TARGET_SQL,
+  EFFECTIVE_CONTRACT_RECEIVED_SQL,
+  EFFECTIVE_RECEIPT_WHERE_CLAUSE,
+  contractReceivableTargetCents,
+} from '../../lib/payment-sql';
 import { shanghaiToday } from '../../lib/payment-status';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import {
@@ -99,17 +104,19 @@ export class PaymentService {
 
   async listInstallments(contractId: number, nowIso: string) {
     const rows = await this.repo().installmentsByContract(contractId);
-    const receivedMap = await this.repo().effectiveReceivedByInstallmentIds(rows.map((row) => row.id));
-    const today = shanghaiToday(nowIso);
-    const items = rows.map((row) =>
-      toPublicInstallment(row, today, receivedMap.get(row.id) ?? 0),
+    const receivedMap = await this.repo().effectiveReceivedByInstallmentIds(
+      rows.map((row) => row.id),
     );
+    const today = shanghaiToday(nowIso);
+    const items = rows.map((row) => toPublicInstallment(row, today, receivedMap.get(row.id) ?? 0));
     return { items };
   }
 
   async contractPaymentFeed(contractId: number, nowIso: string) {
     const rows = await this.repo().installmentsByContract(contractId);
-    const receivedMap = await this.repo().effectiveReceivedByInstallmentIds(rows.map((row) => row.id));
+    const receivedMap = await this.repo().effectiveReceivedByInstallmentIds(
+      rows.map((row) => row.id),
+    );
     const today = shanghaiToday(nowIso);
     const receipts = await this.repo().receiptsByContract(contractId);
     return {
@@ -122,14 +129,15 @@ export class PaymentService {
 
   /**
    * Idempotent V1 helper: if a signed/performing (or draft) contract has no
-   * uncancelled installments, create one matching the contract amount so
+   * uncancelled installments, create one matching the actual contract amount so
    * receipts can be registered without a draft-only PUT replace.
    */
   async ensureDefaultPlan(input: ServiceBase & { contractId: number }) {
     const ContractRepository = (await import('../../db/repositories/contract.repository'))
       .ContractRepository;
     const contract = await new ContractRepository(this.db).findById(input.contractId);
-    if (!contract || contract.archived_at) throw new AppError('NOT_FOUND', '找不到这份合同。请返回列表刷新后再打开。');
+    if (!contract || contract.archived_at)
+      throw new AppError('NOT_FOUND', '找不到这份合同。请返回列表刷新后再打开。');
     if (contract.status === 'cancelled' || contract.status === 'completed') {
       throw new AppError(
         'CONTRACT_TERMINAL_EDIT_FORBIDDEN',
@@ -141,8 +149,12 @@ export class PaymentService {
     if (existing.items.some((item) => item.cancelledAt === null)) {
       return existing;
     }
-    if (contract.amount_cents <= 0) {
-      throw new AppError('CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE', '合同金额是 0 元，无法生成回款计划。请先填写合同金额。');
+    const receivableTarget = contractReceivableTargetCents(contract);
+    if (receivableTarget <= 0) {
+      throw new AppError(
+        'CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE',
+        '实际合同额是 0 元，无法生成回款计划。请先填写实际合同额。',
+      );
     }
 
     const seqRow = await this.db
@@ -160,7 +172,7 @@ export class PaymentService {
           `INSERT INTO payment_installment (contract_id, seq_no, name, due_date, amount_cents, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(contract.id, seqNo, '合同到款', dueDate, contract.amount_cents, input.now, input.now),
+        .bind(contract.id, seqNo, '合同到款', dueDate, receivableTarget, input.now, input.now),
       this.db
         .prepare(
           `UPDATE contract SET updated_at = ?, row_version = row_version + 1
@@ -174,7 +186,7 @@ export class PaymentService {
       action: 'payment_plan.ensure_default',
       entityType: 'contract',
       entityId: contract.id,
-      after: { seqNo, amountCents: contract.amount_cents, dueDate },
+      after: { seqNo, amountCents: receivableTarget, dueDate },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -184,14 +196,11 @@ export class PaymentService {
     try {
       await this.db.batch(statements);
     } catch (error) {
-      if (
-        isGuardedAuditFailure(error) ||
-        isUniqueConstraintFailure(error, 'payment_installment')
-      ) {
+      if (isGuardedAuditFailure(error) || isUniqueConstraintFailure(error, 'payment_installment')) {
         const fresh = await this.listInstallments(input.contractId, input.now);
         const activeItems = fresh.items.filter((item) => item.cancelledAt === null);
         const activeTotal = activeItems.reduce((acc, item) => acc + item.amountCents, 0);
-        if (activeItems.length > 0 && activeTotal === contract.amount_cents) {
+        if (activeItems.length > 0 && activeTotal === receivableTarget) {
           return fresh;
         }
         if (isGuardedAuditFailure(error)) {
@@ -203,7 +212,7 @@ export class PaymentService {
     return this.listInstallments(input.contractId, input.now);
   }
 
-  /** Draft-only full replacement; uncancelled total must equal the contract amount. */
+  /** Draft-only full replacement; uncancelled total must equal the actual contract amount. */
   async replacePlan(
     input: ServiceBase & {
       contractId: number;
@@ -220,7 +229,8 @@ export class PaymentService {
     const ContractRepository = (await import('../../db/repositories/contract.repository'))
       .ContractRepository;
     const contract = await new ContractRepository(this.db).findById(input.contractId);
-    if (!contract || contract.archived_at) throw new AppError('NOT_FOUND', '找不到这份合同。请返回列表刷新后再打开。');
+    if (!contract || contract.archived_at)
+      throw new AppError('NOT_FOUND', '找不到这份合同。请返回列表刷新后再打开。');
     if (contract.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
@@ -234,7 +244,10 @@ export class PaymentService {
     let total = 0;
     for (const item of input.items) {
       if (seenSeq.has(item.seqNo)) {
-        throw new AppError('VALIDATION_ERROR', `回款计划里有重复的期次编号 ${item.seqNo}，请改成不重复后再保存`);
+        throw new AppError(
+          'VALIDATION_ERROR',
+          `回款计划里有重复的期次编号 ${item.seqNo}，请改成不重复后再保存`,
+        );
       }
       seenSeq.add(item.seqNo);
       total += item.amountCents;
@@ -242,10 +255,11 @@ export class PaymentService {
     if (!Number.isSafeInteger(total)) {
       throw new AppError('VALIDATION_ERROR', '回款计划金额太大，系统存不下，请核对后再保存');
     }
-    if (total !== contract.amount_cents) {
+    const receivableTarget = contractReceivableTargetCents(contract);
+    if (total !== receivableTarget) {
       throw new AppError(
         'PAYMENT_PLAN_TOTAL_MISMATCH',
-        `未取消各期合计 ${formatYuan(total)}，合同金额 ${formatYuan(contract.amount_cents)}，两边必须一致。请调整各期金额后再保存。`,
+        `未取消各期合计 ${formatYuan(total)}，实际合同额 ${formatYuan(receivableTarget)}，两边必须一致。请调整各期金额后再保存。`,
       );
     }
     const statements: D1PreparedStatement[] = [
@@ -345,11 +359,17 @@ export class PaymentService {
   ) {
     const current = await this.loadMutableInstallment(input.installmentId, input.rowVersion);
     if (current.cancelled_at !== null) {
-      throw new AppError('INSTALLMENT_STATUS_CONFLICT', '这一期已经取消，不能再操作。如需继续，请先恢复这一期。');
+      throw new AppError(
+        'INSTALLMENT_STATUS_CONFLICT',
+        '这一期已经取消，不能再操作。如需继续，请先恢复这一期。',
+      );
     }
     const received = await this.repo().effectiveReceived(current.id);
     if (received > 0) {
-      throw new AppError('INSTALLMENT_HAS_RECEIPTS', '这一期已经有到款记录，不能取消。如需调整，请先冲掉到款。');
+      throw new AppError(
+        'INSTALLMENT_HAS_RECEIPTS',
+        '这一期已经有到款记录，不能取消。如需调整，请先冲掉到款。',
+      );
     }
     await this.assertSignedPlanTotal(current.contract_id, -current.amount_cents);
     await this.applyCancel(
@@ -364,11 +384,11 @@ export class PaymentService {
     return this.getInstallment(current.id, input.now);
   }
 
-  /** After sign, uncancelled installment totals must still equal the contract amount. */
+  /** After sign, uncancelled installment totals must still equal the actual contract amount. */
   private async assertSignedPlanTotal(contractId: number, deltaCents: number): Promise<void> {
     const row = await this.db
       .prepare(
-        `SELECT c.status, c.amount_cents AS amount,
+        `SELECT c.status, c.actual_amount_cents AS amount,
                 (SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment
                  WHERE contract_id = c.id AND cancelled_at IS NULL) AS planned
          FROM contract c WHERE c.id = ?`,
@@ -379,7 +399,7 @@ export class PaymentService {
     if (row.planned + deltaCents !== row.amount) {
       throw new AppError(
         'INSTALLMENT_PLAN_TOTAL_MISMATCH',
-        '取消或恢复后，未取消各期金额合计必须仍等于合同金额。请调整其他期次后再试。',
+        '取消或恢复后，未取消各期金额合计必须仍等于实际合同额。请调整其他期次后再试。',
       );
     }
   }
@@ -446,7 +466,10 @@ export class PaymentService {
     const current = await repo.findInstallment(input.installmentId);
     if (!current) throw new AppError('NOT_FOUND', '找不到这一期回款计划，请刷新合同后再试');
     if (current.cancelled_at === null) {
-      throw new AppError('INSTALLMENT_STATUS_CONFLICT', '这一期没有取消，不用恢复。请刷新后查看当前计划。');
+      throw new AppError(
+        'INSTALLMENT_STATUS_CONFLICT',
+        '这一期没有取消，不用恢复。请刷新后查看当前计划。',
+      );
     }
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
@@ -528,7 +551,10 @@ export class PaymentService {
     const current = await repo.findInstallment(input.installmentId);
     if (!current) throw new AppError('NOT_FOUND', '找不到这一期回款计划，请刷新合同后再试');
     if (current.cancelled_at !== null) {
-      throw new AppError('INSTALLMENT_STATUS_CONFLICT', '这一期已经取消，不能登记到款。请先恢复这一期，或换一期登记。');
+      throw new AppError(
+        'INSTALLMENT_STATUS_CONFLICT',
+        '这一期已经取消，不能登记到款。请先恢复这一期，或换一期登记。',
+      );
     }
     const today = shanghaiToday(input.now);
     const receivedDate = input.receivedDate ?? today;
@@ -543,15 +569,37 @@ export class PaymentService {
     const existing = await repo.findReceiptByIdempotencyKey(current.id, input.idempotencyKey);
     if (existing) {
       if (!matchesReceiptRequest(existing, requestPayload)) {
-        throw new AppError('PAYMENT_IDEMPOTENCY_CONFLICT', '这次登记和刚才那次内容不一致，请刷新后再登记');
+        throw new AppError(
+          'PAYMENT_IDEMPOTENCY_CONFLICT',
+          '这次登记和刚才那次内容不一致，请刷新后再登记',
+        );
       }
       return toPublicReceipt(existing);
     }
-    const effectiveBefore = await repo.effectiveReceived(current.id);
+    const [effectiveBefore, contractPaymentState] = await Promise.all([
+      repo.effectiveReceived(current.id),
+      this.db
+        .prepare(
+          `SELECT c.actual_amount_cents, ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received_cents
+           FROM contract c WHERE c.id = ?`,
+        )
+        .bind(current.contract_id)
+        .first<{ actual_amount_cents: number; received_cents: number }>(),
+    ]);
     if (effectiveBefore + amountCents > current.amount_cents) {
       throw new AppError(
         'PAYMENT_OVER_RECEIPT',
         `这一期到款会超标（已收 ${formatYuan(effectiveBefore)}，本次 ${formatYuan(amountCents)}，上限 ${formatYuan(current.amount_cents)}）。请改小金额，或换一期登记。`,
+      );
+    }
+    if (
+      contractPaymentState &&
+      contractPaymentState.received_cents + amountCents >
+        contractReceivableTargetCents(contractPaymentState)
+    ) {
+      throw new AppError(
+        'PAYMENT_OVER_RECEIPT',
+        `本次到款会超过实际合同额 ${formatYuan(contractReceivableTargetCents(contractPaymentState))} 元，请核对金额。`,
       );
     }
     const insert = this.db
@@ -580,6 +628,8 @@ export class PaymentService {
           COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
             WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0) <= ?
           AND (SELECT cancelled_at FROM payment_installment WHERE id = ?) IS NULL
+          AND (SELECT ${EFFECTIVE_CONTRACT_RECEIVED_SQL} <= ${CONTRACT_RECEIVABLE_TARGET_SQL}
+               FROM contract c WHERE c.id = ?)
         ) THEN 'payment_receipt.create' ELSE NULL END,
         'payment_receipt', NULL, ?, ?, ?, ?`;
     const guard = this.db
@@ -589,6 +639,7 @@ export class PaymentService {
         current.id,
         current.amount_cents,
         current.id,
+        current.contract_id,
         JSON.stringify({ amountCents, idempotencyKey: input.idempotencyKey }),
         JSON.stringify({ receivedDate, method }),
         input.requestId,
@@ -615,7 +666,10 @@ export class PaymentService {
         if (replay && matchesReceiptRequest(replay, requestPayload)) {
           return toPublicReceipt(replay);
         }
-        throw new AppError('PAYMENT_IDEMPOTENCY_CONFLICT', '这次登记和刚才那次内容不一致，请刷新后再登记');
+        throw new AppError(
+          'PAYMENT_IDEMPOTENCY_CONFLICT',
+          '这次登记和刚才那次内容不一致，请刷新后再登记',
+        );
       }
       throw error;
     }
@@ -628,10 +682,16 @@ export class PaymentService {
     const receipt = await repo.findReceipt(input.receiptId);
     if (!receipt) throw new AppError('NOT_FOUND', '找不到这笔到款，请刷新后再试');
     if (receipt.voided_at !== null) {
-      throw new AppError('PAYMENT_RECEIPT_ALREADY_VOIDED', '这笔到款已经作废，不用再作废。请刷新后查看当前记录。');
+      throw new AppError(
+        'PAYMENT_RECEIPT_ALREADY_VOIDED',
+        '这笔到款已经作废，不用再作废。请刷新后查看当前记录。',
+      );
     }
     if (await repo.hasActiveReversal(receipt.id)) {
-      throw new AppError('PAYMENT_REVERSAL_INVALID', '这笔到款已经冲过，不能再作废。请刷新后查看当前记录。');
+      throw new AppError(
+        'PAYMENT_REVERSAL_INVALID',
+        '这笔到款已经冲过，不能再作废。请刷新后查看当前记录。',
+      );
     }
     const update = this.db
       .prepare(
@@ -687,13 +747,19 @@ export class PaymentService {
     const original = await repo.findReceipt(input.receiptId);
     if (!original) throw new AppError('NOT_FOUND', '找不到原来的到款记录，请刷新后再试');
     if (original.reversal_of_receipt_id !== null) {
-      throw new AppError('PAYMENT_REVERSAL_INVALID', '这是冲正记录，不能再冲一次。如需改回，请重新登记到款。');
+      throw new AppError(
+        'PAYMENT_REVERSAL_INVALID',
+        '这是冲正记录，不能再冲一次。如需改回，请重新登记到款。',
+      );
     }
     if (original.voided_at !== null) {
       throw new AppError('PAYMENT_RECEIPT_IMMUTABLE', '这笔到款已经作废，不能再冲。请刷新后查看。');
     }
     if (await repo.hasActiveReversal(original.id)) {
-      throw new AppError('PAYMENT_REVERSAL_DUPLICATE', '这笔到款已经冲过，不能再冲一次。请刷新后查看。');
+      throw new AppError(
+        'PAYMENT_REVERSAL_DUPLICATE',
+        '这笔到款已经冲过，不能再冲一次。请刷新后查看。',
+      );
     }
     const today = shanghaiToday(input.now);
     if (input.receivedDate > today) {
@@ -744,7 +810,10 @@ export class PaymentService {
         isGuardedAuditFailure(error) ||
         isUniqueConstraintFailure(error, 'reversal_of_receipt_id')
       ) {
-        throw new AppError('PAYMENT_REVERSAL_DUPLICATE', '这笔到款已经冲过或刚被别人改过，请刷新后再试');
+        throw new AppError(
+          'PAYMENT_REVERSAL_DUPLICATE',
+          '这笔到款已经冲过或刚被别人改过，请刷新后再试',
+        );
       }
       throw error;
     }

@@ -1,12 +1,8 @@
 import {
-  type CancelPurchaseOrderItemQuantityInput,
-  type ChangePurchaseOrderItemPriceInput,
   type CreateGoodsReceiptInput,
-  type CreateLogisticsBatchInput,
   type CreatePurchaseOrderInput,
   type PurchaseOrderQuery,
   type ReverseGoodsReceiptInput,
-  type UpdateLogisticsBatchInput,
 } from '@ruiding/shared';
 import { ProcurementRepository } from '../../db/repositories/procurement.repository';
 
@@ -21,16 +17,16 @@ export class ProcurementService {
     return this.repo.createPurchaseOrder(input, actorId);
   }
 
-  async getPurchaseOrder(id: number, includeCosts: boolean) {
-    const data = await this.repo.findPurchaseOrderById(id, includeCosts);
+  async getPurchaseOrder(id: number) {
+    const data = await this.repo.findPurchaseOrderById(id);
     if (!data.order) {
       throw new Error('采购单不存在');
     }
     return data;
   }
 
-  async listPurchaseOrders(query: PurchaseOrderQuery, includeCosts: boolean) {
-    return this.repo.listPurchaseOrders(query, includeCosts);
+  async listPurchaseOrders(query: PurchaseOrderQuery) {
+    return this.repo.listPurchaseOrders(query);
   }
 
   async orderPurchaseOrder(id: number, orderDate: string, rowVersion: number) {
@@ -54,14 +50,6 @@ export class ProcurementService {
     }
   }
 
-  async createLogisticsBatch(input: CreateLogisticsBatchInput) {
-    return this.repo.createLogisticsBatch(input);
-  }
-
-  async updateLogisticsBatch(id: number, input: UpdateLogisticsBatchInput) {
-    return this.repo.updateLogisticsBatch(id, input);
-  }
-
   async createGoodsReceipt(input: CreateGoodsReceiptInput, actorId: number) {
     return this.repo.createGoodsReceipt(input, actorId);
   }
@@ -77,24 +65,6 @@ export class ProcurementService {
     actorId: number,
   ) {
     return this.repo.confirmGoodsReceipt(receiptId, itemSerialsOrBatches, actorId);
-  }
-
-  async cancelPurchaseOrderItemQuantity(
-    purchaseOrderId: number,
-    itemId: number,
-    input: CancelPurchaseOrderItemQuantityInput,
-    actorId: number,
-  ) {
-    return this.repo.cancelPurchaseOrderItemQuantity(purchaseOrderId, itemId, input, actorId);
-  }
-
-  async changePurchaseOrderItemPrice(
-    purchaseOrderId: number,
-    itemId: number,
-    input: ChangePurchaseOrderItemPriceInput,
-    actorId: number,
-  ) {
-    return this.repo.changePurchaseOrderItemPrice(purchaseOrderId, itemId, input, actorId);
   }
 
   async reverseGoodsReceipt(receiptId: number, input: ReverseGoodsReceiptInput, actorId: number) {

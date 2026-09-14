@@ -135,8 +135,8 @@ onMounted(() => {
             <div class="title-row">
               <h1>{{ item.brand }} {{ item.model }}</h1>
               <el-tag size="large" effect="dark">{{ item.serialNo }}</el-tag>
-              <el-tag :type="item.isSellable ? 'success' : 'info'">
-                {{ item.isSellable ? '可售现货' : '不可售' }}
+              <el-tag :type="item.isSellable ? 'success' : item.isAllocated ? 'warning' : 'info'">
+                {{ item.isSellable ? '可售现货' : item.isAllocated ? '已锁定' : '不可售' }}
               </el-tag>
               <el-tag
                 :type="

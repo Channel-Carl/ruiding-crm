@@ -28,9 +28,9 @@ async function ensureBase(): Promise<void> {
     .run();
   await db
     .prepare(
-      `INSERT INTO contract (id, contract_no, title, status, sign_date, amount_cents, owner_account_id,
+      `INSERT INTO contract (id, contract_no, title, status, sign_date, amount_cents, actual_amount_cents, owner_account_id,
          created_by_account_id, row_version, created_at, updated_at)
-       VALUES (500,'RD240824001','3C合同','signed','2026-08-01',300000,1,1,2,'${NOW}','${NOW}')`,
+       VALUES (500,'RD240824001','3C合同','signed','2026-08-01',300000,300000,1,1,2,'${NOW}','${NOW}')`,
     )
     .run();
   await db
@@ -179,23 +179,23 @@ describe('slice-3C payments', () => {
          VALUES (501, '${TODAY}', 40000, 'bank_transfer', 1, '${NOW}')`,
       )
       .run();
-    const receiptRow = await env.DB
-      .prepare('SELECT id, amount_cents FROM payment_receipt WHERE payment_installment_id=501 ORDER BY id DESC LIMIT 1')
-      .first<{ id: number; amount_cents: number }>();
+    const receiptRow = await env.DB.prepare(
+      'SELECT id, amount_cents FROM payment_receipt WHERE payment_installment_id=501 ORDER BY id DESC LIMIT 1',
+    ).first<{ id: number; amount_cents: number }>();
     const receiptId = receiptRow?.id ?? 0;
 
     // Reversal copies amount and references the original; the original stays.
-    await env.DB
-      .prepare(
-        `INSERT INTO payment_receipt (payment_installment_id, received_date, amount_cents, method, remark, reversal_of_receipt_id, created_by_account_id, created_at)
+    await env.DB.prepare(
+      `INSERT INTO payment_receipt (payment_installment_id, received_date, amount_cents, method, remark, reversal_of_receipt_id, created_by_account_id, created_at)
          SELECT payment_installment_id, received_date, amount_cents, method, '冲正测试', id, 1, '${NOW}'
          FROM payment_receipt WHERE id = ?`,
-      )
+    )
       .bind(receiptId)
       .run();
 
-    const originalCount = await env.DB
-      .prepare('SELECT COUNT(*) AS count FROM payment_receipt WHERE id=?')
+    const originalCount = await env.DB.prepare(
+      'SELECT COUNT(*) AS count FROM payment_receipt WHERE id=?',
+    )
       .bind(receiptId)
       .first<{ count: number }>();
     expect(originalCount?.count).toBe(1);
@@ -204,8 +204,9 @@ describe('slice-3C payments', () => {
     expect(await effective(db, 501)).toBe(baseline + 40000 - 40000);
 
     // Active reversal exists → voiding the original is blocked at service level.
-    const activeReversal = await env.DB
-      .prepare('SELECT id FROM payment_receipt WHERE reversal_of_receipt_id=? AND voided_at IS NULL')
+    const activeReversal = await env.DB.prepare(
+      'SELECT id FROM payment_receipt WHERE reversal_of_receipt_id=? AND voided_at IS NULL',
+    )
       .bind(receiptId)
       .first();
     expect(activeReversal).not.toBeNull();
@@ -236,14 +237,12 @@ describe('slice-3C payments', () => {
     }
   });
 
-  it('3C01: seeded plan sums exactly to the contract amount', async () => {
+  it('3C01: seeded plan sums exactly to the actual contract amount', async () => {
     await ensureBase();
-    const totals = await env.DB
-      .prepare(
-        `SELECT (SELECT COALESCE(SUM(amount_cents),0) FROM payment_installment WHERE contract_id=500 AND cancelled_at IS NULL) AS planned,
-                (SELECT amount_cents FROM contract WHERE id=500) AS amount`,
-      )
-      .first<{ planned: number; amount: number }>();
+    const totals = await env.DB.prepare(
+      `SELECT (SELECT COALESCE(SUM(amount_cents),0) FROM payment_installment WHERE contract_id=500 AND cancelled_at IS NULL) AS planned,
+                (SELECT actual_amount_cents FROM contract WHERE id=500) AS amount`,
+    ).first<{ planned: number; amount: number }>();
     expect(totals?.planned).toBe(totals?.amount);
   });
 
@@ -268,12 +267,10 @@ describe('slice-3C payments', () => {
       updated_at: NOW,
     };
 
-    const insResult = await env.DB
-      .prepare(
-        `INSERT INTO payment_installment (contract_id, seq_no, name, due_date, amount_cents, row_version, created_at, updated_at)
+    const insResult = await env.DB.prepare(
+      `INSERT INTO payment_installment (contract_id, seq_no, name, due_date, amount_cents, row_version, created_at, updated_at)
          VALUES (500, 99, '测试幂等期次', '2026-12-31', 100000, 1, '${NOW}', '${NOW}')`,
-      )
-      .run();
+    ).run();
     const testInstallmentId = Number(insResult.meta.last_row_id);
 
     // 1. First registration with idempotency key
@@ -347,13 +344,11 @@ describe('slice-3C payments', () => {
 
   it('H-02: ensureDefaultPlan handles concurrency idempotently without duplicate plan rows', async () => {
     await ensureBase();
-    const contractResult = await env.DB
-      .prepare(
-        `INSERT INTO contract (contract_no, title, status, sign_date, amount_cents, owner_account_id,
+    const contractResult = await env.DB.prepare(
+      `INSERT INTO contract (contract_no, title, status, sign_date, amount_cents, actual_amount_cents, owner_account_id,
            created_by_account_id, row_version, created_at, updated_at)
-         VALUES ('RD240824999', '并发计划合同', 'signed', '2026-08-01', 500000, 1, 1, 1, '${NOW}', '${NOW}')`,
-      )
-      .run();
+         VALUES ('RD240824999', '并发计划合同', 'signed', '2026-08-01', 500000, 500000, 1, 1, 1, '${NOW}', '${NOW}')`,
+    ).run();
     const contractId = Number(contractResult.meta.last_row_id);
 
     const service = new PaymentService(env.DB);
@@ -397,8 +392,9 @@ describe('slice-3C payments', () => {
     expect(res2.items.length).toBe(1);
     expect(res2.items[0].id).toBe(res1.items[0].id);
 
-    const planCount = await env.DB
-      .prepare('SELECT COUNT(*) AS c FROM payment_installment WHERE contract_id = ?')
+    const planCount = await env.DB.prepare(
+      'SELECT COUNT(*) AS c FROM payment_installment WHERE contract_id = ?',
+    )
       .bind(contractId)
       .first<{ c: number }>();
     expect(planCount?.c).toBe(1);

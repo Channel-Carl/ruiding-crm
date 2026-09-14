@@ -2,7 +2,6 @@ import type {
   CreateSupplyAllocationInput,
   ReassignSupplyAllocationInput,
   SupplyAllocationQuery,
-  VerifyFulfillmentBaselineInput,
 } from '@ruiding/shared';
 import { AllocationRepository } from '../../db/repositories/allocation.repository';
 
@@ -21,14 +20,6 @@ export class AllocationService {
 
   async getContractSupplyOverview(contractId: number) {
     return this.repo.getContractSupplyOverview(contractId);
-  }
-
-  async verifyBaseline(
-    contractItemId: number,
-    input: VerifyFulfillmentBaselineInput,
-    actorId: number,
-  ) {
-    return this.repo.verifyBaseline(contractItemId, input, actorId);
   }
 
   async createAllocation(input: CreateSupplyAllocationInput, actorId: number) {

@@ -1,12 +1,15 @@
 import { z } from 'zod';
 import {
+  INVENTORY_ADJUSTMENT_TYPES,
   INVENTORY_CUSTODY_STATUS,
   INVENTORY_INTENDED_USE,
   INVENTORY_MOVEMENT_TYPE,
   INVENTORY_OWNERSHIP,
   INVENTORY_QUALITY_STATUS,
   INVENTORY_REFERENCE_TYPE,
+  OPENING_BALANCE_STATUSES,
 } from '../enums/inventory';
+import { currencyCodeSchema } from '../lib/currency';
 
 export const inventoryOwnershipSchema = z.enum(INVENTORY_OWNERSHIP);
 export const inventoryCustodyStatusSchema = z.enum(INVENTORY_CUSTODY_STATUS);
@@ -36,6 +39,7 @@ export const inventoryItemPublicSchema = z.object({
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
   archivedByAccountId: z.number().int().positive().nullable(),
+  isAllocated: z.boolean(),
   isSellable: z.boolean(),
   activeAssetId: z.number().int().positive().nullable().optional(),
   activeAssetCustomerName: z.string().nullable().optional(),
@@ -149,3 +153,73 @@ export const correctSerialRequestSchema = z.object({
   rowVersion: z.number().int().positive(),
 });
 export type CorrectSerialRequest = z.infer<typeof correctSerialRequestSchema>;
+
+const paginationQuerySchema = z.object({
+  page: z.coerce.number().int().positive().optional().default(1),
+  pageSize: z.coerce.number().int().positive().max(100).optional().default(20),
+});
+
+// 库存调整（管理员专用）
+export const createInventoryAdjustmentSchema = z.object({
+  adjustmentType: z.enum(INVENTORY_ADJUSTMENT_TYPES),
+  inventoryItemId: z.number().int().positive().optional(),
+  inventoryBatchId: z.number().int().positive().optional(),
+  quantityDelta: z.number().int().refine((val) => val !== 0, '调整数量增量不能为 0'),
+  reason: z.string().trim().min(1, '调整原因必填').max(500),
+  evidenceNotes: z.string().trim().min(1, '证据或说明必填').max(1000),
+});
+export type CreateInventoryAdjustmentInput = z.infer<typeof createInventoryAdjustmentSchema>;
+
+export const queryInventoryAdjustmentSchema = paginationQuerySchema.extend({
+  adjustmentType: z.enum(INVENTORY_ADJUSTMENT_TYPES).optional(),
+});
+export type QueryInventoryAdjustmentInput = z.infer<typeof queryInventoryAdjustmentSchema>;
+
+// 期初库存
+export const createOpeningBalanceSchema = z.object({
+  productId: z.number().int().positive(),
+  inventoryMode: z.enum(['serial', 'batch']),
+  quantity: z.number().int().positive(),
+  unitCostCents: z.number().int().nonnegative(),
+  currency: currencyCodeSchema.default('CNY'),
+  notes: z.string().trim().max(500).optional(),
+});
+export type CreateOpeningBalanceInput = z.infer<typeof createOpeningBalanceSchema>;
+
+export const queryOpeningBalanceSchema = paginationQuerySchema.extend({
+  productId: z.coerce.number().int().positive().optional(),
+});
+export type QueryOpeningBalanceInput = z.infer<typeof queryOpeningBalanceSchema>;
+
+/** 序列号型期初库存必须在确认时逐台登记真实序列号。 */
+export const confirmOpeningBalanceSchema = z.object({
+  serialNos: z.array(z.string().trim().min(1, '序列号不能为空')).optional(),
+});
+export type ConfirmOpeningBalanceInput = z.infer<typeof confirmOpeningBalanceSchema>;
+
+export const openingBalancePublicSchema = z.object({
+  id: z.number().int().positive(),
+  productId: z.number().int().positive(),
+  productBrand: z.string(),
+  productModel: z.string(),
+  productName: z.string(),
+  inventoryMode: z.enum(['serial', 'batch']),
+  quantity: z.number().int().positive(),
+  unitCostCents: z.number().int().nonnegative(),
+  currency: z.string(),
+  status: z.enum(OPENING_BALANCE_STATUSES),
+  confirmedByAccountId: z.number().int().positive().nullable(),
+  confirmedByAccountName: z.string().nullable().optional(),
+  notes: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type OpeningBalancePublic = z.infer<typeof openingBalancePublicSchema>;
+
+export const openingBalanceListResponseSchema = z.object({
+  items: z.array(openingBalancePublicSchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().positive(),
+  pageSize: z.number().int().positive(),
+});
+export type OpeningBalanceListResponse = z.infer<typeof openingBalanceListResponseSchema>;

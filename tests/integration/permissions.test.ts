@@ -127,9 +127,9 @@ describe('slice 1 permission matrix', () => {
     expect(dash.data.canViewCustomerMap).toBe(false);
     expect(dash.data.contactCount).toBe(0);
     // 2026-09-07 待补资料模块永久删除（U-05）：端点不再注册，已认证请求落入 404。
-    expect((await call('/api/v1/data-quality/foundation', { headers: { Cookie: userCookie } })).status).toBe(
-      404,
-    );
+    expect(
+      (await call('/api/v1/data-quality/foundation', { headers: { Cookie: userCookie } })).status,
+    ).toBe(404);
     expect((await call('/api/v1/contacts', { headers: { Cookie: userCookie } })).status).toBe(403);
     expect(
       (await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status,
@@ -294,7 +294,9 @@ describe('slice 1 permission matrix', () => {
     const paymentOnly = await limitedUser(cookie, `payment-only-${Date.now()}`, [
       { module: 'payment', canView: true, canEdit: false, canArchive: false },
     ]);
-    expect((await call('/api/v1/contracts', { headers: { Cookie: paymentOnly } })).status).toBe(403);
+    expect((await call('/api/v1/contracts', { headers: { Cookie: paymentOnly } })).status).toBe(
+      403,
+    );
     const receivables = await call('/api/v1/contracts/receivables', {
       headers: { Cookie: paymentOnly },
     });
@@ -370,12 +372,20 @@ describe('slice 1 permission matrix', () => {
       headers: { Cookie: mixedFields },
     });
     const mixedBody = (await mixedReceivables.json()) as {
-      data: { items: Array<{ id: number; amountCents: number; actualAmountCents: number }> };
+      data: {
+        items: Array<{
+          id: number;
+          amountCents: number;
+          actualAmountCents: number;
+          outstandingCents: number;
+        }>;
+      };
     };
     const mixedRow = mixedBody.data.items.find((item) => item.id === contract.data.id);
     expect(mixedReceivables.status).toBe(200);
     expect(mixedRow?.amountCents).toBe(123_400);
     expect(mixedRow?.actualAmountCents).toBe(0);
+    expect(mixedRow?.outstandingCents).toBe(0);
   });
 
   it('preserves the existing buyer when a non-buyer-view editor replaces parties', async () => {
@@ -432,9 +442,7 @@ describe('slice 1 permission matrix', () => {
       method: 'PUT',
       headers: { Cookie: editor },
       body: JSON.stringify({
-        parties: [
-          { organizationUnitId: orgBody.data.id, role: 'buyer', nameSnapshot: '伪造甲方' },
-        ],
+        parties: [{ organizationUnitId: orgBody.data.id, role: 'buyer', nameSnapshot: '伪造甲方' }],
         rowVersion: hiddenBody.data.rowVersion,
       }),
     });

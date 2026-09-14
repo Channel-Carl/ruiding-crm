@@ -1,12 +1,44 @@
 import { escapeLike } from '../../lib/query';
+import { beijingToday, normalizeSerialNo } from '@ruiding/shared';
 import type {
+  CreateInventoryAdjustmentInput,
+  CreateOpeningBalanceInput,
   InventoryBatchListQuery,
   InventoryCustodyStatus,
   InventoryItemListQuery,
   InventoryMovementListQuery,
   InventoryOwnership,
   InventoryQualityStatus,
+  QueryInventoryAdjustmentInput,
+  QueryOpeningBalanceInput,
 } from '@ruiding/shared';
+import { AppError } from '../../lib/errors';
+import { isGuardedAuditFailure, isUniqueConstraintFailure } from '../transaction/guarded-batch';
+
+const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
+  SELECT 1 FROM supply_allocation active_allocation
+  WHERE active_allocation.inventory_item_id = i.id
+    AND active_allocation.status = 'active'
+    AND active_allocation.allocation_source_type = 'on_hand_item'
+)`;
+
+export type OpeningBalanceRow = {
+  id: number;
+  product_id: number;
+  inventory_mode: string;
+  quantity: number;
+  unit_cost_cents: number;
+  currency: string;
+  status: string;
+  confirmed_by_account_id: number | null;
+  confirmed_by_account_name?: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+  brand: string;
+  model: string;
+  product_name: string;
+};
 
 export type InventoryItemRow = {
   id: number;
@@ -29,6 +61,7 @@ export type InventoryItemRow = {
   updated_at: string;
   archived_at: string | null;
   archived_by_account_id: number | null;
+  is_allocated: number;
   active_asset_id?: number | null;
   active_asset_customer_name?: string | null;
 };
@@ -96,6 +129,7 @@ export class InventoryRepository {
           p.name AS product_name, 
           p.category AS product_category,
           s.name AS supplier_name,
+          ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated,
           link.asset_id AS active_asset_id,
           ou.name AS active_asset_customer_name
         FROM inventory_item i
@@ -116,7 +150,8 @@ export class InventoryRepository {
   ): Promise<InventoryItemRow | null> {
     return this.db
       .prepare(
-        `SELECT i.*, p.name AS product_name 
+        `SELECT i.*, p.name AS product_name,
+          ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated
         FROM inventory_item i
         JOIN product p ON p.id = i.product_id
         WHERE i.brand = ? AND i.normalized_serial_no = ?`,
@@ -146,7 +181,9 @@ export class InventoryRepository {
     }
     if (filters.sellableOnly) {
       conditions.push(
-        "i.ownership = 'company' AND i.custody_status = 'company' AND i.intended_use = 'sale' AND i.quality_status = 'qualified' AND i.archived_at IS NULL",
+        `i.ownership = 'company' AND i.custody_status = 'company'
+          AND i.intended_use = 'sale' AND i.quality_status = 'qualified'
+          AND i.archived_at IS NULL AND NOT ${ACTIVE_ITEM_ALLOCATION_SQL}`,
       );
     }
     if (filters.productId) {
@@ -191,6 +228,7 @@ export class InventoryRepository {
         p.name AS product_name, 
         p.category AS product_category,
         s.name AS supplier_name,
+        ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated,
         link.asset_id AS active_asset_id,
         ou.name AS active_asset_customer_name
       FROM inventory_item i
@@ -706,4 +744,508 @@ export class InventoryRepository {
       .bind(assetId)
       .first<{ inventory_item_id: number }>();
   }
+
+  private async nextId(table: 'inventory_adjustment' | 'inventory_batch'): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM ${table}`)
+      .first<{ id: number }>();
+    return row?.id ?? 1;
+  }
+
+  private invariantAuditStatement(input: {
+    conditionSql: string;
+    conditionParams: unknown[];
+    actorAccountId: number;
+    action: string;
+    entityType: string;
+    entityId: number;
+    reason?: string;
+    now: string;
+  }): D1PreparedStatement {
+    return this.db
+      .prepare(
+        `INSERT INTO audit_log (
+          account_id, action, entity_type, entity_id, reason, request_id, created_at
+        ) SELECT ?, CASE WHEN (${input.conditionSql}) THEN ? ELSE NULL END, ?, ?, ?, 'system', ?`,
+      )
+      .bind(
+        input.actorAccountId,
+        ...input.conditionParams,
+        input.action,
+        input.entityType,
+        input.entityId,
+        input.reason ?? null,
+        input.now,
+      );
+  }
+
+  private async generateNo(table: string, col: string, prefixCode: string): Promise<string> {
+    const today = beijingToday().replace(/-/g, '').slice(2);
+    const prefix = `${prefixCode}${today}`;
+    const row = await this.db
+      .prepare(`SELECT ${col} FROM ${table} WHERE ${col} LIKE ? ORDER BY ${col} DESC LIMIT 1`)
+      .bind(`${prefix}%`)
+      .first<Record<string, string>>();
+    if (!row || !row[col]) {
+      return `${prefix}001`;
+    }
+    const lastSeq = parseInt(row[col].slice(prefix.length), 10);
+    const nextSeq = String(lastSeq + 1).padStart(3, '0');
+    return `${prefix}${nextSeq}`;
+  }
+
+  async listInventoryAdjustments(query: QueryInventoryAdjustmentInput) {
+    const conditions: string[] = [];
+    const params: any[] = [];
+
+    if (query.adjustmentType) {
+      conditions.push('adj.adjustment_type = ?');
+      params.push(query.adjustmentType);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const offset = (page - 1) * pageSize;
+
+    const countRes = await this.db
+      .prepare(`SELECT COUNT(*) AS total FROM inventory_adjustment adj ${whereClause}`)
+      .bind(...params)
+      .first<{ total: number }>();
+
+    const rowsRes = await this.db
+      .prepare(
+        `SELECT 
+          adj.*,
+          a.display_name AS approved_by_account_name,
+          ii.serial_no,
+          ib.batch_no
+        FROM inventory_adjustment adj
+        JOIN account a ON a.id = adj.approved_by_account_id
+        LEFT JOIN inventory_item ii ON ii.id = adj.inventory_item_id
+        LEFT JOIN inventory_batch ib ON ib.id = adj.inventory_batch_id
+        ${whereClause}
+        ORDER BY adj.id DESC
+        LIMIT ? OFFSET ?`,
+      )
+      .bind(...params, pageSize, offset)
+      .all<any>();
+
+    return {
+      items: rowsRes.results ?? [],
+      total: countRes?.total ?? 0,
+      page,
+      pageSize,
+    };
+  }
+
+  async createInventoryAdjustment(input: CreateInventoryAdjustmentInput, actorAccountId: number) {
+    const adjNo = await this.generateNo('inventory_adjustment', 'adjustment_no', 'ADJ');
+    const now = new Date().toISOString();
+    const hasItem = input.inventoryItemId != null;
+    const hasBatch = input.inventoryBatchId != null;
+    if (hasItem === hasBatch) {
+      throw new AppError('VALIDATION_ERROR', '库存调整必须且只能选择一项库存实物或数量批次');
+    }
+    if (hasItem && Math.abs(input.quantityDelta) !== 1) {
+      throw new AppError('VALIDATION_ERROR', '序列号实物的调整数量只能为 1 或 -1');
+    }
+    const adjId = await this.nextId('inventory_adjustment');
+    const batchStatements: D1PreparedStatement[] = [
+      this.invariantAuditStatement({
+        conditionSql: hasItem
+          ? `EXISTS (SELECT 1 FROM inventory_item WHERE id = ?)`
+          : `EXISTS (
+               SELECT 1 FROM inventory_batch
+               WHERE id = ? AND on_hand_quantity + ? >= allocated_quantity
+             )`,
+        conditionParams: hasItem
+          ? [input.inventoryItemId!]
+          : [input.inventoryBatchId!, input.quantityDelta],
+        actorAccountId,
+        action: 'inventory.adjusted',
+        entityType: 'inventory_adjustment',
+        entityId: adjId,
+        reason: input.reason,
+        now,
+      }),
+      this.db.prepare(
+        `INSERT INTO inventory_adjustment (
+          id, adjustment_no, adjustment_type, inventory_item_id, inventory_batch_id,
+          quantity_delta, reason, evidence_notes, approved_by_account_id,
+          row_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      ).bind(
+        adjId,
+        adjNo,
+        input.adjustmentType,
+        input.inventoryItemId ?? null,
+        input.inventoryBatchId ?? null,
+        input.quantityDelta,
+        input.reason,
+        input.evidenceNotes,
+        actorAccountId,
+        now,
+        now,
+      ),
+    ];
+
+    if (input.inventoryItemId) {
+      if (input.quantityDelta < 0) {
+        const newCustodyStatus = input.adjustmentType === 'stock_out_scrap' ? 'company' : 'unknown';
+        const newQualityStatus = input.adjustmentType === 'stock_out_scrap' ? 'scrapped' : 'unqualified';
+        batchStatements.push(
+          this.db
+            .prepare(
+              `UPDATE inventory_item
+              SET custody_status = ?,
+                  quality_status = ?,
+                  row_version = row_version + 1,
+                  updated_at = ?
+              WHERE id = ?`,
+            )
+            .bind(
+              newCustodyStatus,
+              newQualityStatus,
+              now,
+              input.inventoryItemId,
+            ),
+        );
+
+        batchStatements.push(
+          this.db
+            .prepare(
+              `INSERT INTO inventory_movement (
+                movement_type, inventory_item_id, quantity, from_custody_status,
+                to_custody_status, reference_type, reference_id, created_by_account_id, created_at
+              ) VALUES ('adjustment', ?, ?, 'company', ?, 'inventory_adjustment', ?, ?, ?)`,
+            )
+            .bind(input.inventoryItemId, Math.abs(input.quantityDelta), newCustodyStatus, adjId, actorAccountId, now),
+        );
+      } else {
+        batchStatements.push(
+          this.db
+            .prepare(
+              `UPDATE inventory_item
+              SET custody_status = 'company',
+                  row_version = row_version + 1,
+                  updated_at = ?
+              WHERE id = ?`,
+            )
+            .bind(now, input.inventoryItemId),
+        );
+
+        batchStatements.push(
+          this.db
+            .prepare(
+              `INSERT INTO inventory_movement (
+                movement_type, inventory_item_id, quantity, from_custody_status,
+                to_custody_status, reference_type, reference_id, created_by_account_id, created_at
+              ) VALUES ('adjustment', ?, ?, 'unknown', 'company', 'inventory_adjustment', ?, ?, ?)`,
+            )
+            .bind(input.inventoryItemId, Math.abs(input.quantityDelta), adjId, actorAccountId, now),
+        );
+      }
+    } else if (input.inventoryBatchId) {
+      batchStatements.push(
+        this.db
+          .prepare(
+            `UPDATE inventory_batch
+            SET on_hand_quantity = on_hand_quantity + ?,
+                row_version = row_version + 1,
+                updated_at = ?
+            WHERE id = ? AND on_hand_quantity + ? >= allocated_quantity`,
+          )
+          .bind(input.quantityDelta, now, input.inventoryBatchId, input.quantityDelta),
+      );
+
+      batchStatements.push(
+        this.db
+          .prepare(
+            `INSERT INTO inventory_movement (
+              movement_type, inventory_batch_id, quantity, from_custody_status,
+              to_custody_status, reference_type, reference_id, created_by_account_id, created_at
+            ) VALUES ('adjustment', ?, ?, 'company', 'company', 'inventory_adjustment', ?, ?, ?)`,
+          )
+          .bind(input.inventoryBatchId, Math.abs(input.quantityDelta), adjId, actorAccountId, now),
+      );
+    }
+
+    try {
+      await this.db.batch(batchStatements);
+    } catch (error) {
+      if (isGuardedAuditFailure(error)) {
+        throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '库存不存在或调整后会侵占已分配数量');
+      }
+      throw error;
+    }
+    return { id: adjId, adjustmentNo: adjNo };
+  }
+
+  async listOpeningBalances(query: QueryOpeningBalanceInput) {
+    const conditions: string[] = [];
+    const params: any[] = [];
+
+    if (query.productId) {
+      conditions.push('iob.product_id = ?');
+      params.push(query.productId);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const offset = (page - 1) * pageSize;
+
+    const countRes = await this.db
+      .prepare(`SELECT COUNT(*) AS total FROM inventory_opening_balance iob ${whereClause}`)
+      .bind(...params)
+      .first<{ total: number }>();
+
+    const rowsRes = await this.db
+      .prepare(
+        `SELECT 
+          iob.*,
+          p.brand,
+          p.model,
+          p.name AS product_name,
+          a.display_name AS confirmed_by_account_name
+        FROM inventory_opening_balance iob
+        JOIN product p ON p.id = iob.product_id
+        LEFT JOIN account a ON a.id = iob.confirmed_by_account_id
+        ${whereClause}
+        ORDER BY iob.id DESC
+        LIMIT ? OFFSET ?`,
+      )
+      .bind(...params, pageSize, offset)
+      .all<OpeningBalanceRow>();
+
+    return {
+      items: rowsRes.results ?? [],
+      total: countRes?.total ?? 0,
+      page,
+      pageSize,
+    };
+  }
+
+  async createOpeningBalance(input: CreateOpeningBalanceInput, actorAccountId: number) {
+    const now = new Date().toISOString();
+    const product = await this.db
+      .prepare(`SELECT inventory_mode, is_active FROM product WHERE id = ?`)
+      .bind(input.productId)
+      .first<{ inventory_mode: string | null; is_active: number }>();
+    if (!product || product.is_active !== 1) {
+      throw new AppError('VALIDATION_ERROR', '产品不存在或已停用');
+    }
+    if (product.inventory_mode !== input.inventoryMode) {
+      throw new AppError('VALIDATION_ERROR', '期初库存管理模式必须与产品主数据一致');
+    }
+    if (input.currency !== 'CNY') {
+      throw new AppError('VALIDATION_ERROR', '期初库存模型未记录历史汇率，当前只能登记人民币成本');
+    }
+    const res = await this.db
+      .prepare(
+        `INSERT INTO inventory_opening_balance (
+          product_id, inventory_mode, quantity, unit_cost_cents, currency, status, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)
+        RETURNING id`,
+      )
+      .bind(
+        input.productId,
+        input.inventoryMode,
+        input.quantity,
+        input.unitCostCents,
+        input.currency ?? 'CNY',
+        input.notes ?? null,
+        now,
+        now,
+      )
+      .first<{ id: number }>();
+
+    return res!;
+  }
+
+  async confirmOpeningBalance(id: number, actorAccountId: number, serialNos?: string[]) {
+    const row = await this.db
+      .prepare(`SELECT * FROM inventory_opening_balance WHERE id = ?`)
+      .bind(id)
+      .first<any>();
+
+    if (!row) throw new AppError('NOT_FOUND', '期初记录不存在');
+    if (row.status !== 'draft') {
+      throw new AppError('STALE_WRITE', '期初记录已确认，请刷新后重试');
+    }
+    if (row.currency !== 'CNY') {
+      throw new AppError('VALIDATION_ERROR', '期初库存缺少历史汇率，不能按人民币成本确认');
+    }
+
+    if (row.inventory_mode === 'serial') {
+      return this.confirmSerialOpeningBalance(row, serialNos ?? [], actorAccountId);
+    }
+
+    const now = new Date().toISOString();
+    const today = beijingToday().replace(/-/g, '').slice(2);
+    const batchNo = `OB-${today}-${row.id}`;
+    const batchId = await this.nextId('inventory_batch');
+    const statements: D1PreparedStatement[] = [
+      this.invariantAuditStatement({
+        conditionSql: `(SELECT status FROM inventory_opening_balance WHERE id = ?) = 'draft'
+          AND NOT EXISTS (SELECT 1 FROM inventory_batch WHERE batch_no = ?)`,
+        conditionParams: [id, batchNo],
+        actorAccountId,
+        action: 'inventory.opening_balance_confirmed',
+        entityType: 'inventory_opening_balance',
+        entityId: id,
+        now,
+      }),
+      this.db.prepare(
+        `INSERT INTO inventory_batch (
+          id, product_id, batch_no, on_hand_quantity, quality_status, row_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'qualified', 1, ?, ?)`,
+      ).bind(batchId, row.product_id, batchNo, row.quantity, now, now),
+      this.db.prepare(
+        `INSERT INTO inventory_movement (
+          movement_type, inventory_batch_id, quantity, from_custody_status,
+          to_custody_status, reference_type, reference_id, created_by_account_id, created_at
+        ) VALUES ('adjustment', ?, ?, 'none', 'company', 'initial_import', ?, ?, ?)`,
+      ).bind(batchId, row.quantity, id, actorAccountId, now),
+      this.db.prepare(
+        `UPDATE inventory_opening_balance
+        SET status = 'confirmed', confirmed_by_account_id = ?, updated_at = ?
+        WHERE id = ? AND status = 'draft'`,
+      ).bind(actorAccountId, now, id),
+    ];
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      if (isGuardedAuditFailure(error)) {
+        throw new AppError('STALE_WRITE', '期初库存已确认或批次号冲突，请刷新后重试');
+      }
+      throw error;
+    }
+    return true;
+  }
+
+  /**
+   * 序列号型期初：确认时必须逐台提供真实序列号，本次调用内原子落库存实物与不可变流水。
+   */
+  private async confirmSerialOpeningBalance(
+    row: { id: number; product_id: number; quantity: number },
+    serialNos: string[],
+    actorAccountId: number,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    if (serialNos.length !== row.quantity) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        `期初数量为 ${row.quantity}，需逐台登记 ${row.quantity} 个序列号，实际提交 ${serialNos.length} 个`,
+      );
+    }
+
+    const entries = serialNos.map((serialNo) => ({
+      serialNo: serialNo.trim(),
+      normalizedSerialNo: normalizeSerialNo(serialNo),
+    }));
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (!entry.normalizedSerialNo) {
+        throw new AppError('VALIDATION_ERROR', '序列号不能为空');
+      }
+      if (seen.has(entry.normalizedSerialNo)) {
+        throw new AppError('INVENTORY_SERIAL_DUPLICATE', `期初清单内序列号重复：${entry.serialNo}`);
+      }
+      seen.add(entry.normalizedSerialNo);
+    }
+
+    const product = await this.db
+      .prepare(`SELECT brand, model FROM product WHERE id = ?`)
+      .bind(row.product_id)
+      .first<{ brand: string; model: string }>();
+    if (!product) {
+      throw new AppError('VALIDATION_ERROR', '产品不存在');
+    }
+
+    const placeholders = entries.map(() => '?').join(', ');
+    const conflict = await this.db
+      .prepare(
+        `SELECT serial_no FROM inventory_item
+        WHERE brand = ? AND normalized_serial_no IN (${placeholders})`,
+      )
+      .bind(product.brand, ...entries.map((entry) => entry.normalizedSerialNo))
+      .first<{ serial_no: string }>();
+    if (conflict) {
+      throw new AppError(
+        'INVENTORY_SERIAL_DUPLICATE',
+        `品牌 ${product.brand} 下已存在序列号为 ${conflict.serial_no} 的设备`,
+      );
+    }
+
+    const statements: D1PreparedStatement[] = [
+      this.invariantAuditStatement({
+        conditionSql: `(SELECT status FROM inventory_opening_balance WHERE id = ?) = 'draft'`,
+        conditionParams: [row.id],
+        actorAccountId,
+        action: 'inventory.opening_balance_confirmed',
+        entityType: 'inventory_opening_balance',
+        entityId: row.id,
+        now,
+      }),
+    ];
+
+    for (const entry of entries) {
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO inventory_item (
+              brand, model, serial_no, normalized_serial_no, product_id,
+              ownership, custody_status, intended_use, quality_status,
+              row_version, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'company', 'company', 'sale', 'qualified', 1, ?, ?)`,
+          )
+          .bind(
+            product.brand,
+            product.model,
+            entry.serialNo,
+            entry.normalizedSerialNo,
+            row.product_id,
+            now,
+            now,
+          ),
+      );
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO inventory_movement (
+              movement_type, inventory_item_id, quantity, from_custody_status,
+              to_custody_status, reference_type, reference_id, created_by_account_id, created_at
+            ) SELECT 'adjustment', id, 1, 'none', 'company', 'initial_import', ?, ?, ?
+              FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?`,
+          )
+          .bind(row.id, actorAccountId, now, product.brand, entry.normalizedSerialNo),
+      );
+    }
+
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE inventory_opening_balance
+          SET status = 'confirmed', confirmed_by_account_id = ?, updated_at = ?
+          WHERE id = ? AND status = 'draft'`,
+        )
+        .bind(actorAccountId, now, row.id),
+    );
+
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      if (isUniqueConstraintFailure(error, /inventory_item/)) {
+        throw new AppError('INVENTORY_SERIAL_DUPLICATE', '序列号已被其他设备占用，请核对后重试');
+      }
+      if (isGuardedAuditFailure(error)) {
+        throw new AppError('STALE_WRITE', '期初库存已确认，请刷新后重试');
+      }
+      throw error;
+    }
+    return true;
+  }
 }
+

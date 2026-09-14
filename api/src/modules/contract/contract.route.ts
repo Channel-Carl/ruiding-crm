@@ -28,7 +28,11 @@ import {
   type ContractFieldAccess,
 } from '../../middleware/session';
 import { ContractService } from './contract.service';
-import { redactContractData, redactReceivableList, redactReceivableSummary } from './contract-redaction';
+import {
+  redactContractData,
+  redactReceivableList,
+  redactReceivableSummary,
+} from './contract-redaction';
 
 export const contractRoutes = new Hono<AppBindings>();
 const view = requireModule('contract', 'view');
@@ -97,8 +101,8 @@ contractRoutes.get('/contracts/receivables', requireAuth, paymentView, async (c)
   const access = await fieldAccess(c);
   const data = await new ContractService(c.env.DB).listReceivables({
     ...query,
-    outstandingOnly: access.amount ? query.outstandingOnly : false,
-    orderByOutstanding: access.amount,
+    outstandingOnly: access.actualAmount ? query.outstandingOnly : false,
+    orderByOutstanding: access.actualAmount,
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
     includeBuyer: access.buyer,
@@ -112,10 +116,16 @@ contractRoutes.get('/contracts/receivables/summary', requireAuth, paymentView, a
   return c.json(success(redactReceivableSummary(data, access), c.get('requestId')));
 });
 
-contractRoutes.get('/contracts/:id/completion-check', requireAuth, edit, paymentStatusField, async (c) => {
-  const data = await new ContractService(c.env.DB).completionCheck(Number(c.req.param('id')));
-  return c.json(success(await visibleContract(c, data), c.get('requestId')));
-});
+contractRoutes.get(
+  '/contracts/:id/completion-check',
+  requireAuth,
+  edit,
+  paymentStatusField,
+  async (c) => {
+    const data = await new ContractService(c.env.DB).completionCheck(Number(c.req.param('id')));
+    return c.json(success(await visibleContract(c, data), c.get('requestId')));
+  },
+);
 
 contractRoutes.post('/contracts', requireAuth, edit, async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
@@ -237,7 +247,7 @@ contractRoutes.put('/contracts/:id/warranty', requireAuth, edit, async (c) => {
 contractRoutes.put('/contracts/:id/shipments', requireAuth, edit, async () => {
   throw new AppError(
     'DELIVERY_DISPATCH_CONFLICT',
-    '发货记录入口已升级为进销存交付单（/api/v1/deliveries），旧版发货整组覆盖接口已停用',
+    '旧版发货整组覆盖接口已停用，请使用统一发货记录入口',
   );
 });
 
