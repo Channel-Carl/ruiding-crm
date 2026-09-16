@@ -127,6 +127,7 @@ describe('slice-06 organization overview (customer map 360)', () => {
         model: `OV${stamp}`,
         name: '总览产品',
         category: '测试',
+        inventoryMode: 'serial',
       })
     ).data.data;
 
@@ -183,7 +184,7 @@ describe('slice-06 organization overview (customer map 360)', () => {
       body: JSON.stringify({
         items: [
           { seqNo: 1, name: '首付', dueDate: '2026-09-30', amountCents: 100000 },
-          { seqNo: 2, name: '尾款', dueDate: '2026-12-31', amountCents: 180000 },
+          { seqNo: 2, name: '尾款', dueDate: '2026-12-31', amountCents: 200000 },
         ],
         rowVersion: rv,
       }),
@@ -256,8 +257,8 @@ describe('slice-06 organization overview (customer map 360)', () => {
     ).toBeTypeOf('number');
     const contractHit = overview.contracts.items.find((item) => item.contractNo.startsWith('RD'));
     expect(contractHit).toBeDefined();
-    // 应收口径：实际合同额 − 已到款 = 280000 − 100000（整数分）。
-    expect(contractHit?.outstandingCents).toBe(180000);
+    // 应收口径：合同金额 − 已到款 = 300000 − 100000（整数分）。
+    expect(contractHit?.outstandingCents).toBe(200000);
     expect(overview.assets.items.length).toBeGreaterThanOrEqual(1);
     expect(overview.serviceCases.total).toBeGreaterThanOrEqual(1);
   });

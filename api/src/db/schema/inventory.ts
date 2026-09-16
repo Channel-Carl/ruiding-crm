@@ -22,6 +22,7 @@ export const inventoryItem = sqliteTable(
     intendedUse: text('intended_use').notNull().default('sale'),
     qualityStatus: text('quality_status').notNull().default('pending_inspection'),
     receiptItemId: integer('receipt_item_id'),
+    inboundDate: text('inbound_date').notNull(),
     rowVersion: integer('row_version').notNull().default(1),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),

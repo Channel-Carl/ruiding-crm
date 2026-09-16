@@ -385,7 +385,8 @@ describe('slice 1 permission matrix', () => {
     expect(mixedReceivables.status).toBe(200);
     expect(mixedRow?.amountCents).toBe(123_400);
     expect(mixedRow?.actualAmountCents).toBe(0);
-    expect(mixedRow?.outstandingCents).toBe(0);
+    // 未收 = 合同金额 − 有效到款：只要有合同金额权限就可见（与实际合同额权限无关）。
+    expect(mixedRow?.outstandingCents).toBe(123_400);
   });
 
   it('preserves the existing buyer when a non-buyer-view editor replaces parties', async () => {

@@ -1,4 +1,4 @@
-import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import worker from '../../api/src/index';
@@ -99,8 +99,8 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     `).first<{ id: number }>();
     await env.DB.prepare(`
       INSERT INTO inventory_opening_balance (
-        product_id, inventory_mode, quantity, unit_cost_cents, currency, status, notes, created_at, updated_at
-      ) VALUES (?, 'batch', 3, 12345, 'CNY', 'draft', '权限测试', ?, ?)
+        product_id, inventory_mode, quantity, unit_cost_cents, currency, status, inbound_date, notes, created_at, updated_at
+      ) VALUES (?, 'batch', 3, 12345, 'CNY', 'draft', '2026-01-10', '权限测试', ?, ?)
     `).bind(product!.id, NOW, NOW).run();
 
     const list = await call(`/api/v1/inventory/opening-balances?productId=${product!.id}`, {
@@ -110,6 +110,7 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     const body = (await list.json()) as { data: { items: Array<Record<string, unknown>> } };
     expect(body.data.items[0].unitCostCents).toBe(12345);
     expect(body.data.items[0].currency).toBe('CNY');
+    expect(body.data.items[0].inboundDate).toBe('2026-01-10');
 
     const create = await call('/api/v1/inventory/opening-balances', {
       method: 'POST',
@@ -120,6 +121,7 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
         quantity: 1,
         unitCostCents: 100,
         currency: 'CNY',
+        inboundDate: '2026-01-12',
       }),
     });
     expect(create.status).toBe(201);
@@ -146,6 +148,7 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
         quantity: 2,
         unitCostCents: 100,
         currency: 'CNY',
+        inboundDate: '2026-01-15',
         notes: '期初盘点录入光谱仪',
       }),
     });
@@ -184,7 +187,9 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     const listData = ((await listRes.json()) as { data: { items: InventoryItemPublic[]; total: number } }).data;
     expect(listData.total).toBe(2);
     expect(
-      listData.items.every((item) => item.qualityStatus === 'qualified' && item.isSellable),
+      listData.items.every(
+        (item) => item.qualityStatus === 'qualified' && item.isSellable && item.inboundDate === '2026-01-15',
+      ),
     ).toBe(true);
 
     // 每台都有期初入库的不可变流水
@@ -216,6 +221,7 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
         quantity: 1,
         unitCostCents: 100,
         currency: 'CNY',
+        inboundDate: '2026-01-16',
       }),
     });
     expect(conflictDraftRes.status).toBe(201);
@@ -240,18 +246,108 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     await env.DB.prepare(
       `INSERT INTO inventory_item (
         product_id, brand, model, serial_no, normalized_serial_no, ownership,
-        custody_status, intended_use, quality_status, row_version, created_at, updated_at
+        custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at
       ) VALUES (?, 'ZEISS', 'AXIO-OBSERVER', 'ZS-OBS-001', 'ZS-OBS-001',
-        'company', 'company', 'sale', 'qualified', 1, ?, ?)`,
+        'company', 'company', 'sale', 'qualified', '2026-01-01', 1, ?, ?)`,
     ).bind(productId, NOW, NOW).run();
 
     await expect(env.DB.prepare(
       `INSERT INTO inventory_item (
         product_id, brand, model, serial_no, normalized_serial_no, ownership,
-        custody_status, intended_use, quality_status, row_version, created_at, updated_at
+        custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at
       ) VALUES (?, 'ZEISS', 'AXIO-OBSERVER', ' zs-obs-001 ', 'ZS-OBS-001',
-        'company', 'company', 'sale', 'qualified', 1, ?, ?)`,
+        'company', 'company', 'sale', 'qualified', '2026-01-01', 1, ?, ?)`,
     ).bind(productId, NOW, NOW).run()).rejects.toThrow();
+  });
+
+  it('入库日期：列表返回入库日期，并支持按入库日期从早到晚排序（先进先出）', async () => {
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO account (id, username, username_normalized, password_algorithm, password_iterations,
+        password_salt, password_hash, display_name, is_admin, is_active, must_change_password,
+        password_changed_at, row_version, created_at, updated_at)
+      VALUES (8822, 'sc02_fifo', 'sc02_fifo', 'pbkdf2-sha256', 1000, 's', 'h', '先进先出核对员', 1, 1, 0, '${NOW}', 1, '${NOW}', '${NOW}');
+    `).run();
+    const token = await createTestSession(env.DB, 8822, 'token_sc02_fifo');
+
+    const prodRes = await env.DB.prepare(`
+      INSERT INTO product (brand, brand_normalized, model, model_normalized, name, category, inventory_mode, unit, creates_customer_asset, is_active, row_version, created_at, updated_at)
+      VALUES ('RUIDING-FIFO', 'RUIDING-FIFO', 'FIFO-100', 'FIFO-100', '先进先出测试仪', '分析仪器', 'serial', '台', 1, 1, 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>();
+    const productId = prodRes!.id;
+
+    // 后入库的先写入，验证排序不是按主键而是按入库日期
+    const inboundDates = [
+      ['FIFO-NEW', '2026-03-01'],
+      ['FIFO-OLD', '2026-01-05'],
+    ] as const;
+    for (const [serial, inboundDate] of inboundDates) {
+      await env.DB.prepare(
+        `INSERT INTO inventory_item (
+          product_id, brand, model, serial_no, normalized_serial_no, ownership,
+          custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at
+        ) VALUES (?, 'RUIDING-FIFO', 'FIFO-100', ?, ?, 'company', 'company', 'sale', 'qualified', ?, 1, ?, ?)`,
+      )
+        .bind(productId, serial, serial, inboundDate, NOW, NOW)
+        .run();
+    }
+
+    const res = await call('/api/v1/inventory/items?q=FIFO-100&sort=inbound_asc', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${token}` },
+    });
+    expect(res.status).toBe(200);
+    const items = ((await res.json()) as { data: { items: InventoryItemPublic[] } }).data.items;
+    expect(items.map((item) => item.serialNo)).toEqual(['FIFO-OLD', 'FIFO-NEW']);
+    expect(items.map((item) => item.inboundDate)).toEqual(['2026-01-05', '2026-03-01']);
+  });
+
+  it('增量升级：为已有实物回填入库日期（收货取收货日期，其余取建档北京日期）', async () => {
+    const incr = env.MIGRATION_INCR;
+    // 先应用到 0024：此时 inventory_item 还没有 inbound_date
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(0, 24));
+
+    await incr.prepare(`
+      INSERT INTO account (id, username, username_normalized, password_algorithm, password_iterations,
+        password_salt, password_hash, display_name, is_admin, is_active, must_change_password,
+        password_changed_at, row_version, created_at, updated_at)
+      VALUES (9601, 'sc26_admin', 'sc26_admin', 'pbkdf2-sha256', 1000, 's', 'h', '回填核对员', 1, 1, 0, '${NOW}', 1, '${NOW}', '${NOW}');
+
+      INSERT INTO product (id, brand, brand_normalized, model, model_normalized, name, category, inventory_mode, unit, creates_customer_asset, is_active, row_version, created_at, updated_at)
+      VALUES (9602, 'BACKFILL', 'BACKFILL', 'BF-1', 'BF-1', '回填测试仪', '分析仪器', 'serial', '台', 1, 1, 1, '${NOW}', '${NOW}');
+
+      INSERT INTO supplier (id, name, normalized_name, created_at, updated_at)
+      VALUES (9603, '回填供应商', '回填供应商', '${NOW}', '${NOW}');
+
+      INSERT INTO purchase_order (id, order_no, supplier_id, status, owner_account_id, created_at, updated_at)
+      VALUES (9604, 'PO-BACKFILL-1', 9603, 'ordered', 9601, '${NOW}', '${NOW}');
+
+      INSERT INTO purchase_order_item (id, purchase_order_id, product_id, ordered_quantity, unit_price_cents, total_price_cents, created_at, updated_at)
+      VALUES (9605, 9604, 9602, 1, 1000, 1000, '${NOW}', '${NOW}');
+
+      INSERT INTO goods_receipt (id, receipt_no, purchase_order_id, receipt_date, status, received_by_account_id, created_at, updated_at)
+      VALUES (9606, 'GR-BACKFILL-1', 9604, '2026-02-03', 'confirmed', 9601, '${NOW}', '${NOW}');
+
+      INSERT INTO goods_receipt_item (id, goods_receipt_id, purchase_order_item_id, quantity, quality_status, inventory_mode, created_at, updated_at)
+      VALUES (9607, 9606, 9605, 1, 'qualified', 'serial', '${NOW}', '${NOW}');
+
+      INSERT INTO inventory_item (id, product_id, brand, model, serial_no, normalized_serial_no, receipt_item_id, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
+      VALUES (9608, 9602, 'BACKFILL', 'BF-1', 'BF-RECEIPT', 'BF-RECEIPT', 9607, 'company', 'company', 'sale', 'qualified', 1, '${NOW}', '${NOW}');
+
+      INSERT INTO inventory_item (id, product_id, brand, model, serial_no, normalized_serial_no, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
+      VALUES (9609, 9602, 'BACKFILL', 'BF-1', 'BF-OPENING', 'BF-OPENING', 'company', 'company', 'sale', 'qualified', 1, '2026-05-31T17:30:00.000Z', '2026-05-31T17:30:00.000Z');
+    `).run();
+
+    await applyD1Migrations(incr, env.TEST_MIGRATIONS.slice(24));
+
+    const rows = await incr
+      .prepare('SELECT serial_no, inbound_date FROM inventory_item WHERE id IN (9608, 9609) ORDER BY id')
+      .all<{ serial_no: string; inbound_date: string }>();
+    expect(rows.results).toEqual([
+      { serial_no: 'BF-RECEIPT', inbound_date: '2026-02-03' },
+      // 17:30Z 已是北京次日 01:30，回填必须按北京日期而不是 UTC 日期
+      { serial_no: 'BF-OPENING', inbound_date: '2026-06-01' },
+    ]);
+    expect(await foreignKeyCheck(incr)).toEqual([]);
   });
 
   it('序列号纠偏历史与并发乐观锁验证：保持内部 ID，记录历史，乐观锁冲突返回 409', async () => {
@@ -326,6 +422,7 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
         quantity: 50,
         unitCostCents: 1000,
         currency: 'CNY',
+        inboundDate: '2026-01-20',
         notes: '试剂批次期初',
       }),
     });
@@ -367,6 +464,52 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     expect(moveData.items[0].quantity).toBe(50);
     expect(moveData.items[0].fromCustodyStatus).toBe('none');
     expect(moveData.items[0].toCustodyStatus).toBe('company');
+  });
+
+  it('库存台账实物列表默认仅看在库/在途，交付客户现场的实物默认隐藏', async () => {
+    const adminToken = 'token_sc02_admin';
+
+    const prodRes = await env.DB.prepare(`
+      INSERT INTO product (brand, brand_normalized, model, model_normalized, name, category, inventory_mode, unit, creates_customer_asset, is_active, row_version, created_at, updated_at)
+      VALUES ('TestCustody', 'testcustody', 'TC-100', 'tc100', '测试仪器', '仪器', 'serial', '台', 1, 1, 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>();
+    const productId = prodRes!.id;
+
+    // 插入 1 台公司在库、1 台运输在途、1 台客户现场
+    await env.DB.prepare(`
+      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, ownership, custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at)
+      VALUES
+        ('TestCustody', 'TC-100', 'TC-001', 'TC-001', ${productId}, 'company', 'company', 'sale', 'qualified', '2026-09-14', 1, '${NOW}', '${NOW}'),
+        ('TestCustody', 'TC-100', 'TC-002', 'TC-002', ${productId}, 'company', 'in_transit', 'sale', 'qualified', '2026-09-14', 1, '${NOW}', '${NOW}'),
+        ('TestCustody', 'TC-100', 'TC-003', 'TC-003', ${productId}, 'customer', 'customer', 'sale', 'qualified', '2026-09-14', 1, '${NOW}', '${NOW}')
+    `).run();
+
+    // 1. 默认查询：不传 custodyStatus，应只返回 company 与 in_transit（共 2 台），隐藏 customer
+    const defaultRes = await call(`/api/v1/inventory/items?productId=${productId}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    expect(defaultRes.status).toBe(200);
+    const defaultData = ((await defaultRes.json()) as { data: { items: InventoryItemPublic[]; total: number } }).data;
+    expect(defaultData.total).toBe(2);
+    expect(defaultData.items.map((i) => i.serialNo).sort()).toEqual(['TC-001', 'TC-002']);
+
+    // 2. 特意筛选客户现场：返回 TC-003
+    const customerRes = await call(`/api/v1/inventory/items?productId=${productId}&custodyStatus=customer`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    expect(customerRes.status).toBe(200);
+    const customerData = ((await customerRes.json()) as { data: { items: InventoryItemPublic[]; total: number } }).data;
+    expect(customerData.total).toBe(1);
+    expect(customerData.items[0].serialNo).toBe('TC-003');
+
+    // 3. 筛选全部：返回 3 台
+    const allRes = await call(`/api/v1/inventory/items?productId=${productId}&custodyStatus=all`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    expect(allRes.status).toBe(200);
+    const allData = ((await allRes.json()) as { data: { items: InventoryItemPublic[]; total: number } }).data;
+    expect(allData.total).toBe(3);
   });
 });
 

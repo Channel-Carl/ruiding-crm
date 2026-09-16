@@ -26,6 +26,7 @@ export async function listInventoryItems(
     qualityStatus: query.qualityStatus,
     sellableOnly: query.sellableOnly,
     includeArchived: query.includeArchived,
+    sort: query.sort,
   });
   return apiRequest(`/api/v1/inventory/items${qs}`);
 }

@@ -53,6 +53,7 @@ export const inventoryOpeningBalance = sqliteTable(
     confirmedByAccountId: integer('confirmed_by_account_id').references(() => account.id, {
       onDelete: 'restrict',
     }),
+    inboundDate: text('inbound_date').notNull(),
     notes: text('notes'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),

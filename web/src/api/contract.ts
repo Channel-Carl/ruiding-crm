@@ -32,6 +32,7 @@ export interface ContractDetail extends ContractPublic {
     warrantyMonths: number;
     warrantyStartRule: string;
     specifiedWarrantyStartDate: string | null;
+    createsCustomerAsset?: boolean;
   }>;
   installmentCount: number;
   derived: {
@@ -127,6 +128,19 @@ export async function putItems(id: number, items: unknown[], rowVersion: number)
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/items`, {
     method: 'PUT',
     body: JSON.stringify({ items, rowVersion }),
+  });
+}
+
+/** 已签署合同补挂产品：只写产品关联，不改数量与单价。 */
+export async function linkContractItemProduct(
+  id: number,
+  itemId: number,
+  productId: number,
+  rowVersion: number,
+) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/items/${itemId}/link-product`, {
+    method: 'POST',
+    body: JSON.stringify({ productId, rowVersion }),
   });
 }
 

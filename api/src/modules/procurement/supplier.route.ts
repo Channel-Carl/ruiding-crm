@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import {
+  archiveSupplierRequestSchema,
   createSupplierRequestSchema,
   patchSupplierRequestSchema,
   rowVersionRequestSchema,
@@ -19,6 +20,7 @@ import { SupplierService } from './supplier.service';
 
 export const supplierRoutes = new Hono<AppBindings>();
 
+supplierRoutes.use('/suppliers', requireAuth);
 supplierRoutes.use('/suppliers/*', requireAuth);
 supplierRoutes.use('/products/:id/suppliers', requireAuth);
 
@@ -29,6 +31,7 @@ supplierRoutes.get('/suppliers', requireModule('procurement', 'view'), async (c)
     q: c.req.query('q') || undefined,
     isActive: c.req.query('isActive'),
     defaultCurrency: c.req.query('defaultCurrency') || undefined,
+    includeArchived: c.req.query('includeArchived'),
   });
   const data = await new SupplierService(c.env.DB).list(query);
   return c.json(success(data, c.get('requestId')));
@@ -71,16 +74,35 @@ supplierRoutes.patch('/suppliers/:id', requireModule('procurement', 'edit'), asy
 supplierRoutes.post('/suppliers/:id/archive', requireModule('procurement', 'archive'), async (c) => {
   const id = Number(c.req.param('id'));
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const body = await parseJson(c.req.raw, rowVersionRequestSchema);
-  await new SupplierService(c.env.DB).archive({
+  const body = await parseJson(c.req.raw, archiveSupplierRequestSchema);
+  const data = await new SupplierService(c.env.DB).archive({
     id,
     actor,
     rowVersion: body.rowVersion,
+    restore: false,
+    reason: body.reason,
     now: nowUtc(),
     requestId: c.get('requestId'),
     ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
   });
-  return c.json(success({ ok: true }, c.get('requestId')));
+  return c.json(success(data, c.get('requestId')));
+});
+
+supplierRoutes.post('/suppliers/:id/restore', requireModule('procurement', 'archive'), async (c) => {
+  const id = Number(c.req.param('id'));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, archiveSupplierRequestSchema);
+  const data = await new SupplierService(c.env.DB).archive({
+    id,
+    actor,
+    rowVersion: body.rowVersion,
+    restore: true,
+    reason: body.reason,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
+  });
+  return c.json(success(data, c.get('requestId')));
 });
 
 supplierRoutes.get('/products/:id/suppliers', requireModule('procurement', 'view'), async (c) => {

@@ -38,6 +38,7 @@ inventoryRoutes.get('/inventory/items', requireModule('inventory', 'view'), asyn
     qualityStatus: c.req.query('qualityStatus') || undefined,
     sellableOnly: c.req.query('sellableOnly'),
     includeArchived: c.req.query('includeArchived'),
+    sort: c.req.query('sort') || undefined,
   });
 
   const data = await new InventoryService(c.env.DB).listItems(query);

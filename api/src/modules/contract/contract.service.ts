@@ -30,7 +30,7 @@ import { computeWarrantyUntil } from '../../lib/warranty';
 import { AssetService } from '../asset/asset.service';
 import { AssetRepository } from '../../db/repositories/asset.repository';
 import {
-  EFFECTIVE_RECEIPT_WHERE_CLAUSE,
+  CONTRACT_RECEIVABLE_TARGET_SQL,
   contractReceivableTargetCents,
 } from '../../lib/payment-sql';
 
@@ -145,6 +145,7 @@ export function toPublicItem(row: ContractItemRow) {
     warrantyMonths: row.warranty_months,
     warrantyStartRule: row.warranty_start_rule,
     specifiedWarrantyStartDate: row.specified_warranty_start_date,
+    createsCustomerAsset: row.creates_customer_asset === 1,
   };
 }
 
@@ -215,7 +216,7 @@ export class ContractService {
       if (items.length === 0) warnings.push('尚无产品明细');
       else if (itemTotal !== row.amount_cents) warnings.push('明细总额与合同金额不一致');
       if (installments.length === 0) warnings.push('尚无回款计划');
-      else if (plannedTotal !== receivableTarget) warnings.push('回款计划总额与实际合同额不一致');
+      else if (plannedTotal !== receivableTarget) warnings.push('回款计划总额与合同金额不一致');
     }
     if (receivedTotal > plannedTotal && row.status !== 'draft') {
       warnings.push('有效实收超过未取消计划总额，请核查');
@@ -421,9 +422,10 @@ export class ContractService {
     return {
       items: rows.map((row) => {
         const receivedCents = receivedTotals.get(row.id) ?? 0;
+        const receivableTarget = contractReceivableTargetCents(row);
         const receivedPct =
-          row.actual_amount_cents > 0
-            ? Math.min(100, Math.round((receivedCents * 100) / row.actual_amount_cents))
+          receivableTarget > 0
+            ? Math.min(100, Math.round((receivedCents * 100) / receivableTarget))
             : 0;
         const opportunity = opportunityTitles.get(row.id);
         return {
@@ -708,93 +710,7 @@ export class ContractService {
       (input.amountCents !== undefined && current.actual_amount_cents === current.amount_cents
         ? nextAmountCents
         : current.actual_amount_cents);
-    const actualAmountTouched =
-      input.actualAmountCents !== undefined ||
-      nextActualAmountCents !== current.actual_amount_cents;
-    if (signedLocked && nextActualAmountCents <= 0) {
-      throw new AppError(
-        'CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE',
-        '已签署合同的实际合同额必须大于 0 元。',
-      );
-    }
 
-    const activeInstallments = actualAmountTouched
-      ? (await repo.installments(current.id)).filter((item) => item.cancelled_at === null)
-      : [];
-    const activePlanTotal = activeInstallments.reduce((sum, item) => sum + item.amount_cents, 0);
-    const targetInstallment = activeInstallments.at(-1);
-    const targetAmountCents = targetInstallment
-      ? targetInstallment.amount_cents + nextActualAmountCents - activePlanTotal
-      : null;
-    if (targetAmountCents !== null && targetAmountCents <= 0) {
-      throw new AppError(
-        'PAYMENT_PLAN_TOTAL_MISMATCH',
-        '实际合同额调整幅度超过末期回款计划金额，请先重新安排回款计划。',
-      );
-    }
-
-    if (actualAmountTouched) {
-      const receivedTotal = await repo.effectiveReceivedCents(current.id);
-      if (receivedTotal > nextActualAmountCents) {
-        throw new AppError(
-          'PAYMENT_OVER_RECEIPT',
-          `实际合同额不能低于已收金额 ${formatYuan(receivedTotal)} 元。`,
-        );
-      }
-      if (targetInstallment && targetAmountCents !== null) {
-        const targetReceived = await this.db
-          .prepare(
-            `SELECT COALESCE(SUM(r.amount_cents), 0) AS total
-             FROM payment_receipt r
-             WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}`,
-          )
-          .bind(targetInstallment.id)
-          .first<{ total: number }>();
-        if ((targetReceived?.total ?? 0) > targetAmountCents) {
-          throw new AppError(
-            'PAYMENT_OVER_RECEIPT',
-            `实际合同额调整后，末期计划金额不能低于该期已收金额 ${formatYuan(targetReceived?.total ?? 0)} 元。`,
-          );
-        }
-      }
-    }
-
-    const guards = [
-      { table: 'contract', id: current.id, expectedRowVersion: input.rowVersion },
-      ...(targetInstallment
-        ? [
-            {
-              table: 'payment_installment',
-              id: targetInstallment.id,
-              expectedRowVersion: targetInstallment.row_version,
-            },
-          ]
-        : []),
-    ];
-    const amountGuardSql: string[] = [];
-    const amountGuardParams: unknown[] = [];
-    if (actualAmountTouched) {
-      if (targetInstallment) {
-        amountGuardSql.push(
-          '(SELECT COUNT(*) FROM payment_installment WHERE contract_id = ? AND cancelled_at IS NULL) = ?',
-          '(SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment WHERE contract_id = ? AND cancelled_at IS NULL) = ?',
-        );
-        amountGuardParams.push(current.id, activeInstallments.length, current.id, activePlanTotal);
-      }
-      amountGuardSql.push(
-        `? >= COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
-          JOIN payment_installment i ON i.id = r.payment_installment_id
-          WHERE i.contract_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0)`,
-      );
-      amountGuardParams.push(nextActualAmountCents, current.id);
-      if (targetInstallment && targetAmountCents !== null) {
-        amountGuardSql.push(
-          `? >= COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
-            WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0)`,
-        );
-        amountGuardParams.push(targetAmountCents, targetInstallment.id);
-      }
-    }
     const statement = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'contract.update',
@@ -809,25 +725,11 @@ export class ContractService {
         title: input.title === undefined ? current.title : input.title.trim(),
         amountCents: nextAmountCents,
         actualAmountCents: nextActualAmountCents,
-        ...(targetInstallment && targetAmountCents !== null
-          ? {
-              adjustedInstallmentId: targetInstallment.id,
-              adjustedInstallmentAmountCents: targetAmountCents,
-            }
-          : {}),
       },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
-      guards,
-      ...(actualAmountTouched
-        ? {
-            requireCondition: {
-              sql: amountGuardSql.join('\n              AND '),
-              params: amountGuardParams,
-            },
-          }
-        : {}),
+      guards: [{ table: 'contract', id: current.id, expectedRowVersion: input.rowVersion }],
     });
     const statements: D1PreparedStatement[] = [
       this.db.prepare(statement.sql).bind(...statement.params),
@@ -860,31 +762,7 @@ export class ContractService {
           input.rowVersion,
         ),
     ];
-    if (targetInstallment && targetAmountCents !== null) {
-      statements.push(
-        this.db
-          .prepare(
-            `UPDATE payment_installment
-             SET amount_cents = ?, updated_at = ?, row_version = row_version + 1
-             WHERE id = ? AND row_version = ? AND cancelled_at IS NULL`,
-          )
-          .bind(targetAmountCents, input.now, targetInstallment.id, targetInstallment.row_version),
-      );
-    }
-    try {
-      await runGuardedBatch(this.db, statements);
-    } catch (error) {
-      if (error instanceof AppError && error.code === 'STALE_WRITE' && actualAmountTouched) {
-        const receivedTotal = await repo.effectiveReceivedCents(current.id);
-        if (receivedTotal > nextActualAmountCents) {
-          throw new AppError(
-            'PAYMENT_OVER_RECEIPT',
-            `实际合同额不能低于已收金额 ${formatYuan(receivedTotal)} 元。`,
-          );
-        }
-      }
-      throw error;
-    }
+    await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
 
@@ -1024,7 +902,31 @@ export class ContractService {
   }
 
   /**
-   * Draft-only replacement of line items with row-level math validation.
+   * 合同明细只能挂「启用且已配置库存管理方式」的产品；
+   * 否则该行无法锁定现货、参与分配与发货，签署后又不能改明细。
+   */
+  private async assertLinkableProduct(productId: number, lineLabel: string): Promise<void> {
+    const product = await this.db
+      .prepare('SELECT is_active, inventory_mode FROM product WHERE id = ?')
+      .bind(productId)
+      .first<{ is_active: number; inventory_mode: string | null }>();
+    if (!product || product.is_active !== 1) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        `${lineLabel} 所选产品不存在或已停用，请从产品目录重新选择`,
+        { productId: String(productId) },
+      );
+    }
+    if (!product.inventory_mode) {
+      throw new AppError(
+        'PRODUCT_SUPPLY_UNCONFIGURED',
+        `${lineLabel} 的产品还没配置库存管理方式（序列号 / 数量批次 / 非库存品），请先在产品库补上再选。`,
+        { productId: String(productId) },
+      );
+    }
+  }
+
+  /** Draft-only replacement of line items with row-level math validation.
    *
    * Contract amounts are explicit contract fields. Line-item totals remain
    * independent draft data and are compared with the contract amount when the
@@ -1036,7 +938,7 @@ export class ContractService {
       id: number;
       items: Array<{
         seqNo: number;
-        productId?: number | null;
+        productId: number;
         brandSnapshot?: string;
         modelSnapshot?: string;
         description?: string;
@@ -1092,17 +994,12 @@ export class ContractService {
           },
         );
       }
-      if (item.productId) {
-        const product = await this.db
-          .prepare('SELECT is_active FROM product WHERE id = ?')
-          .bind(item.productId)
-          .first<{ is_active: number }>();
-        if (!product || product.is_active !== 1) {
-          throw new AppError('VALIDATION_ERROR', '所选产品不存在或已停用，请从产品目录重新选择', {
-            items: String(item.productId),
-          });
-        }
+      if (!Number.isInteger(item.productId) || item.productId <= 0) {
+        throw new AppError('VALIDATION_ERROR', `第 ${item.seqNo} 行必须从产品目录选择产品`, {
+          items: String(item.seqNo),
+        });
       }
+      await this.assertLinkableProduct(item.productId, `第 ${item.seqNo} 行`);
     }
     const statements: D1PreparedStatement[] = [
       this.db.prepare('DELETE FROM contract_item WHERE contract_id = ?').bind(current.id),
@@ -1124,7 +1021,7 @@ export class ContractService {
           .bind(
             current.id,
             item.seqNo,
-            item.productId ?? null,
+            item.productId,
             brandSnapshot,
             modelSnapshot,
             description,
@@ -1158,6 +1055,66 @@ export class ContractService {
       },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    await runGuardedBatch(this.db, statements);
+    return this.get(input.id);
+  }
+
+  /**
+   * 已签署合同不允许再改明细（金额、数量、快照都是签署时的约定），
+   * 但手打型号的历史明细需要补上产品关联才能锁库存、分配与发货。
+   * 这里只写 product_id，其余字段一律不动。
+   */
+  async linkItemProduct(
+    input: ServiceBase & {
+      id: number;
+      itemId: number;
+      productId: number;
+      rowVersion: number;
+    },
+  ) {
+    const current = await this.loadMutable(input.id, input.rowVersion);
+    if (!['signed', 'performing'].includes(current.status)) {
+      throw new AppError(
+        'CONTRACT_STATUS_TRANSITION_INVALID',
+        `只有已签署或执行中的合同才能补挂产品。当前是「${labelOf(CONTRACT_STATUS_LABELS, current.status)}」。`,
+      );
+    }
+    const item = await this.db
+      .prepare('SELECT id, seq_no, product_id FROM contract_item WHERE id = ? AND contract_id = ?')
+      .bind(input.itemId, current.id)
+      .first<{ id: number; seq_no: number; product_id: number | null }>();
+    if (!item) {
+      throw new AppError('NOT_FOUND', '找不到这条产品明细，请刷新合同后再试。');
+    }
+    if (item.product_id !== null) {
+      throw new AppError(
+        'CONTRACT_ITEM_ALREADY_LINKED',
+        `第 ${item.seq_no} 行已经挂了产品，不能重复补挂。`,
+      );
+    }
+    await this.assertLinkableProduct(input.productId, `第 ${item.seq_no} 行`);
+
+    const audit = this.guardedContractAudit({
+      ...input,
+      action: 'contract.item.link_product',
+      entityId: current.id,
+      after: { itemId: item.id, seqNo: item.seq_no, productId: input.productId },
+    });
+    const statements: D1PreparedStatement[] = [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE contract_item SET product_id = ?, updated_at = ?
+           WHERE id = ? AND contract_id = ? AND product_id IS NULL`,
+        )
+        .bind(input.productId, input.now, item.id, current.id),
+      this.db
+        .prepare(
+          `UPDATE contract SET updated_at = ?, row_version = row_version + 1
+           WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
+        )
+        .bind(input.now, current.id, input.rowVersion),
+    ];
     await runGuardedBatch(this.db, statements);
     return this.get(input.id);
   }
@@ -1301,12 +1258,6 @@ export class ContractService {
       );
     }
     const receivableTarget = contractReceivableTargetCents(current);
-    if (receivableTarget <= 0) {
-      throw new AppError(
-        'CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE',
-        '实际合同额是 0 元，不能签署。请先填写实际合同额。',
-      );
-    }
     if (items.length > 0) {
       const itemTotal = items.reduce((total, item) => total + item.amount_cents, 0);
       if (!Number.isSafeInteger(itemTotal) || itemTotal !== current.amount_cents) {
@@ -1357,7 +1308,7 @@ export class ContractService {
     if (activePlanCount > 0 && activePlanTotal !== receivableTarget) {
       throw new AppError(
         'PAYMENT_PLAN_TOTAL_MISMATCH',
-        `未取消回款计划合计 ${formatYuan(activePlanTotal)}，实际合同额 ${formatYuan(receivableTarget)}，两边必须一致。请先调整回款计划再签署。`,
+        `未取消回款计划合计 ${formatYuan(activePlanTotal)}，合同金额 ${formatYuan(receivableTarget)}，两边必须一致。请先调整回款计划再签署。`,
       );
     }
 
@@ -1397,7 +1348,7 @@ export class ContractService {
       requireCondition: {
         sql: `(SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment
                WHERE contract_id = ? AND cancelled_at IS NULL)
-              = (SELECT actual_amount_cents FROM contract WHERE id = ?)`,
+              = (SELECT ${CONTRACT_RECEIVABLE_TARGET_SQL} FROM contract c WHERE c.id = ?)`,
         params: [current.id, current.id],
       },
     });
@@ -1581,7 +1532,7 @@ export class ContractService {
       if (!canOverride) {
         throw new AppError(
           'CONTRACT_HAS_EFFECTIVE_RECEIPTS',
-          '到款还没达到实际合同额，不能完成。管理员可填写原因后提前完成。',
+          '到款还没达到合同金额，不能完成。管理员可填写原因后提前完成。',
         );
       }
     }

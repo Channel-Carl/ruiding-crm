@@ -24,11 +24,14 @@ const PRODUCT_SORT = new Set(['brand', 'model', 'category', 'updated_at', 'id'])
 
 catalogRoutes.get('/products', requireAuth, async (c) => {
   const sort = c.req.query('sort') ?? 'brand';
+  const supplierIdStr = c.req.query('supplierId');
+  const supplierId = supplierIdStr ? queryInt(supplierIdStr, 0, 1, 100000000) : undefined;
   const data = await new ProductService(c.env.DB).list({
     q: c.req.query('q')?.trim() || undefined,
     brand: c.req.query('brand')?.trim() || undefined,
     category: c.req.query('category')?.trim() || undefined,
     inventoryMode: c.req.query('inventoryMode')?.trim() || undefined,
+    supplierId: supplierId || undefined,
     includeInactive: queryFlag(c.req.query('includeInactive')),
     sort: PRODUCT_SORT.has(sort) ? sort : 'brand',
     page: queryInt(c.req.query('page'), 1, 1, 10000),

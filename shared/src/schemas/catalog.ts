@@ -3,6 +3,17 @@ import { z } from 'zod';
 export const INVENTORY_MODES = ['serial', 'batch', 'none'] as const;
 export type InventoryMode = (typeof INVENTORY_MODES)[number];
 
+export const productSupplierItemSchema = z.object({
+  id: z.number().int().positive(),
+  supplierId: z.number().int().positive(),
+  supplierName: z.string(),
+  isDefault: z.boolean(),
+  supplierProductCode: z.string().nullable().optional(),
+  remark: z.string().nullable().optional(),
+});
+
+export type ProductSupplierItem = z.infer<typeof productSupplierItemSchema>;
+
 export const productPublicSchema = z.object({
   id: z.number().int().positive(),
   brand: z.string(),
@@ -13,6 +24,9 @@ export const productPublicSchema = z.object({
   inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
   unit: z.string().nullable().optional(),
   createsCustomerAsset: z.boolean().default(true),
+  supplierId: z.number().int().positive().nullable().optional(),
+  supplierName: z.string().nullable().optional(),
+  suppliers: z.array(productSupplierItemSchema).default([]),
   isActive: z.boolean(),
   rowVersion: z.number().int().positive(),
   createdAt: z.string(),
@@ -20,6 +34,12 @@ export const productPublicSchema = z.object({
 });
 
 export type ProductPublic = z.infer<typeof productPublicSchema>;
+
+export const productSupplierInputSchema = z.object({
+  supplierId: z.number().int().positive(),
+  isDefault: z.boolean().default(false),
+  remark: z.string().max(200).nullable().optional(),
+});
 
 export const createProductRequestSchema = z.object({
   brand: z.string().max(100).optional(),
@@ -30,6 +50,8 @@ export const createProductRequestSchema = z.object({
   inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
   unit: z.string().trim().max(20).nullable().optional(),
   createsCustomerAsset: z.boolean().optional(),
+  supplierId: z.number().int().positive().nullable().optional(),
+  suppliers: z.array(productSupplierInputSchema).optional(),
 });
 
 export const patchProductRequestSchema = z.object({
@@ -41,6 +63,8 @@ export const patchProductRequestSchema = z.object({
   inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
   unit: z.string().trim().max(20).nullable().optional(),
   createsCustomerAsset: z.boolean().optional(),
+  supplierId: z.number().int().positive().nullable().optional(),
+  suppliers: z.array(productSupplierInputSchema).optional(),
   rowVersion: z.number().int().positive(),
 });
 

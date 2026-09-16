@@ -111,7 +111,7 @@ defineExpose({
       <strong>{{ paymentProgress }}% <small>已回款</small></strong>
     </div>
     <div class="payment-summary">
-      <span>实际合同额 {{ yuan(amountCents) }} 元</span>
+      <span>应收（合同金额） {{ yuan(amountCents) }} 元</span>
       <span>已回 {{ yuan(receivedTotalCents) }} 元</span>
       <span>未收 {{ yuan(outstandingCents) }} 元</span>
     </div>

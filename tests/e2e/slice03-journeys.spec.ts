@@ -52,9 +52,15 @@ async function loginAdmin(page: Page) {
   await login(page, ADMIN.username, ADMIN.password);
 }
 
-async function seedWorld(
-  page: Page,
-): Promise<{ oppAId: number; oppBId: number; contractId: number }> {
+async function seedWorld(page: Page): Promise<{
+  oppAId: number;
+  oppBId: number;
+  contractId: number;
+  instrumentProductId: number;
+  instrumentBrand: string;
+  instrumentModel: string;
+  accessoryProductId: number;
+}> {
   const suffix = worldSequence === 0 ? '' : `-${worldSequence}`;
   worldSequence += 1;
   const postOrg = await api<{ data?: { id: number }; error?: { message: string } }>(
@@ -92,7 +98,50 @@ async function seedWorld(
   expect(contract.status, contract.data.error?.message ?? 'create contract').toBe(201);
   const contractId = contract.data.data.id;
 
-  return { oppAId, oppBId, contractId };
+  // 合同明细只能挂产品库产品，且产品必须已配置库存管理方式。
+  // 品牌型号带本轮 STAMP，避免多次运行命中唯一约束。
+  const instrumentBrand = `PB${STAMP}${suffix}`;
+  const instrumentModel = `PM${STAMP}${suffix}`;
+  const instrument = await api<{ data: { id: number }; error?: { message: string } }>(
+    page,
+    '/api/v1/products',
+    {
+      method: 'POST',
+      data: {
+        brand: instrumentBrand,
+        model: instrumentModel,
+        name: `主机产品${suffix}`,
+        category: '测试',
+        inventoryMode: 'serial',
+      },
+    },
+  );
+  expect(instrument.status, instrument.data.error?.message ?? 'create instrument').toBe(201);
+  const accessory = await api<{ data: { id: number }; error?: { message: string } }>(
+    page,
+    '/api/v1/products',
+    {
+      method: 'POST',
+      data: {
+        brand: `AB${STAMP}${suffix}`,
+        model: `AM${STAMP}${suffix}`,
+        name: `配件产品${suffix}`,
+        category: '测试',
+        inventoryMode: 'batch',
+      },
+    },
+  );
+  expect(accessory.status, accessory.data.error?.message ?? 'create accessory').toBe(201);
+
+  return {
+    oppAId,
+    oppBId,
+    contractId,
+    instrumentProductId: (instrument.data as { data: { id: number } }).data.id,
+    instrumentBrand,
+    instrumentModel,
+    accessoryProductId: (accessory.data as { data: { id: number } }).data.id,
+  };
 }
 
 test('3D-1/2/5: draft preserves explicit amounts, reports mismatches, then signs after correction', async ({
@@ -136,6 +185,7 @@ test('3D-1/2/5: draft preserves explicit amounts, reports mismatches, then signs
       items: [
         {
           seqNo: 1,
+          productId: world.instrumentProductId,
           brandSnapshot: 'PB',
           modelSnapshot: 'PM',
           description: '主机（虚构）',
@@ -162,6 +212,7 @@ test('3D-1/2/5: draft preserves explicit amounts, reports mismatches, then signs
         items: [
           {
             seqNo: 1,
+            productId: world.instrumentProductId,
             brandSnapshot: 'PB',
             modelSnapshot: 'PM',
             description: '主机（虚构）',
@@ -170,6 +221,7 @@ test('3D-1/2/5: draft preserves explicit amounts, reports mismatches, then signs
           },
           {
             seqNo: 2,
+            productId: world.accessoryProductId,
             brandSnapshot: 'ACC',
             modelSnapshot: 'AC',
             description: '配件包（虚构）',
@@ -255,13 +307,14 @@ test('3D-6: signing saves locally added product lines before the status transiti
 
   await page.goto(`/contracts/${world.contractId}`);
   await expect(page.getByRole('heading', { name: '产品明细' })).toBeVisible();
-  await page.getByRole('button', { name: '添加产品行' }).click();
+  // 明细行只能从产品库选：打开选择弹窗并挑中本轮的仪器产品。
+  await page.getByRole('button', { name: '从产品库添加产品' }).click();
+  const picker = page.getByRole('dialog').filter({ hasText: '从产品库选择' });
+  await picker.getByPlaceholder('搜索品牌/型号/名称').fill(world.instrumentBrand);
+  await picker.locator('.el-table__body tbody tr').first().click();
   const productInputs = page.locator('#contract-products input');
-  await productInputs.nth(0).fill('Auto');
-  await productInputs.nth(1).fill('Save-1');
-  await productInputs.nth(2).fill('签署时保存的产品');
-  await productInputs.nth(3).fill('2');
-  await productInputs.nth(4).fill('1500');
+  await productInputs.nth(0).fill('2');
+  await productInputs.nth(1).fill('1500');
 
   await page.getByRole('button', { name: '签署' }).click();
   await page.getByRole('dialog').last().getByRole('button', { name: '确认签署' }).click();
@@ -277,8 +330,8 @@ test('3D-6: signing saves locally added product lines before the status transiti
   expect(signed.data.data.amountCents).toBe(300000);
   expect(signed.data.data.items).toHaveLength(1);
   expect(signed.data.data.items[0]).toMatchObject({
-    brandSnapshot: 'Auto',
-    modelSnapshot: 'Save-1',
+    brandSnapshot: world.instrumentBrand,
+    modelSnapshot: world.instrumentModel,
     quantity: 2,
   });
 });
@@ -297,10 +350,7 @@ test('3D-7: draft edit chains write responses instead of stale cross-request rea
   let writeCount = 0;
   page.on('request', (request) => {
     const url = new URL(request.url());
-    if (
-      url.pathname.startsWith(detailPath) &&
-      ['PATCH', 'PUT'].includes(request.method())
-    ) {
+    if (url.pathname.startsWith(detailPath) && ['PATCH', 'PUT'].includes(request.method())) {
       writeCount += 1;
     }
   });

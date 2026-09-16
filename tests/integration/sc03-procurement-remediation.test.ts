@@ -90,6 +90,7 @@ describe('SC-03 整改：采购成本隔离、收货守卫与关键动作', () =
     expect(list.data.items).toHaveLength(1);
     expect(list.data.items[0].currency).toBe('USD');
     expect(list.data.items[0].total_amount_cents).toBe(24690);
+    expect(list.data.items[0].product_brands).toBe('FIX');
 
     const detailResponse = await call(`/api/v1/purchase-orders/${PO_ID}`, buyerToken);
     expect(detailResponse.status).toBe(200);
@@ -97,6 +98,7 @@ describe('SC-03 整改：采购成本隔离、收货守卫与关键动作', () =
       data: { order: Record<string, unknown>; items: Array<Record<string, unknown>> };
     };
     expect(detail.data.order.currency).toBe('USD');
+    expect(detail.data.order.product_brands).toBe('FIX');
     expect(detail.data.items[0].unit_price_cents).toBe(12345);
 
     const adminResponse = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken);
@@ -189,5 +191,151 @@ describe('SC-03 整改：采购成本隔离、收货守卫与关键动作', () =
       body: JSON.stringify({ reason: '越权测试', rowVersion: 2, idempotencyKey: 'sc03-reverse-forbidden' }),
     });
     expect(forbiddenReverse.status).toBe(403);
+  });
+
+  it('支持修改采购单并核算进口设备人民币价格，且守卫已收货明细不可删改超限', async () => {
+    // 1. 新建进口外币采购单，不传 fxRate，验证成功创建并默认为待核算 (fx_rate=100_000_000)
+    const createImportPoRes = await call('/api/v1/purchase-orders', adminToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        supplierId: SUPPLIER_ID,
+        currency: 'USD',
+        expectedDeliveryDate: '2026-10-01',
+        items: [
+          {
+            productId: PRODUCT_ID,
+            orderedQuantity: 2,
+            unitPriceCents: 50000,
+          },
+        ],
+      }),
+    });
+    expect(createImportPoRes.status).toBe(201);
+    const importPoData = (await createImportPoRes.json()) as { data: { id: number } };
+    const importPoId = importPoData.data.id;
+
+    const detailBefore = await call(`/api/v1/purchase-orders/${importPoId}`, adminToken);
+    const detailBeforeJson = (await detailBefore.json()) as {
+      data: {
+        order: { fx_rate: number; total_amount_cents: number; row_version: number };
+        items: Array<{ id: number; unit_price_cents: number; fx_rate: number }>;
+      };
+    };
+    expect(detailBeforeJson.data.order.fx_rate).toBe(100_000_000);
+    expect(detailBeforeJson.data.order.total_amount_cents).toBe(100000);
+    const createdItemId = detailBeforeJson.data.items[0]!.id;
+
+    // 2. 草稿期修改采购单（修改交期、备注与价格核算）
+    const updateDraftRes = await call(`/api/v1/purchase-orders/${importPoId}`, adminToken, {
+      method: 'PUT',
+      body: JSON.stringify({
+        expectedDeliveryDate: '2026-10-15',
+        remark: '修改交期与核算备注',
+        rowVersion: detailBeforeJson.data.order.row_version,
+        items: [
+          {
+            id: createdItemId,
+            productId: PRODUCT_ID,
+            orderedQuantity: 2,
+            unitPriceCents: 50000,
+            fxRate: 720_000_000,
+          },
+        ],
+      }),
+    });
+    expect(updateDraftRes.status).toBe(200);
+
+    const detailAfter = await call(`/api/v1/purchase-orders/${importPoId}`, adminToken);
+    const detailAfterJson = (await detailAfter.json()) as {
+      data: {
+        order: { fx_rate: number; expected_delivery_date: string; row_version: number };
+        items: Array<{ fx_rate: number }>;
+      };
+    };
+    expect(detailAfterJson.data.order.fx_rate).toBe(720_000_000);
+    expect(detailAfterJson.data.order.expected_delivery_date).toBe('2026-10-15');
+    expect(detailAfterJson.data.items[0]!.fx_rate).toBe(720_000_000);
+
+    // 3. 对已有收货记录的采购单 PO_ID 进行修改与守卫测试
+    const poFixDetail = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken);
+    const poFixJson = (await poFixDetail.json()) as {
+      data: { order: { row_version: number }; items: Array<{ id: number; product_id: number; ordered_quantity: number }> };
+    };
+    const poFixVersion = poFixJson.data.order.row_version;
+
+    // 守卫1：试图将已收货的产品采购数量调小至小于已收数量（1台） -> 422
+    const failQtyRes = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken, {
+      method: 'PUT',
+      body: JSON.stringify({
+        rowVersion: poFixVersion,
+        items: [
+          {
+            id: PO_ITEM_ID,
+            productId: PRODUCT_ID,
+            orderedQuantity: 0,
+            unitPriceCents: 12345,
+          },
+        ],
+      }),
+    });
+    expect(failQtyRes.status).toBe(422);
+
+    // 守卫2：试图删除已有收货记录的产品明细行 -> 422
+    const failDeleteRes = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken, {
+      method: 'PUT',
+      body: JSON.stringify({
+        rowVersion: poFixVersion,
+        items: [
+          {
+            productId: PRODUCT_ID,
+            orderedQuantity: 5,
+            unitPriceCents: 1000,
+          },
+        ],
+      }),
+    });
+    expect(failDeleteRes.status).toBe(422);
+
+    // 守卫3：并发冲突/乐观锁版本错误 -> 409
+    const conflictRes = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken, {
+      method: 'PUT',
+      body: JSON.stringify({
+        rowVersion: 99999,
+        items: [
+          {
+            id: PO_ITEM_ID,
+            productId: PRODUCT_ID,
+            orderedQuantity: 2,
+            unitPriceCents: 12345,
+          },
+        ],
+      }),
+    });
+    expect(conflictRes.status).toBe(409);
+
+    // 成功修改与核算：已收货采购单更新人民币价格与汇率
+    const successSettleRes = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken, {
+      method: 'PUT',
+      body: JSON.stringify({
+        rowVersion: poFixVersion,
+        items: [
+          {
+            id: PO_ITEM_ID,
+            productId: PRODUCT_ID,
+            orderedQuantity: 2,
+            unitPriceCents: 12345,
+            fxRate: 725_000_000,
+          },
+        ],
+      }),
+    });
+    expect(successSettleRes.status).toBe(200);
+
+    const settledDetail = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken);
+    const settledJson = (await settledDetail.json()) as {
+      data: { order: { fx_rate: number }; items: Array<{ fx_rate: number }> };
+    };
+    expect(settledJson.data.order.fx_rate).toBe(725_000_000);
+    expect(settledJson.data.items[0]!.fx_rate).toBe(725_000_000);
   });
 });

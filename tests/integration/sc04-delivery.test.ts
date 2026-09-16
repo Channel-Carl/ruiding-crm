@@ -126,8 +126,8 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
 
     // 采购入库一台现货序列号设备
     const invRes = await env.DB.prepare(`
-      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
-      VALUES ('RD', 'SC04-CHROM', 'SN-SC04-001', 'SN-SC04-001', ?, ?, 'company', 'company', 'sale', 'qualified', 1, '${NOW}', '${NOW}')
+      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, ownership, custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at)
+      VALUES ('RD', 'SC04-CHROM', 'SN-SC04-001', 'SN-SC04-001', ?, ?, 'company', 'company', 'sale', 'qualified', '2026-01-01', 1, '${NOW}', '${NOW}')
       RETURNING id
     `).bind(productId, supplierId).first<{ id: number }>();
     const invItemId = invRes!.id;
@@ -286,8 +286,8 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
 
     // 入库第二台设备
     const invRes = await env.DB.prepare(`
-      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, ownership, custody_status, intended_use, quality_status, row_version, created_at, updated_at)
-      VALUES ('RD', 'SC04-CHROM', 'SN-SC04-002', 'SN-SC04-002', ?, ?, 'company', 'company', 'sale', 'qualified', 1, '${NOW}', '${NOW}')
+      INSERT INTO inventory_item (brand, model, serial_no, normalized_serial_no, product_id, supplier_id, ownership, custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at)
+      VALUES ('RD', 'SC04-CHROM', 'SN-SC04-002', 'SN-SC04-002', ?, ?, 'company', 'company', 'sale', 'qualified', '2026-01-01', 1, '${NOW}', '${NOW}')
       RETURNING id
     `).bind(prod.id, sup.id).first<{ id: number }>();
     const invItemId = invRes!.id;

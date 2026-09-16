@@ -198,4 +198,67 @@ describe('product and research topic catalog', () => {
     expect(selector.data.some((item) => item.id === rootId)).toBe(false);
     expect(selector.data.some((item) => item.name === '土壤呼吸')).toBe(true);
   });
+
+  it('C05: multi-channel suppliers (direct manufacturer + general agent) and query filtering', async () => {
+    const adminCookie = await setupAdmin();
+
+    // Create 2 suppliers
+    const s1Res = await call('/api/v1/suppliers', {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: JSON.stringify({
+        name: '原厂制造仪器商',
+        countryRegion: 'CN',
+        defaultCurrency: 'CNY',
+      }),
+    });
+    expect(s1Res.status).toBe(201);
+    const s1 = ((await s1Res.json()) as { data: { id: number } }).data;
+
+    const s2Res = await call('/api/v1/suppliers', {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: JSON.stringify({
+        name: '大中华区总代贸易商',
+        countryRegion: 'CN',
+        defaultCurrency: 'CNY',
+      }),
+    });
+    expect(s2Res.status).toBe(201);
+    const s2 = ((await s2Res.json()) as { data: { id: number } }).data;
+
+    // Create product with both suppliers
+    const created = await call('/api/v1/products', {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: JSON.stringify({
+        brand: 'MultiBrand',
+        model: 'MB-2000',
+        name: '多渠道色谱仪',
+        category: '色谱',
+        suppliers: [
+          { supplierId: s1.id, isDefault: true, remark: '直采原厂' },
+          { supplierId: s2.id, isDefault: false, remark: '国内总代' },
+        ],
+      }),
+    });
+    expect(created.status).toBe(201);
+    const prod = ((await created.json()) as { data: { id: number; supplierId: number; suppliers: Array<{ supplierId: number; isDefault: boolean; remark: string }> } }).data;
+    expect(prod.supplierId).toBe(s1.id);
+    expect(prod.suppliers.length).toBe(2);
+    expect(prod.suppliers.find((s) => s.supplierId === s1.id)?.isDefault).toBe(true);
+    expect(prod.suppliers.find((s) => s.supplierId === s2.id)?.isDefault).toBe(false);
+
+    // Query by default supplier s1
+    const listS1 = await call(`/api/v1/products?supplierId=${s1.id}`, { headers: { Cookie: adminCookie } });
+    expect(listS1.status).toBe(200);
+    const itemsS1 = ((await listS1.json()) as { data: { items: Array<{ id: number }> } }).data.items;
+    expect(itemsS1.some((it) => it.id === prod.id)).toBe(true);
+
+    // Query by secondary supplier s2 (domestic general agent)
+    const listS2 = await call(`/api/v1/products?supplierId=${s2.id}`, { headers: { Cookie: adminCookie } });
+    expect(listS2.status).toBe(200);
+    const itemsS2 = ((await listS2.json()) as { data: { items: Array<{ id: number }> } }).data.items;
+    expect(itemsS2.some((it) => it.id === prod.id)).toBe(true);
+  });
 });

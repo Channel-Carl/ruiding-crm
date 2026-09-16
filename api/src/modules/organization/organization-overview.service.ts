@@ -129,7 +129,8 @@ export class OrganizationOverviewService {
       id: actor.id,
       isAdmin: actor.is_admin,
     });
-    const paymentStatusVisible = access.actualAmount && access.paymentStatus;
+    // 未收 = 合同金额 − 有效到款：需要合同金额权限与回款权限同时具备。
+    const paymentStatusVisible = access.amount && access.paymentStatus;
     if (ids.length === 0) {
       return { items: [], total: 0 };
     }

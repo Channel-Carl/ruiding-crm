@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   INVENTORY_MODE_LABELS,
   OPENING_BALANCE_STATUS_LABELS,
+  beijingToday,
   labelOf,
   parseCurrencyAmount,
   type OpeningBalancePublic,
@@ -63,6 +64,7 @@ const createForm = ref({
   productId: undefined as number | undefined,
   quantity: 1,
   unitCostText: '0',
+  inboundDate: beijingToday(),
   notes: '',
 });
 
@@ -73,7 +75,13 @@ const selectedProduct = computed(() =>
 async function openCreate() {
   createOpen.value = true;
   createError.value = '';
-  createForm.value = { productId: undefined, quantity: 1, unitCostText: '0', notes: '' };
+  createForm.value = {
+    productId: undefined,
+    quantity: 1,
+    unitCostText: '0',
+    inboundDate: beijingToday(),
+    notes: '',
+  };
   if (productOptions.value.length === 0) {
     const res = await listProducts({ page: 1, pageSize: 200 });
     productOptions.value = res.items.filter(
@@ -96,6 +104,10 @@ async function submitCreate() {
     createError.value = '请选择已配置库存模式的产品';
     return;
   }
+  if (!createForm.value.inboundDate) {
+    createError.value = '请选择入库时间';
+    return;
+  }
   creating.value = true;
   createError.value = '';
   try {
@@ -105,6 +117,7 @@ async function submitCreate() {
       quantity: createForm.value.quantity,
       unitCostCents: parseCurrencyAmount(createForm.value.unitCostText, 'CNY'),
       currency: 'CNY',
+      inboundDate: beijingToday(),
       notes: createForm.value.notes.trim() || undefined,
     });
     ElMessage.success('期初记录已保存为草稿，请在列表中确认建账');
@@ -222,6 +235,9 @@ onMounted(() => {
         <el-table-column label="单位成本" width="120" align="right">
           <template #default="{ row }">{{ yuan(row.unitCostCents) }}</template>
         </el-table-column>
+        <el-table-column label="入库时间" width="120">
+          <template #default="{ row }">{{ row.inboundDate }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="row.status === 'confirmed' ? 'success' : 'info'" size="small">
@@ -304,6 +320,15 @@ onMounted(() => {
             {{ labelOf(INVENTORY_MODE_LABELS, selectedProduct.inventoryMode) }}
           </el-tag>
           <span v-else style="color: #909399">选择产品后自动带出</span>
+        </el-form-item>
+        <el-form-item label="入库时间" required>
+          <el-date-picker
+            v-model="createForm.inboundDate"
+            type="date"
+            placeholder="选择入库日期"
+            value-format="YYYY-MM-DD"
+            style="width: 100%"
+          />
         </el-form-item>
         <el-form-item label="数量" required>
           <el-input-number v-model="createForm.quantity" :min="1" />

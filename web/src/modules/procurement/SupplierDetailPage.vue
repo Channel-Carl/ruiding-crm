@@ -2,18 +2,21 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ArrowLeft, Edit, Delete } from '@element-plus/icons-vue';
+import { ArrowLeft, Edit, Delete, RefreshRight } from '@element-plus/icons-vue';
 import {
   SUPPORTED_CURRENCIES,
   CURRENCY_CONFIG,
   type CurrencyCode,
   type SupplierPublic,
+  type ProductPublic,
 } from '@ruiding/shared';
 import {
   archiveSupplier,
   getSupplier,
   patchSupplier,
+  restoreSupplier,
 } from '../../api/supplier';
+import { listProducts } from '../../api/catalog';
 import { formatApiError } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -24,13 +27,15 @@ const auth = useAuthStore();
 
 const supplierId = computed(() => Number(route.params.id));
 const canEdit = computed(() => auth.canEdit('procurement'));
-const canArchive = computed(
-  () => auth.account?.permissions.some((p) => p.module === 'procurement' && p.canArchive) ?? false,
-);
+const canArchive = computed(() => auth.canArchive('procurement'));
+const isArchived = computed(() => Boolean(supplier.value?.archivedAt));
 
 const supplier = ref<SupplierPublic | null>(null);
 const loading = ref(false);
 const errorMessage = ref('');
+
+const products = ref<ProductPublic[]>([]);
+const productsLoading = ref(false);
 
 const editorOpen = ref(false);
 const form = ref({
@@ -43,12 +48,44 @@ const form = ref({
   remark: '',
 });
 
+async function loadProducts() {
+  if (!supplierId.value) return;
+  productsLoading.value = true;
+  try {
+    const res = await listProducts({
+      supplierId: supplierId.value,
+      includeInactive: true,
+      pageSize: 100,
+    });
+    products.value = res.items;
+  } catch {
+    // 忽略加载错误
+  } finally {
+    productsLoading.value = false;
+  }
+}
+
+function getSupplierRole(product: ProductPublic): { isDefault: boolean; remark: string } {
+  const match = product.suppliers?.find((s) => s.supplierId === supplierId.value);
+  if (match) {
+    return {
+      isDefault: match.isDefault,
+      remark: match.remark || (match.isDefault ? '直采原厂 (默认)' : '国内总代'),
+    };
+  }
+  return {
+    isDefault: product.supplierId === supplierId.value,
+    remark: product.supplierId === supplierId.value ? '直采原厂 (默认)' : '国内渠道',
+  };
+}
+
 async function load() {
   if (!supplierId.value) return;
   loading.value = true;
   errorMessage.value = '';
   try {
     supplier.value = await getSupplier(supplierId.value);
+    void loadProducts();
   } catch (error) {
     errorMessage.value = formatApiError(error, '无法加载供应商详情');
   } finally {
@@ -96,19 +133,39 @@ async function save() {
 }
 
 async function onArchive() {
-  if (!supplier.value) return;
+  if (!supplier.value || isArchived.value) return;
   try {
-    await ElMessageBox.confirm(
-      `确认归档供应商「${supplier.value.name}」？`,
-      '归档确认',
-      { type: 'warning', confirmButtonText: '确认归档', confirmButtonClass: 'el-button--danger' },
+    const { value: reason } = await ElMessageBox.prompt(
+      '请输入归档原因（选填）：',
+      `归档供应商「${supplier.value.name}」`,
+      {
+        confirmButtonText: '确认归档',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
     );
-    await archiveSupplier(supplier.value.id, supplier.value.rowVersion);
+    supplier.value = await archiveSupplier(supplier.value.id, supplier.value.rowVersion, reason?.trim() || undefined);
     ElMessage.success('供应商已归档');
-    void router.push('/suppliers');
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error(formatApiError(error, '归档失败'));
+    }
+  }
+}
+
+async function onRestore() {
+  if (!supplier.value || !isArchived.value) return;
+  try {
+    const { value: reason } = await ElMessageBox.prompt(
+      '请输入恢复原因（选填）：',
+      `恢复供应商「${supplier.value.name}」`,
+      { confirmButtonText: '确认恢复', cancelButtonText: '取消' },
+    );
+    supplier.value = await restoreSupplier(supplier.value.id, supplier.value.rowVersion, reason?.trim() || undefined);
+    ElMessage.success('供应商已恢复');
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(formatApiError(error, '恢复失败'));
     }
   }
 }
@@ -128,8 +185,9 @@ async function onArchive() {
           <div class="head-info">
             <div class="title-row">
               <h1>{{ supplier.name }}</h1>
-              <el-tag :type="supplier.isActive ? 'success' : 'info'">
-                {{ supplier.isActive ? '正常启用' : '已停用/归档' }}
+              <el-tag v-if="isArchived" type="info" effect="plain">已归档</el-tag>
+              <el-tag v-else :type="supplier.isActive ? 'success' : 'info'">
+                {{ supplier.isActive ? '正常启用' : '已停用' }}
               </el-tag>
               <el-tag type="warning">{{ supplier.defaultCurrency }} ({{ CURRENCY_CONFIG[supplier.defaultCurrency]?.name }})</el-tag>
             </div>
@@ -140,8 +198,13 @@ async function onArchive() {
             </div>
           </div>
           <div class="actions">
-            <el-button v-if="canEdit" :icon="Edit" @click="openEdit">编辑</el-button>
-            <el-button v-if="canArchive" type="danger" plain :icon="Delete" @click="onArchive">归档</el-button>
+            <template v-if="isArchived">
+              <el-button v-if="canArchive" type="primary" :icon="RefreshRight" @click="onRestore">恢复供应商</el-button>
+            </template>
+            <template v-else>
+              <el-button v-if="canEdit" :icon="Edit" @click="openEdit">编辑</el-button>
+              <el-button v-if="canArchive" type="danger" plain :icon="Delete" @click="onArchive">归档</el-button>
+            </template>
           </div>
         </div>
       </MotionReveal>
@@ -157,6 +220,59 @@ async function onArchive() {
             </el-descriptions-item>
             <el-descriptions-item label="备注说明" :span="2">{{ supplier.remark || '无' }}</el-descriptions-item>
           </el-descriptions>
+        </el-card>
+      </MotionReveal>
+
+      <MotionReveal :content-key="supplier ? `supplier-products-${supplier.id}` : 'loading-products'" :delay="80">
+        <el-card shadow="never" style="margin-top: 16px">
+          <template #header>
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <span style="font-weight: 600">供货 / 代理产品清单</span>
+              <el-tag size="small" type="info">共 {{ products.length }} 款产品</el-tag>
+            </div>
+          </template>
+
+          <el-table v-loading="productsLoading" :data="products" style="width: 100%">
+            <el-table-column prop="brand" label="品牌" width="140" />
+            <el-table-column prop="model" label="型号" width="160" />
+            <el-table-column prop="name" label="产品名称" min-width="200" />
+            <el-table-column label="供货身份 / 渠道" width="160">
+              <template #default="{ row }">
+                <el-tag
+                  :type="getSupplierRole(row).isDefault ? 'success' : 'info'"
+                  size="small"
+                >
+                  {{ getSupplierRole(row).remark }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="库存管理模式" width="130">
+              <template #default="{ row }">
+                <el-tag v-if="row.inventoryMode === 'serial'" type="success" size="small">序列号实物</el-tag>
+                <el-tag v-else-if="row.inventoryMode === 'batch'" type="primary" size="small">数量批次</el-tag>
+                <el-tag v-else-if="row.inventoryMode === 'none'" type="info" size="small">非库存品</el-tag>
+                <el-tag v-else type="warning" size="small">待配置</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.isActive ? 'success' : 'info'" size="small">
+                  {{ row.isActive ? '启用' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="100" align="right">
+              <template #default="{ row }">
+                <el-button
+                  link
+                  type="primary"
+                  @click="router.push({ path: '/products', query: { q: row.model } })"
+                >
+                  查看
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-card>
       </MotionReveal>
     </div>

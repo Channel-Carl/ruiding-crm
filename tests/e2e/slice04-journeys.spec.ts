@@ -80,6 +80,21 @@ async function seedSignedContract(
   expect(contract.status).toBe(201);
   const contractId = contract.data.data.id;
 
+  // 合同明细只能挂产品库产品，且产品必须已配置库存管理方式。
+  // 品牌型号需与其它 spec 造的产品区分开，避免唯一约束冲突。
+  const product = await api<{ data: { id: number } }>(page, '/api/v1/products', {
+    method: 'POST',
+    data: {
+      brand: `PB4F${instanceSuffix}`,
+      model: `PM4F${instanceSuffix}`,
+      name: `设备产品${instanceSuffix}`,
+      category: '测试',
+      inventoryMode: 'serial',
+    },
+  });
+  expect(product.status).toBe(201);
+  const productId = product.data.data.id;
+
   let detail = (
     await api<{ data: { rowVersion: number } }>(page, `/api/v1/contracts/${contractId}`)
   ).data.data;
@@ -106,6 +121,7 @@ async function seedSignedContract(
         items: [
           {
             seqNo: 1,
+            productId,
             brandSnapshot: 'PB',
             modelSnapshot: 'PM',
             description: '主机（虚构）',

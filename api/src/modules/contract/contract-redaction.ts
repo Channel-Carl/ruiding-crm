@@ -1,20 +1,26 @@
 import type { ContractFieldAccess } from '../../middleware/session';
 
+/**
+ * 合同金额口径字段：应收、未收、回款计划合计都等于或派生自合同金额，
+ * 必须与合同金额同权限，否则无合同金额权限的角色可用「未收 = 合同金额 − 到款」反推。
+ */
 const AMOUNT_KEYS = new Set([
   'amountCents',
   'unitPriceCents',
   'itemTotalCents',
   'amountDifferenceCents',
-]);
-const ACTUAL_AMOUNT_KEYS = new Set([
-  'actualAmountCents',
   'plannedTotalCents',
   'outstandingCents',
   'planDifferenceCents',
 ]);
-const PAYMENT_KEYS = new Set(['installmentCount', 'receivedPct']);
-// 有效实收归回款权限；应收与未收同时要求回款权限和实际合同额权限。
-const RECEIVED_KEYS = new Set(['receivedCents', 'receivedTotalCents']);
+/** 实际合同额仅为字段本身，保留 `canViewActualAmount` 独立权限。 */
+const ACTUAL_AMOUNT_KEYS = new Set(['actualAmountCents']);
+/** 实收与到款数据归回款权限。 */
+const RECEIVED_KEYS = new Set(['receivedCents', 'receivedTotalCents', 'actualReceivedCents']);
+/** 回款期次数量属回款数据。 */
+const PAYMENT_KEYS = new Set(['installmentCount']);
+/** 回款进度 = 实收 ÷ 合同金额：缺任一权限都会泄露另一个数字。 */
+const PROGRESS_KEYS = new Set(['receivedPct']);
 
 function redactValue(value: unknown, access: ContractFieldAccess): unknown {
   if (Array.isArray(value)) {
@@ -40,12 +46,6 @@ function redactValue(value: unknown, access: ContractFieldAccess): unknown {
       target[key] = 0;
     } else if (!access.paymentStatus && RECEIVED_KEYS.has(key)) {
       target[key] = child === null ? null : 0;
-    } else if (
-      (!access.actualAmount || !access.paymentStatus) &&
-      ACTUAL_AMOUNT_KEYS.has(key) &&
-      key !== 'actualAmountCents'
-    ) {
-      target[key] = child === null ? null : 0;
     } else if (!access.amount && AMOUNT_KEYS.has(key)) {
       target[key] = child === null ? null : 0;
     } else if (!access.actualAmount && ACTUAL_AMOUNT_KEYS.has(key)) {
@@ -54,17 +54,15 @@ function redactValue(value: unknown, access: ContractFieldAccess): unknown {
       target[key] = null;
     } else if (!access.paymentStatus && key === 'payment') {
       continue;
-    } else if (
-      (!access.paymentStatus || (key === 'receivedPct' && !access.actualAmount)) &&
-      PAYMENT_KEYS.has(key)
-    ) {
+    } else if (!access.paymentStatus && PAYMENT_KEYS.has(key)) {
+      target[key] = typeof child === 'boolean' ? false : child === null ? null : 0;
+    } else if (PROGRESS_KEYS.has(key) && (!access.paymentStatus || !access.amount)) {
       target[key] = typeof child === 'boolean' ? false : child === null ? null : 0;
     } else if (key === 'warnings' && Array.isArray(child)) {
       target[key] = child.filter(
         (warning) =>
           typeof warning !== 'string' ||
           ((access.amount || !warning.includes('合同金额')) &&
-            (access.actualAmount || !warning.includes('实际合同额')) &&
             (access.paymentStatus || !/(回款|实收|计划总额)/.test(warning))),
       );
     } else if (key === 'missingItems' && Array.isArray(child)) {
@@ -90,13 +88,13 @@ export function redactContractData<T>(value: T, access: ContractFieldAccess): T 
 }
 
 /**
- * 回款期次金额由实际合同额派生（各期合计 = 实际合同额），无实际合同额权限时隐藏；
+ * 回款期次金额由合同金额派生（各期合计 = 合同金额），无合同金额权限时隐藏；
  * 实收/到款金额归回款权限，本函数不处理。
  */
 export function redactInstallmentAmounts<
   T extends { amountCents: number; outstandingCents: number },
 >(item: T, access: ContractFieldAccess): T {
-  if (access.actualAmount) return item;
+  if (access.amount) return item;
   return { ...item, amountCents: 0, outstandingCents: 0 };
 }
 
@@ -108,8 +106,8 @@ export function redactReceivableList<T extends { items: Array<Record<string, unk
     ...value,
     items: value.items.map((item) => ({
       ...item,
-      ...(!access.amount ? { amountCents: 0 } : {}),
-      ...(!access.actualAmount ? { actualAmountCents: 0, outstandingCents: 0 } : {}),
+      ...(!access.amount ? { amountCents: 0, outstandingCents: 0 } : {}),
+      ...(!access.actualAmount ? { actualAmountCents: 0 } : {}),
       ...(access.buyer ? {} : { buyerName: null }),
     })),
   };
@@ -125,8 +123,8 @@ export function redactReceivableSummary<T extends Record<string, unknown>>(
         const row = month as Record<string, unknown>;
         return {
           ...row,
-          ...(access.actualAmount ? {} : { signedCents: 0 }),
-          ...(access.paymentStatus ? {} : { receivedCents: 0 }),
+          ...(access.amount ? {} : { signedCents: 0 }),
+          ...(access.paymentStatus ? {} : { receivedCents: 0, actualReceivedCents: 0 }),
         };
       })
     : value.months;
@@ -134,15 +132,19 @@ export function redactReceivableSummary<T extends Record<string, unknown>>(
     ? value.collectionPeriods.map((period) => {
         if (typeof period !== 'object' || period === null) return period;
         const row = period as Record<string, unknown>;
-        return { ...row, ...(access.actualAmount ? {} : { dueCents: 0 }) };
+        return {
+          ...row,
+          ...(access.amount ? {} : { dueCents: 0 }),
+          ...(access.paymentStatus ? {} : { receivedCents: 0, receivedCount: 0, dueCount: 0 }),
+        };
       })
     : value.collectionPeriods;
-  if (access.actualAmount && access.paymentStatus) {
+  if (access.amount && access.paymentStatus) {
     return value;
   }
   return {
     ...value,
-    ...(access.actualAmount
+    ...(access.amount
       ? {}
       : {
           paidContractCount: 0,

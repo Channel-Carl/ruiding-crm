@@ -15,6 +15,7 @@ import {
   createSupplier,
   listSuppliers,
   patchSupplier,
+  restoreSupplier,
 } from '../../api/supplier';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
@@ -25,9 +26,7 @@ const router = useRouter();
 const auth = useAuthStore();
 
 const canEdit = computed(() => auth.canEdit('procurement'));
-const canArchive = computed(
-  () => auth.account?.permissions.some((p) => p.module === 'procurement' && p.canArchive) ?? false,
-);
+const canArchive = computed(() => auth.canArchive('procurement'));
 
 const items = ref<SupplierPublic[]>([]);
 const total = ref(0);
@@ -52,6 +51,7 @@ const { setQuery } = useListRouteQuery();
 const q = computed(() => String(route.query.q ?? ''));
 const defaultCurrency = computed(() => String(route.query.defaultCurrency ?? ''));
 const isActive = computed(() => (route.query.isActive !== undefined ? route.query.isActive === '1' : undefined));
+const includeArchived = computed(() => route.query.includeArchived === '1');
 const page = computed(() => Number(route.query.page ?? '1') || 1);
 
 async function load() {
@@ -63,6 +63,7 @@ async function load() {
       q: q.value || undefined,
       defaultCurrency: (defaultCurrency.value as CurrencyCode) || undefined,
       isActive: isActive.value,
+      includeArchived: includeArchived.value || undefined,
       page: page.value,
       pageSize: 20,
     });
@@ -82,7 +83,7 @@ onMounted(() => {
 });
 
 watch(
-  () => [q.value, defaultCurrency.value, isActive.value, page.value],
+  () => [q.value, defaultCurrency.value, isActive.value, includeArchived.value, page.value],
   () => {
     void load();
   },
@@ -170,6 +171,23 @@ async function onArchive(row: SupplierPublic) {
   }
 }
 
+async function onRestore(row: SupplierPublic) {
+  try {
+    const { value: reason } = await ElMessageBox.prompt(
+      '请输入恢复原因（选填）：',
+      `恢复供应商「${row.name}」`,
+      { confirmButtonText: '确认恢复', cancelButtonText: '取消' },
+    );
+    await restoreSupplier(row.id, row.rowVersion, reason?.trim() || undefined);
+    ElMessage.success('供应商已恢复');
+    await load();
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(formatApiError(error, '恢复失败'));
+    }
+  }
+}
+
 function goToDetail(id: number) {
   void router.push(`/suppliers/${id}`);
 }
@@ -223,6 +241,13 @@ function goToDetail(id: number) {
             <el-option label="正常" value="1" />
             <el-option label="停用" value="0" />
           </el-select>
+          <el-checkbox
+            :model-value="includeArchived"
+            style="margin-left: 8px"
+            @update:model-value="setQuery({ includeArchived: $event ? '1' : undefined, page: 1 })"
+          >
+            含已归档
+          </el-checkbox>
         </div>
       </el-card>
     </MotionReveal>
@@ -249,6 +274,52 @@ function goToDetail(id: number) {
               <el-link type="primary" @click="goToDetail(row.id)">{{ row.name }}</el-link>
             </template>
           </el-table-column>
+          <el-table-column label="代理 / 供货品牌" min-width="200">
+            <template #default="{ row }">
+              <div v-if="row.brands && row.brands.length > 0" class="supplier-brands-cell">
+                <div
+                  v-for="b in row.brands.slice(0, 2)"
+                  :key="b.brand"
+                  class="brand-tag-line"
+                >
+                  <span class="brand-name-text">{{ b.brand }}</span>
+                  <el-tag
+                    :type="b.isDefault ? 'success' : 'info'"
+                    size="small"
+                    effect="plain"
+                    class="brand-role-tag"
+                  >
+                    {{ b.remark || (b.isDefault ? '直采原厂' : '国内总代') }}
+                  </el-tag>
+                </div>
+                <el-popover
+                  v-if="row.brands.length > 2"
+                  placement="top-start"
+                  :width="260"
+                  trigger="hover"
+                >
+                  <template #reference>
+                    <el-link type="primary" :underline="false" style="font-size: 12px; margin-top: 2px">
+                      +{{ row.brands.length - 2 }} 个品牌
+                    </el-link>
+                  </template>
+                  <div class="popover-brands-list">
+                    <div
+                      v-for="b in row.brands"
+                      :key="b.brand"
+                      class="popover-brand-item"
+                    >
+                      <span style="font-weight: 500">{{ b.brand }}</span>
+                      <el-tag :type="b.isDefault ? 'success' : 'info'" size="small">
+                        {{ b.remark || (b.isDefault ? '直采原厂' : '国内总代') }}
+                      </el-tag>
+                    </div>
+                  </div>
+                </el-popover>
+              </div>
+              <span v-else style="color: var(--rd-muted)">-</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="countryRegion" label="国家/地区" width="100" />
           <el-table-column prop="contactName" label="联系人" width="120">
             <template #default="{ row }">{{ row.contactName || '-' }}</template>
@@ -261,19 +332,25 @@ function goToDetail(id: number) {
               <el-tag size="small" type="info">{{ row.defaultCurrency }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="95">
             <template #default="{ row }">
-              <el-tag :type="row.isActive ? 'success' : 'info'" size="small">
+              <el-tag v-if="row.archivedAt" type="info" size="small">已归档</el-tag>
+              <el-tag v-else :type="row.isActive ? 'success' : 'info'" size="small">
                 {{ row.isActive ? '正常' : '停用' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column v-if="canEdit" label="操作" width="140" fixed="right">
+          <el-table-column v-if="canEdit || canArchive" label="操作" width="140" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button v-if="canArchive" link type="danger" @click="onArchive(row)">
-                归档
-              </el-button>
+              <template v-if="row.archivedAt">
+                <el-button v-if="canArchive" link type="primary" @click="onRestore(row)">恢复</el-button>
+              </template>
+              <template v-else>
+                <el-button v-if="canEdit" link type="primary" @click="openEdit(row)">编辑</el-button>
+                <el-button v-if="canArchive" link type="danger" @click="onArchive(row)">
+                  归档
+                </el-button>
+              </template>
             </template>
           </el-table-column>
         </el-table>
@@ -367,5 +444,46 @@ function goToDetail(id: number) {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.supplier-brands-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.brand-tag-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.brand-name-text {
+  font-size: 13px;
+  color: var(--rd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
+.brand-role-tag {
+  font-size: 11px;
+  padding: 0 4px;
+  height: 20px;
+  line-height: 18px;
+}
+
+.popover-brands-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popover-brand-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
 }
 </style>

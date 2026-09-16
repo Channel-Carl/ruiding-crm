@@ -184,6 +184,8 @@ describe('SC-03: 采购、收货、合同履约缺口与供应分配集成测试
     expect(invData.items[0].custodyStatus).toBe('company');
     expect(invData.items[0].qualityStatus).toBe('qualified');
     expect(invData.items[0].isSellable).toBe(true);
+    // 入库日期取收货单上登记的收货日期，供先进先出选货使用
+    expect(invData.items[0].inboundDate).toBe('2026-09-12');
 
     // 10. 验证采购单明细状态为已收 1 台，未收 1 台
     const updatedPoRes = await call(`/api/v1/purchase-orders/${poId}`, {

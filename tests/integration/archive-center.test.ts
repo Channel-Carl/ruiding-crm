@@ -134,4 +134,186 @@ describe('archive center', () => {
     expect(taskBody.data.items.map((item) => item.id)).toEqual([task.data.id]);
     expect(activityBody.data.items.map((item) => item.id)).toEqual([activity.data.id]);
   });
+
+  it('archives, lists in archive center, and restores supplier and purchase order', async () => {
+    const cookie = await adminCookie();
+    const stamp = Date.now();
+
+    // 1. Supplier archive & restore
+    const supplierRes = await call('/api/v1/suppliers', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        name: `归档测试供应商-${stamp}`,
+        countryRegion: 'CN',
+        defaultCurrency: 'CNY',
+      }),
+    });
+    expect(supplierRes.status).toBe(201);
+    const supplier = (await supplierRes.json()) as { data: { id: number; rowVersion: number } };
+
+    const archiveSupplierRes = await call(`/api/v1/suppliers/${supplier.data.id}/archive`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: supplier.data.rowVersion }),
+    });
+    expect(archiveSupplierRes.status).toBe(200);
+
+    // Should appear in Archive Center
+    const archiveListRes = await call(`/api/v1/system/archive?type=supplier&q=归档测试供应商-${stamp}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(archiveListRes.status).toBe(200);
+    const archiveList = (await archiveListRes.json()) as {
+      data: { items: Array<{ entityType: string; entityId: number; title: string }> };
+    };
+    expect(archiveList.data.items).toContainEqual(
+      expect.objectContaining({
+        entityType: 'supplier',
+        entityId: supplier.data.id,
+        title: `归档测试供应商-${stamp}`,
+      }),
+    );
+
+    // List suppliers without includeArchived excludes it
+    const normalSuppliersRes = await call(`/api/v1/suppliers?q=归档测试供应商-${stamp}`, {
+      headers: { Cookie: cookie },
+    });
+    const normalSuppliers = (await normalSuppliersRes.json()) as { data: { items: Array<{ id: number }> } };
+    expect(normalSuppliers.data.items.some((s) => s.id === supplier.data.id)).toBe(false);
+
+    // List suppliers with includeArchived includes it
+    const withArchivedSuppliersRes = await call(`/api/v1/suppliers?includeArchived=true&q=归档测试供应商-${stamp}`, {
+      headers: { Cookie: cookie },
+    });
+    const withArchivedSuppliers = (await withArchivedSuppliersRes.json()) as { data: { items: Array<{ id: number; archivedAt?: string | null }> } };
+    const foundArchivedSupplier = withArchivedSuppliers.data.items.find((s) => s.id === supplier.data.id);
+    expect(foundArchivedSupplier).toBeDefined();
+    expect(foundArchivedSupplier?.archivedAt).toBeTruthy();
+
+    // Restore supplier
+    const restoreSupplierRes = await call(`/api/v1/suppliers/${supplier.data.id}/restore`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: supplier.data.rowVersion + 1, reason: '测试恢复' }),
+    });
+    expect(restoreSupplierRes.status).toBe(200);
+
+    // Normal list includes it now
+    const restoredSuppliersRes = await call(`/api/v1/suppliers?q=归档测试供应商-${stamp}`, {
+      headers: { Cookie: cookie },
+    });
+    const restoredSuppliers = (await restoredSuppliersRes.json()) as { data: { items: Array<{ id: number; archivedAt?: string | null }> } };
+    const foundRestoredSupplier = restoredSuppliers.data.items.find((s) => s.id === supplier.data.id);
+    expect(foundRestoredSupplier).toBeDefined();
+    expect(foundRestoredSupplier?.archivedAt).toBeNull();
+
+    // 2. Purchase order archive & restore
+    // Create a product for purchase order
+    const prodRes = await call('/api/v1/products', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        brand: `品牌-${stamp}`,
+        model: `型号-${stamp}`,
+        name: `测试设备-${stamp}`,
+        inventoryMode: 'serial',
+        unit: '台',
+        createsCustomerAsset: true,
+      }),
+    });
+    const prod = (await prodRes.json()) as { data: { id: number } };
+
+    const poRes = await call('/api/v1/purchase-orders', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        supplierId: supplier.data.id,
+        currency: 'CNY',
+        fxRate: 100_000_000,
+        isDirectShip: false,
+        items: [
+          {
+            productId: prod.data.id,
+            orderedQuantity: 1,
+            unitPriceCents: 50000,
+            currency: 'CNY',
+            fxRate: 100_000_000,
+          },
+        ],
+      }),
+    });
+    expect(poRes.status).toBe(201);
+    const poCreated = (await poRes.json()) as { data: { id: number } };
+
+    const poDetailRes = await call(`/api/v1/purchase-orders/${poCreated.data.id}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(poDetailRes.status).toBe(200);
+    const poDetail = (await poDetailRes.json()) as {
+      data: { order: { id: number; order_no: string; row_version: number } };
+    };
+    const po = {
+      id: poDetail.data.order.id,
+      orderNo: poDetail.data.order.order_no,
+      rowVersion: poDetail.data.order.row_version,
+    };
+
+    // Archive PO
+    const archivePoRes = await call(`/api/v1/purchase-orders/${po.id}/archive`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: po.rowVersion }),
+    });
+    expect(archivePoRes.status).toBe(200);
+
+    // PO shows in Archive Center
+    const archivePoListRes = await call(`/api/v1/system/archive?type=purchase_order&q=${po.orderNo}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(archivePoListRes.status).toBe(200);
+    const archivePoList = (await archivePoListRes.json()) as {
+      data: { items: Array<{ entityType: string; entityId: number; title: string }> };
+    };
+    expect(archivePoList.data.items).toContainEqual(
+      expect.objectContaining({
+        entityType: 'purchase_order',
+        entityId: po.id,
+        title: expect.stringContaining(po.orderNo),
+      }),
+    );
+
+    // Normal list excludes archived PO
+    const normalPoRes = await call(`/api/v1/purchase-orders?q=${po.orderNo}`, {
+      headers: { Cookie: cookie },
+    });
+    const normalPo = (await normalPoRes.json()) as { data: { items: Array<{ id: number }> } };
+    expect(normalPo.data.items.some((p) => p.id === po.id)).toBe(false);
+
+    // List with includeArchived=true includes it
+    const withArchivedPoRes = await call(`/api/v1/purchase-orders?includeArchived=true&q=${po.orderNo}`, {
+      headers: { Cookie: cookie },
+    });
+    const withArchivedPo = (await withArchivedPoRes.json()) as { data: { items: Array<{ id: number; archived_at?: string | null }> } };
+    const foundArchivedPo = withArchivedPo.data.items.find((p) => p.id === po.id);
+    expect(foundArchivedPo).toBeDefined();
+    expect(foundArchivedPo?.archived_at).toBeTruthy();
+
+    // Restore PO
+    const restorePoRes = await call(`/api/v1/purchase-orders/${po.id}/restore`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: po.rowVersion + 1, reason: '恢复测试采购单' }),
+    });
+    expect(restorePoRes.status).toBe(200);
+
+    // Normal list includes restored PO
+    const restoredPoRes = await call(`/api/v1/purchase-orders?q=${po.orderNo}`, {
+      headers: { Cookie: cookie },
+    });
+    const restoredPo = (await restoredPoRes.json()) as { data: { items: Array<{ id: number; archived_at?: string | null }> } };
+    const foundRestoredPo = restoredPo.data.items.find((p) => p.id === po.id);
+    expect(foundRestoredPo).toBeDefined();
+    expect(foundRestoredPo?.archived_at).toBeNull();
+  });
 });

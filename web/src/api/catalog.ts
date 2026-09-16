@@ -6,6 +6,7 @@ export async function listProducts(params: {
   brand?: string;
   category?: string;
   inventoryMode?: string;
+  supplierId?: number;
   includeInactive?: boolean;
   page?: number;
   pageSize?: number;
@@ -15,6 +16,7 @@ export async function listProducts(params: {
   if (params.brand) search.set('brand', params.brand);
   if (params.category) search.set('category', params.category);
   if (params.inventoryMode) search.set('inventoryMode', params.inventoryMode);
+  if (params.supplierId) search.set('supplierId', String(params.supplierId));
   if (params.includeInactive) search.set('includeInactive', 'true');
   if (params.page) search.set('page', String(params.page));
   if (params.pageSize) search.set('pageSize', String(params.pageSize));
@@ -35,6 +37,8 @@ export async function createProduct(input: {
   inventoryMode?: string | null;
   unit?: string | null;
   createsCustomerAsset?: boolean;
+  supplierId?: number | null;
+  suppliers?: Array<{ supplierId: number; isDefault?: boolean; remark?: string | null }>;
 }): Promise<ProductPublic> {
   return apiRequest('/api/v1/products', { method: 'POST', body: JSON.stringify(input) });
 }
@@ -50,6 +54,8 @@ export async function patchProduct(
     inventoryMode?: string | null;
     unit?: string | null;
     createsCustomerAsset?: boolean;
+    supplierId?: number | null;
+    suppliers?: Array<{ supplierId: number; isDefault?: boolean; remark?: string | null }>;
     rowVersion: number;
   },
 ): Promise<ProductPublic> {

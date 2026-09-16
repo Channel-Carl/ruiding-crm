@@ -54,6 +54,16 @@ export const useAuthStore = defineStore('auth', () => {
     return account.value.permissions.some((item) => item.module === moduleName && item.canEdit);
   }
 
+  function canArchive(moduleName: AccountPublic['permissions'][number]['module']): boolean {
+    if (!account.value) {
+      return false;
+    }
+    if (account.value.isAdmin) {
+      return true;
+    }
+    return account.value.permissions.some((item) => item.module === moduleName && item.canArchive);
+  }
+
   function canViewContractField(
     field: keyof AccountPublic['contractFieldPermissions'],
   ): boolean {
@@ -72,6 +82,7 @@ export const useAuthStore = defineStore('auth', () => {
     logout,
     canView,
     canEdit,
+    canArchive,
     canViewContractField,
   };
 });

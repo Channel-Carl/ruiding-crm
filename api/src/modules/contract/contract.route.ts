@@ -6,6 +6,7 @@ import {
   contractListQuerySchema,
   contractReceivablesQuerySchema,
   createContractRequestSchema,
+  linkContractItemProductRequestSchema,
   patchDraftContractRequestSchema,
   putContractItemsRequestSchema,
   putContractOpportunitiesRequestSchema,
@@ -101,8 +102,8 @@ contractRoutes.get('/contracts/receivables', requireAuth, paymentView, async (c)
   const access = await fieldAccess(c);
   const data = await new ContractService(c.env.DB).listReceivables({
     ...query,
-    outstandingOnly: access.actualAmount ? query.outstandingOnly : false,
-    orderByOutstanding: access.actualAmount,
+    outstandingOnly: access.amount ? query.outstandingOnly : false,
+    orderByOutstanding: access.amount,
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
     includeBuyer: access.buyer,
@@ -220,6 +221,23 @@ contractRoutes.put('/contracts/:id/items', requireAuth, edit, amountField, async
     actor,
     id: Number(c.req.param('id')),
     items: body.items,
+    rowVersion: body.rowVersion,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
+});
+
+/** 已签署合同：只补产品关联，不改金额与数量（合同编辑权即可操作）。 */
+contractRoutes.post('/contracts/:id/items/:itemId/link-product', requireAuth, edit, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, linkContractItemProductRequestSchema);
+  const updated = await new ContractService(c.env.DB).linkItemProduct({
+    actor,
+    id: Number(c.req.param('id')),
+    itemId: Number(c.req.param('itemId')),
+    productId: body.productId,
     rowVersion: body.rowVersion,
     now: nowUtc(),
     requestId: c.get('requestId'),

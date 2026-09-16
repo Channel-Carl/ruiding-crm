@@ -30,6 +30,8 @@ const TYPE_LABELS: Record<ArchiveEntityType, string> = {
   service_case: '售后工单',
   activity: '跟进记录',
   task: '待办',
+  supplier: '供应商',
+  purchase_order: '采购订单',
 };
 
 function entityTypeLabel(entityType: ArchiveEntityType): string {
@@ -75,6 +77,8 @@ function openSource(row: ArchivedRecord) {
     service_case: `/service-cases/${row.entityId}`,
     task: `/workbench?tab=tasks&taskId=${row.entityId}&archived=true`,
     activity: `/workbench?tab=activities&activityId=${row.entityId}&archived=true`,
+    supplier: `/suppliers/${row.entityId}`,
+    purchase_order: `/purchase-orders/${row.entityId}`,
   };
   const path = locations[row.entityType];
   if (path) void router.push(path);

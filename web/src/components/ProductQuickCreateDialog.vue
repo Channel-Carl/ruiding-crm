@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import type { ProductPublic } from '@ruiding/shared';
+import type { InventoryMode, ProductPublic } from '@ruiding/shared';
 import { createProduct } from '../api/catalog';
 import { formatApiError } from '../lib/api-error';
 
@@ -9,6 +9,8 @@ const props = defineProps<{
   modelValue: boolean;
   /** 弹窗标题里的业务上下文，例如"采购""期初建账"。 */
   context?: string;
+  supplierId?: number;
+  supplierName?: string;
 }>();
 
 const emit = defineEmits<{
@@ -28,7 +30,7 @@ const form = ref({
   model: '',
   name: '',
   unit: '',
-  inventoryMode: '' as '' | 'serial' | 'batch',
+  inventoryMode: '' as '' | InventoryMode,
   createsCustomerAsset: true,
 });
 
@@ -47,6 +49,14 @@ function reset() {
 watch(open, (value) => {
   if (value) reset();
 });
+
+// 非库存品（服务/运费/耗材）不进入设备台账，默认不生成客户设备占位。
+watch(
+  () => form.value.inventoryMode,
+  (mode) => {
+    if (mode === 'none') form.value.createsCustomerAsset = false;
+  },
+);
 
 async function onSubmit() {
   const brand = form.value.brand.trim();
@@ -71,6 +81,7 @@ async function onSubmit() {
       inventoryMode: form.value.inventoryMode,
       unit: form.value.unit.trim() || null,
       createsCustomerAsset: form.value.createsCustomerAsset,
+      supplierId: props.supplierId ?? null,
     });
     emit('created', created);
     open.value = false;
@@ -100,6 +111,11 @@ async function onSubmit() {
     />
 
     <el-form label-position="top">
+      <el-form-item v-if="props.supplierName || props.supplierId" label="关联厂商 / 供应商">
+        <el-tag size="large" type="info" style="font-size: 14px">
+          {{ props.supplierName || `供应商 #${props.supplierId}` }}
+        </el-tag>
+      </el-form-item>
       <el-form-item label="品牌" required>
         <el-input v-model="form.brand" maxlength="100" placeholder="例如：EcoFlux" />
       </el-form-item>
@@ -113,16 +129,18 @@ async function onSubmit() {
         <el-select v-model="form.inventoryMode" placeholder="请选择模式" style="width: 100%">
           <el-option label="序列号实物 (一台一档、跟踪SN)" value="serial" />
           <el-option label="数量批次 (按数量收发，无SN)" value="batch" />
+          <el-option label="非库存品 (服务/运费/虚拟项)" value="none" />
         </el-select>
       </el-form-item>
       <el-form-item label="计量单位">
         <el-input v-model="form.unit" maxlength="20" placeholder="例如：台、套、件、包、支" />
       </el-form-item>
-      <el-form-item label="合同设备台账">
-        <div style="display: flex; align-items: center; gap: 10px">
+      <el-form-item label="自动建设备档案">
+        <div style="display: flex; align-items: flex-start; gap: 10px">
           <el-switch v-model="form.createsCustomerAsset" />
-          <span style="color: var(--rd-muted); font-size: 13px">
-            合同签署后是否在设备台账中自动生成客户设备占位
+          <span style="color: var(--rd-muted); font-size: 13px; line-height: 1.6">
+            选「是」：合同一签，系统就按台数在设备台账里建好设备，序列号以后再填（仪器类选「是」）。<br />
+            选「否」：不建设备档案，只在合同和发货里留记录（数据线、耗材、服务类选「否」）。
           </span>
         </div>
       </el-form-item>

@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
-import type { OpportunityListItem } from '@ruiding/shared';
+import type { OpportunityListItem, OrganizationUnitPublic } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
 import { createOpp, listOpps, oppStats } from '../../api/opportunity';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
@@ -14,6 +14,7 @@ import { beijingToday } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
 import MotionReveal from '../../components/MotionReveal.vue';
+import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
@@ -298,6 +299,13 @@ function onRangeChange(value: [string, string] | null) {
 
 function onSizeChange(size: number) {
   setQuery({ pageSize: size, page: 1 });
+}
+
+const quickOrgOpen = ref(false);
+
+function onOrgCreated(org: OrganizationUnitPublic) {
+  form.value.organizationUnitId = org.id;
+  form.value.organizationLabel = org.name;
 }
 
 function onPickOrganization(item: { id: number; value: string }) {
@@ -591,12 +599,18 @@ async function onCreate() {
           <el-input :model-value="prefillOrgLabel" disabled />
         </el-form-item>
         <el-form-item v-else label="所属机构">
-          <el-autocomplete
-            v-model="form.organizationLabel"
-            :fetch-suggestions="fetchOrganizationSuggestions"
-            placeholder="搜索机构名称"
-            @select="onPickOrganization"
-          />
+          <div style="display: flex; gap: 8px; width: 100%">
+            <el-autocomplete
+              v-model="form.organizationLabel"
+              :fetch-suggestions="fetchOrganizationSuggestions"
+              placeholder="搜索机构名称"
+              clearable
+              style="flex: 1"
+              @select="onPickOrganization"
+              @clear="form.organizationUnitId = 0"
+            />
+            <el-button link type="primary" @click="quickOrgOpen = true">新建机构</el-button>
+          </div>
         </el-form-item>
         <el-form-item v-if="prefillContactLabel" label="联系人">
           <el-input :model-value="prefillContactLabel" disabled />
@@ -640,6 +654,13 @@ async function onCreate() {
         <el-button type="primary" @click="onCreate">保存</el-button>
       </template>
     </el-dialog>
+
+    <OrgQuickCreateDialog
+      v-model="quickOrgOpen"
+      context="销售机会"
+      :initial-name="form.organizationLabel"
+      @created="onOrgCreated"
+    />
   </div>
 </template>
 

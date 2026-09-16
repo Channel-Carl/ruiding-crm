@@ -4,6 +4,7 @@ import type {
   CreatePurchaseOrderInput,
   PurchaseOrderQuery,
   ReverseGoodsReceiptInput,
+  UpdatePurchaseOrderInput,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import {
@@ -16,6 +17,7 @@ export interface PurchaseOrderRow {
   order_no: string;
   supplier_id: number;
   supplier_name?: string;
+  product_brands?: string | null;
   currency?: string;
   fx_rate?: number;
   status: string;
@@ -304,6 +306,303 @@ export class ProcurementRepository {
     throw new AppError('INTERNAL_ERROR', '创建采购单失败');
   }
 
+  async updatePurchaseOrder(
+    id: number,
+    input: UpdatePurchaseOrderInput,
+    actorId: number,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const po = await this.db
+      .prepare(
+        `SELECT id, order_no, supplier_id, currency, fx_rate, status, total_amount_cents,
+                row_version, expected_delivery_date, remark
+         FROM purchase_order WHERE id = ?`,
+      )
+      .bind(id)
+      .first<{
+        id: number;
+        order_no: string;
+        supplier_id: number;
+        currency: string;
+        fx_rate: number;
+        status: string;
+        total_amount_cents: number;
+        row_version: number;
+        expected_delivery_date: string | null;
+        remark: string | null;
+      }>();
+
+    if (!po) throw new AppError('NOT_FOUND', '采购单不存在');
+    if (po.status === 'cancelled') {
+      throw new AppError('PURCHASE_ORDER_STATUS_INVALID', '已取消的采购单不可修改');
+    }
+    if (po.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '采购单已被其他人更新，请刷新后重试');
+    }
+
+    const existingItems = await this.db
+      .prepare(
+        `SELECT poi.id, poi.product_id, poi.ordered_quantity, poi.unit_price_cents, poi.total_price_cents,
+                poi.currency, poi.fx_rate,
+                COALESCE((
+                  SELECT SUM(gri.quantity)
+                  FROM goods_receipt_item gri
+                  JOIN goods_receipt gr ON gr.id = gri.goods_receipt_id
+                  WHERE gri.purchase_order_item_id = poi.id AND gr.status = 'confirmed'
+                ), 0) AS received_quantity,
+                COALESCE((
+                  SELECT SUM(sa.allocated_quantity)
+                  FROM supply_allocation sa
+                  WHERE sa.purchase_order_item_id = poi.id AND sa.status = 'active'
+                ), 0) AS allocated_quantity
+         FROM purchase_order_item poi
+         WHERE poi.purchase_order_id = ?`,
+      )
+      .bind(id)
+      .all<{
+        id: number;
+        product_id: number;
+        ordered_quantity: number;
+        unit_price_cents: number;
+        total_price_cents: number;
+        currency: string;
+        fx_rate: number;
+        received_quantity: number;
+        allocated_quantity: number;
+      }>();
+    const existingItemsMap = new Map((existingItems.results ?? []).map((item) => [item.id, item]));
+
+    let targetSupplierId = po.supplier_id;
+    let targetCurrency = po.currency;
+
+    if (po.status === 'draft') {
+      if (input.supplierId !== undefined && input.supplierId !== po.supplier_id) {
+        const supplier = await this.db
+          .prepare(`SELECT is_active FROM supplier WHERE id = ? AND archived_at IS NULL`)
+          .bind(input.supplierId)
+          .first<{ is_active: number }>();
+        if (!supplier) throw new AppError('NOT_FOUND', '供应商不存在');
+        if (supplier.is_active !== 1) throw new AppError('SUPPLIER_INACTIVE', '供应商已停用');
+        targetSupplierId = input.supplierId;
+      }
+      if (input.currency !== undefined) {
+        targetCurrency = input.currency;
+      }
+    }
+
+    const submittedItemIds = new Set(
+      input.items.map((it) => it.id).filter((id): id is number => id !== undefined),
+    );
+
+    for (const [existingId, item] of existingItemsMap.entries()) {
+      if (!submittedItemIds.has(existingId)) {
+        if (item.received_quantity > 0) {
+          throw new AppError('VALIDATION_ERROR', `已有到货收货记录的产品行不可删除`);
+        }
+        if (item.allocated_quantity > 0) {
+          throw new AppError('VALIDATION_ERROR', `已有合同供应锁定的产品行不可删除`);
+        }
+      }
+    }
+
+    for (const submitted of input.items) {
+      if (submitted.id !== undefined) {
+        const existing = existingItemsMap.get(submitted.id);
+        if (!existing) {
+          throw new AppError('VALIDATION_ERROR', `明细行 ${submitted.id} 不属于当前采购单`);
+        }
+        if (po.status !== 'draft' && existing.product_id !== submitted.productId) {
+          throw new AppError('VALIDATION_ERROR', '已下单或到货的采购明细不可更改产品型号');
+        }
+        if (submitted.orderedQuantity < existing.received_quantity) {
+          throw new AppError(
+            'VALIDATION_ERROR',
+            `采购数量不能小于已到货收货数量 ${existing.received_quantity}`,
+          );
+        }
+        if (submitted.orderedQuantity < existing.allocated_quantity) {
+          throw new AppError(
+            'VALIDATION_ERROR',
+            `采购数量不能小于已锁定的供应数量 ${existing.allocated_quantity}`,
+          );
+        }
+      } else {
+        if (po.status === 'closed') {
+          throw new AppError('VALIDATION_ERROR', '已完成的采购单不可新增产品明细');
+        }
+      }
+    }
+
+    const productIds = [...new Set(input.items.map((item) => item.productId))];
+    const productRows = await this.db
+      .prepare(
+        `SELECT id, is_active, inventory_mode
+         FROM product
+         WHERE id IN (${productIds.map(() => '?').join(', ')})`,
+      )
+      .bind(...productIds)
+      .all<{ id: number; is_active: number; inventory_mode: string | null }>();
+    const products = new Map((productRows.results ?? []).map((row) => [row.id, row]));
+    for (const productId of productIds) {
+      const product = products.get(productId);
+      if (!product) throw new AppError('NOT_FOUND', `产品 ${productId} 不存在`);
+      if (product.is_active !== 1 && po.status === 'draft') {
+        throw new AppError('VALIDATION_ERROR', `产品 ${productId} 已停用`);
+      }
+      if (!product.inventory_mode) {
+        throw new AppError('PRODUCT_SUPPLY_UNCONFIGURED', `产品 ${productId} 尚未配置库存模式`);
+      }
+    }
+
+    const lineTotals = input.items.map((item) => {
+      const total = BigInt(item.orderedQuantity) * BigInt(item.unitPriceCents);
+      if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new AppError('VALIDATION_ERROR', '采购明细金额超出安全范围');
+      }
+      return Number(total);
+    });
+    const totalAmountBig = lineTotals.reduce((sum, amount) => sum + BigInt(amount), 0n);
+    if (totalAmountBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new AppError('VALIDATION_ERROR', '采购单总金额超出安全范围');
+    }
+
+    let overallFxRate = 100_000_000;
+    if (targetCurrency !== 'CNY') {
+      let weightedFxSum = 0n;
+      input.items.forEach((item, idx) => {
+        const itemFx = BigInt(item.fxRate ?? input.fxRate ?? 100_000_000);
+        weightedFxSum += BigInt(lineTotals[idx]!) * itemFx;
+      });
+      if (totalAmountBig > 0n && weightedFxSum > 0n) {
+        overallFxRate = Number(weightedFxSum / totalAmountBig);
+        if (overallFxRate <= 0) overallFxRate = 100_000_000;
+      } else {
+        overallFxRate = input.fxRate ?? po.fx_rate ?? 100_000_000;
+      }
+    }
+
+    const statements: D1PreparedStatement[] = [];
+
+    const deletedIds = [...existingItemsMap.keys()].filter((itemPk) => !submittedItemIds.has(itemPk));
+    if (deletedIds.length > 0) {
+      statements.push(
+        this.db
+          .prepare(
+            `DELETE FROM purchase_order_item
+             WHERE id IN (${deletedIds.map(() => '?').join(', ')}) AND purchase_order_id = ?`,
+          )
+          .bind(...deletedIds, id),
+      );
+    }
+
+    input.items.forEach((item, index) => {
+      const lineFxRate = targetCurrency === 'CNY' ? 100_000_000 : (item.fxRate ?? overallFxRate);
+      if (item.id !== undefined && existingItemsMap.has(item.id)) {
+        statements.push(
+          this.db
+            .prepare(
+              `UPDATE purchase_order_item
+               SET product_id = ?, ordered_quantity = ?, unit_price_cents = ?, total_price_cents = ?,
+                   currency = ?, fx_rate = ?, expected_date = ?, remark = ?, updated_at = ?
+               WHERE id = ? AND purchase_order_id = ?`,
+            )
+            .bind(
+              item.productId,
+              item.orderedQuantity,
+              item.unitPriceCents,
+              lineTotals[index]!,
+              targetCurrency,
+              lineFxRate,
+              item.expectedDate ?? null,
+              item.remark ?? null,
+              now,
+              item.id,
+              id,
+            ),
+        );
+      } else {
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT INTO purchase_order_item (
+                purchase_order_id, product_id, ordered_quantity, cancelled_quantity,
+                unit_price_cents, total_price_cents, currency, fx_rate,
+                expected_date, remark, created_at, updated_at
+              ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              id,
+              item.productId,
+              item.orderedQuantity,
+              item.unitPriceCents,
+              lineTotals[index]!,
+              targetCurrency,
+              lineFxRate,
+              item.expectedDate ?? null,
+              item.remark ?? null,
+              now,
+              now,
+            ),
+        );
+      }
+    });
+
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE purchase_order
+           SET supplier_id = ?, currency = ?, fx_rate = ?, total_amount_cents = ?,
+               expected_delivery_date = ?, remark = ?, row_version = row_version + 1, updated_at = ?
+           WHERE id = ? AND row_version = ?`,
+        )
+        .bind(
+          targetSupplierId,
+          targetCurrency,
+          overallFxRate,
+          Number(totalAmountBig),
+          input.expectedDeliveryDate ?? po.expected_delivery_date,
+          input.remark !== undefined ? input.remark : po.remark,
+          now,
+          id,
+          input.rowVersion,
+        ),
+      this.db
+        .prepare(
+          `INSERT INTO audit_log (
+            account_id, action, entity_type, entity_id, before_json, after_json,
+            reason, request_id, ip_hash, created_at
+          ) VALUES (?, 'purchase_order.update', 'purchase_order', ?, ?, ?, ?, ?, NULL, ?)`,
+        )
+        .bind(
+          actorId,
+          id,
+          JSON.stringify({
+            supplierId: po.supplier_id,
+            currency: po.currency,
+            fxRate: po.fx_rate,
+            totalAmountCents: po.total_amount_cents,
+            rowVersion: po.row_version,
+          }),
+          JSON.stringify({
+            supplierId: targetSupplierId,
+            currency: targetCurrency,
+            fxRate: overallFxRate,
+            totalAmountCents: Number(totalAmountBig),
+            itemCount: input.items.length,
+          }),
+          '修改采购单与核算价格',
+          crypto.randomUUID(),
+          now,
+        ),
+    );
+
+    const res = await this.db.batch(statements);
+    const updateResult = res[res.length - 2];
+    if ((updateResult?.meta?.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '采购单已被其他人更新，请刷新后重试');
+    }
+  }
+
   async findPurchaseOrderById(id: number): Promise<{
     order: PurchaseOrderRow | null;
     items: PurchaseOrderItemRow[];
@@ -314,7 +613,17 @@ export class ProcurementRepository {
         `SELECT 
           po.*, 
           s.name AS supplier_name, 
-          a.display_name AS owner_name
+          a.display_name AS owner_name,
+          (
+            SELECT GROUP_CONCAT(brand, '、')
+            FROM (
+              SELECT DISTINCT p.brand AS brand
+              FROM purchase_order_item poi
+              JOIN product p ON p.id = poi.product_id
+              WHERE poi.purchase_order_id = po.id
+              ORDER BY poi.id ASC
+            )
+          ) AS product_brands
         FROM purchase_order po
         JOIN supplier s ON s.id = po.supplier_id
         JOIN account a ON a.id = po.owner_account_id
@@ -371,7 +680,10 @@ export class ProcurementRepository {
     items: PurchaseOrderRow[];
     total: number;
   }> {
-    const conditions: string[] = ['po.archived_at IS NULL'];
+    const conditions: string[] = [];
+    if (!filters.includeArchived) {
+      conditions.push('po.archived_at IS NULL');
+    }
     const params: any[] = [];
 
     if (filters.supplierId) {
@@ -387,8 +699,8 @@ export class ProcurementRepository {
       params.push(`%${filters.q}%`, `%${filters.q}%`);
     }
 
-    const whereClause = conditions.join(' AND ');
-    const countSql = `SELECT COUNT(*) AS total FROM purchase_order po JOIN supplier s ON s.id = po.supplier_id WHERE ${whereClause}`;
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const countSql = `SELECT COUNT(*) AS total FROM purchase_order po JOIN supplier s ON s.id = po.supplier_id ${whereClause}`;
     const countRes = await this.db.prepare(countSql).bind(...params).first<{ total: number }>();
     const total = countRes?.total ?? 0;
 
@@ -397,11 +709,21 @@ export class ProcurementRepository {
       SELECT 
         po.*, 
         s.name AS supplier_name, 
-        a.display_name AS owner_name
+        a.display_name AS owner_name,
+        (
+          SELECT GROUP_CONCAT(brand, '、')
+          FROM (
+            SELECT DISTINCT p.brand AS brand
+            FROM purchase_order_item poi
+            JOIN product p ON p.id = poi.product_id
+            WHERE poi.purchase_order_id = po.id
+            ORDER BY poi.id ASC
+          )
+        ) AS product_brands
       FROM purchase_order po
       JOIN supplier s ON s.id = po.supplier_id
       JOIN account a ON a.id = po.owner_account_id
-      WHERE ${whereClause}
+      ${whereClause}
       ORDER BY po.id DESC
       LIMIT ? OFFSET ?`;
 
@@ -481,6 +803,67 @@ export class ProcurementRepository {
       .run();
 
     return (res.meta?.changes ?? 0) > 0;
+  }
+
+  async archivePurchaseOrder(
+    id: number,
+    actorId: number,
+    rowVersion: number,
+    restore: boolean,
+    reason?: string,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const po = await this.db
+      .prepare('SELECT id, row_version, archived_at FROM purchase_order WHERE id = ?')
+      .bind(id)
+      .first<{ id: number; row_version: number; archived_at: string | null }>();
+
+    if (!po) {
+      throw new AppError('NOT_FOUND', '找不到该采购单');
+    }
+    if (po.row_version !== rowVersion) {
+      throw new AppError('STALE_WRITE', '采购单数据已被其他人更新，请刷新后重试');
+    }
+
+    const res = await this.db
+      .prepare(
+        `UPDATE purchase_order
+         SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+      )
+      .bind(
+        restore ? null : now,
+        restore ? null : actorId,
+        now,
+        id,
+        rowVersion,
+      )
+      .run();
+
+    if ((res.meta?.changes ?? 0) === 0) {
+      throw new AppError('STALE_WRITE', '采购单数据已被其他人更新，请刷新后重试');
+    }
+
+    await this.db
+      .prepare(
+        `INSERT INTO audit_log (
+          account_id, action, entity_type, entity_id, before_json, after_json,
+          reason, request_id, ip_hash, created_at
+        ) VALUES (?, ?, 'purchase_order', ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .bind(
+        actorId,
+        restore ? 'purchase_order.restore' : 'purchase_order.archive',
+        id,
+        JSON.stringify({ archivedAt: po.archived_at }),
+        JSON.stringify({ archivedAt: restore ? null : now }),
+        reason ?? null,
+        `po-${restore ? 'restore' : 'archive'}-${id}-${Date.now()}`,
+        now,
+      )
+      .run();
+
+    return true;
   }
 
   async createGoodsReceipt(
@@ -652,6 +1035,7 @@ export class ProcurementRepository {
       .first<{
         id: number;
         purchase_order_id: number;
+        receipt_date: string;
         status: string;
         supplier_id: number;
         po_status: string;
@@ -876,10 +1260,10 @@ export class ProcurementRepository {
             this.db.prepare(
               `INSERT INTO inventory_item (
                 product_id, brand, model, serial_no, normalized_serial_no,
-                supplier_id, receipt_item_id, ownership, custody_status, intended_use,
+                supplier_id, receipt_item_id, inbound_date, ownership, custody_status, intended_use,
                 quality_status, row_version, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'company', 'company', 'sale', ?, 1, ?, ?)`,
-            ).bind(item.product_id, item.brand, item.model, serial.raw, serial.normalized, gr.supplier_id, item.id, item.quality_status, now, now),
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'company', 'company', 'sale', ?, 1, ?, ?)`,
+            ).bind(item.product_id, item.brand, item.model, serial.raw, serial.normalized, gr.supplier_id, item.id, gr.receipt_date, item.quality_status, now, now),
             this.db.prepare(
               `INSERT INTO inventory_movement (
                 movement_type, inventory_item_id, quantity, from_custody_status,

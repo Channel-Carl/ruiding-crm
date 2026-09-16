@@ -74,7 +74,6 @@
   --el-fill-color-lighter: #fafbfc;
   --el-fill-color-blank: var(--rd-paper-raised);
   --el-fill-color-dark: #e8e9eb;
-  --el-mask-color: rgb(29 33 41 / 0.45);
   --el-box-shadow: none;
   --el-box-shadow-light: none;
   --el-box-shadow-dark: var(--rd-shadow-lg);

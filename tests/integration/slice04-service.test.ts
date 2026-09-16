@@ -700,7 +700,7 @@ describe('slice-4 service case module', () => {
     expect(body.data.weekLabel).toMatch(/^\d{2}\/\d{2} - \d{2}\/\d{2}$/);
   });
 
-  it('round4: closing a repair case writes the asset service summary and blocks undecided charge', async () => {
+  it('round4: closing a repair case writes the asset service summary and defaults undecided charge to free service', async () => {
     const { assetId } = await fixture();
     const cookie = await adminCookie();
 
@@ -727,25 +727,7 @@ describe('slice-4 service case module', () => {
       rowVersion = ((await moved.json()) as { data: { rowVersion: number } }).data.rowVersion;
     }
 
-    // 费用类型仍为 undecided 时不能标记已解决。
-    const undecided = await call(`/api/v1/service-cases/${caseData.data.id}/resolve`, {
-      method: 'POST',
-      headers: { Cookie: cookie },
-      body: JSON.stringify({ resolution: '已处理', rowVersion }),
-    });
-    expect(undecided.status).toBe(422);
-    expect(((await undecided.json()) as { error: { code: string } }).error.code).toBe(
-      'SERVICE_CHARGE_UNDECIDED',
-    );
-
-    const patched = await call(`/api/v1/service-cases/${caseData.data.id}`, {
-      method: 'PATCH',
-      headers: { Cookie: cookie },
-      body: JSON.stringify({ chargeType: 'warranty', rowVersion }),
-    });
-    expect(patched.status).toBe(200);
-    rowVersion = ((await patched.json()) as { data: { rowVersion: number } }).data.rowVersion;
-
+    // 费用类型仍为 undecided 时按免费服务收口，不再阻断结案。
     const resolved = await call(`/api/v1/service-cases/${caseData.data.id}/resolve`, {
       method: 'POST',
       headers: { Cookie: cookie },
@@ -753,6 +735,11 @@ describe('slice-4 service case module', () => {
     });
     expect(resolved.status).toBe(200);
     rowVersion = ((await resolved.json()) as { data: { rowVersion: number } }).data.rowVersion;
+
+    const chargeRow = await env.DB.prepare('SELECT charge_type FROM service_case WHERE id = ?')
+      .bind(caseData.data.id)
+      .first<{ charge_type: string }>();
+    expect(chargeRow?.charge_type).toBe('free_service');
 
     const closed = await call(`/api/v1/service-cases/${caseData.data.id}/close`, {
       method: 'POST',

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import type {
   InventoryBatchPublic,
+  InventoryItemListQuery,
   InventoryItemPublic,
 } from '@ruiding/shared';
 import {
@@ -39,6 +40,72 @@ const batchTotal = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
 
+interface SerialItemGroup {
+  key: string;
+  brand: string;
+  model: string;
+  productName: string;
+  items: InventoryItemPublic[];
+  onHandCount: number;
+  sellableCount: number;
+  allocatedCount: number;
+  otherCount: number;
+}
+
+const serialGroups = computed<SerialItemGroup[]>(() => {
+  const groups = new Map<string, SerialItemGroup>();
+  for (const item of serialItems.value) {
+    const key = JSON.stringify([item.brand, item.model]);
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        brand: item.brand,
+        model: item.model,
+        productName: item.productName ?? '',
+        items: [],
+        onHandCount: 0,
+        sellableCount: 0,
+        allocatedCount: 0,
+        otherCount: 0,
+      };
+      groups.set(key, group);
+    }
+    group.items.push(item);
+    if (item.custodyStatus === 'company') {
+      group.onHandCount += 1;
+      if (item.isSellable) {
+        group.sellableCount += 1;
+      } else if (item.isAllocated) {
+        group.allocatedCount += 1;
+      } else {
+        group.otherCount += 1;
+      }
+    } else if (item.isAllocated) {
+      group.allocatedCount += 1;
+    }
+  }
+  return [...groups.values()];
+});
+
+const SERIAL_PAGE_SIZE = 200;
+
+async function loadAllSerialItems(
+  filters: Omit<InventoryItemListQuery, 'page' | 'pageSize'>,
+): Promise<{ items: InventoryItemPublic[]; total: number }> {
+  const items: InventoryItemPublic[] = [];
+  let total = 0;
+  for (let pageNo = 1; ; pageNo += 1) {
+    const res = await listInventoryItems({ ...filters, page: pageNo, pageSize: SERIAL_PAGE_SIZE });
+    items.push(...res.items);
+    total = res.total;
+    if (items.length >= total || res.items.length === 0) {
+      break;
+    }
+  }
+  return { items, total };
+}
+
 function setQuery(params: Record<string, string | number | undefined | boolean>) {
   const next: Record<string, string> = {};
   for (const [k, v] of Object.entries({ ...route.query, ...params })) {
@@ -54,12 +121,14 @@ async function loadData() {
   errorMessage.value = '';
   try {
     if (activeTab.value === 'serial') {
-      const res = await listInventoryItems({
-        page: page.value,
-        pageSize: pageSize.value,
+      const res = await loadAllSerialItems({
         q: q.value || undefined,
-        qualityStatus: qualityStatus.value ? (qualityStatus.value as any) : undefined,
-        custodyStatus: custodyStatus.value ? (custodyStatus.value as any) : undefined,
+        qualityStatus: qualityStatus.value
+          ? (qualityStatus.value as InventoryItemListQuery['qualityStatus'])
+          : undefined,
+        custodyStatus: custodyStatus.value
+          ? (custodyStatus.value as InventoryItemListQuery['custodyStatus'])
+          : undefined,
         sellableOnly: sellableOnly.value,
       });
       serialItems.value = res.items;
@@ -156,9 +225,10 @@ async function onVerifyBatch(id: number) {
               :model-value="custodyStatus || undefined"
               placeholder="保管位置"
               clearable
-              style="width: 130px"
+              style="width: 140px"
               @update:model-value="setQuery({ custodyStatus: $event ? String($event) : undefined, page: 1 })"
             >
+              <el-option label="全部保管位置" value="all" />
               <el-option
                 v-for="(label, key) in INVENTORY_CUSTODY_STATUS_LABELS"
                 :key="key"
@@ -190,82 +260,121 @@ async function onVerifyBatch(id: number) {
           style="margin-bottom: 12px"
         />
 
-        <!-- Serial Items Table -->
+        <!-- Serial Items Table: 按品牌 + 型号聚合，展开后逐台看序列号 -->
         <el-table
           v-if="activeTab === 'serial'"
           v-loading="loading"
-          :data="serialItems"
+          :data="serialGroups"
+          row-key="key"
           style="width: 100%"
           empty-text="暂无实物库存设备"
         >
-          <el-table-column label="序列号 / 实物标识" min-width="160">
+          <el-table-column type="expand">
             <template #default="{ row }">
-              <el-link type="primary" @click="router.push(`/inventory/items/${row.id}`)">
-                <strong>{{ row.serialNo }}</strong>
-              </el-link>
+              <div class="serial-expand">
+                <el-table :data="row.items" size="small" style="width: 100%">
+                  <el-table-column label="序列号 / 实物标识" min-width="160">
+                    <template #default="{ row: item }">
+                      <el-link type="primary" @click="router.push(`/inventory/items/${item.id}`)">
+                        <strong>{{ item.serialNo }}</strong>
+                      </el-link>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="入库日期" width="110">
+                    <template #default="{ row: item }">
+                      <span>{{ item.inboundDate || '-' }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="归属与保管" min-width="150">
+                    <template #default="{ row: item }">
+                      <div>{{ labelOf(INVENTORY_OWNERSHIP_LABELS, item.ownership) }}</div>
+                      <small style="color: #606266">{{
+                        labelOf(INVENTORY_CUSTODY_STATUS_LABELS, item.custodyStatus)
+                      }}</small>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="用途" width="100">
+                    <template #default="{ row: item }">
+                      {{ labelOf(INVENTORY_INTENDED_USE_LABELS, item.intendedUse) }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="品质" width="100">
+                    <template #default="{ row: item }">
+                      <el-tag
+                        :type="
+                          item.qualityStatus === 'qualified'
+                            ? 'success'
+                            : item.qualityStatus === 'repair'
+                              ? 'warning'
+                              : item.qualityStatus === 'scrapped' || item.qualityStatus === 'unqualified'
+                                ? 'danger'
+                                : 'info'
+                        "
+                        size="small"
+                      >
+                        {{ labelOf(INVENTORY_QUALITY_STATUS_LABELS, item.qualityStatus) }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="现货可售" width="100">
+                    <template #default="{ row: item }">
+                      <el-tag
+                        :type="item.isSellable ? 'success' : item.isAllocated ? 'warning' : 'info'"
+                        size="small"
+                      >
+                        {{ item.isSellable ? '可售现货' : item.isAllocated ? '已锁定' : '不可售' }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="客户设备占位" min-width="140">
+                    <template #default="{ row: item }">
+                      <el-link
+                        v-if="item.activeAssetId"
+                        type="primary"
+                        @click="router.push(`/assets/${item.activeAssetId}`)"
+                      >
+                        已绑定设备 #{{ item.activeAssetId }}
+                        <span v-if="item.activeAssetCustomerName">({{ item.activeAssetCustomerName }})</span>
+                      </el-link>
+                      <span v-else style="color: #909399">在库未绑定</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="90">
+                    <template #default="{ row: item }">
+                      <el-button link type="primary" @click="router.push(`/inventory/items/${item.id}`)">
+                        详情
+                      </el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </div>
             </template>
           </el-table-column>
-          <el-table-column label="品牌 / 型号" min-width="160">
+          <el-table-column label="品牌 / 型号" min-width="180">
             <template #default="{ row }">
-              <div>{{ row.brand }}</div>
+              <div><strong>{{ row.brand }}</strong></div>
               <small style="color: #909399">{{ row.model }}</small>
             </template>
           </el-table-column>
           <el-table-column prop="productName" label="产品名称" min-width="160" />
-          <el-table-column label="归属与保管" min-width="150">
+          <el-table-column label="在库台数" width="110" align="right">
             <template #default="{ row }">
-              <div>{{ labelOf(INVENTORY_OWNERSHIP_LABELS, row.ownership) }}</div>
-              <small style="color: #606266">{{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.custodyStatus) }}</small>
+              <strong>{{ row.onHandCount }}</strong>
             </template>
           </el-table-column>
-          <el-table-column label="用途" width="100">
+          <el-table-column label="可售" width="90" align="right">
             <template #default="{ row }">
-              {{ labelOf(INVENTORY_INTENDED_USE_LABELS, row.intendedUse) }}
+              <span :style="{ color: row.sellableCount > 0 ? '#67C23A' : '#909399' }">{{ row.sellableCount }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="品质" width="100">
+          <el-table-column label="已锁定" width="90" align="right">
             <template #default="{ row }">
-              <el-tag
-                :type="
-                  row.qualityStatus === 'qualified'
-                    ? 'success'
-                    : row.qualityStatus === 'repair'
-                      ? 'warning'
-                      : row.qualityStatus === 'scrapped' || row.qualityStatus === 'unqualified'
-                        ? 'danger'
-                        : 'info'
-                "
-                size="small"
-              >
-                {{ labelOf(INVENTORY_QUALITY_STATUS_LABELS, row.qualityStatus) }}
-              </el-tag>
+              <span :style="{ color: row.allocatedCount > 0 ? '#E6A23C' : '#909399' }">{{ row.allocatedCount }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="现货可售" width="100">
+          <el-table-column label="其他" width="90" align="right">
             <template #default="{ row }">
-              <el-tag :type="row.isSellable ? 'success' : row.isAllocated ? 'warning' : 'info'" size="small">
-                {{ row.isSellable ? '可售现货' : row.isAllocated ? '已锁定' : '不可售' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="客户设备占位" min-width="140">
-            <template #default="{ row }">
-              <el-link
-                v-if="row.activeAssetId"
-                type="primary"
-                @click="router.push(`/assets/${row.activeAssetId}`)"
-              >
-                已绑定设备 #{{ row.activeAssetId }}
-                <span v-if="row.activeAssetCustomerName">({{ row.activeAssetCustomerName }})</span>
-              </el-link>
-              <span v-else style="color: #909399">在库未绑定</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="90" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="router.push(`/inventory/items/${row.id}`)">
-                详情
-              </el-button>
+              <span style="color: #909399">{{ row.otherCount }}</span>
             </template>
           </el-table-column>
         </el-table>
@@ -322,11 +431,11 @@ async function onVerifyBatch(id: number) {
           </el-table-column>
         </el-table>
 
-        <div class="pagination-row">
+        <div v-if="activeTab === 'batch'" class="pagination-row">
           <el-pagination
             :current-page="page"
             :page-size="pageSize"
-            :total="activeTab === 'serial' ? serialTotal : batchTotal"
+            :total="batchTotal"
             :page-sizes="[10, 20, 50, 100]"
             layout="total, sizes, prev, pager, next"
             @current-change="setQuery({ page: $event })"
@@ -386,6 +495,11 @@ async function onVerifyBatch(id: number) {
 
 .table-card :deep(.el-card__body) {
   padding: 16px;
+}
+
+.serial-expand {
+  padding: 4px 16px 12px 48px;
+  background: #fafafa;
 }
 
 .pagination-row {

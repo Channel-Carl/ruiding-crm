@@ -143,9 +143,9 @@ describe('SC-03 审计整改：供应分配、履约缺口和首页权限', () =
     const source = await env.DB.prepare(
       `INSERT INTO inventory_item (
            brand, model, serial_no, normalized_serial_no, product_id, ownership,
-           custody_status, intended_use, quality_status, row_version, created_at, updated_at
+           custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at
          ) VALUES ('RB', 'M', 'IDENTITY-OTHER', 'IDENTITY-OTHER', ?, 'company',
-                   'company', 'sale', 'qualified', 1, ?, ?)
+                   'company', 'sale', 'qualified', '2026-01-01', 1, ?, ?)
          RETURNING id`,
     )
       .bind(otherProductId, NOW, NOW)
@@ -249,8 +249,8 @@ describe('SC-03 审计整改：供应分配、履约缺口和首页权限', () =
       const item = await env.DB.prepare(
         `INSERT INTO inventory_item (
            brand, model, serial_no, normalized_serial_no, product_id, ownership,
-           custody_status, intended_use, quality_status, row_version, created_at, updated_at
-         ) VALUES ('RB', 'M', ?, ?, ?, 'company', 'company', 'sale', 'qualified', 1, ?, ?)
+           custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at
+         ) VALUES ('RB', 'M', ?, ?, ?, 'company', 'company', 'sale', 'qualified', '2026-01-01', 1, ?, ?)
          RETURNING id`,
       )
         .bind(serial, serial, productId, NOW, NOW)
@@ -349,9 +349,9 @@ describe('SC-03 审计整改：供应分配、履约缺口和首页权限', () =
     const item = await env.DB.prepare(
       `INSERT INTO inventory_item (
          brand, model, serial_no, normalized_serial_no, product_id, ownership,
-         custody_status, intended_use, quality_status, row_version, created_at, updated_at
+         custody_status, intended_use, quality_status, inbound_date, row_version, created_at, updated_at
        ) VALUES ('RB', 'REASSIGN', 'REASSIGN-001', 'REASSIGN-001', ?, 'company',
-         'company', 'sale', 'qualified', 1, ?, ?) RETURNING id`,
+         'company', 'sale', 'qualified', '2026-01-01', 1, ?, ?) RETURNING id`,
     ).bind(productId, NOW, NOW).first<{ id: number }>();
     const created = await call('/api/v1/supply-allocations', {
       method: 'POST',

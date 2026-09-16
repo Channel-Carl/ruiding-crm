@@ -3,6 +3,7 @@ import {
   type CreatePurchaseOrderInput,
   type PurchaseOrderQuery,
   type ReverseGoodsReceiptInput,
+  type UpdatePurchaseOrderInput,
 } from '@ruiding/shared';
 import { ProcurementRepository } from '../../db/repositories/procurement.repository';
 
@@ -15,6 +16,10 @@ export class ProcurementService {
 
   async createPurchaseOrder(input: CreatePurchaseOrderInput, actorId: number) {
     return this.repo.createPurchaseOrder(input, actorId);
+  }
+
+  async updatePurchaseOrder(id: number, input: UpdatePurchaseOrderInput, actorId: number) {
+    return this.repo.updatePurchaseOrder(id, input, actorId);
   }
 
   async getPurchaseOrder(id: number) {
@@ -48,6 +53,17 @@ export class ProcurementService {
     if (!success) {
       throw new Error('关闭采购单失败，可能存在并发冲突');
     }
+  }
+
+  async archivePurchaseOrder(
+    id: number,
+    actorId: number,
+    rowVersion: number,
+    restore: boolean,
+    reason?: string,
+  ) {
+    await this.repo.archivePurchaseOrder(id, actorId, rowVersion, restore, reason);
+    return this.getPurchaseOrder(id);
   }
 
   async createGoodsReceipt(input: CreateGoodsReceiptInput, actorId: number) {

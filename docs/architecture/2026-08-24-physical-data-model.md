@@ -1108,6 +1108,8 @@ D1 免费计划单库上限为 500MB、账号总存储 5GB。生产库达到 350
 | `0021_delivery_cutover.sql` | `delivery_order`, `delivery_item`, `delivery_receipt`, `delivery_receipt_item`, `delivery_reversal` | 交付单、交付明细、分批签收、发货冲销与旧发货历史映射 |
 | `0022_returns_adjustments.sql` | `sales_return`, `sales_return_item`, `purchase_return`, `purchase_return_item`, `inventory_adjustment`, `inventory_opening_balance` | 销售退回待检、采购退货、期初登记与管理员库存调整 |
 | `0023_supply_cost.sql` | `cost_component`, `cost_allocation_version`, `cost_allocation_entry`, `cost_confirmation_event` | 成本费用组件、多版本分摊、分摊明细与成本确认事件 |
+| `0026_inventory_item_inbound_date.sql` | `inventory_item` (列扩展) | 序列号实物新增入库日期，供先进先出（FIFO）选货与台账展示 |
+| `0027_opening_balance_inbound_date.sql` | `inventory_opening_balance` (列扩展) | 期初库存登记新增入库日期，用于确认建账写入实物入库日期 |
 
 ---
 
@@ -1644,6 +1646,7 @@ CREATE TABLE inventory_opening_balance (
   currency TEXT NOT NULL DEFAULT 'CNY',
   status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'confirmed')),
   confirmed_by_account_id INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT,
+  inbound_date TEXT NOT NULL,
   notes TEXT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL

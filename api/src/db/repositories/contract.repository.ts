@@ -52,6 +52,7 @@ export type ContractItemRow = {
   warranty_months: number;
   warranty_start_rule: string;
   specified_warranty_start_date: string | null;
+  creates_customer_asset?: number | null;
 };
 
 export type InstallmentRow = {
@@ -212,7 +213,7 @@ export class ContractRepository {
       params.push(input.signDateTo);
     }
     if (input.hasOverdue && input.shipmentCutoff) {
-      // 回款逾期口径：最近一次发货满 90 天，且累计有效到款仍不足实际合同额。
+      // 回款逾期口径：最近一次发货满 90 天，且累计有效到款仍不足合同金额。
       where.push(
         `c.status IN ('signed', 'performing', 'completed')
          AND EXISTS (SELECT 1 FROM payment_installment oi WHERE oi.contract_id = c.id AND oi.cancelled_at IS NULL)
@@ -262,7 +263,13 @@ export class ContractRepository {
 
   items(contractId: number): Promise<ContractItemRow[]> {
     return this.db
-      .prepare('SELECT * FROM contract_item WHERE contract_id = ? ORDER BY seq_no')
+      .prepare(
+        `SELECT ci.*, COALESCE(p.creates_customer_asset, 0) AS creates_customer_asset
+         FROM contract_item ci
+         LEFT JOIN product p ON p.id = ci.product_id
+         WHERE ci.contract_id = ?
+         ORDER BY ci.seq_no`,
+      )
       .bind(contractId)
       .all()
       .then((result) => result.results as never);

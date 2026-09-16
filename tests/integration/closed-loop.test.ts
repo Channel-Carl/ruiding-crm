@@ -96,6 +96,7 @@ async function draftContract(opts?: {
           model: `LM${stamp}`,
           name: '闭环产品',
           category: '测试',
+          inventoryMode: 'serial',
         }),
       }),
     )
@@ -235,7 +236,7 @@ describe('closed-loop fixes', () => {
     expect(body.data.derived.planDifferenceCents).toBe(0);
   });
 
-  it('defaults the actual contract amount and lets signed contracts edit it independently', async () => {
+  it('keeps the actual contract amount as an independent information field', async () => {
     const fx = await draftContract({ withEndUser: true, withItems: true, withPlan: true });
     const before = await json<{
       data: { amountCents: number; actualAmountCents: number; rowVersion: number };
@@ -268,15 +269,16 @@ describe('closed-loop fixes', () => {
     }>(updated);
     expect(updatedBody.data.amountCents).toBe(100000);
     expect(updatedBody.data.actualAmountCents).toBe(88000);
-    expect(updatedBody.data.derived.outstandingCents).toBe(88000);
+    // 应收口径是合同金额：改实际合同额不影响未收，也不改写回款计划。
+    expect(updatedBody.data.derived.outstandingCents).toBe(100000);
 
-    const adjustedPlan = await env.DB.prepare(
+    const plan = await env.DB.prepare(
       `SELECT id, amount_cents FROM payment_installment
        WHERE contract_id = ? AND cancelled_at IS NULL`,
     )
       .bind(fx.contractId)
       .first<{ id: number; amount_cents: number }>();
-    expect(adjustedPlan).toMatchObject({ amount_cents: 88000 });
+    expect(plan).toMatchObject({ amount_cents: 100000 });
 
     expect(
       await env.DB.prepare(
@@ -288,7 +290,7 @@ describe('closed-loop fixes', () => {
         .first<{ count: number }>(),
     ).toMatchObject({ count: 1 });
 
-    const receipt = await call(`/api/v1/payment-installments/${adjustedPlan?.id}/receipts`, {
+    const receipt = await call(`/api/v1/payment-installments/${plan?.id}/receipts`, {
       method: 'POST',
       headers: { Cookie: fx.cookie },
       body: JSON.stringify({
@@ -300,6 +302,7 @@ describe('closed-loop fixes', () => {
     });
     expect(receipt.status).toBe(201);
 
+    // 实际合同额低于已收金额不再被拦截：它不参与任何回款判断。
     const belowReceived = await call(`/api/v1/contracts/${fx.contractId}`, {
       method: 'PATCH',
       headers: { Cookie: fx.cookie },
@@ -308,10 +311,11 @@ describe('closed-loop fixes', () => {
         rowVersion: updatedBody.data.rowVersion,
       }),
     });
-    expect(belowReceived.status).toBe(422);
-    expect((await json<{ error: { code: string } }>(belowReceived)).error.code).toBe(
-      'PAYMENT_OVER_RECEIPT',
-    );
+    expect(belowReceived.status).toBe(200);
+    expect(
+      (await json<{ data: { amountCents: number; actualAmountCents: number } }>(belowReceived))
+        .data,
+    ).toMatchObject({ amountCents: 100000, actualAmountCents: 70000 });
   });
 
   it('groups a later receipt into the contract signing month in the twelve-month trend', async () => {

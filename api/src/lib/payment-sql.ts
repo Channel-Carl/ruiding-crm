@@ -35,9 +35,12 @@ export const EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL = `(
   GROUP BY i.contract_id
 )`;
 
-/** Receivable, settlement, and payment progress are based on the actual contract amount. */
-export const CONTRACT_RECEIVABLE_TARGET_SQL = 'c.actual_amount_cents';
+/**
+ * 应收、未收、回款计划与回款进度一律以合同金额为基准。
+ * `contract.actual_amount_cents`（实际合同额）是独立信息字段，不参与任何回款判断。
+ */
+export const CONTRACT_RECEIVABLE_TARGET_SQL = 'c.amount_cents';
 
-export function contractReceivableTargetCents(contract: { actual_amount_cents: number }): number {
-  return contract.actual_amount_cents;
+export function contractReceivableTargetCents(contract: { amount_cents: number }): number {
+  return contract.amount_cents;
 }

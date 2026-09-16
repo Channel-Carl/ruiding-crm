@@ -155,6 +155,7 @@ onMounted(() => {
               <span>归属：{{ labelOf(INVENTORY_OWNERSHIP_LABELS, item.ownership) }}</span>
               <span>逻辑保管位置：{{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, item.custodyStatus) }}</span>
               <span>用途：{{ labelOf(INVENTORY_INTENDED_USE_LABELS, item.intendedUse) }}</span>
+              <span>入库日期：{{ item.inboundDate || '-' }}</span>
               <span>录入时间：{{ item.createdAt.slice(0, 10) }}</span>
             </div>
           </div>

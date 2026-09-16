@@ -13,9 +13,11 @@ import {
   listProducts,
   patchProduct,
 } from '../../api/catalog';
+import { listSuppliers } from '../../api/supplier';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import SupplierQuickCreateDialog from '../../components/SupplierQuickCreateDialog.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -39,6 +41,14 @@ const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
 const editorOpen = ref(false);
 const editing = ref<ProductPublic | null>(null);
+const suppliersList = ref<Array<{ id: number; name: string }>>([]);
+
+interface FormSupplierRow {
+  supplierId: number | undefined;
+  isDefault: boolean;
+  remark: string;
+}
+
 const form = ref({
   brand: '',
   model: '',
@@ -48,8 +58,73 @@ const form = ref({
   inventoryMode: null as string | null,
   unit: '',
   createsCustomerAsset: true,
+  suppliers: [] as FormSupplierRow[],
 });
 const detail = ref<ProductPublic | null>(null);
+
+async function ensureSuppliers() {
+  if (suppliersList.value.length === 0) {
+    try {
+      const res = await listSuppliers({ page: 1, pageSize: 100, isActive: true });
+      suppliersList.value = res.items;
+    } catch {
+      // 忽略错误
+    }
+  }
+}
+
+function addSupplierRow() {
+  const isFirst = form.value.suppliers.length === 0;
+  form.value.suppliers.push({
+    supplierId: undefined,
+    isDefault: isFirst,
+    remark: isFirst ? '直采原厂' : '国内总代',
+  });
+}
+
+function removeSupplierRow(idx: number) {
+  form.value.suppliers.splice(idx, 1);
+  const first = form.value.suppliers[0];
+  if (first && !form.value.suppliers.some((s) => s.isDefault)) {
+    first.isDefault = true;
+  }
+}
+
+function setDefaultSupplier(idx: number) {
+  form.value.suppliers.forEach((s, i) => {
+    s.isDefault = i === idx;
+  });
+}
+
+const quickSupplierOpen = ref(false);
+const quickSupplierFilterQuery = ref('');
+const quickSupplierTargetIdx = ref<number | null>(null);
+
+function onSupplierFilter(query: string) {
+  quickSupplierFilterQuery.value = query;
+}
+
+function openQuickSupplier(idx?: number) {
+  quickSupplierTargetIdx.value = idx !== undefined ? idx : null;
+  quickSupplierOpen.value = true;
+}
+
+function onSupplierCreated(created: { id: number; name: string }) {
+  if (!suppliersList.value.some((s) => s.id === created.id)) {
+    suppliersList.value.push({ id: created.id, name: created.name });
+  }
+  const idx = quickSupplierTargetIdx.value;
+  if (idx !== null && form.value.suppliers[idx]) {
+    form.value.suppliers[idx].supplierId = created.id;
+  } else {
+    form.value.suppliers.push({
+      supplierId: created.id,
+      isDefault: form.value.suppliers.length === 0,
+      remark: form.value.suppliers.length === 0 ? '直采原厂' : '国内总代',
+    });
+  }
+  quickSupplierFilterQuery.value = '';
+}
 
 const { setQuery } = useListRouteQuery();
 
@@ -106,12 +181,40 @@ function openCreate() {
     inventoryMode: null,
     unit: '',
     createsCustomerAsset: true,
+    suppliers: [
+      {
+        supplierId: undefined,
+        isDefault: true,
+        remark: '直采原厂',
+      },
+    ],
   };
+  quickSupplierFilterQuery.value = '';
+  void ensureSuppliers();
   editorOpen.value = true;
 }
 
 function openEdit(row: ProductPublic) {
   editing.value = row;
+  const existingSuppliers: FormSupplierRow[] = (row.suppliers || []).map((s) => ({
+    supplierId: s.supplierId,
+    isDefault: s.isDefault,
+    remark: s.remark || '',
+  }));
+  if (existingSuppliers.length === 0 && row.supplierId) {
+    existingSuppliers.push({
+      supplierId: row.supplierId,
+      isDefault: true,
+      remark: '直采原厂',
+    });
+  }
+  if (existingSuppliers.length === 0) {
+    existingSuppliers.push({
+      supplierId: undefined,
+      isDefault: true,
+      remark: '直采原厂',
+    });
+  }
   form.value = {
     brand: row.brand,
     model: row.model,
@@ -121,7 +224,10 @@ function openEdit(row: ProductPublic) {
     inventoryMode: row.inventoryMode ?? null,
     unit: row.unit ?? '',
     createsCustomerAsset: row.createsCustomerAsset,
+    suppliers: existingSuppliers,
   };
+  quickSupplierFilterQuery.value = '';
+  void ensureSuppliers();
   editorOpen.value = true;
 }
 
@@ -131,19 +237,31 @@ function conflictText(error: unknown): string {
 
 async function onSave() {
   try {
+    const validSuppliers = form.value.suppliers
+      .filter((s) => typeof s.supplierId === 'number')
+      .map((s) => ({
+        supplierId: s.supplierId!,
+        isDefault: s.isDefault,
+        remark: s.remark.trim() || null,
+      }));
+    const payload = {
+      brand: form.value.brand,
+      model: form.value.model,
+      name: form.value.name,
+      category: form.value.category,
+      description: form.value.description,
+      unit: form.value.unit || null,
+      inventoryMode: form.value.inventoryMode || null,
+      createsCustomerAsset: form.value.createsCustomerAsset,
+      suppliers: validSuppliers,
+    };
     if (editing.value) {
       await patchProduct(editing.value.id, {
-        ...form.value,
-        unit: form.value.unit || null,
-        inventoryMode: form.value.inventoryMode || null,
+        ...payload,
         rowVersion: editing.value.rowVersion,
       });
     } else {
-      await createProduct({
-        ...form.value,
-        unit: form.value.unit || null,
-        inventoryMode: form.value.inventoryMode || null,
-      });
+      await createProduct(payload);
     }
     editorOpen.value = false;
     await load();
@@ -238,6 +356,53 @@ async function openDetail(row: ProductPublic) {
           <el-table-column prop="brand" label="品牌" min-width="120" />
           <el-table-column prop="model" label="型号" min-width="140" />
           <el-table-column prop="name" label="名称" min-width="200" />
+          <el-table-column label="厂商/供应商" min-width="190">
+            <template #default="{ row }">
+              <div v-if="row.suppliers && row.suppliers.length > 0" class="supplier-cell">
+                <div
+                  v-for="s in row.suppliers.slice(0, 2)"
+                  :key="s.supplierId"
+                  class="supplier-tag-line"
+                >
+                  <span class="supplier-name-text">{{ s.supplierName }}</span>
+                  <el-tag
+                    :type="s.isDefault ? 'success' : 'info'"
+                    size="small"
+                    effect="plain"
+                    class="supplier-role-tag"
+                  >
+                    {{ s.remark || (s.isDefault ? '直采原厂' : '国内总代') }}
+                  </el-tag>
+                </div>
+                <el-popover
+                  v-if="row.suppliers.length > 2"
+                  placement="top-start"
+                  :width="280"
+                  trigger="hover"
+                >
+                  <template #reference>
+                    <el-link type="primary" :underline="false" style="font-size: 12px; margin-top: 2px">
+                      +{{ row.suppliers.length - 2 }} 家更多渠道
+                    </el-link>
+                  </template>
+                  <div class="popover-supplier-list">
+                    <div
+                      v-for="s in row.suppliers"
+                      :key="s.supplierId"
+                      class="popover-supplier-item"
+                    >
+                      <span style="font-weight: 500">{{ s.supplierName }}</span>
+                      <el-tag :type="s.isDefault ? 'success' : 'info'" size="small">
+                        {{ s.remark || (s.isDefault ? '直采原厂' : '国内总代') }}
+                      </el-tag>
+                    </div>
+                  </div>
+                </el-popover>
+              </div>
+              <span v-else-if="row.supplierName">{{ row.supplierName }}</span>
+              <span v-else style="color: var(--rd-muted)">-</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="category" label="类别" min-width="110" />
           <el-table-column label="库存模式" width="110">
             <template #default="{ row }">
@@ -291,11 +456,88 @@ async function openDetail(row: ProductPublic) {
       </MotionReveal>
     </el-card>
 
-    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body width="560px">
+    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body width="640px">
       <el-form label-position="top">
         <el-form-item label="品牌" required><el-input v-model="form.brand" /></el-form-item>
         <el-form-item label="型号" required><el-input v-model="form.model" /></el-form-item>
         <el-form-item label="名称" required><el-input v-model="form.name" /></el-form-item>
+        <el-form-item label="供货渠道 (厂商与总代)">
+          <div class="supplier-editor-block">
+            <div v-if="form.suppliers.length === 0" class="empty-supplier-box">
+              <span style="color: var(--rd-muted); font-size: 13px">暂未关联供货厂商（选填）</span>
+              <div style="display: flex; gap: 8px">
+                <el-button size="small" @click="addSupplierRow">添加供货渠道</el-button>
+                <el-button size="small" type="primary" plain @click="openQuickSupplier()">就地新建供应商</el-button>
+              </div>
+            </div>
+            <div v-else class="supplier-row-list">
+              <div
+                v-for="(s, idx) in form.suppliers"
+                :key="idx"
+                class="supplier-channel-row"
+              >
+                <div class="channel-select-group">
+                  <el-select
+                    v-model="s.supplierId"
+                    placeholder="选择供货厂商或供应商（支持模糊搜索）"
+                    clearable
+                    filterable
+                    @filter="onSupplierFilter"
+                    style="flex: 1"
+                  >
+                    <el-option
+                      v-for="sup in suppliersList"
+                      :key="sup.id"
+                      :label="sup.name"
+                      :value="sup.id"
+                    />
+                    <template #footer>
+                      <div class="select-dropdown-footer">
+                        <el-button link type="primary" size="small" @click="openQuickSupplier(idx)">
+                          <el-icon><Plus /></el-icon> 没找到？就地新建供应商
+                        </el-button>
+                      </div>
+                    </template>
+                  </el-select>
+                  <el-button link type="primary" @click="openQuickSupplier(idx)">新建</el-button>
+                </div>
+                <el-input
+                  v-model="s.remark"
+                  placeholder="身份(直采原厂/国内总代)"
+                  style="width: 140px"
+                />
+                <el-tooltip
+                  :content="s.isDefault ? '当前为默认主原厂' : '设为默认主原厂'"
+                  placement="top"
+                >
+                  <el-radio
+                    :model-value="s.isDefault"
+                    :label="true"
+                    class="channel-default-radio"
+                    @change="setDefaultSupplier(idx)"
+                  >
+                    主原厂
+                  </el-radio>
+                </el-tooltip>
+                <el-button
+                  link
+                  type="danger"
+                  @click="removeSupplierRow(idx)"
+                >
+                  删除
+                </el-button>
+              </div>
+              <div class="add-channel-actions">
+                <el-button size="small" :icon="Plus" @click="addSupplierRow">
+                  添加其他供货渠道 (如总代)
+                </el-button>
+                <el-button size="small" type="primary" plain :icon="Plus" @click="openQuickSupplier()">
+                  就地新建供应商并添加
+                </el-button>
+              </div>
+            </div>
+          </div>
+        </el-form-item>
         <el-form-item label="类别" required><el-input v-model="form.category" /></el-form-item>
         <el-form-item label="库存管理方式">
           <el-select v-model="form.inventoryMode" placeholder="请选择模式（不选为待配置）" clearable style="width: 100%">
@@ -307,10 +549,13 @@ async function openDetail(row: ProductPublic) {
         <el-form-item label="计量单位">
           <el-input v-model="form.unit" placeholder="例如：台、套、件、包、支" maxlength="20" />
         </el-form-item>
-        <el-form-item label="合同设备台账">
-          <div style="display: flex; align-items: center; gap: 10px;">
+        <el-form-item label="自动建设备档案">
+          <div style="display: flex; align-items: flex-start; gap: 10px;">
             <el-switch v-model="form.createsCustomerAsset" />
-            <span style="color: var(--rd-muted); font-size: 13px;">合同签署后是否在设备台账中自动生成客户设备占位</span>
+            <span style="color: var(--rd-muted); font-size: 13px; line-height: 1.6;">
+              选「是」：合同一签，系统就按台数在设备台账里建好设备，序列号以后再填（仪器类选「是」）。<br />
+              选「否」：不建设备档案，只在合同和发货里留记录（数据线、耗材、服务类选「否」）。
+            </span>
           </div>
         </el-form-item>
         <el-form-item label="说明">
@@ -333,6 +578,7 @@ async function openDetail(row: ProductPublic) {
         <el-descriptions-item label="品牌">{{ detail.brand }}</el-descriptions-item>
         <el-descriptions-item label="型号">{{ detail.model }}</el-descriptions-item>
         <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
+        <el-descriptions-item label="主供货厂商">{{ detail.supplierName || '未指定' }}</el-descriptions-item>
         <el-descriptions-item label="类别">{{ detail.category }}</el-descriptions-item>
         <el-descriptions-item label="库存模式">
           <el-tag v-if="detail.inventoryMode === 'serial'" type="success" size="small">序列号实物</el-tag>
@@ -341,7 +587,7 @@ async function openDetail(row: ProductPublic) {
           <el-tag v-else type="warning" size="small">待配置</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="计量单位">{{ detail.unit || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="生成设备占位">{{ detail.createsCustomerAsset ? '是' : '否' }}</el-descriptions-item>
+        <el-descriptions-item label="自动建设备档案">{{ detail.createsCustomerAsset ? '是' : '否' }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{
           detail.isActive ? '启用' : '停用'
         }}</el-descriptions-item>
@@ -349,7 +595,34 @@ async function openDetail(row: ProductPublic) {
           detail.description || '未填写'
         }}</el-descriptions-item>
       </el-descriptions>
+
+      <div v-if="detail && detail.suppliers && detail.suppliers.length > 0" style="margin-top: 16px">
+        <h4 style="margin: 0 0 8px; font-size: 14px; font-weight: 600">供货渠道与代理名录</h4>
+        <el-table :data="detail.suppliers" size="small" border>
+          <el-table-column prop="supplierName" label="供应商/厂商名称" min-width="160" />
+          <el-table-column label="渠道身份 / 备注" min-width="120">
+            <template #default="{ row: sRow }">
+              <el-tag :type="sRow.isDefault ? 'success' : 'info'" size="small">
+                {{ sRow.remark || (sRow.isDefault ? '直采原厂' : '国内总代') }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="主原厂" width="90" align="center">
+            <template #default="{ row: sRow }">
+              <el-tag v-if="sRow.isDefault" type="success" size="small">是</el-tag>
+              <span v-else style="color: var(--rd-muted)">-</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
     </el-dialog>
+
+    <SupplierQuickCreateDialog
+      v-model="quickSupplierOpen"
+      context="产品型号"
+      :initial-name="quickSupplierFilterQuery"
+      @created="onSupplierCreated"
+    />
   </div>
 </template>
 
@@ -404,5 +677,99 @@ async function openDetail(row: ProductPublic) {
 
 .product-table {
   width: 100%;
+}
+
+.supplier-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.supplier-tag-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.supplier-name-text {
+  font-size: 13px;
+  color: var(--rd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+
+.supplier-role-tag {
+  font-size: 11px;
+  padding: 0 4px;
+  height: 20px;
+  line-height: 18px;
+}
+
+.popover-supplier-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popover-supplier-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+}
+
+.supplier-editor-block {
+  width: 100%;
+}
+
+.empty-supplier-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 14px;
+  background: var(--rd-surface-subtle);
+  border: 1px dashed var(--rd-line);
+  border-radius: var(--rd-radius);
+}
+
+.supplier-row-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.supplier-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+}
+
+.channel-select-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+}
+
+.select-dropdown-footer {
+  padding: 6px 12px;
+  border-top: 1px solid var(--rd-line);
+  text-align: left;
+}
+
+.channel-default-radio {
+  margin-right: 0;
+}
+
+.add-channel-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
 }
 </style>

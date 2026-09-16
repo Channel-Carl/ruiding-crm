@@ -1,20 +1,27 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
 import {
   listPurchaseOrders,
   createPurchaseOrder,
+  getPurchaseOrder,
+  archivePurchaseOrder,
+  restorePurchaseOrder,
   type PurchaseOrderListItem,
+  type PurchaseOrderDetailData,
 } from '../../api/procurement';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { listSuppliers } from '../../api/supplier';
 import { listProducts } from '../../api/catalog';
 import ProductQuickCreateDialog from '../../components/ProductQuickCreateDialog.vue';
-import type { ProductPublic } from '@ruiding/shared';
+import SupplierQuickCreateDialog from '../../components/SupplierQuickCreateDialog.vue';
+import PurchaseOrderEditDialog from './PurchaseOrderEditDialog.vue';
+import type { ProductPublic, SupplierPublic } from '@ruiding/shared';
 import {
   CURRENCY_CONFIG,
   PURCHASE_ORDER_STATUS_LABELS,
   SUPPORTED_CURRENCIES,
+  convertCurrency,
   formatCurrencyAmount,
   parseCurrencyAmount,
   parseExchangeRate,
@@ -32,11 +39,41 @@ const page = ref(1);
 const pageSize = ref(20);
 const searchQuery = ref('');
 const statusFilter = ref('');
+const includeArchived = ref(false);
 
 const showCreateDialog = ref(false);
 const submitting = ref(false);
 const suppliersList = ref<Array<{ id: number; name: string }>>([]);
-const productsList = ref<Array<{ id: number; brand: string; model: string; name: string }>>([]);
+const productsList = ref<Array<ProductPublic>>([]);
+
+const currentSupplierName = computed(() => {
+  if (!createForm.value.supplierId) return '';
+  return suppliersList.value.find((s) => s.id === createForm.value.supplierId)?.name || '';
+});
+
+function getProductSupplierRelation(p: ProductPublic, sid: number | undefined): string | null {
+  if (!sid) return null;
+  const match = p.suppliers?.find((s) => s.supplierId === sid);
+  if (match) {
+    return match.remark || (match.isDefault ? '直采原厂' : '国内总代');
+  }
+  if (p.supplierId === sid) {
+    return '直采原厂';
+  }
+  return null;
+}
+
+const sortedProductsList = computed(() => {
+  const sid = createForm.value.supplierId;
+  if (!sid) return productsList.value;
+  return [...productsList.value].sort((a, b) => {
+    const aRel = getProductSupplierRelation(a, sid);
+    const bRel = getProductSupplierRelation(b, sid);
+    const aScore = aRel ? (aRel.includes('原厂') ? 2 : 1) : 0;
+    const bScore = bRel ? (bRel.includes('原厂') ? 2 : 1) : 0;
+    return bScore - aScore;
+  });
+});
 
 const createForm = ref({
   supplierId: undefined as number | undefined,
@@ -54,6 +91,23 @@ const createForm = ref({
   ],
 });
 
+const showEditDialog = ref(false);
+const editingOrderData = ref<PurchaseOrderDetailData | null>(null);
+const editLoading = ref(false);
+
+async function openEditFromList(row: PurchaseOrderListItem) {
+  editLoading.value = true;
+  try {
+    const detail = await getPurchaseOrder(row.id);
+    editingOrderData.value = detail;
+    showEditDialog.value = true;
+  } catch (err: any) {
+    ElMessage.error(err.message || '加载采购单失败');
+  } finally {
+    editLoading.value = false;
+  }
+}
+
 async function loadData() {
   loading.value = true;
   try {
@@ -62,6 +116,7 @@ async function loadData() {
       pageSize: pageSize.value,
       q: searchQuery.value || undefined,
       status: (statusFilter.value as any) || undefined,
+      includeArchived: includeArchived.value || undefined,
     });
     items.value = res.items;
     total.value = res.total;
@@ -72,17 +127,49 @@ async function loadData() {
   }
 }
 
+async function handleArchive(row: PurchaseOrderListItem) {
+  try {
+    await ElMessageBox.confirm(
+      `归档采购单「${row.order_no}」后，该采购单将转为已归档，历史明细与收货记录依然保留。确认归档？`,
+      '归档采购单确认',
+      { type: 'warning', confirmButtonText: '确认归档', confirmButtonClass: 'el-button--danger' },
+    );
+    await archivePurchaseOrder(row.id, row.row_version);
+    ElMessage.success('采购单已归档');
+    await loadData();
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(error instanceof Error ? error.message : '归档失败');
+    }
+  }
+}
+
+async function handleRestore(row: PurchaseOrderListItem) {
+  try {
+    const { value: reason } = await ElMessageBox.prompt(
+      '请输入恢复原因（选填）：',
+      `恢复采购单「${row.order_no}」`,
+      { confirmButtonText: '确认恢复', cancelButtonText: '取消' },
+    );
+    await restorePurchaseOrder(row.id, row.row_version, reason?.trim() || undefined);
+    ElMessage.success('采购单已恢复');
+    await loadData();
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(error instanceof Error ? error.message : '恢复失败');
+    }
+  }
+}
+
 async function openCreate() {
   showCreateDialog.value = true;
   if (suppliersList.value.length === 0) {
-    const sRes = await listSuppliers({ page: 1, pageSize: 100 });
+    const sRes = await listSuppliers({ page: 1, pageSize: 100, isActive: true });
     suppliersList.value = sRes.items;
   }
   if (productsList.value.length === 0) {
-    const pRes = await listProducts({ page: 1, pageSize: 100 });
-    productsList.value = pRes.items.filter(
-      (product) => product.inventoryMode === 'serial' || product.inventoryMode === 'batch',
-    );
+    const pRes = await listProducts({ page: 1, pageSize: 200, includeInactive: false });
+    productsList.value = pRes.items;
   }
 }
 
@@ -97,6 +184,17 @@ function addItemRow() {
 
 const quickCreateOpen = ref(false);
 const quickCreateRow = ref(0);
+const quickSupplierOpen = ref(false);
+
+function onSupplierCreated(supplier: SupplierPublic) {
+  if (!suppliersList.value.some((s) => s.id === supplier.id)) {
+    suppliersList.value.push({ id: supplier.id, name: supplier.name });
+  }
+  createForm.value.supplierId = supplier.id;
+  if (supplier.defaultCurrency) {
+    createForm.value.currency = supplier.defaultCurrency as CurrencyCode;
+  }
+}
 
 function openQuickCreate(index: number) {
   quickCreateRow.value = index;
@@ -133,7 +231,9 @@ async function submitCreate() {
   try {
     const fxRate = createForm.value.currency === 'CNY'
       ? 100_000_000
-      : parseExchangeRate(createForm.value.fxRateText);
+      : (createForm.value.fxRateText?.trim()
+          ? parseExchangeRate(createForm.value.fxRateText.trim())
+          : 100_000_000);
     const res = await createPurchaseOrder({
       supplierId: createForm.value.supplierId,
       currency: createForm.value.currency,
@@ -201,6 +301,7 @@ onMounted(() => {
           :value="val"
         />
       </el-select>
+      <el-checkbox v-model="includeArchived" @change="loadData">含已归档</el-checkbox>
       <el-button @click="loadData">查询</el-button>
     </div>
 
@@ -214,9 +315,16 @@ onMounted(() => {
         </template>
       </el-table-column>
       <el-table-column prop="supplier_name" label="供应商" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="product_brands" label="产品品牌" min-width="140" show-overflow-tooltip>
+        <template #default="{ row }">
+          {{ row.product_brands || '-' }}
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="100">
         <template #default="{ row }">
+          <el-tag v-if="row.archived_at" type="info" size="small">已归档</el-tag>
           <el-tag
+            v-else
             :type="
               row.status === 'closed'
                 ? 'success'
@@ -232,13 +340,21 @@ onMounted(() => {
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="采购金额" width="150" align="right">
+      <el-table-column label="采购金额" min-width="150" align="right">
         <template #default="{ row }">
-          <span class="mono">
-            {{ row.currency && row.total_amount_cents !== undefined
-              ? formatCurrencyAmount(row.total_amount_cents, row.currency as CurrencyCode)
-              : '-' }}
-          </span>
+          <div>
+            <span class="mono">
+              {{ row.currency && row.total_amount_cents !== undefined
+                ? formatCurrencyAmount(row.total_amount_cents, row.currency as CurrencyCode)
+                : '-' }}
+            </span>
+            <div v-if="row.currency !== 'CNY'" style="font-size: 12px; margin-top: 2px">
+              <span v-if="row.fx_rate && row.fx_rate !== 100_000_000 && row.total_amount_cents !== undefined" style="color: #059669" class="mono">
+                折合: ¥{{ (Number(convertCurrency(row.total_amount_cents, row.fx_rate)) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
+              </span>
+              <span v-else style="color: #d97706">待到货核算</span>
+            </div>
+          </div>
         </template>
       </el-table-column>
       <el-table-column prop="owner_name" label="负责人" width="110" />
@@ -250,6 +366,38 @@ onMounted(() => {
       </el-table-column>
       <el-table-column prop="created_at" label="创建时间" width="160">
         <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
+      </el-table-column>
+      <el-table-column v-if="authStore.canEdit('procurement') || authStore.canArchive('procurement')" label="操作" width="130" fixed="right">
+        <template #default="{ row }">
+          <template v-if="row.archived_at">
+            <el-button
+              v-if="authStore.canArchive('procurement')"
+              link
+              type="success"
+              @click="handleRestore(row)"
+            >
+              恢复
+            </el-button>
+          </template>
+          <template v-else>
+            <el-button
+              v-if="row.status !== 'cancelled' && authStore.canEdit('procurement')"
+              link
+              type="primary"
+              @click="openEditFromList(row)"
+            >
+              修改
+            </el-button>
+            <el-button
+              v-if="authStore.canArchive('procurement')"
+              link
+              type="danger"
+              @click="handleArchive(row)"
+            >
+              归档
+            </el-button>
+          </template>
+        </template>
       </el-table-column>
     </el-table>
 
@@ -268,19 +416,22 @@ onMounted(() => {
     <el-dialog v-model="showCreateDialog" title="新建采购单" width="720px">
       <el-form label-width="100px">
         <el-form-item label="供应商" required>
-          <el-select
-            v-model="createForm.supplierId"
-            placeholder="请选择供应商"
-            filterable
-            style="width: 100%"
-          >
-            <el-option
-              v-for="s in suppliersList"
-              :key="s.id"
-              :label="s.name"
-              :value="s.id"
-            />
-          </el-select>
+          <div style="display: flex; gap: 8px; width: 100%">
+            <el-select
+              v-model="createForm.supplierId"
+              placeholder="请选择供应商"
+              filterable
+              style="flex: 1"
+            >
+              <el-option
+                v-for="s in suppliersList"
+                :key="s.id"
+                :label="s.name"
+                :value="s.id"
+              />
+            </el-select>
+            <el-button link type="primary" @click="quickSupplierOpen = true">新建</el-button>
+          </div>
         </el-form-item>
         <el-form-item label="采购币种">
           <el-select v-model="createForm.currency" style="width: 140px">
@@ -292,12 +443,15 @@ onMounted(() => {
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="createForm.currency !== 'CNY'" label="对人民币汇率" required>
-          <el-input
-            v-model="createForm.fxRateText"
-            placeholder="例如 7.12345678"
-            style="width: 180px"
-          />
+        <el-form-item v-if="createForm.currency !== 'CNY'" label="对人民币汇率">
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <el-input
+              v-model="createForm.fxRateText"
+              placeholder="选填，例如 7.12345678"
+              style="width: 200px"
+            />
+            <span style="font-size: 12px; color: #6b7280">选填；进口设备可留空，等设备到货后再修改核算</span>
+          </div>
         </el-form-item>
         <el-form-item label="预计交期">
           <el-date-picker
@@ -319,15 +473,14 @@ onMounted(() => {
         <div v-for="(it, idx) in createForm.items" :key="idx" class="item-row">
           <el-select
             v-model="it.productId"
-            placeholder="选择可入库产品型号"
-            no-data-text="暂无可采购产品，请先在产品型号中配置库存模式"
+            placeholder="选择产品型号（本厂商产品优先）"
             filterable
             style="flex: 2"
           >
             <el-option
-              v-for="p in productsList"
+              v-for="p in sortedProductsList"
               :key="p.id"
-              :label="`${p.brand} ${p.model} - ${p.name}`"
+              :label="`${getProductSupplierRelation(p, createForm.supplierId) ? `★ [${getProductSupplierRelation(p, createForm.supplierId)}] ` : ''}${p.brand} ${p.model} - ${p.name}${p.inventoryMode ? '' : ' (待配置模式)'}`"
               :value="p.id"
             />
           </el-select>
@@ -363,7 +516,21 @@ onMounted(() => {
     <ProductQuickCreateDialog
       v-model="quickCreateOpen"
       context="采购产品"
+      :supplier-id="createForm.supplierId"
+      :supplier-name="currentSupplierName"
       @created="onProductCreated"
+    />
+
+    <SupplierQuickCreateDialog
+      v-model="quickSupplierOpen"
+      context="新建采购单"
+      @created="onSupplierCreated"
+    />
+
+    <PurchaseOrderEditDialog
+      v-model="showEditDialog"
+      :order-data="editingOrderData"
+      @saved="loadData"
     />
   </div>
 </template>

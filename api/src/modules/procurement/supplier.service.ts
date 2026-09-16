@@ -30,6 +30,7 @@ export function toPublicSupplier(row: SupplierRow) {
     organizationUnitName: row.organization_unit_name ?? null,
     isActive: row.is_active === 1,
     remark: row.remark,
+    brands: row.brands ?? [],
     rowVersion: row.row_version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -61,6 +62,7 @@ export class SupplierService {
       q: input.q,
       isActive: input.isActive,
       defaultCurrency: input.defaultCurrency,
+      includeArchived: input.includeArchived,
       limit: input.pageSize,
       offset,
     });
@@ -291,6 +293,8 @@ export class SupplierService {
     id: number;
     actor: AccountRow;
     rowVersion: number;
+    restore?: boolean;
+    reason?: string;
     now: string;
     requestId: string;
     ipHash: string | null;
@@ -304,48 +308,50 @@ export class SupplierService {
       throw new AppError('STALE_WRITE', '供应商数据已被其他人更新，请刷新后重试');
     }
 
+    const restore = Boolean(input.restore);
     const result = await this.db
       .prepare(
         `UPDATE supplier SET
-           is_active = 0, archived_at = ?, archived_by_account_id = ?,
+           is_active = ?, archived_at = ?, archived_by_account_id = ?,
            updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
       )
-      .bind(input.now, input.actor.id, input.now, input.id, input.rowVersion)
+      .bind(
+        restore ? 1 : 0,
+        restore ? null : input.now,
+        restore ? null : input.actor.id,
+        input.now,
+        input.id,
+        input.rowVersion,
+      )
       .run();
 
     if ((result.meta.changes ?? 0) === 0) {
       throw new AppError('STALE_WRITE', '供应商已被其他人更新，请刷新后重试');
     }
 
+    const audit = auditStatement({
+      accountId: input.actor.id,
+      action: restore ? 'supplier.restore' : 'supplier.archive',
+      entityType: 'supplier',
+      entityId: current.id,
+      before: { isActive: current.is_active, archivedAt: current.archived_at },
+      after: { isActive: restore ? 1 : 0, archivedAt: restore ? null : input.now },
+      reason: input.reason ?? null,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
     await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'supplier.archive',
-          entityType: 'supplier',
-          entityId: current.id,
-          before: { isActive: current.is_active },
-          after: { isActive: 0, archivedAt: input.now },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'supplier.archive',
-          entityType: 'supplier',
-          entityId: current.id,
-          before: { isActive: current.is_active },
-          after: { isActive: 0, archivedAt: input.now },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
+      .prepare(audit.sql)
+      .bind(...audit.params)
       .run();
+
+    const updated = await repo.findById(input.id);
+    if (!updated) {
+      throw new AppError('NOT_FOUND', '找不到这个供应商');
+    }
+    return toPublicSupplier(updated);
   }
 
   async listProductSuppliers(productId: number) {

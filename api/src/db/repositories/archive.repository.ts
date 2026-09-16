@@ -54,6 +54,20 @@ const ACTIVITY_AND_TASK_SQL = `
     FROM task t LEFT JOIN account a ON a.id = t.archived_by_account_id
    WHERE t.archived_at IS NOT NULL`;
 
+const SUPPLY_CHAIN_SQL = `
+  SELECT 'supplier' AS entity_type, s.id AS entity_id, s.name AS title,
+         NULLIF(TRIM(COALESCE(s.contact_name, '') || ' ' || COALESCE(s.contact_phone, '')), '') AS subtitle,
+         s.archived_at, s.archived_by_account_id, a.display_name AS archived_by_name
+    FROM supplier s LEFT JOIN account a ON a.id = s.archived_by_account_id
+   WHERE s.archived_at IS NOT NULL
+  UNION ALL
+  SELECT 'purchase_order', po.id, po.order_no || ' · ' || s.name, po.status,
+         po.archived_at, po.archived_by_account_id, a.display_name
+    FROM purchase_order po
+    JOIN supplier s ON s.id = po.supplier_id
+    LEFT JOIN account a ON a.id = po.archived_by_account_id
+   WHERE po.archived_at IS NOT NULL`;
+
 export class ArchiveRepository {
   constructor(private readonly db: D1Database) {}
 
@@ -79,6 +93,7 @@ export class ArchiveRepository {
       opportunity_and_contract AS (${OPPORTUNITY_AND_CONTRACT_SQL}),
       asset_and_service AS (${ASSET_AND_SERVICE_SQL}),
       activity_and_task AS (${ACTIVITY_AND_TASK_SQL}),
+      supply_chain AS (${SUPPLY_CHAIN_SQL}),
       customer_and_sales AS (
         SELECT * FROM organization_and_contact
         UNION ALL
@@ -88,6 +103,8 @@ export class ArchiveRepository {
         SELECT * FROM asset_and_service
         UNION ALL
         SELECT * FROM activity_and_task
+        UNION ALL
+        SELECT * FROM supply_chain
       ),
       archived_records AS (
         SELECT * FROM customer_and_sales

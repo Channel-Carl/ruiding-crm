@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   getContractSupplyOverview,
@@ -8,9 +8,7 @@ import {
   type ContractItemSupplyOverview,
 } from '../../../api/allocation';
 import { listInventoryItems } from '../../../api/inventory';
-import {
-  SUPPLY_ALLOCATION_SOURCE_TYPE_LABELS,
-} from '@ruiding/shared';
+import { SUPPLY_ALLOCATION_SOURCE_TYPE_LABELS } from '@ruiding/shared';
 import { useAuthStore } from '../../../stores/auth';
 
 const props = defineProps<{
@@ -20,6 +18,35 @@ const props = defineProps<{
 const authStore = useAuthStore();
 const loading = ref(false);
 const items = ref<ContractItemSupplyOverview[]>([]);
+
+// 仅跟踪可按库存管理的明细行；培训、服务等不产生库存的行不参与供应保障
+const trackedItems = computed(() =>
+  items.value.filter((it) => it.hasConfiguredProduct || it.allocations.length > 0),
+);
+
+interface AllocationRow {
+  id: number;
+  itemLabel: string;
+  allocationSourceType: string;
+  allocatedQuantity: number;
+  serialNo?: string;
+  batchNo?: string;
+  purchaseOrderNo?: string;
+}
+
+const allAllocations = computed<AllocationRow[]>(() =>
+  trackedItems.value.flatMap((it) =>
+    it.allocations.map((a) => ({
+      id: a.id,
+      itemLabel: `#${it.seqNo} ${it.brandSnapshot} ${it.modelSnapshot}`,
+      allocationSourceType: a.allocationSourceType,
+      allocatedQuantity: a.allocatedQuantity,
+      serialNo: a.serialNo,
+      batchNo: a.batchNo,
+      purchaseOrderNo: a.purchaseOrderNo,
+    })),
+  ),
+);
 
 // 锁定现货弹窗
 const showLockDialog = ref(false);
@@ -53,6 +80,7 @@ async function openLockDialog(item: ContractItemSupplyOverview) {
       q: item.modelSnapshot,
       custodyStatus: 'company',
       qualityStatus: 'qualified',
+      sort: 'inbound_asc',
       page: 1,
       pageSize: 50,
     });
@@ -114,98 +142,67 @@ onMounted(() => {
       <el-button size="small" @click="loadData">刷新供应状态</el-button>
     </div>
 
-    <div v-if="items.length === 0" class="empty-text">
-      暂无合同明细
+    <div v-if="trackedItems.length === 0" class="empty-text">
+      本合同明细尚未关联按库存管理的产品，暂无供应需要跟踪
     </div>
 
-    <div v-for="it in items" :key="it.contractItemId" class="item-card">
-      <div class="item-card-header">
-        <div>
-          <span class="item-title">#{{ it.seqNo }} {{ it.brandSnapshot }} {{ it.modelSnapshot }}</span>
-          <span class="item-desc">{{ it.description }}</span>
-        </div>
-        <div class="header-tags">
-          <el-tag v-if="!it.hasConfiguredProduct" type="danger" size="small">产品未配置</el-tag>
-          <el-tag
-            v-if="it.openGapQuantity !== null"
-            :type="it.openGapQuantity === 0 ? 'success' : 'danger'"
-            size="small"
-          >
-            {{ it.openGapQuantity === 0 ? '供应已落实' : `未落实缺口: ${it.openGapQuantity}` }}
-          </el-tag>
-        </div>
-      </div>
+    <template v-else>
+      <el-table :data="trackedItems" size="small" border>
+        <el-table-column label="产品行" min-width="150">
+          <template #default="{ row }">
+            <div class="item-title">#{{ row.seqNo }} {{ row.brandSnapshot }} {{ row.modelSnapshot }}</div>
+            <div v-if="row.description" class="item-desc">{{ row.description }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="contractQuantity" label="合同" width="60" align="right" />
+        <el-table-column prop="deliveredQuantity" label="已交付" width="70" align="right" />
+        <el-table-column prop="activeOnHandAllocated" label="现货锁定" width="80" align="right" />
+        <el-table-column label="未落实缺口" width="92" align="right">
+          <template #default="{ row }">
+            <span v-if="row.openGapQuantity === null">-</span>
+            <span v-else-if="row.openGapQuantity > 0" class="gap-open">{{ row.openGapQuantity }}</span>
+            <span v-else class="gap-done">已落实</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="authStore.canEdit('inventory')" label="操作" width="100">
+          <template #default="{ row }">
+            <el-button
+              v-if="(row.openGapQuantity ?? 0) > 0"
+              type="primary"
+              link
+              size="small"
+              @click="openLockDialog(row)"
+            >
+              锁定现货
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
 
-      <!-- 数据指标 -->
-      <div class="metrics-row">
-        <div class="metric-box">
-          <div class="m-lbl">合同总数量</div>
-          <div class="m-val">{{ it.contractQuantity }}</div>
-        </div>
-        <div class="metric-box">
-          <div class="m-lbl">已发货交付</div>
-          <div class="m-val">{{ it.deliveredQuantity }}</div>
-        </div>
-        <div class="metric-box">
-          <div class="m-lbl">待履约净数量</div>
-          <div class="m-val">{{ it.pendingFulfillmentQuantity }}</div>
-        </div>
-        <div class="metric-box">
-          <div class="m-lbl">现货锁定</div>
-          <div class="m-val" style="color: #2563eb">{{ it.activeOnHandAllocated }}</div>
-        </div>
-        <div class="metric-box">
-          <div class="m-lbl">采购在途</div>
-          <div class="m-val" style="color: #7c3aed">{{ it.activePurchaseAllocated }}</div>
-        </div>
-        <div class="metric-box highlight">
-          <div class="m-lbl">未落实缺口</div>
-          <div class="m-val" :style="{ color: it.openGapQuantity && it.openGapQuantity > 0 ? '#ef4444' : '#10b981' }">
-            {{ it.openGapQuantity }}
-          </div>
-        </div>
-      </div>
-
-      <!-- 操作工具栏 -->
-      <div class="item-actions">
-        <el-button
-          v-if="(it.openGapQuantity ?? 0) > 0 && authStore.canEdit('inventory')"
-          type="primary"
-          size="small"
-          @click="openLockDialog(it)"
-        >
-          锁定可用现货
-        </el-button>
-      </div>
-
-      <!-- 已分配供应列表 -->
-      <div v-if="it.allocations.length > 0" class="allocations-table">
-        <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px; color: #374151">
-          已锁定供应清单
-        </div>
-        <el-table :data="it.allocations" size="small" border stripe>
-          <el-table-column label="分配来源" width="140">
+      <div v-if="allAllocations.length > 0" class="allocations-block">
+        <div class="block-title">已锁定供应</div>
+        <el-table :data="allAllocations" size="small" border>
+          <el-table-column prop="itemLabel" label="产品行" min-width="140" />
+          <el-table-column label="来源" width="90">
             <template #default="{ row }">
               <el-tag size="small">
-                {{ SUPPLY_ALLOCATION_SOURCE_TYPE_LABELS[row.allocationSourceType] || row.allocationSourceType }}
+                {{
+                  SUPPLY_ALLOCATION_SOURCE_TYPE_LABELS[row.allocationSourceType] ||
+                  row.allocationSourceType
+                }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="标识 / 序列号 / 采购单" min-width="180">
+          <el-table-column label="序列号 / 采购单" min-width="140">
             <template #default="{ row }">
-              <span v-if="row.serialNo" style="font-family: monospace; font-weight: bold">
-                {{ row.serialNo }}
-              </span>
+              <span v-if="row.serialNo" class="mono">{{ row.serialNo }}</span>
               <span v-else-if="row.batchNo">批次: {{ row.batchNo }}</span>
               <span v-else-if="row.purchaseOrderNo">采购单: {{ row.purchaseOrderNo }}</span>
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column prop="allocatedQuantity" label="锁定数量" width="90" align="right" />
-          <el-table-column prop="createdAt" label="锁定时间" width="140">
-            <template #default="{ row }">{{ row.createdAt.slice(0, 16) }}</template>
-          </el-table-column>
-          <el-table-column v-if="authStore.canEdit('inventory')" label="操作" width="90">
+          <el-table-column prop="allocatedQuantity" label="数量" width="60" align="right" />
+          <el-table-column v-if="authStore.canEdit('inventory')" label="操作" width="70">
             <template #default="{ row }">
               <el-button type="danger" link size="small" @click="handleRelease(row.id)">
                 释放
@@ -214,7 +211,7 @@ onMounted(() => {
           </el-table-column>
         </el-table>
       </div>
-    </div>
+    </template>
 
     <!-- 锁定现货弹窗 -->
     <el-dialog v-model="showLockDialog" title="锁定可用现货" width="600px">
@@ -228,17 +225,16 @@ onMounted(() => {
             <el-option
               v-for="inv in availableItems"
               :key="inv.id"
-              :label="`[${inv.serialNo}] ${inv.brand} ${inv.model}`"
+              :label="`入库 ${inv.inboundDate}｜[${inv.serialNo}] ${inv.brand} ${inv.model}`"
               :value="inv.id"
             />
           </el-select>
+          <div class="lock-hint">候选已按入库日期由早到晚排列（先进先出），可自由选择任意一台。</div>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="showLockDialog = false">取消</el-button>
-        <el-button type="primary" :loading="lockSubmitting" @click="submitLock">
-          确认锁定
-        </el-button>
+        <el-button type="primary" :loading="lockSubmitting" @click="submitLock">确认锁定</el-button>
       </template>
     </el-dialog>
   </div>
@@ -252,7 +248,7 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 .section-title {
   margin: 0;
@@ -262,73 +258,44 @@ onMounted(() => {
 }
 .empty-text {
   color: #9ca3af;
-  padding: 20px;
-  text-align: center;
-}
-.item-card {
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  padding: 16px;
-  margin-bottom: 16px;
-}
-.item-card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 12px;
+  font-size: 13px;
+  padding: 8px 0;
 }
 .item-title {
-  font-size: 15px;
   font-weight: 600;
   color: #111827;
-  margin-right: 8px;
 }
 .item-desc {
-  font-size: 13px;
-  color: #6b7280;
-}
-.header-tags {
-  display: flex;
-  gap: 6px;
-}
-.metrics-row {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
-  background: #fff;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  padding: 10px;
-  margin-bottom: 12px;
-}
-.metric-box {
-  text-align: center;
-}
-.metric-box.highlight {
-  background: #fef2f2;
-  border-radius: 4px;
-}
-.m-lbl {
   font-size: 12px;
   color: #6b7280;
-  margin-bottom: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.m-val {
-  font-size: 16px;
+.gap-open {
+  color: #ef4444;
   font-weight: 700;
-  color: #111827;
 }
-.item-actions {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
+.gap-done {
+  color: #10b981;
 }
-.allocations-table {
-  margin-top: 8px;
-  background: #fff;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  padding: 10px;
+.mono {
+  font-family: monospace;
+  font-weight: 700;
+}
+.allocations-block {
+  margin-top: 16px;
+}
+.block-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #374151;
+  margin-bottom: 6px;
+}
+.lock-hint {
+  width: 100%;
+  font-size: 12px;
+  color: #9ca3af;
+  line-height: 1.5;
 }
 </style>

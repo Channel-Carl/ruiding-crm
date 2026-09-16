@@ -120,7 +120,8 @@ export const putContractPartiesRequestSchema = z.object({
 
 export const contractItemInputSchema = z.object({
   seqNo: z.number().int().positive(),
-  productId: z.number().int().positive().nullable().optional(),
+  /** 明细必须来自产品库，手打品牌型号不再被接受。 */
+  productId: z.number().int().positive(),
   brandSnapshot: z.string().max(100).optional(),
   modelSnapshot: z.string().max(100).optional(),
   description: z.string().max(500).optional(),
@@ -133,6 +134,12 @@ export const contractItemInputSchema = z.object({
 
 export const putContractItemsRequestSchema = z.object({
   items: z.array(contractItemInputSchema).max(200),
+  rowVersion: rowVersionSchema,
+});
+
+/** 已签署合同只补产品关联：不允许改数量、单价或任何快照。 */
+export const linkContractItemProductRequestSchema = z.object({
+  productId: z.number().int().positive(),
   rowVersion: rowVersionSchema,
 });
 

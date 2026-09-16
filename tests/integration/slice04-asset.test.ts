@@ -171,6 +171,7 @@ async function baseFixture(): Promise<Fixture> {
       model: `M${stamp}`,
       name: '设备测试产品',
       category: '测试',
+      inventoryMode: 'serial',
     }),
   });
   const productId = ((await productResponse.json()) as { data: { id: number } }).data.id;
@@ -671,6 +672,7 @@ describe('slice-4 asset module', () => {
 
   it('completion check lists missing business information and requires contract edit permission', async () => {
     const cookie = await adminCookie();
+    const { productId } = await baseFixture();
     const created = await call('/api/v1/contracts', {
       method: 'POST',
       headers: { Cookie: cookie },
@@ -683,7 +685,7 @@ describe('slice-4 asset module', () => {
       headers: { Cookie: cookie },
       body: JSON.stringify({
         rowVersion: contract.data.rowVersion,
-        items: [{ seqNo: 1, quantity: 1, unitPriceCents: 100 }],
+        items: [{ seqNo: 1, productId, quantity: 1, unitPriceCents: 100 }],
       }),
     });
     expect(items.status).toBe(200);

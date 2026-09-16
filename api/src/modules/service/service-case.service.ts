@@ -607,22 +607,15 @@ export class ServiceCaseService {
         `当前是「${labelOf(SERVICE_STATUS_LABELS, current.status)}」，不能直接标记为已解决。请按售后流程一步步操作`,
       );
     }
-    if (current.charge_type === 'undecided') {
-      throw new AppError(
-        'SERVICE_CHARGE_UNDECIDED',
-        '请先填写费用类型（质保 / 收费 / 免费）再标记为已解决',
-      );
-    }
-    if (current.charge_type === 'paid' && current.actual_fee_cents === null) {
-      throw new AppError('VALIDATION_ERROR', '收费类售后必须填写实际费用，请补上后再标记为已解决');
-    }
+    // 结案时费用类型仍为「未决定」的按免费服务收口；需要收费时另行设计入口。
+    const chargeType = current.charge_type === 'undecided' ? 'free_service' : current.charge_type;
     const resolvedAt = input.resolvedAt ?? input.now;
     const result = await this.db
       .prepare(
-        `UPDATE service_case SET status='resolved', resolution=?, resolved_at=?, updated_at=?, row_version=row_version+1
+        `UPDATE service_case SET status='resolved', resolution=?, resolved_at=?, charge_type=?, updated_at=?, row_version=row_version+1
          WHERE id=? AND row_version=?`,
       )
-      .bind(input.resolution.trim(), resolvedAt, input.now, input.id, input.rowVersion)
+      .bind(input.resolution.trim(), resolvedAt, chargeType, input.now, input.id, input.rowVersion)
       .run();
     if ((result.meta.changes ?? 0) === 0)
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');

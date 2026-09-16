@@ -3,14 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import {
-  ArrowLeft,
-  Box,
-  CircleCheck,
-  Document,
-  FolderOpened,
-  Headset,
-} from '@element-plus/icons-vue';
+import { ArrowLeft, CircleCheck, Document, FolderOpened, Headset } from '@element-plus/icons-vue';
 import type {
   ContractCompletionCheck,
   InstallmentWithDerived,
@@ -45,7 +38,6 @@ import {
 } from '../../api/contract';
 import type { AssetPublic } from '@ruiding/shared';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
-import { listAssets, patchAsset } from '../../api/asset';
 import { listServiceCases } from '../../api/service-case';
 import { getOrg } from '../../api/organization';
 import { listOpps, getOpp } from '../../api/opportunity';
@@ -55,6 +47,9 @@ import { addMonthsToBusinessDate, beijingToday } from '../../lib/beijing-time';
 import { serviceScheduleDisplay as serviceScheduledAt } from '../../lib/service-schedule';
 import { useAuthStore } from '../../stores/auth';
 import ServiceCaseCreateDialog from '../../components/ServiceCaseCreateDialog.vue';
+import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
+import ContactQuickCreateDialog from '../../components/ContactQuickCreateDialog.vue';
+import type { OrganizationUnitPublic } from '@ruiding/shared';
 import EntityTimeline from '../../components/EntityTimeline.vue';
 import ContractSummaryCards from './components/ContractSummaryCards.vue';
 import ContractSignDialog from './components/ContractSignDialog.vue';
@@ -92,16 +87,6 @@ const canEditAsset = computed(() => auth.canEdit('asset'));
 const canViewService = computed(() => auth.canView('service'));
 const canEditService = computed(() => auth.canEdit('service'));
 
-type AssetSerialRow = {
-  id: number;
-  brand: string;
-  model: string;
-  productLabel: string;
-  serialNo: string;
-  rowVersion: number;
-  initialSerialNo: string;
-};
-
 const STATUS_LABELS = CONTRACT_STATUS_LABELS;
 
 type ProductRow = {
@@ -135,10 +120,8 @@ const draftSaving = ref(false);
 const signing = ref(false);
 let draftSavePromise: Promise<void> | null = null;
 let productSavePromise: Promise<void> | null = null;
-const assetSerialRows = ref<AssetSerialRow[]>([]);
-const assetSerialSaving = ref(false);
-const assetSerialPage = ref(1);
-const ASSET_SERIAL_PAGE_SIZE = 6;
+const productSectionRef = ref<InstanceType<typeof ContractProductSection> | null>(null);
+const contractAssetCount = ref(0);
 const warrantyStart = ref('');
 const warrantyEnd = ref('');
 const shipmentRows = ref<ShipmentRow[]>([]);
@@ -195,75 +178,12 @@ function scrollToSection(section: string) {
 
 const payableInstallments = computed(() =>
   installments.value.filter(
-    (item) => !item.cancelledAt && (!canViewActualAmount.value || item.outstandingCents > 0),
+    (item) => !item.cancelledAt && (!canViewAmount.value || item.outstandingCents > 0),
   ),
 );
 
 function todayInShanghai(): string {
   return beijingToday();
-}
-
-function productLabelForAsset(asset: AssetPublic): string {
-  const item = detail.value?.items.find((row) => row.id === asset.contractItemId);
-  if (item?.description?.trim()) return item.description.trim();
-  if (item) return `${item.brandSnapshot} ${item.modelSnapshot}`.trim();
-  return `${asset.brand} ${asset.model}`.trim();
-}
-
-function syncAssetSerialRows(assets: AssetPublic[]) {
-  assetSerialRows.value = assets.map((asset) => ({
-    id: asset.id,
-    brand: asset.brand,
-    model: asset.model,
-    productLabel: productLabelForAsset(asset),
-    serialNo: asset.serialNo ?? '',
-    rowVersion: asset.rowVersion,
-    initialSerialNo: asset.serialNo ?? '',
-  }));
-  assetSerialPage.value = 1;
-}
-
-async function loadContractAssets() {
-  if (!detail.value || !canViewAsset.value || detail.value.status === 'draft') {
-    assetSerialRows.value = [];
-    return;
-  }
-  try {
-    const data = await listAssets({ contractId: detail.value.id, pageSize: 100 });
-    syncAssetSerialRows(data.items);
-  } catch {
-    assetSerialRows.value = [];
-  }
-}
-
-async function onSaveSerialNumbers() {
-  if (!detail.value || !canEditAsset.value) return;
-  const changed = assetSerialRows.value.filter(
-    (row) => row.serialNo.trim() !== row.initialSerialNo.trim(),
-  );
-  if (changed.length === 0) {
-    ElMessage.info('序列号没有改动');
-    return;
-  }
-  assetSerialSaving.value = true;
-  try {
-    for (const row of changed) {
-      const updated = await patchAsset(row.id, {
-        serialNo: row.serialNo.trim() || null,
-        rowVersion: row.rowVersion,
-      });
-      row.rowVersion = updated.rowVersion;
-      row.serialNo = updated.serialNo ?? '';
-      row.initialSerialNo = updated.serialNo ?? '';
-    }
-    await invalidateContractViews();
-    ElMessage.success('序列号已保存');
-  } catch (error) {
-    ElMessage.error(formatApiError(error, '保存序列号失败'));
-    await loadContractAssets();
-  } finally {
-    assetSerialSaving.value = false;
-  }
 }
 
 function syncFromDetail() {
@@ -368,12 +288,7 @@ async function load() {
   try {
     detail.value = await getContract(Number(route.params.id));
     syncFromDetail();
-    await Promise.all([
-      resolveLinkedOpportunity(),
-      loadReceipts(),
-      loadContractAssets(),
-      loadContractServiceCases(),
-    ]);
+    await Promise.all([resolveLinkedOpportunity(), loadReceipts(), loadContractServiceCases()]);
   } catch (error) {
     if (error instanceof ApiClientError && error.status === 404) notFound.value = true;
     else {
@@ -394,12 +309,20 @@ function invalidateContractViews() {
     queryClient.invalidateQueries({ queryKey: ['assets'] }),
     queryClient.invalidateQueries({ queryKey: ['service-cases'] }),
     queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-  ]);
+  ]).then(() => {
+    productSectionRef.value?.refresh();
+  });
 }
 
 async function onShipmentCreated() {
   await invalidateContractViews();
   ElMessage.success('发货记录已保存');
+  await load();
+}
+
+/** 补挂产品后刷新合同详情，让该行切回正常的供应/发货流程。 */
+async function onItemLinked() {
+  await invalidateContractViews();
   await load();
 }
 
@@ -446,6 +369,21 @@ async function searchEndUserContact(
   } catch {
     cb([]);
   }
+}
+
+const quickBuyerOrgOpen = ref(false);
+const quickEndUserOpen = ref(false);
+
+function onBuyerOrgCreated(org: OrganizationUnitPublic) {
+  buyerOrgId.value = org.id;
+  buyerOrgLabel.value = org.name;
+}
+
+function onEndUserContactCreated(contact: ContactDetail) {
+  const orgId = primaryOrgIdFromContact(contact) ?? buyerOrgId.value ?? 0;
+  endUserContactId.value = contact.id;
+  endUserOrgId.value = orgId;
+  endUserOrgLabel.value = formatEndUserContactLabel(contact);
 }
 
 function onPickBuyer(item: { id: number; value: string }) {
@@ -509,24 +447,25 @@ function warrantyMonthsFromDates(): number {
 
 function productItemsForSave() {
   const months = warrantyMonthsFromDates();
-  return productRows.value
-    .filter((row) => row.brandSnapshot.trim() && row.modelSnapshot.trim())
-    .map((row, index) => {
-      const unitCents = Math.round(Number(row.unitPriceYuan || 0) * 100);
-      const qty = row.quantity > 0 ? row.quantity : 1;
-      return {
-        seqNo: index + 1,
-        productId: row.productId,
-        brandSnapshot: row.brandSnapshot.trim(),
-        modelSnapshot: row.modelSnapshot.trim(),
-        description: row.description.trim() || `${row.brandSnapshot} ${row.modelSnapshot}`,
-        quantity: qty,
-        unitPriceCents: unitCents,
-        warrantyMonths: months,
-        warrantyStartRule: warrantyStart.value ? ('specified' as const) : ('installation' as const),
-        specifiedWarrantyStartDate: warrantyStart.value || null,
-      };
-    });
+  return productRows.value.map((row, index) => {
+    if (row.productId === null) {
+      throw new Error(`第 ${index + 1} 行还没从产品库选择产品，请选好后再保存`);
+    }
+    const unitCents = Math.round(Number(row.unitPriceYuan || 0) * 100);
+    const qty = row.quantity > 0 ? row.quantity : 1;
+    return {
+      seqNo: index + 1,
+      productId: row.productId,
+      brandSnapshot: row.brandSnapshot.trim(),
+      modelSnapshot: row.modelSnapshot.trim(),
+      description: row.description.trim() || `${row.brandSnapshot} ${row.modelSnapshot}`,
+      quantity: qty,
+      unitPriceCents: unitCents,
+      warrantyMonths: months,
+      warrantyStartRule: warrantyStart.value ? ('specified' as const) : ('installation' as const),
+      specifiedWarrantyStartDate: warrantyStart.value || null,
+    };
+  });
 }
 
 async function persistProductRows() {
@@ -919,21 +858,21 @@ const canRegisterPayment = computed(() =>
     detail.value &&
     !detail.value.archivedAt &&
     !['completed', 'cancelled'].includes(detail.value.status) &&
-    // 未收金额对无实际合同额权限的财务角色会被脱敏为 0，此时仍须可见；
+    // 未收金额对无合同金额权限的角色会被脱敏为 0，此时仍须可见；
     // 超收由服务端在登记时拦截。
-    (canViewActualAmount.value ? detail.value.derived.outstandingCents > 0 : true),
+    (canViewAmount.value ? detail.value.derived.outstandingCents > 0 : true),
   ),
 );
-const canEditAssetSerials = computed(
-  () =>
+const canEditAssetSerials = computed(() =>
+  Boolean(
     canEditAsset.value &&
     detail.value &&
     !detail.value.archivedAt &&
     !['completed', 'cancelled', 'draft'].includes(detail.value.status),
+  ),
 );
-const showAssetSerialSection = computed(() => canViewAsset.value && Boolean(detail.value));
 const canCreateContractService = computed(
-  () => canEditService.value && assetSerialRows.value.length > 0 && !detail.value?.archivedAt,
+  () => canEditService.value && contractAssetCount.value > 0 && !detail.value?.archivedAt,
 );
 
 async function onContractServiceCreated() {
@@ -941,10 +880,6 @@ async function onContractServiceCreated() {
   ElMessage.success('售后服务已创建');
   await loadContractServiceCases();
 }
-const pagedAssetSerialRows = computed(() => {
-  const start = (assetSerialPage.value - 1) * ASSET_SERIAL_PAGE_SIZE;
-  return assetSerialRows.value.slice(start, start + ASSET_SERIAL_PAGE_SIZE);
-});
 const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'danger'>(() => {
   switch (detail.value?.status) {
     case 'completed':
@@ -1053,7 +988,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
         :outstanding-cents="detail.derived.outstandingCents"
         :warranty-end="warrantyEnd"
         :can-view-amount="canViewAmount"
-        :can-view-actual-amount="canViewActualAmount"
         :can-view-payment-status="canViewPaymentStatus"
       />
 
@@ -1079,13 +1013,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
           @click="scrollToSection('shipments')"
         >
           发货与质保
-        </button>
-        <button
-          v-if="showAssetSerialSection"
-          :class="{ active: activeSection === 'assets' }"
-          @click="scrollToSection('assets')"
-        >
-          设备序列号
         </button>
         <button
           v-if="canViewService"
@@ -1149,34 +1076,44 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
               <div class="info-group info-group--party">
                 <div class="info-group__grid info-group__grid--party">
                   <el-form-item v-if="canViewBuyer" label="合同甲方（机构）" class="span-2">
-                    <el-autocomplete
-                      v-if="isEditable"
-                      v-model="buyerOrgLabel"
-                      :fetch-suggestions="fetchOrganizationSuggestions"
-                      placeholder="搜索机构名称"
-                      :disabled="!isEditable"
-                      clearable
-                      @select="onPickBuyer"
-                      @clear="buyerOrgId = 0"
-                    />
+                    <div v-if="isEditable" style="display: flex; gap: 8px; width: 100%">
+                      <el-autocomplete
+                        v-model="buyerOrgLabel"
+                        :fetch-suggestions="fetchOrganizationSuggestions"
+                        placeholder="搜索机构名称"
+                        :disabled="!isEditable"
+                        clearable
+                        style="flex: 1"
+                        @select="onPickBuyer"
+                        @clear="buyerOrgId = 0"
+                      />
+                      <el-button link type="primary" @click="quickBuyerOrgOpen = true"
+                        >新建机构</el-button
+                      >
+                    </div>
                     <div v-else class="static-field static-field--read-only">
                       {{ buyerOrgLabel || '未填写' }}
                     </div>
                   </el-form-item>
                   <el-form-item label="实际使用者" class="span-2 end-user-field">
-                    <el-autocomplete
-                      v-if="isEditable"
-                      v-model="endUserOrgLabel"
-                      :fetch-suggestions="searchEndUserContact"
-                      placeholder="搜索联系人姓名（可空）"
-                      :disabled="!isEditable"
-                      clearable
-                      @select="onPickEndUser"
-                      @clear="
-                        endUserContactId = 0;
-                        endUserOrgId = 0;
-                      "
-                    />
+                    <div v-if="isEditable" style="display: flex; gap: 8px; width: 100%">
+                      <el-autocomplete
+                        v-model="endUserOrgLabel"
+                        :fetch-suggestions="searchEndUserContact"
+                        placeholder="搜索联系人姓名（可空）"
+                        :disabled="!isEditable"
+                        clearable
+                        style="flex: 1"
+                        @select="onPickEndUser"
+                        @clear="
+                          endUserContactId = 0;
+                          endUserOrgId = 0;
+                        "
+                      />
+                      <el-button link type="primary" @click="quickEndUserOpen = true"
+                        >新建联系人</el-button
+                      >
+                    </div>
                     <div v-else class="static-field static-field--read-only">
                       {{ endUserOrgLabel || '未填写' }}
                     </div>
@@ -1228,15 +1165,22 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
           </section>
 
           <ContractProductSection
+            ref="productSectionRef"
             v-model="productRows"
+            :contract="detail"
             :is-editable="isProductEditable"
             :can-view-amount="canViewAmount"
+            :can-edit-contract="canEdit"
+            :can-view-asset="canViewAsset"
+            :can-edit-asset="canEditAssetSerials"
+            @update:asset-count="contractAssetCount = $event"
+            @linked="onItemLinked"
           />
 
           <ContractPaymentSection
             v-if="canViewPayment && detail"
             ref="paymentSectionRef"
-            :amount-cents="detail.actualAmountCents"
+            :amount-cents="detail.amountCents"
             :received-total-cents="detail.derived.receivedTotalCents"
             :outstanding-cents="detail.derived.outstandingCents"
             :receipts="receipts"
@@ -1249,70 +1193,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
         </div>
 
         <div class="detail-column detail-column--secondary">
-          <section v-if="showAssetSerialSection" id="contract-assets" class="detail-panel">
-            <div class="panel-heading">
-              <div>
-                <span class="panel-heading__icon"><Box /></span>
-                <h2>设备序列号</h2>
-              </div>
-            </div>
-            <el-table
-              v-if="assetSerialRows.length"
-              :data="pagedAssetSerialRows"
-              size="small"
-              class="detail-table"
-            >
-              <el-table-column label="产品" min-width="160" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.productLabel }}</template>
-              </el-table-column>
-              <el-table-column label="品牌" width="100">
-                <template #default="{ row }">{{ row.brand }}</template>
-              </el-table-column>
-              <el-table-column label="型号" width="100">
-                <template #default="{ row }">{{ row.model }}</template>
-              </el-table-column>
-              <el-table-column label="序列号" min-width="160">
-                <template #default="{ row }">
-                  <el-input
-                    v-if="canEditAssetSerials"
-                    v-model="row.serialNo"
-                    size="small"
-                    placeholder="可空"
-                  />
-                  <span v-else>{{ row.serialNo.trim() || '未填写' }}</span>
-                </template>
-              </el-table-column>
-            </el-table>
-            <p v-else-if="detail.status === 'draft'" class="empty-copy">
-              合同签署后将按产品明细自动生成设备占位，届时可在此填写序列号
-            </p>
-            <p v-else class="empty-copy">
-              签署后尚未生成设备台账，请确认已填写实际使用者并完成签署
-            </p>
-            <div v-if="assetSerialRows.length" class="asset-table-footer">
-              <div>
-                <span>共 {{ assetSerialRows.length }} 台</span>
-                <el-button
-                  v-if="canEditAssetSerials"
-                  size="small"
-                  type="primary"
-                  :loading="assetSerialSaving"
-                  @click="onSaveSerialNumbers"
-                  >保存序列号</el-button
-                >
-              </div>
-              <el-pagination
-                v-model:current-page="assetSerialPage"
-                :page-size="ASSET_SERIAL_PAGE_SIZE"
-                :total="assetSerialRows.length"
-                layout="prev, pager, next"
-                small
-                background
-                hide-on-single-page
-              />
-            </div>
-          </section>
-
           <section id="contract-shipments" class="detail-panel delivery-card">
             <div
               class="delivery-warranty-grid"
@@ -1441,6 +1321,22 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
       :initial-date="signDate"
       :loading="signing"
       @confirm="onSign"
+    />
+
+    <OrgQuickCreateDialog
+      v-model="quickBuyerOrgOpen"
+      context="合同甲方"
+      :initial-name="buyerOrgLabel"
+      @created="onBuyerOrgCreated"
+    />
+
+    <ContactQuickCreateDialog
+      v-model="quickEndUserOpen"
+      context="合同实际使用者"
+      :initial-name="endUserOrgLabel"
+      :default-org-id="buyerOrgId || undefined"
+      :default-org-label="buyerOrgLabel || undefined"
+      @created="onEndUserContactCreated"
     />
   </div>
 </template>
@@ -1818,24 +1714,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
   height: 15px;
 }
 
-.asset-table-footer {
-  display: flex;
-  min-height: 42px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 10px 6px 14px;
-  border-top: 1px solid color-mix(in srgb, var(--rd-line) 62%, #fff);
-  color: var(--rd-muted);
-  font-size: 12px;
-}
-
-.asset-table-footer > div {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .service-card__heading {
   align-items: center;
 }
@@ -2049,11 +1927,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
   .info-group__grid .span-2,
   .shipment-form .span-2 {
     grid-column: auto;
-  }
-
-  .asset-table-footer {
-    align-items: flex-start;
-    flex-direction: column;
   }
 }
 </style>

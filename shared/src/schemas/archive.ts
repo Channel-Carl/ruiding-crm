@@ -12,6 +12,8 @@ export const archiveEntityTypeSchema = z.enum([
   'service_case',
   'activity',
   'task',
+  'supplier',
+  'purchase_order',
 ]);
 export type ArchiveEntityType = z.infer<typeof archiveEntityTypeSchema>;
 

@@ -16,6 +16,7 @@ export async function listSuppliers(query: SupplierListQuery): Promise<SupplierL
     q: query.q,
     isActive: query.isActive,
     defaultCurrency: query.defaultCurrency,
+    includeArchived: query.includeArchived,
   });
   return apiRequest(`/api/v1/suppliers${qs}`);
 }
@@ -38,10 +39,17 @@ export async function patchSupplier(id: number, payload: PatchSupplierRequest): 
   });
 }
 
-export async function archiveSupplier(id: number, rowVersion: number): Promise<void> {
-  await apiRequest(`/api/v1/suppliers/${id}/archive`, {
+export async function archiveSupplier(id: number, rowVersion: number, reason?: string): Promise<SupplierPublic> {
+  return apiRequest(`/api/v1/suppliers/${id}/archive`, {
     method: 'POST',
-    body: JSON.stringify({ rowVersion }),
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
+export async function restoreSupplier(id: number, rowVersion: number, reason?: string): Promise<SupplierPublic> {
+  return apiRequest(`/api/v1/suppliers/${id}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
   });
 }
 

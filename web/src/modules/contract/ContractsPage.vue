@@ -16,7 +16,12 @@ import {
   VideoPlay,
   View,
 } from '@element-plus/icons-vue';
-import type { ContractListItem, ContractPublic, ProductPublic } from '@ruiding/shared';
+import type {
+  ContractListItem,
+  ContractPublic,
+  OrganizationUnitPublic,
+  ProductPublic,
+} from '@ruiding/shared';
 import {
   createContract,
   getContractStats,
@@ -27,7 +32,7 @@ import {
 import { getOrg } from '../../api/organization';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { getOpp, listOpps } from '../../api/opportunity';
-import { listProducts, createProduct } from '../../api/catalog';
+import { listProducts } from '../../api/catalog';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
 import {
   contentEmptyDescription,
@@ -36,6 +41,9 @@ import {
 } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
+import ContactQuickCreateDialog from '../../components/ContactQuickCreateDialog.vue';
+import ProductQuickCreateDialog from '../../components/ProductQuickCreateDialog.vue';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
@@ -87,10 +95,10 @@ const form = ref({
 const equipmentRows = ref<EquipmentRow[]>([]);
 const productPickerOpen = ref(false);
 const productPickerRow = ref(-1);
+const pickerAddsRow = ref(false);
 const productSearchQ = ref('');
 const productHits = ref<ProductPublic[]>([]);
 const quickProductOpen = ref(false);
-const quickProduct = ref({ brand: '', model: '', name: '' });
 
 const q = computed(() => String(route.query.q ?? ''));
 const statusFilter = computed(() => String(route.query.status ?? ''));
@@ -288,6 +296,21 @@ async function searchEndUserContact(
   }
 }
 
+const quickBuyerOrgOpen = ref(false);
+const quickEndUserOpen = ref(false);
+
+function onBuyerOrgCreated(org: OrganizationUnitPublic) {
+  form.value.buyerOrgId = org.id;
+  form.value.buyerOrgLabel = org.name;
+}
+
+function onEndUserContactCreated(contact: ContactDetail) {
+  const orgId = primaryOrgIdFromContact(contact) ?? form.value.buyerOrgId ?? 0;
+  form.value.endUserContactId = contact.id;
+  form.value.endUserOrgId = orgId;
+  form.value.endUserOrgLabel = formatEndUserContactLabel(contact);
+}
+
 function onPickBuyer(item: { id: number; value: string }) {
   form.value.buyerOrgId = item.id;
   form.value.buyerOrgLabel = item.value;
@@ -364,29 +387,31 @@ function emptyEquipmentRow(): EquipmentRow {
   };
 }
 
-function addEquipmentRow() {
-  equipmentRows.value.push(emptyEquipmentRow());
-}
-
 function removeEquipmentRow(index: number) {
-  if (equipmentRows.value.length <= 1) {
-    equipmentRows.value = [emptyEquipmentRow()];
-    return;
-  }
   equipmentRows.value.splice(index, 1);
 }
 
-function openProductPicker(index: number) {
+function openProductPicker(index: number, addsRow = false) {
+  pickerAddsRow.value = addsRow;
   productPickerRow.value = index;
   productSearchQ.value = '';
   productHits.value = [];
   productPickerOpen.value = true;
 }
 
-/** Picker opened from the section link: fill a brand-new row. */
+/** Picker opened from the section link: add a row and fill it right away. */
 function openProductPickerForNewRow() {
   equipmentRows.value.push(emptyEquipmentRow());
-  openProductPicker(equipmentRows.value.length - 1);
+  openProductPicker(equipmentRows.value.length - 1, true);
+}
+
+/** 取消选择时丢掉刚新增、还没选产品的空行。 */
+function onProductPickerClosed() {
+  const index = productPickerRow.value;
+  const row = equipmentRows.value[index];
+  if (pickerAddsRow.value && row && row.productId === null) {
+    removeEquipmentRow(index);
+  }
 }
 
 async function searchProducts() {
@@ -408,24 +433,6 @@ function pickProduct(product: ProductPublic) {
   productPickerOpen.value = false;
 }
 
-async function onQuickCreateProduct() {
-  try {
-    const created = await createProduct({
-      brand: quickProduct.value.brand.trim(),
-      model: quickProduct.value.model.trim(),
-      name:
-        quickProduct.value.name.trim() || `${quickProduct.value.brand} ${quickProduct.value.model}`,
-      category: 'instrument',
-    });
-    pickProduct(created);
-    quickProductOpen.value = false;
-    quickProduct.value = { brand: '', model: '', name: '' };
-    ElMessage.success('产品已加入产品库');
-  } catch (error) {
-    ElMessage.error(formatApiError(error, '创建产品失败'));
-  }
-}
-
 function warrantyMonthsFromDates(): number {
   if (!form.value.warrantyStart || !form.value.warrantyEnd) return 0;
   const start = new Date(form.value.warrantyStart);
@@ -435,10 +442,10 @@ function warrantyMonthsFromDates(): number {
   return Math.max(0, months);
 }
 
-function filledEquipment() {
-  if (!canViewAmount.value) return [];
+/** 明细行必须来自产品库：手打品牌型号已不再接受。 */
+function selectedEquipment(): Array<EquipmentRow & { productId: number }> {
   return equipmentRows.value.filter(
-    (row) => row.brandSnapshot.trim() || row.modelSnapshot.trim() || row.description.trim(),
+    (row): row is EquipmentRow & { productId: number } => row.productId !== null,
   );
 }
 
@@ -448,7 +455,10 @@ async function onCreate() {
     if (form.value.opportunityId) {
       opportunityIds.push(form.value.opportunityId);
     }
-    const equipment = filledEquipment();
+    const equipment = selectedEquipment();
+    if (equipment.length !== equipmentRows.value.length) {
+      throw new Error('每一行产品明细都要先从产品库选择产品');
+    }
     const itemTotalCents = equipment.reduce((sum, row) => {
       const unit = Math.round(Number(row.unitPriceYuan || 0) * 100);
       const qty = row.quantity > 0 ? row.quantity : 1;
@@ -555,7 +565,7 @@ function openCreate() {
     warrantyStart: '',
     warrantyEnd: '',
   };
-  equipmentRows.value = [emptyEquipmentRow()];
+  equipmentRows.value = [];
   editorOpen.value = true;
 }
 
@@ -842,7 +852,7 @@ function openDetail(row: ContractPublic) {
               <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
             </el-table-column>
             <el-table-column
-              v-if="canViewPaymentStatus && canViewActualAmount"
+              v-if="canViewPaymentStatus && canViewAmount"
               label="回款进度"
               width="130"
             >
@@ -907,17 +917,29 @@ function openDetail(row: ContractPublic) {
             <el-input v-model="form.title" placeholder="可空" />
           </div>
           <div v-if="canViewBuyer" class="form-item">
-            <label>合同甲方</label>
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <label>合同甲方</label>
+              <el-button link type="primary" size="small" @click="quickBuyerOrgOpen = true"
+                >新建机构</el-button
+              >
+            </div>
             <el-autocomplete
               v-model="form.buyerOrgLabel"
               :fetch-suggestions="fetchOrganizationSuggestions"
               placeholder="搜索机构（可空）"
               style="width: 100%"
+              clearable
               @select="onPickBuyer"
+              @clear="form.buyerOrgId = 0"
             />
           </div>
           <div class="form-item">
-            <label>实际使用者</label>
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <label>实际使用者</label>
+              <el-button link type="primary" size="small" @click="quickEndUserOpen = true"
+                >新建联系人</el-button
+              >
+            </div>
             <el-autocomplete
               v-model="form.endUserOrgLabel"
               :fetch-suggestions="searchEndUserContact"
@@ -967,18 +989,15 @@ function openDetail(row: ContractPublic) {
           <el-table :data="equipmentRows" size="small" class="drawer-table">
             <el-table-column label="产品名称" min-width="120">
               <template #default="{ row }">
-                <el-input v-model="row.description" size="small" placeholder="名称" />
+                <span v-if="row.productId">{{ row.description }}</span>
+                <span v-else class="empty-copy">还没选择产品</span>
               </template>
             </el-table-column>
             <el-table-column label="品牌" width="84">
-              <template #default="{ row }">
-                <el-input v-model="row.brandSnapshot" size="small" />
-              </template>
+              <template #default="{ row }">{{ row.brandSnapshot || '—' }}</template>
             </el-table-column>
             <el-table-column label="型号" width="84">
-              <template #default="{ row }">
-                <el-input v-model="row.modelSnapshot" size="small" />
-              </template>
+              <template #default="{ row }">{{ row.modelSnapshot || '—' }}</template>
             </el-table-column>
             <el-table-column label="数量" width="62">
               <template #default="{ row }">
@@ -993,8 +1012,11 @@ function openDetail(row: ContractPublic) {
             <el-table-column label="成交总价（元）" width="110" align="right">
               <template #default="{ row }">{{ equipmentLineTotalYuan(row) }}</template>
             </el-table-column>
-            <el-table-column label="" width="40">
-              <template #default="{ $index }">
+            <el-table-column label="" width="110">
+              <template #default="{ row, $index }">
+                <el-button link type="primary" @click="openProductPicker($index)">
+                  {{ row.productId ? '更换' : '选择' }}
+                </el-button>
                 <el-button link type="danger" :icon="Close" @click="removeEquipmentRow($index)" />
               </template>
             </el-table-column>
@@ -1004,7 +1026,6 @@ function openDetail(row: ContractPublic) {
           <el-button link type="primary" :icon="Plus" @click="openProductPickerForNewRow"
             >从产品库选择</el-button
           >
-          <el-button link type="primary" :icon="Plus" @click="addEquipmentRow">添加一行</el-button>
         </div>
 
         <div class="warranty-panel">
@@ -1039,7 +1060,13 @@ function openDetail(row: ContractPublic) {
       </template>
     </el-drawer>
 
-    <el-dialog v-model="productPickerOpen" title="从产品库选择" width="520px" append-to-body>
+    <el-dialog
+      v-model="productPickerOpen"
+      title="从产品库选择"
+      width="520px"
+      append-to-body
+      @close="onProductPickerClosed"
+    >
       <el-input v-model="productSearchQ" placeholder="搜索品牌/型号/名称" @input="searchProducts" />
       <el-table
         :data="productHits"
@@ -1057,19 +1084,27 @@ function openDetail(row: ContractPublic) {
       >
     </el-dialog>
 
-    <el-dialog v-model="quickProductOpen" title="新建产品" width="400px" append-to-body>
-      <el-form label-position="top">
-        <el-form-item label="品牌"><el-input v-model="quickProduct.brand" /></el-form-item>
-        <el-form-item label="型号"><el-input v-model="quickProduct.model" /></el-form-item>
-        <el-form-item label="名称"
-          ><el-input v-model="quickProduct.name" placeholder="可空，默认品牌+型号"
-        /></el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="quickProductOpen = false">取消</el-button>
-        <el-button type="primary" @click="onQuickCreateProduct">保存并选用</el-button>
-      </template>
-    </el-dialog>
+    <ProductQuickCreateDialog
+      v-model="quickProductOpen"
+      context="合同产品"
+      @created="pickProduct"
+    />
+
+    <OrgQuickCreateDialog
+      v-model="quickBuyerOrgOpen"
+      context="合同甲方"
+      :initial-name="form.buyerOrgLabel"
+      @created="onBuyerOrgCreated"
+    />
+
+    <ContactQuickCreateDialog
+      v-model="quickEndUserOpen"
+      context="合同实际使用者"
+      :initial-name="form.endUserOrgLabel"
+      :default-org-id="form.buyerOrgId || undefined"
+      :default-org-label="form.buyerOrgLabel || undefined"
+      @created="onEndUserContactCreated"
+    />
   </div>
 </template>
 

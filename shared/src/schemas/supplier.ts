@@ -1,6 +1,15 @@
 import { z } from 'zod';
 import { currencyCodeSchema } from '../lib/currency';
 
+export const supplierBrandItemSchema = z.object({
+  brand: z.string(),
+  isDefault: z.boolean().default(false),
+  remark: z.string().nullable().optional(),
+  productCount: z.number().int().nonnegative().optional(),
+});
+
+export type SupplierBrandItem = z.infer<typeof supplierBrandItemSchema>;
+
 export const supplierPublicSchema = z.object({
   id: z.number().int().positive(),
   name: z.string(),
@@ -14,6 +23,7 @@ export const supplierPublicSchema = z.object({
   organizationUnitName: z.string().nullable().optional(),
   isActive: z.boolean(),
   remark: z.string().nullable(),
+  brands: z.array(supplierBrandItemSchema).default([]),
   rowVersion: z.number().int().positive(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -58,9 +68,19 @@ export const supplierListQuerySchema = z.object({
     .union([z.boolean(), z.string().transform((val) => val === 'true' || val === '1')])
     .optional(),
   defaultCurrency: currencyCodeSchema.optional(),
+  includeArchived: z
+    .preprocess((val) => val === 'true' || val === true || val === '1', z.boolean())
+    .optional(),
 });
 
 export type SupplierListQuery = z.infer<typeof supplierListQuerySchema>;
+
+export const archiveSupplierRequestSchema = z.object({
+  rowVersion: z.number().int().positive(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+export type ArchiveSupplierRequest = z.infer<typeof archiveSupplierRequestSchema>;
 
 export const supplierListResponseSchema = z.object({
   items: z.array(supplierPublicSchema),

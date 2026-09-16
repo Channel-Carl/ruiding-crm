@@ -32,6 +32,7 @@ export type OpeningBalanceRow = {
   status: string;
   confirmed_by_account_id: number | null;
   confirmed_by_account_name?: string | null;
+  inbound_date: string;
   notes: string | null;
   created_at: string;
   updated_at: string;
@@ -56,6 +57,7 @@ export type InventoryItemRow = {
   intended_use: string;
   quality_status: InventoryQualityStatus;
   receipt_item_id: number | null;
+  inbound_date: string;
   row_version: number;
   created_at: string;
   updated_at: string;
@@ -172,6 +174,7 @@ export class InventoryRepository {
     qualityStatus?: string;
     sellableOnly?: boolean;
     includeArchived?: boolean;
+    sort?: 'inbound_asc';
   }): Promise<{ items: InventoryItemRow[]; total: number }> {
     const conditions: string[] = ['1=1'];
     const params: unknown[] = [];
@@ -199,8 +202,13 @@ export class InventoryRepository {
       params.push(filters.ownership);
     }
     if (filters.custodyStatus) {
-      conditions.push('i.custody_status = ?');
-      params.push(filters.custodyStatus);
+      if (filters.custodyStatus !== 'all') {
+        conditions.push('i.custody_status = ?');
+        params.push(filters.custodyStatus);
+      }
+    } else if (!filters.sellableOnly) {
+      // 默认视图仅展示公司在库与在途实物，已交付客户现场等实物默认隐藏（仅在特意筛选保管位置“客户现场”或查流水时可见）
+      conditions.push("i.custody_status IN ('company', 'in_transit')");
     }
     if (filters.intendedUse) {
       conditions.push('i.intended_use = ?');
@@ -222,10 +230,12 @@ export class InventoryRepository {
     const total = countRes?.total ?? 0;
 
     const offset = (filters.page - 1) * filters.pageSize;
+    const orderBy =
+      filters.sort === 'inbound_asc' ? 'i.inbound_date ASC, i.id ASC' : 'i.id DESC';
     const selectSql = `
-      SELECT 
-        i.*, 
-        p.name AS product_name, 
+      SELECT
+        i.*,
+        p.name AS product_name,
         p.category AS product_category,
         s.name AS supplier_name,
         ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated,
@@ -238,7 +248,7 @@ export class InventoryRepository {
       LEFT JOIN asset a ON a.id = link.asset_id
       LEFT JOIN organization_unit ou ON ou.id = a.installed_organization_unit_id
       WHERE ${whereClause}
-      ORDER BY i.id DESC
+      ORDER BY ${orderBy}
       LIMIT ? OFFSET ?`;
 
     const itemsRes = await this.db
@@ -250,49 +260,6 @@ export class InventoryRepository {
       items: itemsRes.results ?? [],
       total,
     };
-  }
-
-  async insertItem(item: {
-    brand: string;
-    model: string;
-    serialNo: string;
-    normalizedSerialNo: string;
-    productId: number;
-    supplierId?: number | null;
-    ownership: string;
-    custodyStatus: string;
-    intendedUse: string;
-    qualityStatus: string;
-    receiptItemId?: number | null;
-    createdAt: string;
-    updatedAt: string;
-  }): Promise<number> {
-    const res = await this.db
-      .prepare(
-        `INSERT INTO inventory_item (
-          brand, model, serial_no, normalized_serial_no, product_id, supplier_id,
-          ownership, custody_status, intended_use, quality_status, receipt_item_id,
-          row_version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-      )
-      .bind(
-        item.brand,
-        item.model,
-        item.serialNo,
-        item.normalizedSerialNo,
-        item.productId,
-        item.supplierId ?? null,
-        item.ownership,
-        item.custodyStatus,
-        item.intendedUse,
-        item.qualityStatus,
-        item.receiptItemId ?? null,
-        item.createdAt,
-        item.updatedAt,
-      )
-      .run();
-
-    return res.meta.last_row_id as number;
   }
 
   async updateItemSerialNo(
@@ -458,8 +425,10 @@ export class InventoryRepository {
       params.push(filters.ownership);
     }
     if (filters.custodyStatus) {
-      conditions.push('b.custody_status = ?');
-      params.push(filters.custodyStatus);
+      if (filters.custodyStatus !== 'all') {
+        conditions.push('b.custody_status = ?');
+        params.push(filters.custodyStatus);
+      }
     }
     if (filters.qualityStatus) {
       conditions.push('b.quality_status = ?');
@@ -1045,8 +1014,8 @@ export class InventoryRepository {
     const res = await this.db
       .prepare(
         `INSERT INTO inventory_opening_balance (
-          product_id, inventory_mode, quantity, unit_cost_cents, currency, status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)
+          product_id, inventory_mode, quantity, unit_cost_cents, currency, status, inbound_date, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)
         RETURNING id`,
       )
       .bind(
@@ -1055,6 +1024,7 @@ export class InventoryRepository {
         input.quantity,
         input.unitCostCents,
         input.currency ?? 'CNY',
+        input.inboundDate,
         input.notes ?? null,
         now,
         now,
@@ -1129,7 +1099,7 @@ export class InventoryRepository {
    * 序列号型期初：确认时必须逐台提供真实序列号，本次调用内原子落库存实物与不可变流水。
    */
   private async confirmSerialOpeningBalance(
-    row: { id: number; product_id: number; quantity: number },
+    row: { id: number; product_id: number; quantity: number; inbound_date?: string },
     serialNos: string[],
     actorAccountId: number,
   ): Promise<boolean> {
@@ -1198,8 +1168,8 @@ export class InventoryRepository {
             `INSERT INTO inventory_item (
               brand, model, serial_no, normalized_serial_no, product_id,
               ownership, custody_status, intended_use, quality_status,
-              row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'company', 'company', 'sale', 'qualified', 1, ?, ?)`,
+              inbound_date, row_version, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'company', 'company', 'sale', 'qualified', ?, 1, ?, ?)`,
           )
           .bind(
             product.brand,
@@ -1207,6 +1177,7 @@ export class InventoryRepository {
             entry.serialNo,
             entry.normalizedSerialNo,
             row.product_id,
+            row.inbound_date || beijingToday(now),
             now,
             now,
           ),

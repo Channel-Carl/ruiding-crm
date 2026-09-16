@@ -34,6 +34,7 @@ export const inventoryItemPublicSchema = z.object({
   intendedUse: inventoryIntendedUseSchema,
   qualityStatus: inventoryQualityStatusSchema,
   receiptItemId: z.number().int().positive().nullable(),
+  inboundDate: z.string(),
   rowVersion: z.number().int().positive(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -103,6 +104,9 @@ export const inventoryMovementPublicSchema = z.object({
 });
 export type InventoryMovementPublic = z.infer<typeof inventoryMovementPublicSchema>;
 
+export const inventoryCustodyStatusFilterSchema = z.enum([...INVENTORY_CUSTODY_STATUS, 'all'] as const);
+export type InventoryCustodyStatusFilter = z.infer<typeof inventoryCustodyStatusFilterSchema>;
+
 export const inventoryItemListQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().positive().max(200).default(20),
@@ -110,7 +114,7 @@ export const inventoryItemListQuerySchema = z.object({
   productId: z.coerce.number().int().positive().optional(),
   supplierId: z.coerce.number().int().positive().optional(),
   ownership: inventoryOwnershipSchema.optional(),
-  custodyStatus: inventoryCustodyStatusSchema.optional(),
+  custodyStatus: inventoryCustodyStatusFilterSchema.optional(),
   intendedUse: inventoryIntendedUseSchema.optional(),
   qualityStatus: inventoryQualityStatusSchema.optional(),
   sellableOnly: z
@@ -119,6 +123,7 @@ export const inventoryItemListQuerySchema = z.object({
   includeArchived: z
     .preprocess((val) => val === 'true' || val === true || val === '1', z.boolean())
     .optional(),
+  sort: z.enum(['inbound_asc']).optional(),
 });
 export type InventoryItemListQuery = z.infer<typeof inventoryItemListQuerySchema>;
 
@@ -129,7 +134,7 @@ export const inventoryBatchListQuerySchema = z.object({
   productId: z.coerce.number().int().positive().optional(),
   supplierId: z.coerce.number().int().positive().optional(),
   ownership: inventoryOwnershipSchema.optional(),
-  custodyStatus: inventoryCustodyStatusSchema.optional(),
+  custodyStatus: inventoryCustodyStatusFilterSchema.optional(),
   qualityStatus: inventoryQualityStatusSchema.optional(),
   sellableOnly: z
     .preprocess((val) => val === 'true' || val === true || val === '1', z.boolean())
@@ -182,6 +187,7 @@ export const createOpeningBalanceSchema = z.object({
   quantity: z.number().int().positive(),
   unitCostCents: z.number().int().nonnegative(),
   currency: currencyCodeSchema.default('CNY'),
+  inboundDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '入库日期格式必须为 YYYY-MM-DD'),
   notes: z.string().trim().max(500).optional(),
 });
 export type CreateOpeningBalanceInput = z.infer<typeof createOpeningBalanceSchema>;
@@ -210,6 +216,7 @@ export const openingBalancePublicSchema = z.object({
   status: z.enum(OPENING_BALANCE_STATUSES),
   confirmedByAccountId: z.number().int().positive().nullable(),
   confirmedByAccountName: z.string().nullable().optional(),
+  inboundDate: z.string(),
   notes: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),

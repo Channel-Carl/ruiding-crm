@@ -208,6 +208,19 @@ async function baseFixture() {
   });
   const serviceCaseId = ((await serviceCase.json()) as { data: { id: number } }).data.id;
 
+  const product = await call('/api/v1/products', {
+    method: 'POST',
+    headers: { Cookie: cookie },
+    body: JSON.stringify({
+      brand: `TLB-${stamp}`,
+      model: `TLM-${stamp}`,
+      name: '时间轴产品',
+      category: '测试',
+      inventoryMode: 'serial',
+    }),
+  });
+  const productId = ((await product.json()) as { data: { id: number } }).data.id;
+
   const contract = await call('/api/v1/contracts', {
     method: 'POST',
     headers: { Cookie: cookie },
@@ -232,7 +245,17 @@ async function baseFixture() {
     }),
   });
 
-  return { cookie, parentOrgId, childOrgId, contactId, oppId, assetId, serviceCaseId, contractId };
+  return {
+    cookie,
+    parentOrgId,
+    childOrgId,
+    contactId,
+    oppId,
+    assetId,
+    serviceCaseId,
+    contractId,
+    productId,
+  };
 }
 
 describe('slice-5B unified timeline', () => {
@@ -519,6 +542,7 @@ describe('slice-5B unified timeline', () => {
         items: [
           {
             seqNo: 1,
+            productId: fx.productId,
             brandSnapshot: 'Brand',
             modelSnapshot: 'M1',
             description: '设备',

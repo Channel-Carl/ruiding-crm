@@ -14,7 +14,7 @@ import {
   User,
   UserFilled,
 } from '@element-plus/icons-vue';
-import type { ContactPublic } from '@ruiding/shared';
+import type { ContactPublic, OrganizationUnitPublic } from '@ruiding/shared';
 import {
   archiveContact,
   createContact,
@@ -34,6 +34,7 @@ import { ApiClientError } from '../../api/client';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
@@ -203,6 +204,13 @@ function onDetailDrawerClosed() {
   if (openContactId.value) {
     setQuery({ contactId: undefined });
   }
+}
+
+const quickOrgOpen = ref(false);
+
+function onOrgCreated(org: OrganizationUnitPublic) {
+  form.value.organizationUnitId = org.id;
+  form.value.organizationLabel = org.name;
 }
 
 async function createWithConfirm(confirmDuplicate = false) {
@@ -845,13 +853,18 @@ function resetFilters() {
           ><el-input v-model="form.name" data-testid="contact-name"
         /></el-form-item>
         <el-form-item label="所属机构">
-          <el-autocomplete
-            v-model="form.organizationLabel"
-            :fetch-suggestions="fetchOrganizationSuggestions"
-            placeholder="搜索机构名称"
-            style="width: 100%"
-            @select="onPickOrganization"
-          />
+          <div style="display: flex; gap: 8px; width: 100%">
+            <el-autocomplete
+              v-model="form.organizationLabel"
+              :fetch-suggestions="fetchOrganizationSuggestions"
+              placeholder="搜索机构名称"
+              clearable
+              style="flex: 1"
+              @select="onPickOrganization"
+              @clear="form.organizationUnitId = 0"
+            />
+            <el-button link type="primary" @click="quickOrgOpen = true">新建机构</el-button>
+          </div>
         </el-form-item>
         <el-form-item label="电话"><el-input v-model="form.phone" /></el-form-item>
         <el-form-item label="邮箱"><el-input v-model="form.email" /></el-form-item>
@@ -864,6 +877,13 @@ function resetFilters() {
         <el-button type="primary" data-testid="contact-save" @click="onCreate">保存</el-button>
       </template>
     </el-dialog>
+
+    <OrgQuickCreateDialog
+      v-model="quickOrgOpen"
+      context="新建联系人"
+      :initial-name="form.organizationLabel"
+      @created="onOrgCreated"
+    />
   </div>
 </template>
 

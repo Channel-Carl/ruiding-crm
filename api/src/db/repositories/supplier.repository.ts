@@ -1,6 +1,13 @@
 import { escapeLike } from '../../lib/query';
 import type { CurrencyCode } from '@ruiding/shared';
 
+export type SupplierBrandSummary = {
+  brand: string;
+  isDefault: boolean;
+  remark: string | null;
+  productCount: number;
+};
+
 export type SupplierRow = {
   id: number;
   name: string;
@@ -14,6 +21,7 @@ export type SupplierRow = {
   organization_unit_name?: string | null;
   is_active: number;
   remark: string | null;
+  brands?: SupplierBrandSummary[];
   row_version: number;
   created_at: string;
   updated_at: string;
@@ -36,8 +44,51 @@ export type ProductSupplierRow = {
 export class SupplierRepository {
   constructor(private readonly db: D1Database) {}
 
-  findById(id: number): Promise<SupplierRow | null> {
-    return this.db
+  async attachBrands(rows: SupplierRow[]): Promise<void> {
+    if (rows.length === 0) return;
+    const ids = rows.map((r) => r.id);
+    const placeholders = ids.map(() => '?').join(',');
+    const results = await this.db
+      .prepare(
+        `SELECT
+           ps.supplier_id,
+           p.brand,
+           MAX(ps.is_default) AS is_default,
+           MAX(ps.remark) AS remark,
+           COUNT(DISTINCT p.id) AS product_count
+         FROM product_supplier ps
+         JOIN product p ON p.id = ps.product_id
+         WHERE ps.supplier_id IN (${placeholders}) AND p.is_active = 1
+         GROUP BY ps.supplier_id, p.brand
+         ORDER BY is_default DESC, p.brand ASC`,
+      )
+      .bind(...ids)
+      .all<{
+        supplier_id: number;
+        brand: string;
+        is_default: number;
+        remark: string | null;
+        product_count: number;
+      }>();
+
+    const brandMap = new Map<number, SupplierBrandSummary[]>();
+    for (const b of results.results) {
+      const list = brandMap.get(b.supplier_id) ?? [];
+      list.push({
+        brand: b.brand,
+        isDefault: Boolean(b.is_default),
+        remark: b.remark,
+        productCount: b.product_count,
+      });
+      brandMap.set(b.supplier_id, list);
+    }
+    for (const row of rows) {
+      row.brands = brandMap.get(row.id) ?? [];
+    }
+  }
+
+  async findById(id: number): Promise<SupplierRow | null> {
+    const row = await this.db
       .prepare(
         `SELECT s.*, ou.name AS organization_unit_name
          FROM supplier s
@@ -46,6 +97,10 @@ export class SupplierRepository {
       )
       .bind(id)
       .first<SupplierRow>();
+    if (row) {
+      await this.attachBrands([row]);
+    }
+    return row;
   }
 
   findByNormalizedName(normalizedName: string): Promise<SupplierRow | null> {
@@ -59,10 +114,14 @@ export class SupplierRepository {
     q?: string;
     isActive?: boolean;
     defaultCurrency?: string;
+    includeArchived?: boolean;
     limit: number;
     offset: number;
   }): Promise<{ rows: SupplierRow[]; total: number }> {
-    const where: string[] = ['s.archived_at IS NULL'];
+    const where: string[] = [];
+    if (!input.includeArchived) {
+      where.push('s.archived_at IS NULL');
+    }
     const params: unknown[] = [];
 
     if (input.isActive !== undefined) {
@@ -75,10 +134,10 @@ export class SupplierRepository {
     }
     if (input.q) {
       where.push(
-        `(s.name LIKE ? ESCAPE '\\' OR s.contact_name LIKE ? ESCAPE '\\' OR s.contact_phone LIKE ? ESCAPE '\\')`,
+        `(s.name LIKE ? ESCAPE '\\' OR s.contact_name LIKE ? ESCAPE '\\' OR s.contact_phone LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM product_supplier ps_q JOIN product p_q ON p_q.id = ps_q.product_id WHERE ps_q.supplier_id = s.id AND p_q.brand LIKE ? ESCAPE '\\'))`,
       );
       const like = `%${escapeLike(input.q)}%`;
-      params.push(like, like, like);
+      params.push(like, like, like, like);
     }
 
     const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
@@ -99,7 +158,9 @@ export class SupplierRepository {
       .bind(...params, input.limit, input.offset)
       .all<SupplierRow>();
 
-    return { rows: rows.results, total: totalRow?.count ?? 0 };
+    const supplierRows = rows.results;
+    await this.attachBrands(supplierRows);
+    return { rows: supplierRows, total: totalRow?.count ?? 0 };
   }
 
   async listProductSuppliers(productId: number): Promise<ProductSupplierRow[]> {

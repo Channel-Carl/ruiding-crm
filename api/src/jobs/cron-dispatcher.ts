@@ -270,7 +270,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
   while (true) {
     const rows = await ctx.db
       .prepare(
-        `SELECT c.id AS contract_id, c.contract_no, c.title, c.actual_amount_cents,
+        `SELECT c.id AS contract_id, c.contract_no, c.title,
                 c.owner_account_id,
                 ${LATEST_CONTRACT_SHIPMENT_SQL} AS latest_shipped_at,
                 ${ACTIVE_INSTALLMENT_ID_SQL} AS installment_id,
@@ -291,7 +291,6 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
         contract_id: number;
         contract_no: string;
         title: string | null;
-        actual_amount_cents: number;
         owner_account_id: number;
         latest_shipped_at: string;
         installment_id: number;
@@ -353,7 +352,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
       try {
         const contract = await ctx.db
           .prepare(
-            `SELECT c.id, c.status, c.actual_amount_cents, c.archived_at,
+            `SELECT c.id, c.status, c.amount_cents, c.archived_at,
                     ${LATEST_CONTRACT_SHIPMENT_SQL} AS latest_shipped_at,
                     ${ACTIVE_INSTALLMENT_ID_SQL} AS installment_id,
                     ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received
@@ -365,7 +364,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
           .first<{
             id: number;
             status: string;
-            actual_amount_cents: number;
+            amount_cents: number;
             archived_at: string | null;
             latest_shipped_at: string | null;
             installment_id: number | null;
@@ -379,11 +378,11 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
           contract !== null &&
           contract.archived_at === null &&
           ['signed', 'performing', 'completed'].includes(contract.status) &&
-          contract.actual_amount_cents > 0 &&
+          contract.amount_cents > 0 &&
           contract.latest_shipped_at !== null &&
           contract.latest_shipped_at <= shipmentCutoff &&
           contract.installment_id !== null &&
-          contract.received < contract.actual_amount_cents &&
+          contract.received < contract.amount_cents &&
           row.dedup_key === expectedKey;
         if (!stillOverdue) {
           const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);

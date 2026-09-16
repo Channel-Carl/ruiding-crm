@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -9,16 +9,21 @@ import {
   createGoodsReceipt,
   confirmGoodsReceipt,
   reverseGoodsReceipt,
+  archivePurchaseOrder,
+  restorePurchaseOrder,
   type PurchaseOrderDetailData,
 } from '../../api/procurement';
 import {
+  CURRENCY_CONFIG,
   PURCHASE_ORDER_STATUS_LABELS,
   GOODS_RECEIPT_STATUS_LABELS,
   beijingToday,
+  convertCurrency,
   formatCurrencyAmount,
   type CurrencyCode,
 } from '@ruiding/shared';
 import { useAuthStore } from '../../stores/auth';
+import PurchaseOrderEditDialog from './PurchaseOrderEditDialog.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -27,6 +32,45 @@ const poId = Number(route.params.id);
 
 const loading = ref(false);
 const data = ref<PurchaseOrderDetailData | null>(null);
+const showEditDialog = ref(false);
+
+const isArchived = computed(() => Boolean(data.value?.order.archived_at));
+
+function openEditDialog() {
+  showEditDialog.value = true;
+}
+
+const orderRmbTotal = computed(() => {
+  if (!data.value) return null;
+  if (data.value.order.currency === 'CNY') {
+    return data.value.order.total_amount_cents ?? 0;
+  }
+  let sum = 0n;
+  let hasAnySettled = false;
+  for (const it of data.value.items) {
+    if (it.fx_rate && it.fx_rate !== 100_000_000 && it.total_price_cents !== undefined) {
+      sum += convertCurrency(it.total_price_cents, it.fx_rate);
+      hasAnySettled = true;
+    }
+  }
+  return hasAnySettled ? Number(sum) : null;
+});
+
+function itemRmbUnitPrice(it: PurchaseOrderDetailData['items'][number]): string {
+  if (it.fx_rate && it.fx_rate !== 100_000_000 && it.unit_price_cents !== undefined) {
+    const rmb = Number(convertCurrency(it.unit_price_cents, it.fx_rate)) / 100;
+    return `¥${rmb.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  return '待到货核算';
+}
+
+function itemRmbTotalPrice(it: PurchaseOrderDetailData['items'][number]): string {
+  if (it.fx_rate && it.fx_rate !== 100_000_000 && it.total_price_cents !== undefined) {
+    const rmb = Number(convertCurrency(it.total_price_cents, it.fx_rate)) / 100;
+    return `¥${rmb.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  return '待到货核算';
+}
 
 // 收货登记弹窗
 const showReceiptDialog = ref(false);
@@ -91,6 +135,42 @@ async function handleCancel() {
     loadData();
   } catch (err: any) {
     if (err !== 'cancel') ElMessage.error(err.message || '取消失败');
+  }
+}
+
+async function handleArchive() {
+  if (!data.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `归档采购单「${data.value.order.order_no}」后，该采购单将转为已归档，历史明细与收货记录依然保留。确认归档？`,
+      '归档采购单确认',
+      { type: 'warning', confirmButtonText: '确认归档', confirmButtonClass: 'el-button--danger' },
+    );
+    await archivePurchaseOrder(poId, data.value.order.row_version);
+    ElMessage.success('采购单已归档');
+    await loadData();
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(error instanceof Error ? error.message : '归档失败');
+    }
+  }
+}
+
+async function handleRestore() {
+  if (!data.value) return;
+  try {
+    const { value: reason } = await ElMessageBox.prompt(
+      '请输入恢复原因（选填）：',
+      `恢复采购单「${data.value.order.order_no}」`,
+      { confirmButtonText: '确认恢复', cancelButtonText: '取消' },
+    );
+    await restorePurchaseOrder(poId, data.value.order.row_version, reason?.trim() || undefined);
+    ElMessage.success('采购单已恢复');
+    await loadData();
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(error instanceof Error ? error.message : '恢复失败');
+    }
   }
 }
 
@@ -256,28 +336,53 @@ onMounted(() => {
           <h2 class="order-no">{{ data.order.order_no }}</h2>
         </div>
         <div class="actions">
-          <el-button
-            v-if="data.order.status === 'draft' && authStore.canEdit('procurement')"
-            type="primary"
-            @click="handleOrder"
-          >
-            确认下单
-          </el-button>
-          <el-button
-            v-if="data.order.status === 'ordered' && authStore.canEdit('procurement')"
-            type="success"
-            @click="openReceiptDialog"
-          >
-            收货登记
-          </el-button>
-          <el-button
-            v-if="['draft', 'ordered'].includes(data.order.status) && authStore.canEdit('procurement')"
-            type="danger"
-            plain
-            @click="handleCancel"
-          >
-            取消订单
-          </el-button>
+          <template v-if="isArchived">
+            <el-button
+              v-if="authStore.canArchive('procurement')"
+              type="success"
+              @click="handleRestore"
+            >
+              恢复采购单
+            </el-button>
+          </template>
+          <template v-else>
+            <el-button
+              v-if="data.order.status !== 'cancelled' && authStore.canEdit('procurement')"
+              @click="openEditDialog"
+            >
+              修改
+            </el-button>
+            <el-button
+              v-if="data.order.status === 'draft' && authStore.canEdit('procurement')"
+              type="primary"
+              @click="handleOrder"
+            >
+              确认下单
+            </el-button>
+            <el-button
+              v-if="data.order.status === 'ordered' && authStore.canEdit('procurement')"
+              type="success"
+              @click="openReceiptDialog"
+            >
+              收货登记
+            </el-button>
+            <el-button
+              v-if="['draft', 'ordered'].includes(data.order.status) && authStore.canEdit('procurement')"
+              type="danger"
+              plain
+              @click="handleCancel"
+            >
+              取消订单
+            </el-button>
+            <el-button
+              v-if="authStore.canArchive('procurement')"
+              type="danger"
+              plain
+              @click="handleArchive"
+            >
+              归档
+            </el-button>
+          </template>
         </div>
       </div>
 
@@ -288,15 +393,32 @@ onMounted(() => {
         </div>
         <div class="meta-item">
           <span class="label">状态：</span>
-          <el-tag size="small">
+          <el-tag v-if="isArchived" type="info" size="small">已归档</el-tag>
+          <el-tag v-else size="small">
             {{ PURCHASE_ORDER_STATUS_LABELS[data.order.status] || data.order.status }}
           </el-tag>
         </div>
         <div class="meta-item">
-          <span class="label">总金额：</span>
+          <span class="label">采购币种：</span>
+          <span class="val">
+            {{ data.order.currency }}
+            <span v-if="data.order.currency" style="color: #6b7280; font-size: 12px">
+              ({{ CURRENCY_CONFIG[data.order.currency as CurrencyCode]?.name || '' }})
+            </span>
+          </span>
+        </div>
+        <div class="meta-item">
+          <span class="label">采购金额：</span>
           <span class="val mono">
             {{ money(data.order.total_amount_cents, data.order.currency) }}
           </span>
+        </div>
+        <div v-if="data.order.currency !== 'CNY'" class="meta-item">
+          <span class="label">核算人民币：</span>
+          <span v-if="orderRmbTotal !== null" class="val mono rmb-highlight">
+            ¥{{ (orderRmbTotal / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
+          </span>
+          <el-tag v-else size="small" type="warning">待到货核算</el-tag>
         </div>
         <div class="meta-item">
           <span class="label">负责人：</span>
@@ -351,6 +473,30 @@ onMounted(() => {
         <el-table-column label="行小计" width="130" align="right">
           <template #default="{ row }">
             <span class="mono">{{ money(row.total_price_cents, row.currency) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-if="data.order.currency !== 'CNY'"
+          label="核算人民币单价"
+          width="140"
+          align="right"
+        >
+          <template #default="{ row }">
+            <span :class="row.fx_rate && row.fx_rate !== 100_000_000 ? 'mono rmb-text' : 'pending-text'">
+              {{ itemRmbUnitPrice(row) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-if="data.order.currency !== 'CNY'"
+          label="核算人民币小计"
+          width="140"
+          align="right"
+        >
+          <template #default="{ row }">
+            <span :class="row.fx_rate && row.fx_rate !== 100_000_000 ? 'mono rmb-text' : 'pending-text'">
+              {{ itemRmbTotalPrice(row) }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
@@ -453,6 +599,12 @@ onMounted(() => {
         </el-button>
       </template>
     </el-dialog>
+
+    <PurchaseOrderEditDialog
+      v-model="showEditDialog"
+      :order-data="data"
+      @saved="loadData"
+    />
   </div>
 </template>
 
@@ -572,5 +724,17 @@ onMounted(() => {
   color: #2563eb;
   font-size: 12px;
   font-weight: 600;
+}
+.rmb-highlight {
+  color: #059669;
+  font-weight: 600;
+}
+.rmb-text {
+  color: #059669;
+  font-weight: 500;
+}
+.pending-text {
+  color: #d97706;
+  font-size: 12px;
 }
 </style>

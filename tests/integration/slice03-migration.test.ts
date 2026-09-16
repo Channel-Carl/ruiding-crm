@@ -93,7 +93,8 @@ describe('slice-03 migration verification (3A01)', () => {
          ) AND cancelled_at IS NULL`,
       )
       .first<{ amount_cents: number; row_version: number }>();
-    expect(migratedInstallment).toEqual({ amount_cents: 250, row_version: 2 });
+    // 实际合同额只是独立信息字段，没有任何迁移会改写回款计划。
+    expect(migratedInstallment).toEqual({ amount_cents: 100, row_version: 1 });
     const migratedPermissions = await incr
       .prepare(
         `SELECT module, can_view, can_edit, can_archive,

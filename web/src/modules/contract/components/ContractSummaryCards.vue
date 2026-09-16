@@ -8,7 +8,6 @@ defineProps<{
   outstandingCents: number;
   warrantyEnd: string | null;
   canViewAmount: boolean;
-  canViewActualAmount: boolean;
   canViewPaymentStatus: boolean;
 }>();
 
@@ -35,7 +34,7 @@ function displayDate(value: string | null): string {
       </div>
     </article>
     <article
-      v-if="canViewPaymentStatus && canViewActualAmount"
+      v-if="canViewPaymentStatus && canViewAmount"
       class="summary-card summary-card--outstanding"
     >
       <span class="summary-card__icon"><Coin /></span>

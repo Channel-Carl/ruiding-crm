@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 import {
+  archivePurchaseOrderSchema,
   cancelPurchaseOrderSchema,
   createGoodsReceiptSchema,
   createPurchaseOrderSchema,
   orderPurchaseOrderSchema,
   purchaseOrderQuerySchema,
   reverseGoodsReceiptSchema,
+  updatePurchaseOrderSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -35,6 +37,14 @@ procurementRoutes.post('/purchase-orders', requireModule('procurement', 'edit'),
   return c.json(success({ id }, c.get('requestId')), 201);
 });
 
+procurementRoutes.put('/purchase-orders/:id', requireModule('procurement', 'edit'), async (c) => {
+  const id = Number(c.req.param('id'));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, updatePurchaseOrderSchema);
+  await new ProcurementService(c.env.DB).updatePurchaseOrder(id, body, actor.id);
+  return c.json(success({ ok: true }, c.get('requestId')));
+});
+
 procurementRoutes.get('/purchase-orders', requireModule('procurement', 'view'), async (c) => {
   const query = parseQuery(purchaseOrderQuerySchema, {
     q: c.req.query('q'),
@@ -42,6 +52,7 @@ procurementRoutes.get('/purchase-orders', requireModule('procurement', 'view'), 
     status: c.req.query('status'),
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
+    includeArchived: c.req.query('includeArchived'),
   });
 
   const service = new ProcurementService(c.env.DB);
@@ -75,6 +86,34 @@ procurementRoutes.post('/purchase-orders/:id/close', requireModule('procurement'
   const body = await c.req.json<{ rowVersion: number }>();
   await new ProcurementService(c.env.DB).closePurchaseOrder(id, body.rowVersion);
   return c.json(success({ ok: true }, c.get('requestId')));
+});
+
+procurementRoutes.post('/purchase-orders/:id/archive', requireModule('procurement', 'archive'), async (c) => {
+  const id = Number(c.req.param('id'));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, archivePurchaseOrderSchema);
+  const data = await new ProcurementService(c.env.DB).archivePurchaseOrder(
+    id,
+    actor.id,
+    body.rowVersion,
+    false,
+    body.reason,
+  );
+  return c.json(success(data, c.get('requestId')));
+});
+
+procurementRoutes.post('/purchase-orders/:id/restore', requireModule('procurement', 'archive'), async (c) => {
+  const id = Number(c.req.param('id'));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, archivePurchaseOrderSchema);
+  const data = await new ProcurementService(c.env.DB).archivePurchaseOrder(
+    id,
+    actor.id,
+    body.rowVersion,
+    true,
+    body.reason,
+  );
+  return c.json(success(data, c.get('requestId')));
 });
 
 // --- Goods Receipts ---

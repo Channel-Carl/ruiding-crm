@@ -6,6 +6,7 @@ import type {
   CancelPurchaseOrderInput,
   PurchaseOrderQuery,
   ReverseGoodsReceiptInput,
+  UpdatePurchaseOrderInput,
 } from '@ruiding/shared';
 
 export interface PurchaseOrderListItem {
@@ -13,6 +14,7 @@ export interface PurchaseOrderListItem {
   order_no: string;
   supplier_id: number;
   supplier_name: string;
+  product_brands?: string | null;
   currency?: string;
   fx_rate?: number;
   status: string;
@@ -26,6 +28,8 @@ export interface PurchaseOrderListItem {
   remark: string | null;
   row_version: number;
   created_at: string;
+  archived_at?: string | null;
+  archived_by_account_id?: number | null;
 }
 
 export interface PurchaseOrderDetailData {
@@ -69,6 +73,7 @@ export async function listPurchaseOrders(
     supplierId: query.supplierId,
     status: query.status,
     q: query.q,
+    includeArchived: query.includeArchived,
   });
   return apiRequest(`/api/v1/purchase-orders${qs}`);
 }
@@ -82,6 +87,16 @@ export async function createPurchaseOrder(
 ): Promise<{ id: number }> {
   return apiRequest('/api/v1/purchase-orders', {
     method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updatePurchaseOrder(
+  id: number,
+  input: UpdatePurchaseOrderInput,
+): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/v1/purchase-orders/${id}`, {
+    method: 'PUT',
     body: JSON.stringify(input),
   });
 }
@@ -113,6 +128,28 @@ export async function closePurchaseOrder(
   return apiRequest(`/api/v1/purchase-orders/${id}/close`, {
     method: 'POST',
     body: JSON.stringify({ rowVersion }),
+  });
+}
+
+export async function archivePurchaseOrder(
+  id: number,
+  rowVersion: number,
+  reason?: string,
+): Promise<PurchaseOrderDetailData> {
+  return apiRequest(`/api/v1/purchase-orders/${id}/archive`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
+  });
+}
+
+export async function restorePurchaseOrder(
+  id: number,
+  rowVersion: number,
+  reason?: string,
+): Promise<PurchaseOrderDetailData> {
+  return apiRequest(`/api/v1/purchase-orders/${id}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ rowVersion, reason }),
   });
 }
 

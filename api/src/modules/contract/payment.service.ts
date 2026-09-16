@@ -129,7 +129,7 @@ export class PaymentService {
 
   /**
    * Idempotent V1 helper: if a signed/performing (or draft) contract has no
-   * uncancelled installments, create one matching the actual contract amount so
+   * uncancelled installments, create one matching the contract amount so
    * receipts can be registered without a draft-only PUT replace.
    */
   async ensureDefaultPlan(input: ServiceBase & { contractId: number }) {
@@ -153,7 +153,7 @@ export class PaymentService {
     if (receivableTarget <= 0) {
       throw new AppError(
         'CONTRACT_ZERO_AMOUNT_NOT_SIGNABLE',
-        '实际合同额是 0 元，无法生成回款计划。请先填写实际合同额。',
+        '合同金额是 0 元，无法生成回款计划。请先填写合同金额。',
       );
     }
 
@@ -212,7 +212,7 @@ export class PaymentService {
     return this.listInstallments(input.contractId, input.now);
   }
 
-  /** Draft-only full replacement; uncancelled total must equal the actual contract amount. */
+  /** Draft-only full replacement; uncancelled total must equal the contract amount. */
   async replacePlan(
     input: ServiceBase & {
       contractId: number;
@@ -259,7 +259,7 @@ export class PaymentService {
     if (total !== receivableTarget) {
       throw new AppError(
         'PAYMENT_PLAN_TOTAL_MISMATCH',
-        `未取消各期合计 ${formatYuan(total)}，实际合同额 ${formatYuan(receivableTarget)}，两边必须一致。请调整各期金额后再保存。`,
+        `未取消各期合计 ${formatYuan(total)}，合同金额 ${formatYuan(receivableTarget)}，两边必须一致。请调整各期金额后再保存。`,
       );
     }
     const statements: D1PreparedStatement[] = [
@@ -384,11 +384,11 @@ export class PaymentService {
     return this.getInstallment(current.id, input.now);
   }
 
-  /** After sign, uncancelled installment totals must still equal the actual contract amount. */
+  /** After sign, uncancelled installment totals must still equal the contract amount. */
   private async assertSignedPlanTotal(contractId: number, deltaCents: number): Promise<void> {
     const row = await this.db
       .prepare(
-        `SELECT c.status, c.actual_amount_cents AS amount,
+        `SELECT c.status, c.amount_cents AS amount,
                 (SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment
                  WHERE contract_id = c.id AND cancelled_at IS NULL) AS planned
          FROM contract c WHERE c.id = ?`,
@@ -399,7 +399,7 @@ export class PaymentService {
     if (row.planned + deltaCents !== row.amount) {
       throw new AppError(
         'INSTALLMENT_PLAN_TOTAL_MISMATCH',
-        '取消或恢复后，未取消各期金额合计必须仍等于实际合同额。请调整其他期次后再试。',
+        '取消或恢复后，未取消各期金额合计必须仍等于合同金额。请调整其他期次后再试。',
       );
     }
   }
@@ -580,11 +580,11 @@ export class PaymentService {
       repo.effectiveReceived(current.id),
       this.db
         .prepare(
-          `SELECT c.actual_amount_cents, ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received_cents
+          `SELECT c.amount_cents, ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received_cents
            FROM contract c WHERE c.id = ?`,
         )
         .bind(current.contract_id)
-        .first<{ actual_amount_cents: number; received_cents: number }>(),
+        .first<{ amount_cents: number; received_cents: number }>(),
     ]);
     if (effectiveBefore + amountCents > current.amount_cents) {
       throw new AppError(
@@ -599,7 +599,7 @@ export class PaymentService {
     ) {
       throw new AppError(
         'PAYMENT_OVER_RECEIPT',
-        `本次到款会超过实际合同额 ${formatYuan(contractReceivableTargetCents(contractPaymentState))} 元，请核对金额。`,
+        `本次到款会超过合同金额 ${formatYuan(contractReceivableTargetCents(contractPaymentState))} 元，请核对金额。`,
       );
     }
     const insert = this.db

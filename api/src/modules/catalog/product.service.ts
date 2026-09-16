@@ -17,6 +17,16 @@ export function toPublicProduct(row: ProductRow) {
     inventoryMode: row.inventory_mode as any,
     unit: row.unit,
     createsCustomerAsset: row.creates_customer_asset === 1,
+    supplierId: row.supplier_id ?? null,
+    supplierName: row.supplier_name ?? null,
+    suppliers: (row.suppliers || []).map((s) => ({
+      id: s.id,
+      supplierId: s.supplier_id,
+      supplierName: s.supplier_name,
+      isDefault: s.is_default === 1,
+      supplierProductCode: s.supplier_product_code,
+      remark: s.remark,
+    })),
     isActive: row.is_active === 1,
     rowVersion: row.row_version,
     createdAt: row.created_at,
@@ -32,6 +42,7 @@ export class ProductService {
     brand?: string;
     category?: string;
     inventoryMode?: string;
+    supplierId?: number;
     includeInactive: boolean;
     sort: string;
     page: number;
@@ -43,6 +54,7 @@ export class ProductService {
       brand: input.brand,
       category: input.category,
       inventoryMode: input.inventoryMode,
+      supplierId: input.supplierId,
       includeInactive: input.includeInactive,
       sort: input.sort,
       limit: input.pageSize,
@@ -74,6 +86,8 @@ export class ProductService {
     inventoryMode?: string | null;
     unit?: string | null;
     createsCustomerAsset?: boolean;
+    supplierId?: number | null;
+    suppliers?: Array<{ supplierId: number; isDefault?: boolean; remark?: string | null }>;
     now: string;
     requestId: string;
     ipHash: string | null;
@@ -178,7 +192,29 @@ export class ProductService {
       .prepare('UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL')
       .bind(created.id, input.requestId, 'product.create')
       .run();
-    return toPublicProduct(created);
+    if (input.suppliers && input.suppliers.length > 0) {
+      for (const s of input.suppliers) {
+        await this.db
+          .prepare(
+            `INSERT INTO product_supplier (product_id, supplier_id, is_default, remark, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = excluded.is_default, remark = excluded.remark, updated_at = excluded.updated_at`,
+          )
+          .bind(created.id, s.supplierId, s.isDefault ? 1 : 0, s.remark?.trim() || null, input.now, input.now)
+          .run();
+      }
+    } else if (input.supplierId) {
+      await this.db
+        .prepare(
+          `INSERT INTO product_supplier (product_id, supplier_id, is_default, created_at, updated_at)
+           VALUES (?, ?, 1, ?, ?)
+           ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = 1, updated_at = excluded.updated_at`,
+        )
+        .bind(created.id, input.supplierId, input.now, input.now)
+        .run();
+    }
+    const fullCreated = await repo.findById(created.id);
+    return toPublicProduct(fullCreated ?? created);
   }
 
   async patch(input: {
@@ -192,6 +228,8 @@ export class ProductService {
     inventoryMode?: string | null;
     unit?: string | null;
     createsCustomerAsset?: boolean;
+    supplierId?: number | null;
+    suppliers?: Array<{ supplierId: number; isDefault?: boolean; remark?: string | null }>;
     rowVersion: number;
     now: string;
     requestId: string;
@@ -288,6 +326,50 @@ export class ProductService {
         }).params,
       )
       .run();
+    if (input.suppliers !== undefined) {
+      const supplierIds = input.suppliers.map((s) => s.supplierId);
+      if (supplierIds.length === 0) {
+        await this.db.prepare('DELETE FROM product_supplier WHERE product_id = ?').bind(input.id).run();
+      } else {
+        const placeholders = supplierIds.map(() => '?').join(',');
+        await this.db
+          .prepare(`DELETE FROM product_supplier WHERE product_id = ? AND supplier_id NOT IN (${placeholders})`)
+          .bind(input.id, ...supplierIds)
+          .run();
+        for (const s of input.suppliers) {
+          await this.db
+            .prepare(
+              `INSERT INTO product_supplier (product_id, supplier_id, is_default, remark, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = excluded.is_default, remark = excluded.remark, updated_at = excluded.updated_at`,
+            )
+            .bind(input.id, s.supplierId, s.isDefault ? 1 : 0, s.remark?.trim() || null, input.now, input.now)
+            .run();
+        }
+      }
+    } else if (input.supplierId !== undefined) {
+      if (input.supplierId === null) {
+        await this.db
+          .prepare('UPDATE product_supplier SET is_default = 0, updated_at = ? WHERE product_id = ?')
+          .bind(input.now, input.id)
+          .run();
+      } else {
+        await this.db
+          .prepare(
+            'UPDATE product_supplier SET is_default = 0, updated_at = ? WHERE product_id = ? AND supplier_id != ?',
+          )
+          .bind(input.now, input.id, input.supplierId)
+          .run();
+        await this.db
+          .prepare(
+            `INSERT INTO product_supplier (product_id, supplier_id, is_default, created_at, updated_at)
+             VALUES (?, ?, 1, ?, ?)
+             ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = 1, updated_at = excluded.updated_at`,
+          )
+          .bind(input.id, input.supplierId, input.now, input.now)
+          .run();
+      }
+    }
     const updated = await repo.findById(input.id);
     return toPublicProduct(updated ?? current);
   }
