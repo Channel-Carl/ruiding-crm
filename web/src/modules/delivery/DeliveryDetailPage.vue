@@ -4,8 +4,6 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   getDeliveryOrder,
-  readyDeliveryOrder,
-  shipDeliveryOrder,
   receiveDeliveryOrder,
   cancelDeliveryOrder,
   reverseDeliveryOrder,
@@ -21,16 +19,6 @@ const deliveryId = Number(route.params.id);
 
 const loading = ref(false);
 const data = ref<DeliveryOrderDetailData | null>(null);
-
-// 发货弹窗
-const showShipDialog = ref(false);
-const shipSubmitting = ref(false);
-const shipIdempotencyKey = ref('');
-const shipForm = ref({
-  shippedDate: beijingToday(),
-  carrierName: '',
-  trackingNo: '',
-});
 
 // 签收弹窗
 const showReceiveDialog = ref(false);
@@ -59,57 +47,6 @@ async function loadData() {
     ElMessage.error(err.message || '加载发货记录详情失败');
   } finally {
     loading.value = false;
-  }
-}
-
-function openShipDialog() {
-  if (!data.value) return;
-  shipIdempotencyKey.value = crypto.randomUUID();
-  shipForm.value = {
-    shippedDate: beijingToday(),
-    carrierName: data.value.order.carrier_name || '',
-    trackingNo: data.value.order.tracking_no || '',
-  };
-  showShipDialog.value = true;
-}
-
-async function submitShip() {
-  if (!data.value) return;
-  if (!shipForm.value.shippedDate) {
-    ElMessage.warning('请选择发货日期');
-    return;
-  }
-
-  shipSubmitting.value = true;
-  try {
-    await shipDeliveryOrder(deliveryId, {
-      shippedDate: shipForm.value.shippedDate,
-      carrierName: shipForm.value.carrierName || undefined,
-      trackingNo: shipForm.value.trackingNo || undefined,
-      idempotencyKey: shipIdempotencyKey.value,
-      rowVersion: data.value.order.row_version,
-    });
-    ElMessage.success('发货确认成功，已扣减库存并绑定客户设备！');
-    showShipDialog.value = false;
-    loadData();
-  } catch (err: any) {
-    ElMessage.error(err.message || '发货确认失败');
-  } finally {
-    shipSubmitting.value = false;
-  }
-}
-
-async function handleReady() {
-  if (!data.value) return;
-  try {
-    await readyDeliveryOrder(deliveryId, {
-      rowVersion: data.value.order.row_version,
-      idempotencyKey: crypto.randomUUID(),
-    });
-    ElMessage.success('备货校验通过，发货记录已进入待发货状态');
-    await loadData();
-  } catch (err: any) {
-    ElMessage.error(err.message || '备货确认失败');
   }
 }
 
@@ -252,21 +189,15 @@ onMounted(() => {
           </div>
 
           <div v-if="authStore.canEdit('delivery')" class="action-buttons">
-            <el-button v-if="data.order.status === 'draft'" type="primary" @click="handleReady">
-              确认备货
-            </el-button>
-            <el-button v-if="data.order.status === 'ready'" type="primary" @click="openShipDialog">
-              确认发货出库
-            </el-button>
             <el-button
-              v-if="authStore.isAdmin && data.order.status === 'shipped'"
+              v-if="data.order.status === 'shipped'"
               type="success"
               @click="openReceiveDialog"
             >
               登记客户签收
             </el-button>
             <el-button
-              v-if="data.order.status === 'shipped'"
+              v-if="authStore.isAdmin && data.order.status === 'shipped'"
               type="danger"
               plain
               @click="handleReverse"
@@ -380,32 +311,6 @@ onMounted(() => {
         </div>
       </div>
     </div>
-
-    <!-- 发货确认弹窗 -->
-    <el-dialog v-model="showShipDialog" title="确认发货出库" width="500px">
-      <el-form label-width="100px">
-        <el-form-item label="发货日期" required>
-          <el-date-picker
-            v-model="shipForm.shippedDate"
-            type="date"
-            value-format="YYYY-MM-DD"
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="承运商">
-          <el-input v-model="shipForm.carrierName" placeholder="例如：顺丰速运 / 德邦" />
-        </el-form-item>
-        <el-form-item label="快递单号">
-          <el-input v-model="shipForm.trackingNo" placeholder="物流运单号" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="showShipDialog = false">取消</el-button>
-        <el-button type="primary" :loading="shipSubmitting" @click="submitShip">
-          确认发货并扣减库存
-        </el-button>
-      </template>
-    </el-dialog>
 
     <!-- 签收确认弹窗 -->
     <el-dialog v-model="showReceiveDialog" title="客户签收登记" width="600px">

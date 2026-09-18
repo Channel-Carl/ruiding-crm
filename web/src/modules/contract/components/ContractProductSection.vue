@@ -3,13 +3,12 @@ import { computed, ref, watch } from 'vue';
 import { Refresh, Tickets } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { useQueryClient } from '@tanstack/vue-query';
-import type { ContractItemSupplyOverview } from '../../../api/allocation';
-import { getContractSupplyOverview } from '../../../api/allocation';
-import type { AssetPublic, ProductPublic } from '@ruiding/shared';
+import type { AssetPublic, DeliveryContractOption, ProductPublic } from '@ruiding/shared';
 import type { ContractDetail } from '../../../api/contract';
 import { linkContractItemProduct } from '../../../api/contract';
 import { listProducts } from '../../../api/catalog';
 import { listAssets, patchAsset } from '../../../api/asset';
+import { getDeliveryOptions } from '../../../api/delivery';
 import ProductQuickCreateDialog from '../../../components/ProductQuickCreateDialog.vue';
 import { formatApiError } from '../../../lib/api-error';
 import { yuan } from '@/utils/format';
@@ -29,10 +28,15 @@ interface LocalAssetItem {
   contractItemId: number | null;
   brand: string;
   model: string;
-  serialNo: string;
-  initialSerialNo: string;
+  serialNo: string | null | undefined;
+  initialSerialNo: string | null | undefined;
+  deliveryDate: string | null;
   rowVersion: number;
   saving: boolean;
+}
+
+function cleanSerial(val: unknown): string {
+  return typeof val === 'string' ? val.trim() : '';
 }
 
 const props = withDefaults(
@@ -201,13 +205,13 @@ function onLinkPick(product: ProductPublic) {
 // ==================== 签署执行模式逻辑（表格排版与序列号一体化） ====================
 const isDraft = computed(() => !props.contract || props.contract.status === 'draft');
 const executionLoading = ref(false);
-const supplyItems = ref<ContractItemSupplyOverview[]>([]);
 const assetItems = ref<LocalAssetItem[]>([]);
+const deliveryOptions = ref<DeliveryContractOption[]>([]);
 
 async function loadExecutionData() {
   if (isDraft.value || !props.contract) {
-    supplyItems.value = [];
     assetItems.value = [];
+    deliveryOptions.value = [];
     emit('update:assetCount', 0);
     return;
   }
@@ -215,18 +219,13 @@ async function loadExecutionData() {
   executionLoading.value = true;
   try {
     const contractId = props.contract.id;
-    const promises: [
-      Promise<ContractItemSupplyOverview[]>,
-      Promise<{ items: AssetPublic[] } | null>,
-    ] = [
-      getContractSupplyOverview(contractId).catch(() => []),
-      props.canViewAsset ? listAssets({ contractId, pageSize: 100 }) : Promise.resolve(null),
-    ];
+    const [assetRes, deliveryRes] = await Promise.all([
+      props.canViewAsset ? listAssets({ contractId, pageSize: 100 }) : Promise.resolve({ items: [] }),
+      getDeliveryOptions(contractId).catch(() => [] as DeliveryContractOption[]),
+    ]);
+    deliveryOptions.value = deliveryRes;
 
-    const [supplyRes, assetRes] = await Promise.all(promises);
-    supplyItems.value = supplyRes;
-
-    if (assetRes) {
+    if (props.canViewAsset) {
       assetItems.value = assetRes.items.map((asset) => ({
         id: asset.id,
         contractItemId: asset.contractItemId,
@@ -234,6 +233,7 @@ async function loadExecutionData() {
         model: asset.model,
         serialNo: asset.serialNo ?? '',
         initialSerialNo: asset.serialNo ?? '',
+        deliveryDate: asset.deliveryDate ?? null,
         rowVersion: asset.rowVersion,
         saving: false,
       }));
@@ -243,7 +243,7 @@ async function loadExecutionData() {
       emit('update:assetCount', 0);
     }
   } catch (err: any) {
-    ElMessage.error(formatApiError(err, '加载设备序列号失败'));
+    ElMessage.error(formatApiError(err, '加载设备序列号数据失败'));
   } finally {
     executionLoading.value = false;
   }
@@ -257,10 +257,12 @@ export interface MergedProductItem {
   model: string;
   description: string;
   quantity: number;
+  lockedQuantity: number;
+  shippedQuantity: number;
+  remainingQuantity: number;
   unitPriceCents: number;
   totalCents: number;
   createsCustomerAsset: boolean;
-  supply: ContractItemSupplyOverview | null;
   assets: LocalAssetItem[];
 }
 
@@ -269,8 +271,10 @@ const mergedProductItems = computed<MergedProductItem[]>(() => {
 
   const items = props.contract.items || [];
   return items.map((item: ContractDetail['items'][number]) => {
-    const supply = supplyItems.value.find((s) => s.contractItemId === item.id) || null;
     const assets = assetItems.value.filter((a) => a.contractItemId === item.id);
+    const shippedQuantity = item.shippedQuantity ?? 0;
+    const remainingQuantity =
+      item.remainingQuantity ?? Math.max(0, item.quantity - shippedQuantity);
     return {
       contractItemId: item.id,
       seqNo: item.seqNo,
@@ -279,10 +283,12 @@ const mergedProductItems = computed<MergedProductItem[]>(() => {
       model: item.modelSnapshot,
       description: item.description,
       quantity: item.quantity,
+      lockedQuantity: item.lockedQuantity ?? 0,
+      shippedQuantity,
+      remainingQuantity,
       unitPriceCents: item.unitPriceCents,
       totalCents: item.amountCents,
       createsCustomerAsset: Boolean(item.createsCustomerAsset),
-      supply,
       assets,
     };
   });
@@ -296,7 +302,98 @@ function formatMoneyClean(cents: number): string {
 }
 
 function hasAnyChangedSerials(item: MergedProductItem): boolean {
-  return item.assets.some((a) => a.serialNo.trim() !== a.initialSerialNo.trim());
+  return item.assets.some((a) => cleanSerial(a.serialNo) !== cleanSerial(a.initialSerialNo));
+}
+
+function getDeliveryOption(contractItemId: number): DeliveryContractOption | undefined {
+  return deliveryOptions.value.find((opt) => opt.contractItemId === contractItemId);
+}
+
+interface CandidateOption {
+  serialNo: string;
+  label: string;
+  disabled: boolean;
+}
+
+function getCandidateOptions(item: MergedProductItem, currentAsset: LocalAssetItem): CandidateOption[] {
+  const opt = getDeliveryOption(item.contractItemId);
+  const options: CandidateOption[] = [];
+  const seen = new Set<string>();
+
+  if (opt && opt.assets) {
+    for (const a of opt.assets) {
+      const sn = cleanSerial(a.serialNo);
+      if (!sn || seen.has(sn)) continue;
+      seen.add(sn);
+      const usedByOther = item.assets.some(
+        (other) => other.id !== currentAsset.id && cleanSerial(other.serialNo) === sn,
+      );
+      const statusTag = a.isLocked ? ' · 已锁定' : (a.inventoryItemId ? ' · 在库' : '');
+      const dateTag = a.inboundDate ? ` (入库: ${a.inboundDate})` : '';
+      const label = `${sn}${dateTag}${statusTag}${usedByOther ? ' (已被其他台占用)' : ''}`;
+      options.push({
+        serialNo: sn,
+        label,
+        disabled: usedByOther,
+      });
+    }
+  }
+
+  const currentSn = cleanSerial(currentAsset.serialNo);
+  if (currentSn && !seen.has(currentSn)) {
+    options.unshift({
+      serialNo: currentSn,
+      label: `${currentSn} (已填)`,
+      disabled: false,
+    });
+  }
+
+  return options;
+}
+
+function canApplyFifo(item: MergedProductItem): boolean {
+  const opt = getDeliveryOption(item.contractItemId);
+  if (!opt || !opt.assets || opt.assets.length === 0) return false;
+  const unshippedAssets = item.assets.filter((a) => !a.deliveryDate);
+  return unshippedAssets.length > 0;
+}
+
+function applyFifoToItem(item: MergedProductItem) {
+  const opt = getDeliveryOption(item.contractItemId);
+  if (!opt || !opt.assets || opt.assets.length === 0) {
+    ElMessage.warning('当前产品暂无可用的在库设备序列号');
+    return;
+  }
+
+  const candidateSerials: string[] = [];
+  for (const a of opt.assets) {
+    const sn = cleanSerial(a.serialNo);
+    if (sn && !candidateSerials.includes(sn)) {
+      candidateSerials.push(sn);
+    }
+  }
+
+  if (candidateSerials.length === 0) {
+    ElMessage.warning('暂无可用的设备序列号');
+    return;
+  }
+
+  let candIdx = 0;
+  let filledCount = 0;
+  for (const asset of item.assets) {
+    if (asset.deliveryDate) continue;
+    if (candIdx < candidateSerials.length) {
+      asset.serialNo = candidateSerials[candIdx]!;
+      candIdx += 1;
+      filledCount += 1;
+    }
+  }
+
+  if (filledCount > 0) {
+    ElMessage.info(`已按先进先出(FIFO)填入 ${filledCount} 台序列号，请核对后点击保存`);
+  } else {
+    ElMessage.warning('未找到可填入的序列号');
+  }
 }
 
 async function saveSingleAssetSerial(asset: LocalAssetItem) {
@@ -304,13 +401,22 @@ async function saveSingleAssetSerial(asset: LocalAssetItem) {
   asset.saving = true;
   try {
     const updated = await patchAsset(asset.id, {
-      serialNo: asset.serialNo.trim() || null,
+      serialNo: cleanSerial(asset.serialNo) || null,
       rowVersion: asset.rowVersion,
     });
     asset.rowVersion = updated.rowVersion;
     asset.serialNo = updated.serialNo ?? '';
     asset.initialSerialNo = updated.serialNo ?? '';
-    await queryClient.invalidateQueries({ queryKey: ['assets'] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['assets'] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory'] }),
+      queryClient.invalidateQueries({ queryKey: ['contracts'] }),
+    ]);
+    if (props.contract?.id) {
+      getDeliveryOptions(props.contract.id).then((opts) => {
+        deliveryOptions.value = opts;
+      }).catch(() => {});
+    }
     ElMessage.success('序列号已保存');
   } catch (error) {
     ElMessage.error(formatApiError(error, '保存序列号失败'));
@@ -321,7 +427,7 @@ async function saveSingleAssetSerial(asset: LocalAssetItem) {
 
 async function saveProductRowSerials(item: MergedProductItem) {
   if (!props.canEditAsset) return;
-  const changed = item.assets.filter((a) => a.serialNo.trim() !== a.initialSerialNo.trim());
+  const changed = item.assets.filter((a) => cleanSerial(a.serialNo) !== cleanSerial(a.initialSerialNo));
   if (changed.length === 0) {
     ElMessage.info('序列号没有改动');
     return;
@@ -428,6 +534,9 @@ defineExpose({
               <th class="col-model">型号</th>
               <th class="col-desc">产品名称</th>
               <th class="col-qty">数量</th>
+              <th class="col-locked">已锁</th>
+              <th class="col-shipped">已发</th>
+              <th class="col-remaining">待发</th>
               <th v-if="canViewAmount" class="col-price">成交单价（元）</th>
               <th v-if="canViewAmount" class="col-total">成交总价（元）</th>
             </tr>
@@ -443,7 +552,7 @@ defineExpose({
               class="product-main-row"
               :class="{
                 'product-main-row--has-subrow':
-                  canViewAsset && (item.assets.length > 0 || item.createsCustomerAsset),
+                  canViewAsset && item.createsCustomerAsset,
               }"
             >
               <td class="col-brand">{{ item.brand }}</td>
@@ -461,6 +570,14 @@ defineExpose({
               </td>
               <td class="col-desc">{{ item.description }}</td>
               <td class="col-qty">{{ item.quantity }}</td>
+              <td class="col-locked">
+                <el-tag v-if="item.lockedQuantity" size="small" type="success">
+                  {{ item.lockedQuantity }}
+                </el-tag>
+                <span v-else class="text-muted">0</span>
+              </td>
+              <td class="col-shipped">{{ item.shippedQuantity }}</td>
+              <td class="col-remaining">{{ item.remainingQuantity }}</td>
               <td v-if="canViewAmount" class="col-price">
                 {{ formatMoneyClean(item.unitPriceCents) }}
               </td>
@@ -469,63 +586,68 @@ defineExpose({
               </td>
             </tr>
 
-            <!-- 紧跟在产品行下方的设备序列号维护行：仅针对有设备台账或需要生成设备台账的仪器产品 -->
+            <!-- 紧跟在产品行下方的设备序列号维护行：仅针对需要生成设备台账的仪器产品 -->
             <tr
-              v-if="canViewAsset && (item.assets.length > 0 || item.createsCustomerAsset)"
+              v-if="canViewAsset && item.createsCustomerAsset"
               class="product-serial-row"
             >
-              <td :colspan="canViewAmount ? 6 : 4" class="serial-cell">
+              <td :colspan="canViewAmount ? 9 : 7" class="serial-cell">
                 <div class="serial-wrapper">
                   <!-- 单台设备（数量 = 1）：直接在下方加一行序列号 -->
                   <template v-if="item.assets.length === 1">
                     <div v-for="asset in item.assets" :key="asset.id" class="serial-single-line">
                       <span class="serial-lbl">设备序列号</span>
                       <div class="serial-input-box">
-                        <el-input
-                          v-if="canEditAsset"
-                          v-model="asset.serialNo"
-                          size="small"
-                          placeholder="填写序列号"
-                          clearable
-                          @keyup.enter="saveSingleAssetSerial(asset)"
-                        />
+                        <template v-if="asset.deliveryDate">
+                          <span class="asset-static-text">{{ cleanSerial(asset.serialNo) || '—' }}</span>
+                          <el-tag size="small" type="info" class="serial-status-tag">已发货</el-tag>
+                        </template>
+                        <template v-else-if="canEditAsset">
+                          <el-select
+                            v-model="asset.serialNo"
+                            size="small"
+                            filterable
+                            allow-create
+                            default-first-option
+                            clearable
+                            :value-on-clear="''"
+                            placeholder="选择或填写序列号"
+                            class="serial-select"
+                            @clear="asset.serialNo = ''"
+                          >
+                            <el-option
+                              v-for="cand in getCandidateOptions(item, asset)"
+                              :key="cand.serialNo"
+                              :label="cand.label"
+                              :value="cand.serialNo"
+                              :disabled="cand.disabled"
+                            />
+                          </el-select>
+                        </template>
                         <span v-else class="asset-static-text">
-                          {{ asset.serialNo.trim() || '未填写' }}
+                          {{ cleanSerial(asset.serialNo) || '未填写' }}
                         </span>
                       </div>
                       <el-button
-                        v-if="canEditAsset"
+                        v-if="canEditAsset && !asset.deliveryDate && canApplyFifo(item)"
+                        size="small"
+                        link
+                        type="primary"
+                        @click="applyFifoToItem(item)"
+                      >
+                        FIFO推荐
+                      </el-button>
+                      <el-button
+                        v-if="canEditAsset && !asset.deliveryDate"
                         size="small"
                         type="primary"
                         plain
                         :loading="asset.saving"
-                        :disabled="asset.serialNo.trim() === asset.initialSerialNo.trim()"
+                        :disabled="cleanSerial(asset.serialNo) === cleanSerial(asset.initialSerialNo)"
                         @click="saveSingleAssetSerial(asset)"
                       >
                         保存
                       </el-button>
-
-                      <!-- 若已有锁定的现货序列号且尚未填入，提供一键填入快捷操作 -->
-                      <span
-                        v-if="
-                          canEditAsset &&
-                          !asset.serialNo.trim() &&
-                          item.supply?.allocations?.[0]?.serialNo
-                        "
-                        class="sn-quick-fill"
-                      >
-                        （在库现货: <code>{{ item.supply?.allocations?.[0]?.serialNo }}</code>
-                        <el-button
-                          link
-                          type="primary"
-                          size="small"
-                          @click="
-                            item.supply?.allocations?.[0]?.serialNo &&
-                            (asset.serialNo = item.supply.allocations[0].serialNo)
-                          "
-                          >一键填入</el-button
-                        >）
-                      </span>
                     </div>
                   </template>
 
@@ -534,16 +656,27 @@ defineExpose({
                     <div class="serial-multi-container">
                       <div class="serial-multi-header">
                         <span class="serial-lbl">设备序列号（共 {{ item.assets.length }} 台）</span>
-                        <el-button
-                          v-if="canEditAsset"
-                          size="small"
-                          link
-                          type="primary"
-                          :disabled="!hasAnyChangedSerials(item)"
-                          @click="saveProductRowSerials(item)"
-                        >
-                          保存全部序列号
-                        </el-button>
+                        <div class="serial-multi-actions">
+                          <el-button
+                            v-if="canEditAsset && canApplyFifo(item)"
+                            size="small"
+                            link
+                            type="primary"
+                            @click="applyFifoToItem(item)"
+                          >
+                            先进先出(FIFO)填入
+                          </el-button>
+                          <el-button
+                            v-if="canEditAsset"
+                            size="small"
+                            link
+                            type="primary"
+                            :disabled="!hasAnyChangedSerials(item)"
+                            @click="saveProductRowSerials(item)"
+                          >
+                            保存全部序列号
+                          </el-button>
+                        </div>
                       </div>
                       <div class="serial-multi-list">
                         <div
@@ -553,25 +686,43 @@ defineExpose({
                         >
                           <span class="asset-index">#{{ aIdx + 1 }}</span>
                           <div class="serial-input-box">
-                            <el-input
-                              v-if="canEditAsset"
-                              v-model="asset.serialNo"
-                              size="small"
-                              :placeholder="`填写第 ${aIdx + 1} 台序列号`"
-                              clearable
-                              @keyup.enter="saveSingleAssetSerial(asset)"
-                            />
+                            <template v-if="asset.deliveryDate">
+                              <span class="asset-static-text">{{ cleanSerial(asset.serialNo) || '—' }}</span>
+                              <el-tag size="small" type="info" class="serial-status-tag">已发货</el-tag>
+                            </template>
+                            <template v-else-if="canEditAsset">
+                              <el-select
+                                v-model="asset.serialNo"
+                                size="small"
+                                filterable
+                                allow-create
+                                default-first-option
+                                clearable
+                                :value-on-clear="''"
+                                :placeholder="`选择或填写第 ${aIdx + 1} 台序列号`"
+                                class="serial-select"
+                                @clear="asset.serialNo = ''"
+                              >
+                                <el-option
+                                  v-for="cand in getCandidateOptions(item, asset)"
+                                  :key="cand.serialNo"
+                                  :label="cand.label"
+                                  :value="cand.serialNo"
+                                  :disabled="cand.disabled"
+                                />
+                              </el-select>
+                            </template>
                             <span v-else class="asset-static-text">
-                              {{ asset.serialNo.trim() || '未填写' }}
+                              {{ cleanSerial(asset.serialNo) || '未填写' }}
                             </span>
                           </div>
                           <el-button
-                            v-if="canEditAsset"
+                            v-if="canEditAsset && !asset.deliveryDate"
                             size="small"
                             type="primary"
                             plain
                             :loading="asset.saving"
-                            :disabled="asset.serialNo.trim() === asset.initialSerialNo.trim()"
+                            :disabled="cleanSerial(asset.serialNo) === cleanSerial(asset.initialSerialNo)"
                             @click="saveSingleAssetSerial(asset)"
                           >
                             保存
@@ -730,7 +881,10 @@ defineExpose({
 }
 
 .product-main-row .col-price,
-.product-main-row .col-qty {
+.product-main-row .col-qty,
+.product-main-row .col-locked,
+.product-main-row .col-shipped,
+.product-main-row .col-remaining {
   font-variant-numeric: tabular-nums;
 }
 
@@ -772,7 +926,15 @@ defineExpose({
 }
 
 .serial-input-box {
-  width: 220px;
+  width: 290px;
+}
+
+.serial-select {
+  width: 100%;
+}
+
+.serial-status-tag {
+  margin-left: 6px;
 }
 
 .asset-static-text {
@@ -808,6 +970,12 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.serial-multi-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .serial-multi-list {

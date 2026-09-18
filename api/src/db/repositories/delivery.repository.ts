@@ -1,16 +1,20 @@
 import type {
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
+  DeliveryContractOption,
   DeliveryItemInput,
   DeliveryOrderQuery,
-  ReadyDeliveryOrderInput,
   ReceiveDeliveryOrderInput,
   ReverseDeliveryOrderInput,
-  ShipDeliveryOrderInput,
-  UpdateDeliveryOrderInput,
 } from '@ruiding/shared';
 import { beijingToday } from '@ruiding/shared';
+import { normalizeSerial } from '../../lib/asset-normalize';
+import { autoLockStockForContract } from '../../lib/allocation-sql';
 import { AppError } from '../../lib/errors';
+import {
+  CONTRACT_ITEM_REMAINING_QTY_SQL,
+  CONTRACT_ITEM_SHIPPED_QTY_SQL,
+} from '../../lib/delivery-sql';
 import { isUniqueConstraintFailure, runGuardedBatch } from '../transaction/guarded-batch';
 
 export interface DeliveryOrderRow {
@@ -60,57 +64,13 @@ type ContractItemRow = {
   id: number;
   contract_id: number;
   product_id: number | null;
+  brand_snapshot: string;
+  model_snapshot: string;
+  description: string;
   quantity: number;
-  inventory_mode: string | null;
+  remaining_quantity: number;
   creates_customer_asset: number | null;
-  product_is_active: number | null;
-};
-type InventoryItemRow = {
-  id: number;
-  product_id: number;
-  serial_no: string;
-  normalized_serial_no: string;
-  ownership: string;
-  custody_status: string;
-  intended_use: string;
-  quality_status: string;
-  row_version: number;
-  archived_at: string | null;
-};
-type InventoryBatchRow = {
-  id: number;
-  product_id: number;
-  batch_no: string;
-  on_hand_quantity: number;
-  allocated_quantity: number;
-  ownership: string;
-  custody_status: string;
-  intended_use: string;
-  quality_status: string;
-  row_version: number;
-};
-type AllocationRow = {
-  id: number;
-  allocation_source_type: string;
-  allocated_quantity: number;
-  status: string;
-};
-type AssetRow = {
-  id: number;
-  contract_item_id: number | null;
-  source_type: string;
-  serial_no: string | null;
-  lifecycle_status: string;
-  quantity: number;
-  row_version: number;
-};
-type ValidatedDeliveryItem = DeliveryItemInput & {
-  id?: number;
-  contractItem: ContractItemRow;
-  inventoryItem: InventoryItemRow | null;
-  inventoryBatch: InventoryBatchRow | null;
-  allocations: AllocationRow[];
-  resolvedTargetAsset: AssetRow | null;
+  inventory_mode: string | null;
 };
 type ActionReplay = { entityId: number; payload: unknown };
 
@@ -193,7 +153,7 @@ export class DeliveryRepository {
       .first<ContractRow>();
     if (!contract || contract.archived_at) throw new AppError('NOT_FOUND', '关联合同不存在或已归档');
     if (!['signed', 'performing'].includes(contract.status)) {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有已签署或执行中的合同可以新增和备货发货记录');
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有已签署或执行中的合同可以新增发货记录');
     }
     return contract;
   }
@@ -221,273 +181,6 @@ export class DeliveryRepository {
       .bind(order.direct_purchase_order_id, order.contract_id)
       .first<{ id: number }>();
     if (!purchaseOrder) throw new AppError('DELIVERY_ITEM_MISMATCH', '直发采购单不属于当前合同或尚未下单');
-  }
-
-  private async loadContractItem(contractItemId: number): Promise<ContractItemRow> {
-    const row = await this.db
-      .prepare(
-        `SELECT ci.id, ci.contract_id, ci.product_id, ci.quantity,
-                p.inventory_mode, p.creates_customer_asset, p.is_active AS product_is_active
-         FROM contract_item ci
-         LEFT JOIN product p ON p.id = ci.product_id
-         WHERE ci.id = ?`,
-      )
-      .bind(contractItemId)
-      .first<ContractItemRow>();
-    if (!row) throw new AppError('DELIVERY_ITEM_MISMATCH', '合同明细不存在');
-    if (!row.product_id || row.product_is_active !== 1 || !['serial', 'batch'].includes(row.inventory_mode ?? '')) {
-      throw new AppError('PRODUCT_SUPPLY_UNCONFIGURED', '合同明细产品未配置可用库存模式，不能交付');
-    }
-    return row;
-  }
-
-  private async loadAllocations(item: DeliveryItemInput): Promise<AllocationRow[]> {
-    const sourceColumn = item.inventoryItemId ? 'inventory_item_id' : 'inventory_batch_id';
-    const sourceId = item.inventoryItemId ?? item.inventoryBatchId;
-    const sourceType = item.inventoryItemId ? 'on_hand_item' : 'on_hand_batch';
-    const rows = await this.db
-      .prepare(
-        `SELECT id, allocation_source_type, allocated_quantity, status
-         FROM supply_allocation
-         WHERE contract_item_id = ? AND ${sourceColumn} = ?
-           AND allocation_source_type = ? AND status = 'active' ORDER BY id ASC`,
-      )
-      .bind(item.contractItemId, sourceId, sourceType)
-      .all<AllocationRow>();
-    return rows.results ?? [];
-  }
-
-  private async resolveTargetAsset(
-    contractItem: ContractItemRow,
-    requestedAssetId: number | undefined,
-    reservedAssetIds: Set<number>,
-  ): Promise<AssetRow | null> {
-    if (contractItem.creates_customer_asset !== 1) {
-      if (requestedAssetId) throw new AppError('DELIVERY_ITEM_MISMATCH', '该产品不生成客户设备，不能绑定设备占位');
-      return null;
-    }
-    if (contractItem.inventory_mode !== 'serial') {
-      throw new AppError('DELIVERY_ITEM_MISMATCH', '生成客户设备的批次商品无法安全逐台绑定，请拆分为序列号库存');
-    }
-    const candidates = requestedAssetId
-      ? await this.db
-          .prepare(
-            `SELECT id, contract_item_id, source_type, serial_no, lifecycle_status, quantity, row_version
-             FROM asset WHERE id = ?`,
-          )
-          .bind(requestedAssetId)
-          .all<AssetRow>()
-      : await this.db
-          .prepare(
-            `SELECT a.id, a.contract_item_id, a.source_type, a.serial_no,
-                    a.lifecycle_status, a.quantity, a.row_version
-             FROM asset a
-             WHERE a.contract_item_id = ? AND a.source_type = 'our_contract'
-               AND a.lifecycle_status = 'planned' AND (a.serial_no IS NULL OR a.serial_no = '')
-               AND NOT EXISTS (
-                 SELECT 1 FROM asset_inventory_item_link l WHERE l.asset_id = a.id AND l.is_active = 1
-               ) ORDER BY a.id ASC`,
-          )
-          .bind(contractItem.id)
-          .all<AssetRow>();
-    const asset = (candidates.results ?? []).find((candidate) => !reservedAssetIds.has(candidate.id));
-    if (
-      !asset || asset.contract_item_id !== contractItem.id || asset.source_type !== 'our_contract' ||
-      asset.lifecycle_status !== 'planned' || Boolean(asset.serial_no) || asset.quantity !== 1
-    ) {
-      throw new AppError('DELIVERY_ITEM_MISMATCH', '没有可用于当前合同明细的设备占位，或所选设备归属不匹配');
-    }
-    reservedAssetIds.add(asset.id);
-    return asset;
-  }
-
-  private async validateItems(
-    order: Pick<DeliveryOrderRow, 'id' | 'contract_id' | 'is_direct_ship' | 'direct_purchase_order_id'>,
-    items: Array<DeliveryItemInput & { id?: number }>,
-  ): Promise<ValidatedDeliveryItem[]> {
-    await this.loadContract(order.contract_id);
-    await this.assertDirectPurchaseOrder(order);
-    const usedSerialSources = new Set<number>();
-    const usedLineSources = new Set<string>();
-    const reservedAssetIds = new Set<number>();
-    const validated: ValidatedDeliveryItem[] = [];
-
-    for (const item of items) {
-      const contractItem = await this.loadContractItem(item.contractItemId);
-      if (contractItem.contract_id !== order.contract_id) {
-        throw new AppError('DELIVERY_ITEM_MISMATCH', '交付明细不属于当前合同');
-      }
-      const sourceKey = item.inventoryItemId
-        ? `item:${item.inventoryItemId}`
-        : `batch:${item.contractItemId}:${item.inventoryBatchId}`;
-      if (usedLineSources.has(sourceKey)) {
-        throw new AppError('DELIVERY_ITEM_MISMATCH', '同一库存来源不能在发货记录中重复填写');
-      }
-      usedLineSources.add(sourceKey);
-
-      let inventoryItem: InventoryItemRow | null = null;
-      let inventoryBatch: InventoryBatchRow | null = null;
-      if (item.inventoryItemId) {
-        if (contractItem.inventory_mode !== 'serial' || item.quantity !== 1) {
-          throw new AppError('DELIVERY_ITEM_MISMATCH', '序列号库存只能按单台、数量 1 交付');
-        }
-        if (usedSerialSources.has(item.inventoryItemId)) {
-          throw new AppError('DELIVERY_ITEM_MISMATCH', '同一序列号实物不能重复交付');
-        }
-        usedSerialSources.add(item.inventoryItemId);
-        inventoryItem = await this.db
-          .prepare(`SELECT * FROM inventory_item WHERE id = ?`)
-          .bind(item.inventoryItemId)
-          .first<InventoryItemRow>();
-        if (!inventoryItem || inventoryItem.archived_at) {
-          throw new AppError('INVENTORY_ITEM_UNAVAILABLE', '所选序列号实物不存在或已归档');
-        }
-        if (
-          inventoryItem.product_id !== contractItem.product_id || inventoryItem.ownership !== 'company' ||
-          inventoryItem.intended_use !== 'sale' || inventoryItem.quality_status !== 'qualified' ||
-          (!order.is_direct_ship && inventoryItem.custody_status !== 'company') ||
-          (order.is_direct_ship && !['company', 'supplier', 'in_transit'].includes(inventoryItem.custody_status))
-        ) {
-          throw new AppError('INVENTORY_ITEM_UNAVAILABLE', '序列号实物的产品、归属、用途、品质或保管状态不满足交付条件');
-        }
-      } else if (item.inventoryBatchId) {
-        if (contractItem.inventory_mode !== 'batch') {
-          throw new AppError('DELIVERY_ITEM_MISMATCH', '批次库存与合同产品库存模式不匹配');
-        }
-        inventoryBatch = await this.db
-          .prepare(`SELECT * FROM inventory_batch WHERE id = ?`)
-          .bind(item.inventoryBatchId)
-          .first<InventoryBatchRow>();
-        if (!inventoryBatch) throw new AppError('INVENTORY_ITEM_UNAVAILABLE', '所选库存批次不存在');
-        if (
-          inventoryBatch.product_id !== contractItem.product_id || inventoryBatch.ownership !== 'company' ||
-          inventoryBatch.intended_use !== 'sale' || inventoryBatch.quality_status !== 'qualified' ||
-          (!order.is_direct_ship && inventoryBatch.custody_status !== 'company') ||
-          (order.is_direct_ship && !['company', 'supplier', 'in_transit'].includes(inventoryBatch.custody_status))
-        ) {
-          throw new AppError('INVENTORY_ITEM_UNAVAILABLE', '批次库存的产品、归属、用途、品质或保管状态不满足交付条件');
-        }
-        if (inventoryBatch.on_hand_quantity < item.quantity || inventoryBatch.allocated_quantity < item.quantity) {
-          throw new AppError('INSUFFICIENT_INVENTORY', '库存批次在手量或已占用量不足');
-        }
-      } else {
-        throw new AppError('DELIVERY_ITEM_MISMATCH', '交付明细必须选择一个库存来源');
-      }
-
-      const allocations = await this.loadAllocations(item);
-      if (allocations.reduce((sum, allocation) => sum + allocation.allocated_quantity, 0) < item.quantity) {
-        throw new AppError('SUPPLY_ALLOCATION_CONFLICT', '交付明细没有足额且匹配的有效供应占用');
-      }
-      const resolvedTargetAsset = await this.resolveTargetAsset(contractItem, item.targetAssetId, reservedAssetIds);
-      validated.push({ ...item, contractItem, inventoryItem, inventoryBatch, allocations, resolvedTargetAsset });
-    }
-
-    const batchTotals = new Map<number, number>();
-    const contractItemTotals = new Map<number, number>();
-    for (const item of validated) {
-      if (item.inventoryBatchId) {
-        batchTotals.set(item.inventoryBatchId, (batchTotals.get(item.inventoryBatchId) ?? 0) + item.quantity);
-      }
-      contractItemTotals.set(item.contractItemId, (contractItemTotals.get(item.contractItemId) ?? 0) + item.quantity);
-    }
-    for (const [batchId, quantity] of batchTotals) {
-      const batch = validated.find((item) => item.inventoryBatchId === batchId)?.inventoryBatch;
-      if (!batch || batch.on_hand_quantity < quantity || batch.allocated_quantity < quantity) {
-        throw new AppError('INSUFFICIENT_INVENTORY', '同一库存批次的交付总量超过在手量或已占用量');
-      }
-    }
-    for (const [contractItemId, orderQuantity] of contractItemTotals) {
-      const contractItem = validated.find((item) => item.contractItemId === contractItemId)!.contractItem;
-      const committed = await this.db
-        .prepare(
-          `SELECT COALESCE(SUM(di.quantity), 0) AS quantity
-           FROM delivery_item di JOIN delivery_order delivery ON delivery.id = di.delivery_order_id
-           WHERE di.contract_item_id = ? AND delivery.id <> ?
-             AND delivery.status IN ('ready', 'shipped', 'delivered')`,
-        )
-        .bind(contractItemId, order.id)
-        .first<{ quantity: number }>();
-      if ((committed?.quantity ?? 0) + orderQuantity > contractItem.quantity) {
-        throw new AppError('DELIVERY_ITEM_MISMATCH', '交付数量超过合同明细剩余可履约数量');
-      }
-    }
-    return validated;
-  }
-
-  private sourceGuardConditions(
-    items: ValidatedDeliveryItem[],
-    excludeOrderId: number,
-    preventOtherReady: boolean,
-  ): { conditions: string[]; params: unknown[] } {
-    const conditions: string[] = [];
-    const params: unknown[] = [];
-    const contractItemTotals = new Map<number, number>();
-    for (const item of items) {
-      contractItemTotals.set(item.contractItemId, (contractItemTotals.get(item.contractItemId) ?? 0) + item.quantity);
-      if (item.inventoryItem) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM inventory_item ii
-            WHERE ii.id = ? AND ii.row_version = ? AND ii.product_id = ?
-              AND ii.ownership = 'company' AND ii.intended_use = 'sale'
-              AND ii.quality_status = 'qualified' AND ii.archived_at IS NULL
-              AND ii.custody_status = ?)`,
-        );
-        params.push(item.inventoryItem.id, item.inventoryItem.row_version, item.contractItem.product_id, item.inventoryItem.custody_status);
-      }
-      if (item.inventoryBatch) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM inventory_batch ib
-            WHERE ib.id = ? AND ib.row_version = ? AND ib.product_id = ?
-              AND ib.ownership = 'company' AND ib.intended_use = 'sale'
-              AND ib.quality_status = 'qualified' AND ib.custody_status = ?
-              AND ib.on_hand_quantity >= ? AND ib.allocated_quantity >= ?)`,
-        );
-        params.push(
-          item.inventoryBatch.id, item.inventoryBatch.row_version, item.contractItem.product_id,
-          item.inventoryBatch.custody_status, item.quantity, item.quantity,
-        );
-      }
-      conditions.push(
-        `COALESCE((SELECT SUM(sa.allocated_quantity) FROM supply_allocation sa
-          WHERE sa.contract_item_id = ? AND sa.status = 'active' AND sa.allocation_source_type = ?
-            AND ${item.inventoryItemId ? 'sa.inventory_item_id' : 'sa.inventory_batch_id'} = ?), 0) >= ?`,
-      );
-      params.push(
-        item.contractItemId, item.inventoryItemId ? 'on_hand_item' : 'on_hand_batch',
-        item.inventoryItemId ?? item.inventoryBatchId, item.quantity,
-      );
-      if (item.resolvedTargetAsset) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM asset a WHERE a.id = ? AND a.row_version = ?
-            AND a.contract_item_id = ? AND a.source_type = 'our_contract'
-            AND a.lifecycle_status = 'planned' AND (a.serial_no IS NULL OR a.serial_no = '')
-            AND a.quantity = 1 AND NOT EXISTS (
-              SELECT 1 FROM asset_inventory_item_link l WHERE l.asset_id = a.id AND l.is_active = 1
-            ))`,
-        );
-        params.push(item.resolvedTargetAsset.id, item.resolvedTargetAsset.row_version, item.contractItemId);
-      }
-      if (preventOtherReady) {
-        conditions.push(
-          `NOT EXISTS (SELECT 1 FROM delivery_item other_item
-            JOIN delivery_order other_order ON other_order.id = other_item.delivery_order_id
-            WHERE other_order.id <> ? AND other_order.status = 'ready'
-              AND ${item.inventoryItemId ? 'other_item.inventory_item_id' : 'other_item.inventory_batch_id'} = ?)`,
-        );
-        params.push(excludeOrderId, item.inventoryItemId ?? item.inventoryBatchId);
-      }
-    }
-    for (const [contractItemId, orderQuantity] of contractItemTotals) {
-      conditions.push(
-        `(SELECT ci.quantity FROM contract_item ci WHERE ci.id = ?) >=
-          COALESCE((SELECT SUM(di.quantity) FROM delivery_item di
-              JOIN delivery_order delivery ON delivery.id = di.delivery_order_id
-              WHERE di.contract_item_id = ? AND delivery.id <> ?
-                AND delivery.status IN ('ready', 'shipped', 'delivered')), 0) + ?`,
-      );
-      params.push(contractItemId, contractItemId, excludeOrderId, orderQuantity);
-    }
-    return { conditions, params };
   }
 
   async listDeliveryOrders(query: DeliveryOrderQuery): Promise<{ items: DeliveryOrderRow[]; total: number }> {
@@ -538,12 +231,19 @@ export class DeliveryRepository {
     if (!order) return null;
     const itemsResult = await this.db
       .prepare(
-        `SELECT di.*, ci.seq_no AS contract_item_seq, ci.brand_snapshot, ci.model_snapshot,
-                ci.description, ii.serial_no, ib.batch_no,
+        `SELECT di.*,
+                ci.seq_no AS contract_item_seq,
+                ci.brand_snapshot,
+                ci.model_snapshot,
+                ci.description,
+                COALESCE(ii.serial_no, a.serial_no) AS serial_no,
+                ib.batch_no,
                 COALESCE((SELECT SUM(dri.received_quantity) FROM delivery_receipt_item dri
                           WHERE dri.delivery_item_id = di.id), 0) AS received_quantity
-         FROM delivery_item di LEFT JOIN contract_item ci ON ci.id = di.contract_item_id
+         FROM delivery_item di
+         LEFT JOIN contract_item ci ON ci.id = di.contract_item_id
          LEFT JOIN inventory_item ii ON ii.id = di.inventory_item_id
+         LEFT JOIN asset a ON a.id = di.target_asset_id
          LEFT JOIN inventory_batch ib ON ib.id = di.inventory_batch_id
          WHERE di.delivery_order_id = ? ORDER BY di.id ASC`,
       )
@@ -577,6 +277,228 @@ export class DeliveryRepository {
     return { order, items: itemsResult.results ?? [], receipts, reversal: reversal ?? null };
   }
 
+  async getDeliveryOptions(contractId: number): Promise<DeliveryContractOption[]> {
+    await this.loadContract(contractId);
+    const itemRows = await this.db
+      .prepare(
+        `SELECT
+          ci.id AS contract_item_id,
+          ci.seq_no,
+          ci.product_id,
+          ci.brand_snapshot,
+          ci.model_snapshot,
+          ci.description,
+          ci.quantity AS contract_quantity,
+          (${CONTRACT_ITEM_SHIPPED_QTY_SQL}) AS shipped_quantity,
+          (${CONTRACT_ITEM_REMAINING_QTY_SQL}) AS remaining_quantity,
+          COALESCE((
+            SELECT SUM(sa.allocated_quantity)
+            FROM supply_allocation sa
+            WHERE sa.contract_item_id = ci.id AND sa.status = 'active'
+          ), 0) AS locked_quantity,
+          p.creates_customer_asset,
+          p.inventory_mode
+        FROM contract_item ci
+        LEFT JOIN product p ON p.id = ci.product_id
+        WHERE ci.contract_id = ?
+        ORDER BY ci.seq_no ASC, ci.id ASC`,
+      )
+      .bind(contractId)
+      .all<{
+        contract_item_id: number;
+        seq_no: number;
+        product_id: number | null;
+        brand_snapshot: string;
+        model_snapshot: string;
+        description: string;
+        contract_quantity: number;
+        shipped_quantity: number;
+        remaining_quantity: number;
+        locked_quantity: number;
+        creates_customer_asset: number | null;
+        inventory_mode: string | null;
+      }>();
+
+    const options: DeliveryContractOption[] = [];
+    for (const item of itemRows.results ?? []) {
+      // 数量批次（batch）与非库存品（none）按数量流转，不需要绑定序列号；
+      // 只有明确为序列号实物（serial）或历史未配置库存模式且开启自动建档案的仪器才需要绑定序列号。
+      const createsCustomerAsset =
+        item.inventory_mode === 'serial' ||
+        (item.inventory_mode === null && item.creates_customer_asset === 1);
+      let assets: Array<{
+        id: number;
+        serialNo: string;
+        assetId?: number | null;
+        inventoryItemId?: number | null;
+        source?: 'asset' | 'inventory' | 'both';
+        isLocked?: boolean;
+        inboundDate?: string | null;
+      }> = [];
+      if (createsCustomerAsset) {
+        // 1. 合同明细已有的未发货设备占位（已录入序列号）
+        const assetRows = await this.db
+          .prepare(
+            `SELECT id, serial_no
+             FROM asset
+             WHERE contract_item_id = ?
+               AND delivery_date IS NULL
+               AND serial_no IS NOT NULL
+               AND trim(serial_no) != ''
+               AND archived_at IS NULL
+             ORDER BY id ASC`,
+          )
+          .bind(item.contract_item_id)
+          .all<{ id: number; serial_no: string }>();
+
+        // 2. 库存台账中在库可用的实物设备（优先本合同已锁定的，以及未被任何有效分配或有效资产链接占用的）
+        const invRows = item.product_id
+          ? await this.db
+              .prepare(
+                `SELECT ii.id, ii.serial_no, ii.inbound_date,
+                        CASE WHEN sa.id IS NOT NULL THEN 1 ELSE 0 END AS is_locked
+                 FROM inventory_item ii
+                 LEFT JOIN supply_allocation sa
+                   ON sa.inventory_item_id = ii.id AND sa.status = 'active' AND sa.contract_item_id = ?
+                 WHERE ii.product_id = ?
+                   AND ii.custody_status = 'company'
+                   AND ii.ownership = 'company'
+                   AND ii.quality_status = 'qualified'
+                   AND ii.archived_at IS NULL
+                   AND NOT EXISTS (
+                     SELECT 1 FROM asset_inventory_item_link
+                     WHERE inventory_item_id = ii.id AND is_active = 1
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM supply_allocation sa_other
+                     WHERE sa_other.inventory_item_id = ii.id AND sa_other.status = 'active'
+                       AND sa_other.contract_item_id != ?
+                   )
+                 ORDER BY (CASE WHEN sa.id IS NOT NULL THEN 0 ELSE 1 END) ASC,
+                          COALESCE(ii.inbound_date, '9999-12-31') ASC,
+                          ii.id ASC`,
+              )
+              .bind(item.contract_item_id, item.product_id, item.contract_item_id)
+              .all<{ id: number; serial_no: string; inbound_date: string | null; is_locked: number }>()
+          : await this.db
+              .prepare(
+                `SELECT ii.id, ii.serial_no, ii.inbound_date,
+                        CASE WHEN sa.id IS NOT NULL THEN 1 ELSE 0 END AS is_locked
+                 FROM inventory_item ii
+                 LEFT JOIN supply_allocation sa
+                   ON sa.inventory_item_id = ii.id AND sa.status = 'active' AND sa.contract_item_id = ?
+                 WHERE ii.brand = ? AND ii.model = ?
+                   AND ii.custody_status = 'company'
+                   AND ii.ownership = 'company'
+                   AND ii.quality_status = 'qualified'
+                   AND ii.archived_at IS NULL
+                   AND NOT EXISTS (
+                     SELECT 1 FROM asset_inventory_item_link
+                     WHERE inventory_item_id = ii.id AND is_active = 1
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM supply_allocation sa_other
+                     WHERE sa_other.inventory_item_id = ii.id AND sa_other.status = 'active'
+                       AND sa_other.contract_item_id != ?
+                   )
+                 ORDER BY (CASE WHEN sa.id IS NOT NULL THEN 0 ELSE 1 END) ASC,
+                          COALESCE(ii.inbound_date, '9999-12-31') ASC,
+                          ii.id ASC`,
+              )
+              .bind(item.contract_item_id, item.brand_snapshot, item.model_snapshot, item.contract_item_id)
+              .all<{ id: number; serial_no: string; inbound_date: string | null; is_locked: number }>();
+
+        const map = new Map<
+          string,
+          {
+            id: number;
+            serialNo: string;
+            assetId?: number | null;
+            inventoryItemId?: number | null;
+            source: 'asset' | 'inventory' | 'both';
+            isLocked?: boolean;
+            inboundDate?: string | null;
+          }
+        >();
+
+        for (const a of assetRows.results ?? []) {
+          const sn = a.serial_no.trim();
+          map.set(sn, {
+            id: a.id,
+            serialNo: sn,
+            assetId: a.id,
+            inventoryItemId: null,
+            source: 'asset',
+            isLocked: false,
+            inboundDate: null,
+          });
+        }
+
+        for (const inv of invRows.results ?? []) {
+          const sn = inv.serial_no.trim();
+          if (map.has(sn)) {
+            const existing = map.get(sn)!;
+            existing.inventoryItemId = inv.id;
+            existing.source = 'both';
+            existing.isLocked = Boolean(inv.is_locked);
+            existing.inboundDate = inv.inbound_date ?? null;
+          } else {
+            map.set(sn, {
+              id: inv.id,
+              serialNo: sn,
+              assetId: null,
+              inventoryItemId: inv.id,
+              source: 'inventory',
+              isLocked: Boolean(inv.is_locked),
+              inboundDate: inv.inbound_date ?? null,
+            });
+          }
+        }
+
+        assets = Array.from(map.values()).sort((a, b) => {
+          const aHasAsset = a.assetId ? 0 : 1;
+          const bHasAsset = b.assetId ? 0 : 1;
+          if (aHasAsset !== bHasAsset) return aHasAsset - bHasAsset;
+
+          const aLocked = a.isLocked ? 0 : 1;
+          const bLocked = b.isLocked ? 0 : 1;
+          if (aLocked !== bLocked) return aLocked - bLocked;
+
+          const aDate = a.inboundDate || '9999-12-31';
+          const bDate = b.inboundDate || '9999-12-31';
+          if (aDate !== bDate) return aDate.localeCompare(bDate);
+
+          return a.id - b.id;
+        });
+      }
+
+      const contractAssetCount = assets.filter((a) => a.assetId !== null && a.assetId !== undefined).length;
+      const isContractSerialFixed = createsCustomerAsset && contractAssetCount > 0;
+
+      const recommendedAssetIds = createsCustomerAsset
+        ? assets.slice(0, item.remaining_quantity).map((a) => a.id)
+        : [];
+
+      options.push({
+        contractItemId: item.contract_item_id,
+        seqNo: item.seq_no,
+        brandSnapshot: item.brand_snapshot,
+        modelSnapshot: item.model_snapshot,
+        description: item.description,
+        contractQuantity: item.contract_quantity,
+        shippedQuantity: item.shipped_quantity,
+        remainingQuantity: item.remaining_quantity,
+        lockedQuantity: Number(item.locked_quantity ?? 0),
+        createsCustomerAsset,
+        recommendedAssetIds,
+        isContractSerialFixed,
+        assets,
+      });
+    }
+
+    return options;
+  }
+
   async createDeliveryOrder(
     input: CreateDeliveryOrderInput,
     creatorAccountId: number,
@@ -585,329 +507,438 @@ export class DeliveryRepository {
     const replay = await this.findReplay('delivery_order.created', input.idempotencyKey);
     if (replay) {
       this.assertReplay(replay, null, signature);
-      const existing = await this.db.prepare(`SELECT id, delivery_no FROM delivery_order WHERE id = ?`)
-        .bind(replay.entityId).first<{ id: number; delivery_no: string }>();
+      const existing = await this.db
+        .prepare(`SELECT id, delivery_no FROM delivery_order WHERE id = ?`)
+        .bind(replay.entityId)
+        .first<{ id: number; delivery_no: string }>();
       if (existing) return { id: existing.id, deliveryNo: existing.delivery_no };
     }
+
     const contract = await this.loadContract(input.contractId);
-    const orderShape = {
-      id: 0, contract_id: input.contractId, is_direct_ship: input.isDirectShip ? 1 : 0,
+    await this.assertDirectPurchaseOrder({
+      contract_id: input.contractId,
+      is_direct_ship: input.isDirectShip ? 1 : 0,
       direct_purchase_order_id: input.directPurchaseOrderId ?? null,
+    });
+
+    // Validate items
+    const contractItemMap = new Map<number, ContractItemRow>();
+    const contractItemRequestedQty = new Map<number, number>();
+    const usedAssetIds = new Set<number>();
+    const usedInventoryItemIds = new Set<number>();
+    const usedSerialNos = new Set<string>();
+
+    type ResolvedItem = {
+      contractItemId: number;
+      quantity: number;
+      targetAssetId?: number;
+      inventoryItemId?: number;
+      serialNo?: string;
     };
-    const items = await this.validateItems(orderShape, input.items);
+    const resolvedItems: ResolvedItem[] = [];
+
+    for (const item of input.items) {
+      if (!contractItemMap.has(item.contractItemId)) {
+        const row = await this.db
+          .prepare(
+            `SELECT ci.id, ci.contract_id, ci.product_id, ci.brand_snapshot, ci.model_snapshot, ci.description,
+                    ci.quantity, (${CONTRACT_ITEM_REMAINING_QTY_SQL}) AS remaining_quantity,
+                    p.creates_customer_asset,
+                    p.inventory_mode
+              FROM contract_item ci
+              LEFT JOIN product p ON p.id = ci.product_id
+              WHERE ci.id = ?`,
+          )
+          .bind(item.contractItemId)
+          .first<ContractItemRow>();
+        if (!row) throw new AppError('DELIVERY_ITEM_MISMATCH', '合同明细不存在');
+        if (row.contract_id !== input.contractId) {
+          throw new AppError('DELIVERY_ITEM_MISMATCH', '交付明细不属于当前合同');
+        }
+        contractItemMap.set(item.contractItemId, row);
+      }
+
+      const ci = contractItemMap.get(item.contractItemId)!;
+      const isSerialItem =
+        ci.inventory_mode === 'serial' ||
+        (ci.inventory_mode === null && ci.creates_customer_asset === 1);
+
+      if (isSerialItem) {
+        let serialNo = item.serialNo?.trim() || '';
+        let targetAssetId = item.targetAssetId;
+        let inventoryItemId = item.inventoryItemId;
+
+        // 1. 若显式指定 targetAssetId，校验对应 asset 归属及可用性
+        if (targetAssetId !== undefined) {
+          const asset = await this.db
+            .prepare(
+              `SELECT id, contract_item_id, serial_no, lifecycle_status, delivery_date
+               FROM asset WHERE id = ? AND archived_at IS NULL`,
+            )
+            .bind(targetAssetId)
+            .first<{
+              id: number;
+              contract_item_id: number;
+              serial_no: string | null;
+              lifecycle_status: string;
+              delivery_date: string | null;
+            }>();
+          if (!asset || asset.contract_item_id !== item.contractItemId) {
+            throw new AppError('DELIVERY_ITEM_MISMATCH', '所选设备不属于当前合同明细或已归档');
+          }
+          if (asset.delivery_date !== null) {
+            throw new AppError(
+              'DELIVERY_ITEM_MISMATCH',
+              `设备 ${asset.serial_no || asset.id} 已经发货，不能重复发货`,
+            );
+          }
+          if (!serialNo && asset.serial_no) {
+            serialNo = asset.serial_no.trim();
+          }
+        }
+
+        // 2. 若显式指定 inventoryItemId，校验对应库存实物及可用性
+        if (inventoryItemId !== undefined) {
+          const inv = await this.db
+            .prepare(
+              `SELECT id, product_id, brand, model, serial_no, custody_status, ownership
+               FROM inventory_item WHERE id = ? AND archived_at IS NULL`,
+            )
+            .bind(inventoryItemId)
+            .first<{
+              id: number;
+              product_id: number;
+              brand: string;
+              model: string;
+              serial_no: string;
+              custody_status: string;
+              ownership: string;
+            }>();
+          if (!inv) {
+            throw new AppError('DELIVERY_ITEM_MISMATCH', '所选库存实物不存在或已归档');
+          }
+          if (inv.custody_status !== 'company' || inv.ownership !== 'company') {
+            throw new AppError(
+              'DELIVERY_ITEM_MISMATCH',
+              `库存设备 ${inv.serial_no} 不在公司在库状态，无法发货`,
+            );
+          }
+          if (!serialNo && inv.serial_no) {
+            serialNo = inv.serial_no.trim();
+          }
+        }
+
+        if (!serialNo) {
+          throw new AppError(
+            'DELIVERY_ITEM_MISMATCH',
+            `合同明细 ${ci.model_snapshot || ci.description} 属于设备类商品，必须选择具体设备序列号发货`,
+          );
+        }
+
+        if (usedSerialNos.has(serialNo)) {
+          throw new AppError(
+            'DELIVERY_ITEM_MISMATCH',
+            `同一设备序列号 ${serialNo} 不能在同一发货记录中重复发货`,
+          );
+        }
+        usedSerialNos.add(serialNo);
+
+        // 3. 解析并绑定未发货的 targetAssetId
+        if (targetAssetId === undefined) {
+          // 先尝试匹配当前合同明细下已有该序列号的未发货资产
+          const existingAssetWithSerial = await this.db
+            .prepare(
+              `SELECT id FROM asset
+               WHERE contract_item_id = ? AND serial_no = ? AND delivery_date IS NULL AND archived_at IS NULL
+               ORDER BY id ASC`,
+            )
+            .bind(item.contractItemId, serialNo)
+            .all<{ id: number }>();
+          const availableAsset = (existingAssetWithSerial.results ?? []).find(
+            (a) => !usedAssetIds.has(a.id),
+          );
+          if (availableAsset) {
+            targetAssetId = availableAsset.id;
+          } else {
+            // 匹配尚未填写序列号的空占位资产
+            const placeholderAssets = await this.db
+              .prepare(
+                `SELECT id FROM asset
+                 WHERE contract_item_id = ? AND (serial_no IS NULL OR trim(serial_no) = '') AND delivery_date IS NULL AND archived_at IS NULL
+                 ORDER BY id ASC`,
+              )
+              .bind(item.contractItemId)
+              .all<{ id: number }>();
+            const availablePlaceholder = (placeholderAssets.results ?? []).find(
+              (a) => !usedAssetIds.has(a.id),
+            );
+            if (availablePlaceholder) {
+              targetAssetId = availablePlaceholder.id;
+            } else {
+              throw new AppError(
+                'DELIVERY_ITEM_MISMATCH',
+                `合同明细已无可用的设备占位，无法为序列号 ${serialNo} 办理发货`,
+              );
+            }
+          }
+        }
+
+        if (usedAssetIds.has(targetAssetId)) {
+          throw new AppError('DELIVERY_ITEM_MISMATCH', '同一设备资产不能在同一发货记录中重复选择');
+        }
+        usedAssetIds.add(targetAssetId);
+
+        // 4. 若未指定 inventoryItemId，自动尝试匹配在库实物设备
+        if (inventoryItemId === undefined) {
+          const invRows = ci.product_id
+            ? await this.db
+                .prepare(
+                  `SELECT id FROM inventory_item
+                   WHERE product_id = ? AND serial_no = ?
+                     AND custody_status = 'company' AND ownership = 'company' AND quality_status = 'qualified'
+                     AND archived_at IS NULL ORDER BY id ASC`,
+                )
+                .bind(ci.product_id, serialNo)
+                .all<{ id: number }>()
+            : await this.db
+                .prepare(
+                  `SELECT id FROM inventory_item
+                   WHERE brand = ? AND model = ? AND serial_no = ?
+                     AND custody_status = 'company' AND ownership = 'company' AND quality_status = 'qualified'
+                     AND archived_at IS NULL ORDER BY id ASC`,
+                )
+                .bind(ci.brand_snapshot, ci.model_snapshot, serialNo)
+                .all<{ id: number }>();
+          const availableInv = (invRows.results ?? []).find(
+            (inv) => !usedInventoryItemIds.has(inv.id),
+          );
+          if (availableInv) {
+            inventoryItemId = availableInv.id;
+          }
+        }
+
+        if (inventoryItemId !== undefined) {
+          if (usedInventoryItemIds.has(inventoryItemId)) {
+            throw new AppError('DELIVERY_ITEM_MISMATCH', '同一库存实物不能在同一发货记录中重复选择');
+          }
+          usedInventoryItemIds.add(inventoryItemId);
+        }
+
+        resolvedItems.push({
+          contractItemId: item.contractItemId,
+          quantity: 1,
+          targetAssetId,
+          inventoryItemId,
+          serialNo,
+        });
+      } else {
+        resolvedItems.push({
+          contractItemId: item.contractItemId,
+          quantity: item.quantity,
+        });
+      }
+
+      contractItemRequestedQty.set(
+        item.contractItemId,
+        (contractItemRequestedQty.get(item.contractItemId) ?? 0) + item.quantity,
+      );
+    }
+
+    // Check remaining quantities
+    for (const [contractItemId, requestedQty] of contractItemRequestedQty.entries()) {
+      const ci = contractItemMap.get(contractItemId)!;
+      if (requestedQty > ci.remaining_quantity) {
+        throw new AppError(
+          'DELIVERY_ITEM_MISMATCH',
+          `合同明细 ${ci.model_snapshot || ci.description} 交付数量 (${requestedQty}) 超过待发数量 (${ci.remaining_quantity})`,
+        );
+      }
+    }
+
     const now = new Date().toISOString();
+
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const deliveryNo = await this.generateDeliveryNo();
       const statements: D1PreparedStatement[] = [
         this.db.prepare(
           `INSERT INTO delivery_order (
-            delivery_no, contract_id, status, carrier_name, tracking_no, recipient_name,
-            recipient_phone, shipping_address, is_direct_ship, direct_purchase_order_id,
-            remark, row_version, created_at, updated_at
-          ) VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+            delivery_no, contract_id, status, shipped_date, carrier_name, tracking_no,
+            recipient_name, recipient_phone, shipping_address, is_direct_ship,
+            direct_purchase_order_id, remark, row_version,
+            created_at, updated_at
+          ) VALUES (?, ?, 'shipped', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         ).bind(
-          deliveryNo, input.contractId, input.carrierName ?? null, input.trackingNo ?? null,
-          input.recipientName ?? null, input.recipientPhone ?? null, input.shippingAddress ?? null,
-          input.isDirectShip ? 1 : 0, input.directPurchaseOrderId ?? null, input.remark ?? null, now, now,
+          deliveryNo, input.contractId, input.shippedDate, input.carrierName ?? null,
+          input.trackingNo ?? null, input.recipientName ?? null, input.recipientPhone ?? null,
+          input.shippingAddress ?? null, input.isDirectShip ? 1 : 0,
+          input.directPurchaseOrderId ?? null, input.remark ?? null,
+          now, now,
         ),
       ];
-      for (const item of items) {
-        statements.push(this.db.prepare(
-          `INSERT INTO delivery_item (
-            delivery_order_id, contract_item_id, inventory_item_id, inventory_batch_id,
-            target_asset_id, quantity, created_at, updated_at
-          ) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM delivery_order WHERE delivery_no = ?`,
-        ).bind(
-          item.contractItemId, item.inventoryItemId ?? null, item.inventoryBatchId ?? null,
-          item.targetAssetId ?? null, item.quantity, now, now, deliveryNo,
-        ));
+
+      // Guard conditions
+      const conditions: string[] = [
+        `NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'delivery_order.created' AND request_id = ?)`,
+        `EXISTS (SELECT 1 FROM contract WHERE id = ? AND row_version = ? AND status IN ('signed', 'performing') AND archived_at IS NULL)`,
+      ];
+      const conditionParams: unknown[] = [input.idempotencyKey, contract.id, contract.row_version];
+
+      for (const [contractItemId, requestedQty] of contractItemRequestedQty.entries()) {
+        conditions.push(
+          `(SELECT ci.quantity FROM contract_item ci WHERE ci.id = ?) >=
+             COALESCE((SELECT SUM(di.quantity) FROM delivery_item di
+                       JOIN delivery_order d ON d.id = di.delivery_order_id
+                       WHERE di.contract_item_id = ? AND d.archived_at IS NULL AND d.status IN ('shipped', 'delivered')), 0) + ?`,
+        );
+        conditionParams.push(contractItemId, contractItemId, requestedQty);
       }
-      const sourceGuards = this.sourceGuardConditions(items, 0, false);
-      statements.push(this.actionGuard({
-        actorAccountId: creatorAccountId,
-        action: 'delivery_order.created',
-        entityIdSql: `(SELECT id FROM delivery_order WHERE delivery_no = ?)`,
-        entityIdParams: [deliveryNo],
-        conditions: [
-          `NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'delivery_order.created' AND request_id = ?)`,
-          `EXISTS (SELECT 1 FROM contract WHERE id = ? AND row_version = ? AND status IN ('signed', 'performing') AND archived_at IS NULL)`,
-          ...sourceGuards.conditions,
-        ],
-        conditionParams: [input.idempotencyKey, contract.id, contract.row_version, ...sourceGuards.params],
-        requestId: input.idempotencyKey,
-        after: { signature, deliveryNo },
-        now,
-      }));
+
+      for (const assetId of usedAssetIds) {
+        conditions.push(
+          `EXISTS (SELECT 1 FROM asset WHERE id = ? AND delivery_date IS NULL AND archived_at IS NULL)`,
+        );
+        conditionParams.push(assetId);
+      }
+
+      for (const invId of usedInventoryItemIds) {
+        conditions.push(
+          `EXISTS (SELECT 1 FROM inventory_item WHERE id = ? AND custody_status = 'company' AND ownership = 'company' AND archived_at IS NULL)`,
+        );
+        conditionParams.push(invId);
+      }
+
+      statements.push(
+        this.actionGuard({
+          actorAccountId: creatorAccountId,
+          action: 'delivery_order.created',
+          entityIdSql: `(SELECT id FROM delivery_order WHERE delivery_no = ?)`,
+          entityIdParams: [deliveryNo],
+          conditions,
+          conditionParams,
+          requestId: input.idempotencyKey,
+          after: { signature, deliveryNo, status: 'shipped', shippedDate: input.shippedDate },
+          now,
+        }),
+      );
+
+      for (const item of resolvedItems) {
+        statements.push(
+          this.db.prepare(
+            `INSERT INTO delivery_item (
+              delivery_order_id, contract_item_id, target_asset_id, inventory_item_id, quantity, created_at, updated_at
+            ) SELECT id, ?, ?, ?, ?, ?, ? FROM delivery_order WHERE delivery_no = ?`,
+          ).bind(
+            item.contractItemId,
+            item.targetAssetId ?? null,
+            item.inventoryItemId ?? null,
+            item.quantity,
+            now,
+            now,
+            deliveryNo,
+          ),
+        );
+
+        if (item.targetAssetId !== undefined) {
+          const serialNo = item.serialNo ?? null;
+          const serialNorm = serialNo ? normalizeSerial(serialNo) : null;
+          statements.push(
+            this.db.prepare(
+              `UPDATE asset SET serial_no = COALESCE(?, serial_no),
+                   serial_no_normalized = COALESCE(?, serial_no_normalized),
+                   delivery_date = ?, lifecycle_status = 'active',
+                   row_version = row_version + 1, updated_at = ?
+               WHERE id = ? AND contract_item_id = ? AND delivery_date IS NULL`,
+            ).bind(serialNo, serialNorm, input.shippedDate, now, item.targetAssetId, item.contractItemId),
+            this.db.prepare(
+              `INSERT INTO asset_history (
+                asset_id, event_type, event_date, from_status, to_status, description,
+                created_by_account_id, created_at
+              ) VALUES (?, 'delivery', ?, 'planned', 'active', ?, ?, ?)`,
+            ).bind(
+              item.targetAssetId, input.shippedDate, `发货出库 (${deliveryNo})`, creatorAccountId, now,
+            ),
+          );
+
+          if (item.inventoryItemId !== undefined) {
+            statements.push(
+              this.db.prepare(
+                `UPDATE inventory_item SET custody_status = 'customer', ownership = 'customer',
+                     row_version = row_version + 1, updated_at = ?
+                 WHERE id = ? AND custody_status = 'company' AND ownership = 'company'`,
+              ).bind(now, item.inventoryItemId),
+              this.db.prepare(
+                `INSERT INTO asset_inventory_item_link (
+                  asset_id, inventory_item_id, is_active, linked_at, created_at
+                ) VALUES (?, ?, 1, ?, ?)`,
+              ).bind(item.targetAssetId, item.inventoryItemId, now, now),
+              this.db.prepare(
+                `INSERT INTO inventory_movement (
+                  movement_type, inventory_item_id, quantity,
+                  from_custody_status, to_custody_status,
+                  reference_type, reference_id,
+                  created_by_account_id, created_at
+                ) VALUES (
+                  'issue', ?, 1,
+                  'company', 'customer',
+                  'delivery_order', (SELECT id FROM delivery_order WHERE delivery_no = ?),
+                  ?, ?
+                )`,
+              ).bind(item.inventoryItemId, deliveryNo, creatorAccountId, now),
+              this.db.prepare(
+                `UPDATE supply_allocation
+                 SET status = CASE WHEN inventory_item_id = ? THEN 'consumed' ELSE 'released' END,
+                     updated_at = ?
+                 WHERE id = (
+                   SELECT id FROM supply_allocation
+                   WHERE (inventory_item_id = ? OR (contract_item_id = ? AND inventory_item_id IS NOT NULL))
+                     AND status = 'active'
+                   ORDER BY (CASE WHEN inventory_item_id = ? THEN 0 ELSE 1 END) ASC, id ASC
+                   LIMIT 1
+                 )`,
+              ).bind(item.inventoryItemId, now, item.inventoryItemId, item.contractItemId, item.inventoryItemId),
+            );
+          }
+        } else {
+          // 数量批次或非库存服务：消费该合同明细对应的有效批次分配
+          statements.push(
+            this.db.prepare(
+              `UPDATE supply_allocation
+               SET status = 'consumed', updated_at = ?
+               WHERE id IN (
+                 SELECT id FROM supply_allocation
+                 WHERE contract_item_id = ? AND status = 'active'
+                 ORDER BY id ASC
+                 LIMIT ?
+               )`,
+            ).bind(now, item.contractItemId, item.quantity),
+          );
+        }
+      }
+
       try {
         await runGuardedBatch(this.db, statements, '发货记录创建条件已变化，请刷新后重试');
-        const created = await this.db.prepare(`SELECT id FROM delivery_order WHERE delivery_no = ?`)
-          .bind(deliveryNo).first<{ id: number }>();
+        const created = await this.db
+          .prepare(`SELECT id FROM delivery_order WHERE delivery_no = ?`)
+          .bind(deliveryNo)
+          .first<{ id: number }>();
         if (!created) throw new AppError('INTERNAL_ERROR', '发货记录没有创建成功');
         return { id: created.id, deliveryNo };
       } catch (error) {
         const concurrentReplay = await this.findReplay('delivery_order.created', input.idempotencyKey);
         if (concurrentReplay) {
           this.assertReplay(concurrentReplay, null, signature);
-          const existing = await this.db.prepare(`SELECT id, delivery_no FROM delivery_order WHERE id = ?`)
-            .bind(concurrentReplay.entityId).first<{ id: number; delivery_no: string }>();
+          const existing = await this.db
+            .prepare(`SELECT id, delivery_no FROM delivery_order WHERE id = ?`)
+            .bind(concurrentReplay.entityId)
+            .first<{ id: number; delivery_no: string }>();
           if (existing) return { id: existing.id, deliveryNo: existing.delivery_no };
         }
         if (isUniqueConstraintFailure(error, /delivery_order\.delivery_no|uq_delivery_order_no/i)) continue;
         throw error;
       }
     }
+
     throw new AppError('DELIVERY_DISPATCH_CONFLICT', '发货记录编号并发占用，请重试');
-  }
-
-  async updateDeliveryOrder(id: number, input: UpdateDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
-    const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
-      .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
-    if (order.status !== 'draft') {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿发货记录可以修改，待发货记录请先取消后重建');
-    }
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '数据已被他人修改，请刷新后重试');
-    const items = input.items ? await this.validateItems(order, input.items) : null;
-    const now = new Date().toISOString();
-    const conditions = [
-      `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status = 'draft' AND archived_at IS NULL)`,
-    ];
-    const conditionParams: unknown[] = [id, input.rowVersion];
-    if (items) {
-      const guards = this.sourceGuardConditions(items, id, false);
-      conditions.push(...guards.conditions);
-      conditionParams.push(...guards.params);
-    }
-    const statements: D1PreparedStatement[] = [
-      this.actionGuard({
-        actorAccountId, action: 'delivery_order.updated', conditions, conditionParams,
-        requestId: `delivery:update:${id}:${input.rowVersion}`, after: { id }, entityIdParams: [id], now,
-      }),
-      this.db.prepare(
-        `UPDATE delivery_order
-         SET carrier_name = CASE WHEN ? THEN ? ELSE carrier_name END,
-             tracking_no = CASE WHEN ? THEN ? ELSE tracking_no END,
-             recipient_name = CASE WHEN ? THEN ? ELSE recipient_name END,
-             recipient_phone = CASE WHEN ? THEN ? ELSE recipient_phone END,
-             shipping_address = CASE WHEN ? THEN ? ELSE shipping_address END,
-             remark = CASE WHEN ? THEN ? ELSE remark END,
-             row_version = row_version + 1, updated_at = ?
-         WHERE id = ? AND row_version = ? AND status = 'draft'`,
-      ).bind(
-        input.carrierName !== undefined ? 1 : 0, input.carrierName ?? null,
-        input.trackingNo !== undefined ? 1 : 0, input.trackingNo ?? null,
-        input.recipientName !== undefined ? 1 : 0, input.recipientName ?? null,
-        input.recipientPhone !== undefined ? 1 : 0, input.recipientPhone ?? null,
-        input.shippingAddress !== undefined ? 1 : 0, input.shippingAddress ?? null,
-        input.remark !== undefined ? 1 : 0, inputStatementValue(input.remark),
-        now, id, input.rowVersion,
-      ),
-    ];
-    if (items) {
-      statements.push(this.db.prepare(`DELETE FROM delivery_item WHERE delivery_order_id = ?`).bind(id));
-      for (const item of items) {
-        statements.push(this.db.prepare(
-          `INSERT INTO delivery_item (
-            delivery_order_id, contract_item_id, inventory_item_id, inventory_batch_id,
-            target_asset_id, quantity, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(
-          id, item.contractItemId, item.inventoryItemId ?? null, item.inventoryBatchId ?? null,
-          item.targetAssetId ?? null, item.quantity, now, now,
-        ));
-      }
-    }
-    await runGuardedBatch(this.db, statements, '发货记录已变化，请刷新后重试');
-    return true;
-  }
-
-  async readyDeliveryOrder(id: number, input: ReadyDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
-    const signature = JSON.stringify(input);
-    const replay = await this.findReplay('delivery_order.ready', input.idempotencyKey);
-    if (replay) { this.assertReplay(replay, id, signature); return true; }
-    const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
-      .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
-    if (order.status !== 'draft') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿发货记录可以进入待发货');
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '数据已被他人修改，请刷新后重试');
-    const rows = await this.db.prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
-      .bind(id).all<{ id: number; contract_item_id: number; inventory_item_id: number | null; inventory_batch_id: number | null; target_asset_id: number | null; quantity: number }>();
-    const rawItems = (rows.results ?? []).map((row) => ({
-      id: row.id, contractItemId: row.contract_item_id, inventoryItemId: row.inventory_item_id ?? undefined,
-      inventoryBatchId: row.inventory_batch_id ?? undefined, targetAssetId: row.target_asset_id ?? undefined,
-      quantity: row.quantity,
-    }));
-    if (rawItems.length === 0) throw new AppError('DELIVERY_ITEM_MISMATCH', '发货记录无明细，不能备货');
-    const items = await this.validateItems(order, rawItems);
-    const sourceGuards = this.sourceGuardConditions(items, id, true);
-    const now = new Date().toISOString();
-    try {
-      await runGuardedBatch(this.db, [
-        this.actionGuard({
-          actorAccountId, action: 'delivery_order.ready',
-          conditions: [
-            `NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'delivery_order.ready' AND request_id = ?)`,
-            `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status = 'draft' AND archived_at IS NULL)`,
-            ...sourceGuards.conditions,
-          ],
-          conditionParams: [input.idempotencyKey, id, input.rowVersion, ...sourceGuards.params],
-          requestId: input.idempotencyKey, entityIdParams: [id], after: { signature }, now,
-        }),
-        this.db.prepare(
-          `UPDATE delivery_order SET status = 'ready', row_version = row_version + 1, updated_at = ?
-           WHERE id = ? AND row_version = ? AND status = 'draft'`,
-        ).bind(now, id, input.rowVersion),
-      ], '备货条件已变化，请刷新后重试');
-      return true;
-    } catch (error) {
-      const concurrentReplay = await this.findReplay('delivery_order.ready', input.idempotencyKey);
-      if (concurrentReplay) { this.assertReplay(concurrentReplay, id, signature); return true; }
-      throw error;
-    }
-  }
-
-  private consumeAllocationStatements(
-    item: ValidatedDeliveryItem,
-    deliveryOrderId: number,
-    actorAccountId: number,
-    now: string,
-  ): D1PreparedStatement[] {
-    let remaining = item.quantity;
-    const statements: D1PreparedStatement[] = [];
-    for (const allocation of item.allocations) {
-      if (remaining === 0) break;
-      const consumed = Math.min(remaining, allocation.allocated_quantity);
-      statements.push(
-        consumed === allocation.allocated_quantity
-          ? this.db.prepare(
-              `UPDATE supply_allocation SET status = 'consumed', updated_at = ?
-               WHERE id = ? AND status = 'active' AND allocated_quantity = ?`,
-            ).bind(now, allocation.id, allocation.allocated_quantity)
-          : this.db.prepare(
-              `UPDATE supply_allocation SET allocated_quantity = allocated_quantity - ?, updated_at = ?
-               WHERE id = ? AND status = 'active' AND allocated_quantity = ?`,
-            ).bind(consumed, now, allocation.id, allocation.allocated_quantity),
-      );
-      remaining -= consumed;
-    }
-    if (remaining !== 0) throw new AppError('SUPPLY_ALLOCATION_CONFLICT', '交付明细的有效供应占用不足');
-    return statements;
-  }
-
-  async shipDeliveryOrder(id: number, input: ShipDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
-    const signature = JSON.stringify(input);
-    const replay = await this.findReplay('delivery_order.shipped', input.idempotencyKey);
-    if (replay) { this.assertReplay(replay, id, signature); return true; }
-    const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
-      .bind(id).first<DeliveryOrderRow>();
-    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
-    if (order.status !== 'ready') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '发货记录必须先完成备货，才能确认发货');
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '数据已被他人修改，请刷新后重试');
-    const rows = await this.db.prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
-      .bind(id).all<{ id: number; contract_item_id: number; inventory_item_id: number | null; inventory_batch_id: number | null; target_asset_id: number | null; quantity: number }>();
-    const rawItems = (rows.results ?? []).map((row) => ({
-      id: row.id, contractItemId: row.contract_item_id, inventoryItemId: row.inventory_item_id ?? undefined,
-      inventoryBatchId: row.inventory_batch_id ?? undefined, targetAssetId: row.target_asset_id ?? undefined,
-      quantity: row.quantity,
-    }));
-    if (rawItems.length === 0) throw new AppError('DELIVERY_ITEM_MISMATCH', '发货记录无明细，不能发货');
-    const items = await this.validateItems(order, rawItems);
-    const sourceGuards = this.sourceGuardConditions(items, id, false);
-    const now = new Date().toISOString();
-    const statements: D1PreparedStatement[] = [
-      this.actionGuard({
-        actorAccountId, action: 'delivery_order.shipped',
-        conditions: [
-          `NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'delivery_order.shipped' AND request_id = ?)`,
-          `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status = 'ready' AND archived_at IS NULL)`,
-          ...sourceGuards.conditions,
-        ],
-        conditionParams: [input.idempotencyKey, id, input.rowVersion, ...sourceGuards.params],
-        requestId: input.idempotencyKey, entityIdParams: [id],
-        after: { signature, shippedDate: input.shippedDate }, now,
-      }),
-    ];
-    const batchTotals = new Map<number, { quantity: number; row: InventoryBatchRow }>();
-    for (const item of items) {
-      statements.push(...this.consumeAllocationStatements(item, id, actorAccountId, now));
-      if (item.inventoryItem) {
-        statements.push(
-          this.db.prepare(
-            `UPDATE inventory_item SET ownership = 'customer', custody_status = 'customer', intended_use = 'sale',
-                 row_version = row_version + 1, updated_at = ?
-             WHERE id = ? AND row_version = ? AND ownership = 'company' AND quality_status = 'qualified'`,
-          ).bind(now, item.inventoryItem.id, item.inventoryItem.row_version),
-          this.db.prepare(
-            `INSERT INTO inventory_movement (
-              movement_type, inventory_item_id, quantity, from_custody_status, to_custody_status,
-              reference_type, reference_id, created_by_account_id, created_at
-            ) VALUES ('issue', ?, 1, ?, 'customer', 'delivery_order', ?, ?, ?)`,
-          ).bind(item.inventoryItem.id, item.inventoryItem.custody_status, id, actorAccountId, now),
-        );
-        if (item.resolvedTargetAsset) {
-          statements.push(
-            this.db.prepare(
-              `UPDATE asset SET serial_no = ?, serial_no_normalized = ?, lifecycle_status = 'active',
-                   delivery_date = ?, row_version = row_version + 1, updated_at = ?
-               WHERE id = ? AND row_version = ? AND contract_item_id = ?
-                 AND lifecycle_status = 'planned' AND (serial_no IS NULL OR serial_no = '')`,
-            ).bind(
-              item.inventoryItem.serial_no, item.inventoryItem.normalized_serial_no, input.shippedDate,
-              now, item.resolvedTargetAsset.id, item.resolvedTargetAsset.row_version, item.contractItemId,
-            ),
-            this.db.prepare(
-              `INSERT INTO asset_history (
-                asset_id, event_type, event_date, from_status, to_status, description,
-                created_by_account_id, created_at
-              ) VALUES (?, 'delivery', ?, 'planned', 'active', '销售发货出库绑定序列号', ?, ?)`,
-            ).bind(item.resolvedTargetAsset.id, input.shippedDate, actorAccountId, now),
-            this.db.prepare(
-              `INSERT INTO asset_inventory_item_link (asset_id, inventory_item_id, is_active, linked_at, created_at)
-               VALUES (?, ?, 1, ?, ?)`,
-            ).bind(item.resolvedTargetAsset.id, item.inventoryItem.id, now, now),
-            this.db.prepare(`UPDATE delivery_item SET target_asset_id = ?, updated_at = ? WHERE id = ? AND delivery_order_id = ?`)
-              .bind(item.resolvedTargetAsset.id, now, item.id, id),
-          );
-        }
-      } else if (item.inventoryBatch) {
-        const current = batchTotals.get(item.inventoryBatch.id);
-        batchTotals.set(item.inventoryBatch.id, { quantity: (current?.quantity ?? 0) + item.quantity, row: item.inventoryBatch });
-        statements.push(this.db.prepare(
-          `INSERT INTO inventory_movement (
-            movement_type, inventory_batch_id, quantity, from_custody_status, to_custody_status,
-            reference_type, reference_id, created_by_account_id, created_at
-          ) VALUES ('issue', ?, ?, ?, 'customer', 'delivery_order', ?, ?, ?)`,
-        ).bind(item.inventoryBatch.id, item.quantity, item.inventoryBatch.custody_status, id, actorAccountId, now));
-      }
-    }
-    for (const [batchId, aggregate] of batchTotals) {
-      statements.push(this.db.prepare(
-        `UPDATE inventory_batch SET on_hand_quantity = on_hand_quantity - ?,
-             allocated_quantity = allocated_quantity - ?, row_version = row_version + 1, updated_at = ?
-         WHERE id = ? AND row_version = ? AND on_hand_quantity >= ? AND allocated_quantity >= ?`,
-      ).bind(
-        aggregate.quantity, aggregate.quantity, now, batchId, aggregate.row.row_version,
-        aggregate.quantity, aggregate.quantity,
-      ));
-    }
-    statements.push(this.db.prepare(
-      `UPDATE delivery_order SET status = 'shipped', shipped_date = ?,
-           carrier_name = CASE WHEN ? THEN ? ELSE carrier_name END,
-           tracking_no = CASE WHEN ? THEN ? ELSE tracking_no END,
-           row_version = row_version + 1, updated_at = ?
-       WHERE id = ? AND row_version = ? AND status = 'ready'`,
-    ).bind(
-      input.shippedDate, input.carrierName !== undefined ? 1 : 0, input.carrierName ?? null,
-      input.trackingNo !== undefined ? 1 : 0, input.trackingNo ?? null, now, id, input.rowVersion,
-    ));
-    try {
-      await runGuardedBatch(this.db, statements, '发货条件已变化，请刷新后重试');
-      return true;
-    } catch (error) {
-      const concurrentReplay = await this.findReplay('delivery_order.shipped', input.idempotencyKey);
-      if (concurrentReplay) { this.assertReplay(concurrentReplay, id, signature); return true; }
-      throw error;
-    }
   }
 
   async receiveDeliveryOrder(id: number, input: ReceiveDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
@@ -918,7 +949,7 @@ export class DeliveryRepository {
       .bind(id).first<DeliveryOrderRow>();
     if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
     if (!['shipped', 'delivered'].includes(order.status)) {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '发货记录尚未确认发货，不能登记签收');
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '发货记录尚未发货，不能登记签收');
     }
     if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
 
@@ -1041,160 +1072,195 @@ export class DeliveryRepository {
   }
 
   async reverseDeliveryOrder(id: number, input: ReverseDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
-    const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
-      .bind(id).first<DeliveryOrderRow>();
+    const order = await this.db
+      .prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
+      .bind(id)
+      .first<DeliveryOrderRow>();
     if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
-    if (order.status !== 'shipped') throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有未签收的已发货记录可以冲销');
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
-    const receipt = await this.db.prepare(`SELECT id FROM delivery_receipt WHERE delivery_order_id = ? LIMIT 1`)
-      .bind(id).first<{ id: number }>();
-    if (receipt) throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '该发货记录已有签收信息，不能冲销');
-    const itemResult = await this.db.prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
-      .bind(id).all<{ id: number; contract_item_id: number; inventory_item_id: number | null; inventory_batch_id: number | null; target_asset_id: number | null; quantity: number }>();
+    if (order.status !== 'shipped') {
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有未签收的已发货记录可以冲销');
+    }
+    if (order.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
+    }
+
+    const receipt = await this.db
+      .prepare(`SELECT id FROM delivery_receipt WHERE delivery_order_id = ? LIMIT 1`)
+      .bind(id)
+      .first<{ id: number }>();
+    if (receipt) {
+      throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '该发货记录已有签收信息，不能冲销');
+    }
+
+    const itemResult = await this.db
+      .prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
+      .bind(id)
+      .all<{
+        id: number;
+        contract_item_id: number;
+        inventory_item_id: number | null;
+        inventory_batch_id: number | null;
+        target_asset_id: number | null;
+        quantity: number;
+      }>();
     const items = itemResult.results ?? [];
     const now = new Date().toISOString();
+
     const conditions = [
       `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status = 'shipped' AND archived_at IS NULL)`,
       `NOT EXISTS (SELECT 1 FROM delivery_receipt WHERE delivery_order_id = ?)`,
       `NOT EXISTS (SELECT 1 FROM delivery_reversal WHERE delivery_order_id = ?)`,
     ];
     const conditionParams: unknown[] = [id, input.rowVersion, id, id];
+
     for (const item of items) {
       if (item.inventory_item_id) {
-        conditions.push(`EXISTS (SELECT 1 FROM inventory_item WHERE id = ? AND ownership = 'customer' AND custody_status = 'customer')`);
+        conditions.push(
+          `EXISTS (SELECT 1 FROM inventory_item WHERE id = ? AND ownership = 'customer' AND custody_status = 'customer')`,
+        );
         conditionParams.push(item.inventory_item_id);
       }
-      if (item.target_asset_id) {
+      if (item.target_asset_id && item.inventory_item_id) {
         conditions.push(
           `EXISTS (SELECT 1 FROM asset a JOIN asset_inventory_item_link l ON l.asset_id = a.id AND l.is_active = 1
             WHERE a.id = ? AND a.contract_item_id = ? AND l.inventory_item_id = ? AND a.lifecycle_status = 'active')`,
         );
         conditionParams.push(item.target_asset_id, item.contract_item_id, item.inventory_item_id);
+      } else if (item.target_asset_id) {
+        conditions.push(
+          `EXISTS (SELECT 1 FROM asset WHERE id = ? AND contract_item_id = ? AND delivery_date IS NOT NULL)`,
+        );
+        conditionParams.push(item.target_asset_id, item.contract_item_id);
       }
     }
+
     const statements: D1PreparedStatement[] = [
       this.actionGuard({
-        actorAccountId, action: 'delivery_order.reversed', conditions, conditionParams,
-        requestId: `delivery:reverse:${id}:${input.rowVersion}`, entityIdParams: [id],
-        after: { status: 'reversed' }, reason: input.reason, now,
+        actorAccountId,
+        action: 'delivery_order.reversed',
+        conditions,
+        conditionParams,
+        requestId: `delivery:reverse:${id}:${input.rowVersion}`,
+        entityIdParams: [id],
+        after: { status: 'reversed' },
+        reason: input.reason,
+        now,
       }),
+      this.db
+        .prepare(
+          `INSERT INTO delivery_reversal (delivery_order_id, reason, reversed_by_account_id, created_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(id, input.reason, actorAccountId, now),
+      this.db
+        .prepare(
+          `UPDATE delivery_order SET status = 'reversed', row_version = row_version + 1, updated_at = ?
+           WHERE id = ? AND row_version = ? AND status = 'shipped'`,
+        )
+        .bind(now, id, input.rowVersion),
     ];
+
     const batchTotals = new Map<number, number>();
+
     for (const item of items) {
       if (item.inventory_item_id) {
-        const consumedAlloc = await this.db.prepare(
-          `SELECT id FROM supply_allocation
-           WHERE contract_item_id = ? AND inventory_item_id = ? AND status = 'consumed'
-           ORDER BY id DESC LIMIT 1`,
-        ).bind(item.contract_item_id, item.inventory_item_id).first<{ id: number }>();
-        if (consumedAlloc) {
-          statements.push(this.db.prepare(
-            `UPDATE supply_allocation SET status = 'active', updated_at = ? WHERE id = ? AND status = 'consumed'`,
-          ).bind(now, consumedAlloc.id));
-        } else {
-          statements.push(this.db.prepare(
-            `INSERT INTO supply_allocation (
-              contract_item_id, allocation_source_type, inventory_item_id,
-              allocated_quantity, status, created_at, updated_at
-            ) VALUES (?, 'on_hand_item', ?, 1, 'active', ?, ?)`,
-          ).bind(item.contract_item_id, item.inventory_item_id, now, now));
-        }
-      } else if (item.inventory_batch_id) {
-        const activeAlloc = await this.db.prepare(
-          `SELECT id FROM supply_allocation
-           WHERE contract_item_id = ? AND inventory_batch_id = ? AND status = 'active'
-           ORDER BY id DESC LIMIT 1`,
-        ).bind(item.contract_item_id, item.inventory_batch_id).first<{ id: number }>();
-        if (activeAlloc) {
-          statements.push(this.db.prepare(
-            `UPDATE supply_allocation SET allocated_quantity = allocated_quantity + ?, updated_at = ?
-             WHERE id = ? AND status = 'active'`,
-          ).bind(item.quantity, now, activeAlloc.id));
-        } else {
-          const consumedAlloc = await this.db.prepare(
-            `SELECT id FROM supply_allocation
-             WHERE contract_item_id = ? AND inventory_batch_id = ? AND status = 'consumed'
-             ORDER BY id DESC LIMIT 1`,
-          ).bind(item.contract_item_id, item.inventory_batch_id).first<{ id: number }>();
-          if (consumedAlloc) {
-            statements.push(this.db.prepare(
-              `UPDATE supply_allocation SET status = 'active', allocated_quantity = ?, updated_at = ?
-               WHERE id = ? AND status = 'consumed'`,
-            ).bind(item.quantity, now, consumedAlloc.id));
-          } else {
-            statements.push(this.db.prepare(
-              `INSERT INTO supply_allocation (
-                contract_item_id, allocation_source_type, inventory_batch_id,
-                allocated_quantity, status, created_at, updated_at
-              ) VALUES (?, 'on_hand_batch', ?, ?, 'active', ?, ?)`,
-            ).bind(item.contract_item_id, item.inventory_batch_id, item.quantity, now, now));
-          }
-        }
-      }
-      if (item.inventory_item_id) {
         statements.push(
-          this.db.prepare(
-            `UPDATE inventory_item SET ownership = 'company', custody_status = 'company',
-                 row_version = row_version + 1, updated_at = ?
-             WHERE id = ? AND ownership = 'customer' AND custody_status = 'customer'`,
-          ).bind(now, item.inventory_item_id),
-          this.db.prepare(
-            `INSERT INTO inventory_movement (
-              movement_type, inventory_item_id, quantity, from_custody_status, to_custody_status,
-              reference_type, reference_id, created_by_account_id, created_at
-            ) VALUES ('reversal', ?, 1, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
-          ).bind(item.inventory_item_id, id, actorAccountId, now),
+          this.db
+            .prepare(
+              `UPDATE inventory_item SET ownership = 'company', custody_status = 'company',
+                   row_version = row_version + 1, updated_at = ?
+               WHERE id = ? AND ownership = 'customer' AND custody_status = 'customer'`,
+            )
+            .bind(now, item.inventory_item_id),
+          this.db
+            .prepare(
+              `INSERT INTO inventory_movement (
+                movement_type, inventory_item_id, quantity, from_custody_status, to_custody_status,
+                reference_type, reference_id, created_by_account_id, created_at
+              ) VALUES ('reversal', ?, 1, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
+            )
+            .bind(item.inventory_item_id, id, actorAccountId, now),
         );
         if (item.target_asset_id) {
           statements.push(
-            this.db.prepare(
-              `UPDATE asset SET serial_no = NULL, serial_no_normalized = NULL, lifecycle_status = 'planned',
-                   delivery_date = NULL, row_version = row_version + 1, updated_at = ?
-               WHERE id = ? AND contract_item_id = ? AND lifecycle_status = 'active'`,
-            ).bind(now, item.target_asset_id, item.contract_item_id),
-            this.db.prepare(
-              `INSERT INTO asset_history (
-                asset_id, event_type, event_date, from_status, to_status, description,
-                created_by_account_id, created_at
-              ) VALUES (?, 'correction', ?, 'active', 'planned', '发货冲销解绑序列号', ?, ?)`,
-            ).bind(item.target_asset_id, now.slice(0, 10), actorAccountId, now),
-            this.db.prepare(
-              `UPDATE asset_inventory_item_link SET is_active = 0, unlinked_at = ?
-               WHERE asset_id = ? AND inventory_item_id = ? AND is_active = 1`,
-            ).bind(now, item.target_asset_id, item.inventory_item_id),
+            this.db
+              .prepare(
+                `UPDATE asset SET serial_no = NULL, serial_no_normalized = NULL, lifecycle_status = 'planned',
+                     delivery_date = NULL, row_version = row_version + 1, updated_at = ?
+                 WHERE id = ? AND contract_item_id = ? AND lifecycle_status = 'active'`,
+              )
+              .bind(now, item.target_asset_id, item.contract_item_id),
+            this.db
+              .prepare(
+                `INSERT INTO asset_history (
+                  asset_id, event_type, event_date, from_status, to_status, description,
+                  created_by_account_id, created_at
+                ) VALUES (?, 'correction', ?, 'active', 'planned', '发货冲销解绑序列号', ?, ?)`,
+              )
+              .bind(item.target_asset_id, now.slice(0, 10), actorAccountId, now),
+            this.db
+              .prepare(
+                `UPDATE asset_inventory_item_link SET is_active = 0, unlinked_at = ?
+                 WHERE asset_id = ? AND inventory_item_id = ? AND is_active = 1`,
+              )
+              .bind(now, item.target_asset_id, item.inventory_item_id),
           );
         }
       } else if (item.inventory_batch_id) {
         batchTotals.set(item.inventory_batch_id, (batchTotals.get(item.inventory_batch_id) ?? 0) + item.quantity);
-        statements.push(this.db.prepare(
-          `INSERT INTO inventory_movement (
-            movement_type, inventory_batch_id, quantity, from_custody_status, to_custody_status,
-            reference_type, reference_id, created_by_account_id, created_at
-          ) VALUES ('reversal', ?, ?, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
-        ).bind(item.inventory_batch_id, item.quantity, id, actorAccountId, now));
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT INTO inventory_movement (
+                movement_type, inventory_batch_id, quantity, from_custody_status, to_custody_status,
+                reference_type, reference_id, created_by_account_id, created_at
+              ) VALUES ('reversal', ?, ?, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
+            )
+            .bind(item.inventory_batch_id, item.quantity, id, actorAccountId, now),
+        );
+      } else {
+        // New-style delivery line: item.target_asset_id does NOT clear serial_no!
+        if (item.target_asset_id) {
+          statements.push(
+            this.db
+              .prepare(
+                `UPDATE asset SET delivery_date = NULL,
+                     lifecycle_status = CASE WHEN lifecycle_status = 'active' THEN 'planned' ELSE lifecycle_status END,
+                     row_version = row_version + 1, updated_at = ?
+                 WHERE id = ? AND contract_item_id = ?`,
+              )
+              .bind(now, item.target_asset_id, item.contract_item_id),
+            this.db
+              .prepare(
+                `INSERT INTO asset_history (
+                  asset_id, event_type, event_date, from_status, to_status, description,
+                  created_by_account_id, created_at
+                ) VALUES (?, 'correction', ?, 'active', 'planned', ?, ?, ?)`,
+              )
+              .bind(
+                item.target_asset_id,
+                now.slice(0, 10),
+                `发货冲销 (${order.delivery_no})`,
+                actorAccountId,
+                now,
+              ),
+          );
+        }
       }
     }
+
     for (const [batchId, quantity] of batchTotals) {
-      statements.push(this.db.prepare(
-        `UPDATE inventory_batch SET on_hand_quantity = on_hand_quantity + ?,
-             allocated_quantity = allocated_quantity + ?, row_version = row_version + 1, updated_at = ? WHERE id = ?`,
-      ).bind(quantity, quantity, now, batchId));
+      statements.push(
+        this.db
+          .prepare(
+            `UPDATE inventory_batch SET on_hand_quantity = on_hand_quantity + ?,
+                 row_version = row_version + 1, updated_at = ? WHERE id = ?`,
+          )
+          .bind(quantity, now, batchId),
+      );
     }
-    statements.push(
-      this.db.prepare(
-        `INSERT INTO delivery_reversal (delivery_order_id, reason, reversed_by_account_id, created_at)
-         VALUES (?, ?, ?, ?)`,
-      ).bind(id, input.reason, actorAccountId, now),
-      this.db.prepare(
-        `UPDATE delivery_order SET status = 'reversed', row_version = row_version + 1, updated_at = ?
-         WHERE id = ? AND row_version = ? AND status = 'shipped'`,
-      ).bind(now, id, input.rowVersion),
-    );
+
     await runGuardedBatch(this.db, statements, '发货记录或下游事实已变化，请刷新后重试');
     return true;
   }
-}
-
-function inputStatementValue(value: string | null | undefined): string | null {
-  return value ?? null;
 }

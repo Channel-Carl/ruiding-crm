@@ -349,12 +349,7 @@ export class ProcurementRepository {
                   FROM goods_receipt_item gri
                   JOIN goods_receipt gr ON gr.id = gri.goods_receipt_id
                   WHERE gri.purchase_order_item_id = poi.id AND gr.status = 'confirmed'
-                ), 0) AS received_quantity,
-                COALESCE((
-                  SELECT SUM(sa.allocated_quantity)
-                  FROM supply_allocation sa
-                  WHERE sa.purchase_order_item_id = poi.id AND sa.status = 'active'
-                ), 0) AS allocated_quantity
+                ), 0) AS received_quantity
          FROM purchase_order_item poi
          WHERE poi.purchase_order_id = ?`,
       )
@@ -368,7 +363,6 @@ export class ProcurementRepository {
         currency: string;
         fx_rate: number;
         received_quantity: number;
-        allocated_quantity: number;
       }>();
     const existingItemsMap = new Map((existingItems.results ?? []).map((item) => [item.id, item]));
 
@@ -399,9 +393,6 @@ export class ProcurementRepository {
         if (item.received_quantity > 0) {
           throw new AppError('VALIDATION_ERROR', `已有到货收货记录的产品行不可删除`);
         }
-        if (item.allocated_quantity > 0) {
-          throw new AppError('VALIDATION_ERROR', `已有合同供应锁定的产品行不可删除`);
-        }
       }
     }
 
@@ -418,12 +409,6 @@ export class ProcurementRepository {
           throw new AppError(
             'VALIDATION_ERROR',
             `采购数量不能小于已到货收货数量 ${existing.received_quantity}`,
-          );
-        }
-        if (submitted.orderedQuantity < existing.allocated_quantity) {
-          throw new AppError(
-            'VALIDATION_ERROR',
-            `采购数量不能小于已锁定的供应数量 ${existing.allocated_quantity}`,
           );
         }
       } else {
@@ -775,17 +760,6 @@ export class ProcurementRepository {
       .run();
 
     if ((res.meta?.changes ?? 0) > 0) {
-      // 释放所有绑定在采购单明细上的供应分配
-      await this.db
-        .prepare(
-          `UPDATE supply_allocation
-          SET status = 'released', updated_at = ?
-          WHERE purchase_order_item_id IN (
-            SELECT id FROM purchase_order_item WHERE purchase_order_id = ?
-          ) AND status = 'active'`,
-        )
-        .bind(now, id)
-        .run();
       return true;
     }
     return false;
@@ -1196,23 +1170,6 @@ export class ProcurementRepository {
       }
     }
 
-    const allocations = await this.db
-      .prepare(
-        `SELECT id, contract_item_id, purchase_order_item_id, allocated_quantity
-         FROM supply_allocation
-         WHERE purchase_order_item_id IN (${poItemIds.map(() => '?').join(', ')})
-           AND status = 'active' AND allocation_source_type = 'purchase_item'
-         ORDER BY id ASC`,
-      )
-      .bind(...poItemIds)
-      .all<{ id: number; contract_item_id: number; purchase_order_item_id: number; allocated_quantity: number }>();
-    const allocationsByPoItem = new Map<number, Array<{ id: number; contract_item_id: number; allocated_quantity: number }>>();
-    for (const allocation of allocations.results ?? []) {
-      const group = allocationsByPoItem.get(allocation.purchase_order_item_id) ?? [];
-      group.push({ id: allocation.id, contract_item_id: allocation.contract_item_id, allocated_quantity: allocation.allocated_quantity });
-      allocationsByPoItem.set(allocation.purchase_order_item_id, group);
-    }
-
     const guardParts = [
       `(SELECT status FROM goods_receipt WHERE id = ?) = 'draft'`,
       `(SELECT row_version FROM goods_receipt WHERE id = ?) = ?`,
@@ -1249,7 +1206,6 @@ export class ProcurementRepository {
 
     for (const item of receiptItems) {
       const config = configByReceiptItemId.get(item.id);
-      const sourceAllocations = allocationsByPoItem.get(item.purchase_order_item_id) ?? [];
       if (item.inventory_mode === 'serial') {
         const serials = (config?.serialNos ?? []).map((serialNo) => ({
           raw: serialNo.trim(),
@@ -1272,58 +1228,6 @@ export class ProcurementRepository {
                 1, 'supplier', 'company', 'goods_receipt', ?, ?, ?)`,
             ).bind(item.brand, serial.normalized, receiptId, actorId, now),
           );
-        }
-
-        let serialIndex = 0;
-        for (const allocation of sourceAllocations) {
-          const converting = Math.min(allocation.allocated_quantity, serials.length - serialIndex);
-          if (converting <= 0) break;
-          const assigned = serials.slice(serialIndex, serialIndex + converting);
-          serialIndex += converting;
-          if (converting === allocation.allocated_quantity) {
-            const first = assigned[0]!;
-            statements.push(
-              this.db.prepare(
-                `UPDATE supply_allocation
-                 SET allocation_source_type = 'on_hand_item', inventory_item_id = (
-                   SELECT id FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?
-                 ), purchase_order_item_id = NULL, allocated_quantity = 1, updated_at = ?
-                 WHERE id = ? AND status = 'active' AND allocation_source_type = 'purchase_item'`,
-              ).bind(item.brand, first.normalized, now, allocation.id),
-            );
-            for (const extra of assigned.slice(1)) {
-              statements.push(
-                this.db.prepare(
-                  `INSERT INTO supply_allocation (
-                    contract_item_id, allocation_source_type, inventory_item_id,
-                    allocated_quantity, status, created_at, updated_at
-                  ) VALUES (?, 'on_hand_item', (
-                    SELECT id FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?
-                  ), 1, 'active', ?, ?)`,
-                ).bind(allocation.contract_item_id, item.brand, extra.normalized, now, now),
-              );
-            }
-          } else {
-            statements.push(
-              this.db.prepare(
-                `UPDATE supply_allocation SET allocated_quantity = allocated_quantity - ?, updated_at = ?
-                 WHERE id = ? AND status = 'active' AND allocation_source_type = 'purchase_item'
-                   AND allocated_quantity > ?`,
-              ).bind(converting, now, allocation.id, converting),
-            );
-            for (const extra of assigned) {
-              statements.push(
-                this.db.prepare(
-                  `INSERT INTO supply_allocation (
-                    contract_item_id, allocation_source_type, inventory_item_id,
-                    allocated_quantity, status, created_at, updated_at
-                  ) VALUES (?, 'on_hand_item', (
-                    SELECT id FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?
-                  ), 1, 'active', ?, ?)`,
-                ).bind(allocation.contract_item_id, item.brand, extra.normalized, now, now),
-              );
-            }
-          }
         }
       } else {
         const batchNo = config?.batchNo?.trim() || `BATCH-PO-${gr.purchase_order_id}-${item.id}`;
@@ -1350,44 +1254,6 @@ export class ProcurementRepository {
           ) VALUES ('receipt', (SELECT id FROM inventory_batch WHERE batch_no = ?), ?,
             'supplier', 'company', 'goods_receipt', ?, ?, ?)`,
         ).bind(batchNo, item.quantity, receiptId, actorId, now));
-
-        let remainingToConvert = item.quantity;
-        let convertedTotal = 0;
-        for (const allocation of sourceAllocations) {
-          const converting = Math.min(allocation.allocated_quantity, remainingToConvert);
-          if (converting <= 0) break;
-          remainingToConvert -= converting;
-          convertedTotal += converting;
-          if (converting === allocation.allocated_quantity) {
-            statements.push(this.db.prepare(
-              `UPDATE supply_allocation
-               SET allocation_source_type = 'on_hand_batch', inventory_batch_id = (
-                 SELECT id FROM inventory_batch WHERE batch_no = ?
-               ), purchase_order_item_id = NULL, updated_at = ?
-               WHERE id = ? AND status = 'active' AND allocation_source_type = 'purchase_item'`,
-            ).bind(batchNo, now, allocation.id));
-          } else {
-            statements.push(this.db.prepare(
-              `UPDATE supply_allocation SET allocated_quantity = allocated_quantity - ?, updated_at = ?
-               WHERE id = ? AND status = 'active' AND allocation_source_type = 'purchase_item'
-                 AND allocated_quantity > ?`,
-            ).bind(converting, now, allocation.id, converting));
-            statements.push(this.db.prepare(
-              `INSERT INTO supply_allocation (
-                contract_item_id, allocation_source_type, inventory_batch_id,
-                allocated_quantity, status, created_at, updated_at
-              ) VALUES (?, 'on_hand_batch', (SELECT id FROM inventory_batch WHERE batch_no = ?),
-                ?, 'active', ?, ?)`,
-            ).bind(allocation.contract_item_id, batchNo, converting, now, now));
-          }
-        }
-        if (convertedTotal > 0) {
-          statements.push(this.db.prepare(
-            `UPDATE inventory_batch
-             SET allocated_quantity = allocated_quantity + ?, row_version = row_version + 1, updated_at = ?
-             WHERE batch_no = ?`,
-          ).bind(convertedTotal, now, batchNo));
-        }
       }
     }
 
@@ -1496,8 +1362,6 @@ export class ProcurementRepository {
     const batchPlaceholders = batchIds.length ? batchIds.map(() => '?').join(', ') : 'NULL';
     const dependency = await this.db.prepare(
       `SELECT
-        EXISTS(SELECT 1 FROM supply_allocation WHERE status = 'active'
-          AND (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))) AS has_allocation,
         EXISTS(SELECT 1 FROM delivery_item
           WHERE inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders})) AS has_delivery,
         EXISTS(SELECT 1 FROM asset_inventory_item_link
@@ -1507,12 +1371,11 @@ export class ProcurementRepository {
             AND NOT (reference_type = 'goods_receipt' AND reference_id = ? AND movement_type = 'receipt')) AS has_downstream`,
     ).bind(
       ...serialIds, ...batchIds,
-      ...serialIds, ...batchIds,
       ...serialIds,
       ...serialIds, ...batchIds, receiptId,
     ).first<Record<string, number>>();
     if (dependency && Object.values(dependency).some((value) => value === 1)) {
-      throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '收货已产生分配、交付、设备或下游库存变动，不能直接冲销');
+      throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '收货已产生交付、设备或下游库存变动，不能直接冲销');
     }
     for (const batch of batchRows) {
       if (batch.allocated_quantity !== 0 || batch.on_hand_quantity < batch.received_quantity) {
@@ -1523,8 +1386,6 @@ export class ProcurementRepository {
     const now = new Date().toISOString();
     const dependencyGuardSql = `(SELECT status FROM goods_receipt WHERE id = ?) = 'confirmed'
       AND (SELECT row_version FROM goods_receipt WHERE id = ?) = ?
-      AND NOT EXISTS (SELECT 1 FROM supply_allocation WHERE status = 'active'
-        AND (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders})))
       AND NOT EXISTS (SELECT 1 FROM delivery_item
         WHERE inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))
       AND NOT EXISTS (SELECT 1 FROM asset_inventory_item_link
@@ -1534,7 +1395,6 @@ export class ProcurementRepository {
           AND NOT (reference_type = 'goods_receipt' AND reference_id = ? AND movement_type = 'receipt'))`;
     const dependencyGuardParams = [
       receiptId, receiptId, input.rowVersion,
-      ...serialIds, ...batchIds,
       ...serialIds, ...batchIds,
       ...serialIds,
       ...serialIds, ...batchIds, receiptId,

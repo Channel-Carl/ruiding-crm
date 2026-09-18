@@ -316,14 +316,24 @@ async function onVerifyBatch(id: number) {
                       </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="现货可售" width="100">
+                  <el-table-column label="现货可售 / 锁定状态" min-width="150">
                     <template #default="{ row: item }">
-                      <el-tag
-                        :type="item.isSellable ? 'success' : item.isAllocated ? 'warning' : 'info'"
-                        size="small"
-                      >
-                        {{ item.isSellable ? '可售现货' : item.isAllocated ? '已锁定' : '不可售' }}
-                      </el-tag>
+                      <div>
+                        <el-tag
+                          :type="item.isSellable ? 'success' : item.isAllocated ? 'warning' : 'info'"
+                          size="small"
+                        >
+                          {{ item.isSellable ? '可售现货' : item.isAllocated ? '已锁定' : '不可售' }}
+                        </el-tag>
+                      </div>
+                      <div v-if="item.isAllocated && item.allocatedContractId" style="margin-top: 4px; font-size: 12px;">
+                        <el-link
+                          type="warning"
+                          @click="router.push(`/contracts/${item.allocatedContractId}`)"
+                        >
+                          锁定至 {{ item.allocatedContractNo }}
+                        </el-link>
+                      </div>
                     </template>
                   </el-table-column>
                   <el-table-column label="客户设备占位" min-width="140">

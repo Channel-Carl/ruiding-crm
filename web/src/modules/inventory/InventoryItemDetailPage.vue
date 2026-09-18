@@ -156,6 +156,12 @@ onMounted(() => {
               <span>逻辑保管位置：{{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, item.custodyStatus) }}</span>
               <span>用途：{{ labelOf(INVENTORY_INTENDED_USE_LABELS, item.intendedUse) }}</span>
               <span>入库日期：{{ item.inboundDate || '-' }}</span>
+              <span v-if="item.isAllocated && item.allocatedContractId">
+                锁定合同：
+                <el-link type="warning" @click="router.push(`/contracts/${item.allocatedContractId}`)">
+                  {{ item.allocatedContractNo }}
+                </el-link>
+              </span>
               <span>录入时间：{{ item.createdAt.slice(0, 10) }}</span>
             </div>
           </div>
@@ -166,6 +172,22 @@ onMounted(() => {
             </el-button>
           </div>
         </div>
+      </MotionReveal>
+
+      <!-- Contract Stock Allocation Info -->
+      <MotionReveal v-if="item.isAllocated && item.allocatedContractId" :content-key="`item-alloc-${item.id}`" :delay="25">
+        <el-card shadow="never" header="关联合同锁定" style="margin-top: 16px">
+          <p>
+            当前设备已被关联合同锁定：
+            <el-link
+              type="warning"
+              style="font-weight: 600"
+              @click="router.push(`/contracts/${item.allocatedContractId}`)"
+            >
+              {{ item.allocatedContractNo }} · {{ item.allocatedContractTitle || '未命名合同' }}
+            </el-link>
+          </p>
+        </el-card>
       </MotionReveal>
 
       <!-- Customer Asset Link Info -->

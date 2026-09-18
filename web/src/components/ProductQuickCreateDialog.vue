@@ -50,11 +50,12 @@ watch(open, (value) => {
   if (value) reset();
 });
 
-// 非库存品（服务/运费/耗材）不进入设备台账，默认不生成客户设备占位。
+// 非库存品（服务/运费/虚拟项）与数量批次（耗材/配件/无SN）不进入设备台账，默认不生成客户设备占位。
 watch(
   () => form.value.inventoryMode,
   (mode) => {
-    if (mode === 'none') form.value.createsCustomerAsset = false;
+    if (mode === 'none' || mode === 'batch') form.value.createsCustomerAsset = false;
+    else if (mode === 'serial') form.value.createsCustomerAsset = true;
   },
 );
 

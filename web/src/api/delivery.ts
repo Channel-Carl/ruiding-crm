@@ -2,12 +2,10 @@ import { apiRequest, buildQuery } from './client';
 import type {
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
+  DeliveryContractOption,
   DeliveryOrderQuery,
   ReceiveDeliveryOrderInput,
-  ReadyDeliveryOrderInput,
   ReverseDeliveryOrderInput,
-  ShipDeliveryOrderInput,
-  UpdateDeliveryOrderInput,
 } from '@ruiding/shared';
 
 export interface DeliveryOrderListItem {
@@ -83,40 +81,15 @@ export async function getDeliveryOrder(id: number): Promise<DeliveryOrderDetailD
   return apiRequest(`/api/v1/deliveries/${id}`);
 }
 
+export async function getDeliveryOptions(contractId: number): Promise<DeliveryContractOption[]> {
+  const qs = buildQuery({ contractId });
+  return apiRequest(`/api/v1/deliveries/options${qs}`);
+}
+
 export async function createDeliveryOrder(
   input: CreateDeliveryOrderInput,
 ): Promise<{ id: number; deliveryNo: string }> {
   return apiRequest('/api/v1/deliveries', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function updateDeliveryOrder(
-  id: number,
-  input: UpdateDeliveryOrderInput,
-): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/v1/deliveries/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function shipDeliveryOrder(
-  id: number,
-  input: ShipDeliveryOrderInput,
-): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/v1/deliveries/${id}/ship`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function readyDeliveryOrder(
-  id: number,
-  input: ReadyDeliveryOrderInput,
-): Promise<{ ok: boolean }> {
-  return apiRequest(`/api/v1/deliveries/${id}/ready`, {
     method: 'POST',
     body: JSON.stringify(input),
   });

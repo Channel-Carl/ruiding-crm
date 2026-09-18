@@ -2,12 +2,10 @@ import { Hono } from 'hono';
 import {
   cancelDeliveryOrderSchema,
   createDeliveryOrderSchema,
+  deliveryContractOptionsQuerySchema,
   deliveryOrderQuerySchema,
-  readyDeliveryOrderSchema,
   receiveDeliveryOrderSchema,
   reverseDeliveryOrderSchema,
-  shipDeliveryOrderSchema,
-  updateDeliveryOrderSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -42,34 +40,19 @@ deliveryRoutes.get('/deliveries', requireModule('delivery', 'view'), async (c) =
   return c.json(success(data, c.get('requestId')));
 });
 
+deliveryRoutes.get('/deliveries/options', requireModule('delivery', 'view'), async (c) => {
+  const query = parseQuery(deliveryContractOptionsQuerySchema, {
+    contractId: c.req.query('contractId'),
+  });
+
+  const data = await new DeliveryService(c.env.DB).getDeliveryOptions(query.contractId);
+  return c.json(success(data, c.get('requestId')));
+});
+
 deliveryRoutes.get('/deliveries/:id', requireModule('delivery', 'view'), async (c) => {
   const id = Number(c.req.param('id'));
   const data = await new DeliveryService(c.env.DB).getDeliveryOrder(id);
   return c.json(success(data, c.get('requestId')));
-});
-
-deliveryRoutes.put('/deliveries/:id', requireModule('delivery', 'edit'), async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const id = Number(c.req.param('id'));
-  const body = await parseJson(c.req.raw, updateDeliveryOrderSchema);
-  await new DeliveryService(c.env.DB).updateDeliveryOrder(id, body, actor.id);
-  return c.json(success({ ok: true }, c.get('requestId')));
-});
-
-deliveryRoutes.post('/deliveries/:id/ready', requireModule('delivery', 'edit'), async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const id = Number(c.req.param('id'));
-  const body = await parseJson(c.req.raw, readyDeliveryOrderSchema);
-  await new DeliveryService(c.env.DB).readyDeliveryOrder(id, body, actor.id);
-  return c.json(success({ ok: true }, c.get('requestId')));
-});
-
-deliveryRoutes.post('/deliveries/:id/ship', requireModule('delivery', 'edit'), async (c) => {
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const id = Number(c.req.param('id'));
-  const body = await parseJson(c.req.raw, shipDeliveryOrderSchema);
-  await new DeliveryService(c.env.DB).shipDeliveryOrder(id, body, actor.id);
-  return c.json(success({ ok: true }, c.get('requestId')));
 });
 
 deliveryRoutes.post('/deliveries/:id/receive', requireModule('delivery', 'edit'), async (c) => {

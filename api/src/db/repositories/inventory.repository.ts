@@ -22,6 +22,46 @@ const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
     AND active_allocation.allocation_source_type = 'on_hand_item'
 )`;
 
+const ALLOCATED_CONTRACT_INFO_SQL = `
+  (SELECT c.id FROM supply_allocation sa
+   JOIN contract_item ci ON ci.id = sa.contract_item_id
+   JOIN contract c ON c.id = ci.contract_id
+   WHERE sa.inventory_item_id = i.id AND sa.status = 'active'
+   LIMIT 1) AS allocated_contract_id,
+  (SELECT c.contract_no FROM supply_allocation sa
+   JOIN contract_item ci ON ci.id = sa.contract_item_id
+   JOIN contract c ON c.id = ci.contract_id
+   WHERE sa.inventory_item_id = i.id AND sa.status = 'active'
+   LIMIT 1) AS allocated_contract_no,
+  (SELECT c.title FROM supply_allocation sa
+   JOIN contract_item ci ON ci.id = sa.contract_item_id
+   JOIN contract c ON c.id = ci.contract_id
+   WHERE sa.inventory_item_id = i.id AND sa.status = 'active'
+   LIMIT 1) AS allocated_contract_title
+`;
+
+const ACTIVE_ASSET_INFO_SQL = `
+  COALESCE(
+    link.asset_id,
+    (SELECT a2.id FROM supply_allocation sa2
+     JOIN asset a2 ON a2.contract_item_id = sa2.contract_item_id
+     WHERE sa2.inventory_item_id = i.id AND sa2.status = 'active'
+       AND (a2.serial_no_normalized = i.normalized_serial_no OR a2.serial_no = i.serial_no)
+       AND a2.archived_at IS NULL
+     LIMIT 1)
+  ) AS active_asset_id,
+  COALESCE(
+    ou.name,
+    (SELECT ou2.name FROM supply_allocation sa2
+     JOIN asset a2 ON a2.contract_item_id = sa2.contract_item_id
+     JOIN organization_unit ou2 ON ou2.id = a2.installed_organization_unit_id
+     WHERE sa2.inventory_item_id = i.id AND sa2.status = 'active'
+       AND (a2.serial_no_normalized = i.normalized_serial_no OR a2.serial_no = i.serial_no)
+       AND a2.archived_at IS NULL
+     LIMIT 1)
+  ) AS active_asset_customer_name
+`;
+
 export type OpeningBalanceRow = {
   id: number;
   product_id: number;
@@ -66,6 +106,9 @@ export type InventoryItemRow = {
   is_allocated: number;
   active_asset_id?: number | null;
   active_asset_customer_name?: string | null;
+  allocated_contract_id?: number | null;
+  allocated_contract_no?: string | null;
+  allocated_contract_title?: string | null;
 };
 
 export type InventoryBatchRow = {
@@ -132,8 +175,8 @@ export class InventoryRepository {
           p.category AS product_category,
           s.name AS supplier_name,
           ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated,
-          link.asset_id AS active_asset_id,
-          ou.name AS active_asset_customer_name
+          ${ALLOCATED_CONTRACT_INFO_SQL},
+          ${ACTIVE_ASSET_INFO_SQL}
         FROM inventory_item i
         JOIN product p ON p.id = i.product_id
         LEFT JOIN supplier s ON s.id = i.supplier_id
@@ -239,8 +282,8 @@ export class InventoryRepository {
         p.category AS product_category,
         s.name AS supplier_name,
         ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated,
-        link.asset_id AS active_asset_id,
-        ou.name AS active_asset_customer_name
+        ${ALLOCATED_CONTRACT_INFO_SQL},
+        ${ACTIVE_ASSET_INFO_SQL}
       FROM inventory_item i
       JOIN product p ON p.id = i.product_id
       LEFT JOIN supplier s ON s.id = i.supplier_id

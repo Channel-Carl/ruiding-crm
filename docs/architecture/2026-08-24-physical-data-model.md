@@ -1420,7 +1420,7 @@ CREATE TABLE contract_item_fulfillment_baseline (
 CREATE UNIQUE INDEX uq_fulfillment_baseline_item ON contract_item_fulfillment_baseline(contract_item_id);
 ```
 
-#### 16.5.3 `supply_allocation`（供应分配关系）
+#### 16.5.3 `supply_allocation`（供应分配关系，已废弃：2026-09-16 退出运行链路，物理表保留兼容历史数据）
 ```sql
 CREATE TABLE supply_allocation (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1439,7 +1439,7 @@ CREATE INDEX idx_supply_alloc_item ON supply_allocation(inventory_item_id) WHERE
 CREATE INDEX idx_supply_alloc_po_item ON supply_allocation(purchase_order_item_id) WHERE status = 'active';
 ```
 
-#### 16.5.4 `supply_allocation_event`（分配变更事件流水）
+#### 16.5.4 `supply_allocation_event`（分配变更事件流水，已废弃：2026-09-16 退出运行链路）
 ```sql
 CREATE TABLE supply_allocation_event (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1457,8 +1457,9 @@ CREATE INDEX idx_alloc_event_allocation ON supply_allocation_event(supply_alloca
 
 ### 16.6 Migration 0021：交付、签收与历史发货切换
 
-#### 16.6.1 `delivery_order`（交付单，履约唯一事实源）
+#### 16.6.1 `delivery_order`（交付单，履约唯一事实源；2026-09-16 简化：新建即已发货）
 ```sql
+-- 说明：新发货单保存直接为 status='shipped' 并写入 shipped_date；'draft' 与 'ready' 仅用于兼容历史记录只读展示。
 CREATE TABLE delivery_order (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   delivery_no TEXT NOT NULL,
@@ -1487,8 +1488,9 @@ CREATE INDEX idx_delivery_order_status ON delivery_order(status) WHERE archived_
 CREATE INDEX idx_delivery_shipped_date ON delivery_order(shipped_date) WHERE status IN ('shipped', 'delivered');
 ```
 
-#### 16.6.2 `delivery_item`（交付明细）
+#### 16.6.2 `delivery_item`（交付明细；2026-09-16 简化：以合同产品明细与设备档案为准）
 ```sql
+-- 说明：新发货行 inventory_item_id 与 inventory_batch_id 均为空；设备行通过 target_asset_id 关联设备档案且 quantity=1；非设备行记录 contract_item_id 与 quantity。
 CREATE TABLE delivery_item (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   delivery_order_id INTEGER NOT NULL REFERENCES delivery_order(id) ON DELETE RESTRICT,

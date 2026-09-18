@@ -60,6 +60,9 @@ function toPublicItem(row: InventoryItemRow): InventoryItemPublic {
     }),
     activeAssetId: row.active_asset_id ?? null,
     activeAssetCustomerName: row.active_asset_customer_name ?? null,
+    allocatedContractId: row.allocated_contract_id ?? null,
+    allocatedContractNo: row.allocated_contract_no ?? null,
+    allocatedContractTitle: row.allocated_contract_title ?? null,
   };
 }
 

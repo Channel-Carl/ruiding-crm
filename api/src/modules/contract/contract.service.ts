@@ -33,6 +33,7 @@ import {
   CONTRACT_RECEIVABLE_TARGET_SQL,
   contractReceivableTargetCents,
 } from '../../lib/payment-sql';
+import { releaseStockForContract } from '../../lib/allocation-sql';
 
 export interface ServiceBase {
   actor: AccountRow;
@@ -132,6 +133,11 @@ export function toPublicContract(row: ContractRow) {
 }
 
 export function toPublicItem(row: ContractItemRow) {
+  const shippedQuantity = Number(row.shipped_quantity ?? 0);
+  const remainingQuantity =
+    row.remaining_quantity !== undefined
+      ? Number(row.remaining_quantity)
+      : Math.max(0, row.quantity - shippedQuantity);
   return {
     id: row.id,
     seqNo: row.seq_no,
@@ -145,7 +151,12 @@ export function toPublicItem(row: ContractItemRow) {
     warrantyMonths: row.warranty_months,
     warrantyStartRule: row.warranty_start_rule,
     specifiedWarrantyStartDate: row.specified_warranty_start_date,
-    createsCustomerAsset: row.creates_customer_asset === 1,
+    createsCustomerAsset:
+      row.inventory_mode === 'serial' ||
+      (row.inventory_mode === null && row.creates_customer_asset === 1),
+    shippedQuantity,
+    remainingQuantity,
+    lockedQuantity: Number(row.locked_quantity ?? 0),
   };
 }
 
@@ -1001,6 +1012,9 @@ export class ContractService {
       }
       await this.assertLinkableProduct(item.productId, `第 ${item.seqNo} 行`);
     }
+    // 替换明细前释放该合同现有的锁定库存，并在删除 contract_item 前清理 allocation 避免外键约束拦截
+    await releaseStockForContract(this.db, current.id, input.now, true);
+
     const statements: D1PreparedStatement[] = [
       this.db.prepare('DELETE FROM contract_item WHERE contract_id = ?').bind(current.id),
     ];
@@ -1272,7 +1286,9 @@ export class ContractService {
         `SELECT ci.id
          FROM contract_item ci
          JOIN product p ON p.id = ci.product_id
-         WHERE ci.contract_id = ? AND p.creates_customer_asset = 1`,
+         WHERE ci.contract_id = ?
+           AND p.creates_customer_asset = 1
+           AND (p.inventory_mode = 'serial' OR p.inventory_mode IS NULL)`,
       )
       .bind(current.id)
       .all<{ id: number }>();
@@ -1425,7 +1441,9 @@ export class ContractService {
           `SELECT COUNT(*) AS count
            FROM contract_item ci
            JOIN product p ON p.id = ci.product_id
-           WHERE ci.contract_id = ? AND p.creates_customer_asset = 1`,
+           WHERE ci.contract_id = ?
+             AND p.creates_customer_asset = 1
+             AND (p.inventory_mode = 'serial' OR p.inventory_mode IS NULL)`,
         )
         .bind(contractId)
         .first<{ count: number }>();
@@ -1441,7 +1459,9 @@ export class ContractService {
         `SELECT ci.id
          FROM contract_item ci
          JOIN product p ON p.id = ci.product_id
-         WHERE ci.contract_id = ? AND p.creates_customer_asset = 1`,
+         WHERE ci.contract_id = ?
+           AND p.creates_customer_asset = 1
+           AND (p.inventory_mode = 'serial' OR p.inventory_mode IS NULL)`,
       )
       .bind(contractId)
       .all<{ id: number }>();
@@ -1620,6 +1640,7 @@ export class ContractService {
       .prepare(statement.sql)
       .bind(...statement.params)
       .run();
+    await releaseStockForContract(this.db, current.id, input.now, false);
     return this.get(input.id);
   }
 
@@ -1663,6 +1684,11 @@ export class ContractService {
       .prepare(statement.sql)
       .bind(...statement.params)
       .run();
+
+    if (!input.restore) {
+      await releaseStockForContract(this.db, current.id, input.now, false);
+    }
+
     return this.get(input.id);
   }
 }

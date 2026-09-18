@@ -57,9 +57,8 @@ function openCreate() {
   showCreateDialog.value = true;
 }
 
-function handleCreated(result: { id: number }) {
-  ElMessage.success('发货记录已保存');
-  void router.push(`/deliveries/${result.id}`);
+function handleCreated() {
+  loadData();
 }
 
 onMounted(() => {

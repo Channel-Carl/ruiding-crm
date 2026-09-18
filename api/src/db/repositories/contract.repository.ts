@@ -4,6 +4,10 @@ import {
   EFFECTIVE_CONTRACT_RECEIVED_SQL,
   EFFECTIVE_RECEIPTS_BY_CONTRACT_SQL,
 } from '../../lib/payment-sql';
+import {
+  CONTRACT_ITEM_REMAINING_QTY_SQL,
+  CONTRACT_ITEM_SHIPPED_QTY_SQL,
+} from '../../lib/delivery-sql';
 
 export type ContractRow = {
   id: number;
@@ -53,6 +57,10 @@ export type ContractItemRow = {
   warranty_start_rule: string;
   specified_warranty_start_date: string | null;
   creates_customer_asset?: number | null;
+  inventory_mode?: string | null;
+  shipped_quantity?: number;
+  remaining_quantity?: number;
+  locked_quantity?: number;
 };
 
 export type InstallmentRow = {
@@ -264,7 +272,16 @@ export class ContractRepository {
   items(contractId: number): Promise<ContractItemRow[]> {
     return this.db
       .prepare(
-        `SELECT ci.*, COALESCE(p.creates_customer_asset, 0) AS creates_customer_asset
+        `SELECT ci.*,
+                COALESCE(p.creates_customer_asset, 0) AS creates_customer_asset,
+                p.inventory_mode,
+                ${CONTRACT_ITEM_SHIPPED_QTY_SQL} AS shipped_quantity,
+                ${CONTRACT_ITEM_REMAINING_QTY_SQL} AS remaining_quantity,
+                COALESCE((
+                  SELECT SUM(sa.allocated_quantity)
+                  FROM supply_allocation sa
+                  WHERE sa.contract_item_id = ci.id AND sa.status = 'active'
+                ), 0) AS locked_quantity
          FROM contract_item ci
          LEFT JOIN product p ON p.id = ci.product_id
          WHERE ci.contract_id = ?

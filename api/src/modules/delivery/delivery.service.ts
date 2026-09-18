@@ -2,12 +2,10 @@ import { DeliveryRepository } from '../../db/repositories/delivery.repository';
 import type {
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
+  DeliveryContractOption,
   DeliveryOrderQuery,
-  ReadyDeliveryOrderInput,
   ReceiveDeliveryOrderInput,
   ReverseDeliveryOrderInput,
-  ShipDeliveryOrderInput,
-  UpdateDeliveryOrderInput,
 } from '@ruiding/shared';
 
 export class DeliveryService {
@@ -27,24 +25,12 @@ export class DeliveryService {
     return res;
   }
 
+  async getDeliveryOptions(contractId: number): Promise<DeliveryContractOption[]> {
+    return this.repo.getDeliveryOptions(contractId);
+  }
+
   async createDeliveryOrder(input: CreateDeliveryOrderInput, creatorAccountId: number) {
     return this.repo.createDeliveryOrder(input, creatorAccountId);
-  }
-
-  async updateDeliveryOrder(
-    id: number,
-    input: UpdateDeliveryOrderInput,
-    actorAccountId: number,
-  ) {
-    return this.repo.updateDeliveryOrder(id, input, actorAccountId);
-  }
-
-  async shipDeliveryOrder(id: number, input: ShipDeliveryOrderInput, actorAccountId: number) {
-    return this.repo.shipDeliveryOrder(id, input, actorAccountId);
-  }
-
-  async readyDeliveryOrder(id: number, input: ReadyDeliveryOrderInput, actorAccountId: number) {
-    return this.repo.readyDeliveryOrder(id, input, actorAccountId);
   }
 
   async receiveDeliveryOrder(

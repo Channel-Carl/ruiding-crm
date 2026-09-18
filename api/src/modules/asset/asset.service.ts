@@ -184,6 +184,95 @@ export class AssetService {
     }
   }
 
+  private async syncContractItemAllocation(input: {
+    contractItemId: number;
+    now: string;
+  }): Promise<void> {
+    const activeAssets = await this.db
+      .prepare(
+        `SELECT id, product_id, brand, model, serial_no, serial_no_normalized
+         FROM asset
+         WHERE contract_item_id = ? AND archived_at IS NULL AND serial_no IS NOT NULL AND trim(serial_no) != ''`,
+      )
+      .bind(input.contractItemId)
+      .all<{
+        id: number;
+        product_id: number | null;
+        brand: string;
+        model: string;
+        serial_no: string;
+        serial_no_normalized: string | null;
+      }>();
+
+    const targetInvIds: number[] = [];
+    for (const a of activeAssets.results ?? []) {
+      const sn = a.serial_no.trim();
+      const snNorm = a.serial_no_normalized || normalizeSerial(sn);
+      const inv = await this.db
+        .prepare(
+          `SELECT id, custody_status, ownership
+           FROM inventory_item
+           WHERE (product_id = ? OR (brand = ? AND model = ?))
+             AND (normalized_serial_no = ? OR serial_no = ?)
+             AND archived_at IS NULL
+           LIMIT 1`,
+        )
+        .bind(a.product_id, a.brand, a.model, snNorm, sn)
+        .first<{ id: number; custody_status: string; ownership: string }>();
+
+      if (inv && inv.custody_status === 'company' && inv.ownership === 'company') {
+        targetInvIds.push(inv.id);
+      }
+    }
+
+    const currentAllocations = await this.db
+      .prepare(
+        `SELECT id, inventory_item_id
+         FROM supply_allocation
+         WHERE contract_item_id = ? AND status = 'active' AND inventory_item_id IS NOT NULL`,
+      )
+      .bind(input.contractItemId)
+      .all<{ id: number; inventory_item_id: number }>();
+
+    const existingAllocInvIds = new Set(
+      (currentAllocations.results ?? []).map((r) => r.inventory_item_id),
+    );
+    const targetInvIdSet = new Set(targetInvIds);
+
+    const statements: D1PreparedStatement[] = [];
+
+    for (const alloc of currentAllocations.results ?? []) {
+      if (!targetInvIdSet.has(alloc.inventory_item_id)) {
+        statements.push(
+          this.db
+            .prepare(
+              `UPDATE supply_allocation SET status = 'released', updated_at = ? WHERE id = ?`,
+            )
+            .bind(input.now, alloc.id),
+        );
+      }
+    }
+
+    for (const invId of targetInvIds) {
+      if (!existingAllocInvIds.has(invId)) {
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT INTO supply_allocation (
+                contract_item_id, allocation_source_type, inventory_item_id,
+                allocated_quantity, status, created_at, updated_at
+              ) VALUES (?, 'on_hand_item', ?, 1, 'active', ?, ?)`,
+            )
+            .bind(input.contractItemId, invId, input.now, input.now),
+        );
+      }
+    }
+
+    if (statements.length > 0) {
+      await this.db.batch(statements);
+    }
+  }
+
   private async contactNameMap(contactIds: number[]): Promise<Map<number, string>> {
     const map = new Map<number, string>();
     if (contactIds.length === 0) return map;
@@ -508,6 +597,43 @@ export class AssetService {
     const brandNorm = normalizeBrand(next.brand);
     const modelNorm = normalizeModel(next.model);
     const serialNorm = next.serialNo ? normalizeSerial(next.serialNo) : null;
+
+    if (current.contract_item_id && next.serialNo && next.serialNo !== current.serial_no) {
+      const inv = await this.db
+        .prepare(
+          `SELECT ii.id, ii.serial_no
+           FROM inventory_item ii
+           WHERE (ii.product_id = ? OR (ii.brand = ? AND ii.model = ?))
+             AND (ii.normalized_serial_no = ? OR ii.serial_no = ?)
+             AND ii.archived_at IS NULL
+           LIMIT 1`,
+        )
+        .bind(current.product_id, next.brand, next.model, serialNorm, next.serialNo)
+        .first<{ id: number; serial_no: string }>();
+
+      if (inv) {
+        const otherAlloc = await this.db
+          .prepare(
+            `SELECT sa.id, c.contract_no
+             FROM supply_allocation sa
+             JOIN contract_item ci ON ci.id = sa.contract_item_id
+             JOIN contract c ON c.id = ci.contract_id
+             WHERE sa.inventory_item_id = ? AND sa.status = 'active'
+               AND sa.contract_item_id != ?
+             LIMIT 1`,
+          )
+          .bind(inv.id, current.contract_item_id)
+          .first<{ id: number; contract_no: string }>();
+
+        if (otherAlloc) {
+          throw new AppError(
+            'SUPPLY_ALLOCATION_CONFLICT',
+            `实物设备 ${inv.serial_no} 已被合同 ${otherAlloc.contract_no} 锁定，请更换其他序列号`,
+          );
+        }
+      }
+    }
+
     await this.assertSerialUnique(brandNorm, serialNorm, input.id);
 
     const result = await this.db
@@ -546,6 +672,13 @@ export class AssetService {
       .run();
     if ((result.meta.changes ?? 0) === 0) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    }
+
+    if (current.contract_item_id && next.serialNo !== current.serial_no) {
+      await this.syncContractItemAllocation({
+        contractItemId: current.contract_item_id,
+        now: input.now,
+      });
     }
     const audit = this.audit({
       ...input,

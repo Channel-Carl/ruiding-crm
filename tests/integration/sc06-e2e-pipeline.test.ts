@@ -66,7 +66,7 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
         category: 'instrument',
         inventoryMode: 'serial',
         unit: '台',
-        createsCustomerAsset: false,
+        createsCustomerAsset: true,
       }),
     });
     expect(prodRes.status).toBe(201);
@@ -175,25 +175,28 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
     `).bind(contractId, prodId).first<{ id: number }>();
     const contractItemId = ciRes!.id;
 
-    // 锁定第 1 台现货
-    const allocRes = await call('/api/v1/supply-allocations', {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        contractItemId,
-        allocationSourceType: 'on_hand_item',
-        inventoryItemId: item1Id,
-        allocatedQuantity: 1,
-      }),
-    });
-    expect(allocRes.status).toBe(201);
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO organization_unit (id, name, normalized_name, type, created_at, updated_at)
+      VALUES (9960, '上海测试客户', '上海测试客户', 'department', '${NOW}', '${NOW}')
+    `).run();
 
-    // 6. 生成交付单并出库发货
+    // 合同设备台账登记设备序列号
+    const assetRes = await env.DB.prepare(`
+      INSERT INTO asset (contract_item_id, source_type, product_id, brand, brand_normalized, model, model_normalized, serial_no, serial_no_normalized, owner_organization_unit_id, installed_organization_unit_id, lifecycle_status, quantity, row_version, created_at, updated_at)
+      VALUES (?, 'our_contract', ?, 'RD-SC06', 'rd-sc06', 'MODEL-PIPELINE-01', 'model-pipeline-01', 'SN-SC06-PIPE-001', 'sn-sc06-pipe-001', 9960, 9960, 'planned', 1, 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).bind(contractItemId, prodId).first<{ id: number }>();
+    const assetId = assetRes!.id;
+
+    // 6. 生成交付单并一步发货
     const delRes = await call('/api/v1/deliveries', {
       method: 'POST',
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
       body: JSON.stringify({
         contractId,
+        shippedDate: '2026-09-12',
+        carrierName: '顺丰速运',
+        trackingNo: 'SF-SC06-PIPE-888',
         recipientName: '上海测试客户收',
         recipientPhone: '13812345678',
         shippingAddress: '上海市张江高科园区创新大厦 5 楼',
@@ -201,7 +204,7 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
         items: [
           {
             contractItemId,
-            inventoryItemId: item1Id,
+            targetAssetId: assetId,
             quantity: 1,
           },
         ],
@@ -210,25 +213,14 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
     expect(delRes.status).toBe(201);
     const delId = ((await delRes.json()) as any).data.id;
 
-    // 备货后执行出库发货
-    const readyRes = await call(`/api/v1/deliveries/${delId}/ready`, {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({ rowVersion: 1, idempotencyKey: 'sc06-delivery-ready' }),
-    });
-    expect(readyRes.status).toBe(200);
-    const shipRes = await call(`/api/v1/deliveries/${delId}/ship`, {
-      method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
-      body: JSON.stringify({
-        carrierName: '顺丰速运',
-        trackingNo: 'SF-SC06-PIPE-888',
-        shippedDate: '2026-09-12',
-        rowVersion: 2,
-        idempotencyKey: 'sc06-delivery-ship',
-      }),
-    });
-    expect(shipRes.status).toBe(200);
+    // 验证一步发货后直接为 shipped 状态，且设备激活、写入发货日期
+    const orderAfterShip = await env.DB.prepare('SELECT status, shipped_date FROM delivery_order WHERE id = ?').bind(delId).first<any>();
+    expect(orderAfterShip.status).toBe('shipped');
+    expect(orderAfterShip.shipped_date).toBe('2026-09-12');
+
+    const assetAfterShip = await env.DB.prepare('SELECT lifecycle_status, delivery_date FROM asset WHERE id = ?').bind(assetId).first<any>();
+    expect(assetAfterShip.lifecycle_status).toBe('active');
+    expect(assetAfterShip.delivery_date).toBe('2026-09-12');
 
     // 客户签收
     const delItemRow = await env.DB.prepare('SELECT id FROM delivery_item WHERE delivery_order_id = ?').bind(delId).first<any>();
@@ -245,14 +237,17 @@ describe('SC-06: 供应链全链路端到端闭环验收与综合看板测试', 
             receivedQuantity: 1,
           },
         ],
-        rowVersion: 3,
+        rowVersion: 1,
         idempotencyKey: 'sc06-delivery-receive',
       }),
     });
     expect(recRes.status).toBe(200);
 
-    // 验证实物已交付至客户
-    const item1After = await env.DB.prepare(`SELECT custody_status FROM inventory_item WHERE id = ?`).bind(item1Id).first<any>();
-    expect(item1After.custody_status).toBe('customer');
+    // 验证交付单变更为 delivered，设备验收日期写入
+    const orderAfterRec = await env.DB.prepare('SELECT status FROM delivery_order WHERE id = ?').bind(delId).first<any>();
+    expect(orderAfterRec.status).toBe('delivered');
+
+    const assetAfterRec = await env.DB.prepare('SELECT acceptance_date FROM asset WHERE id = ?').bind(assetId).first<any>();
+    expect(assetAfterRec.acceptance_date).toBe('2026-09-12');
   });
 });

@@ -231,6 +231,14 @@ function openEdit(row: ProductPublic) {
   editorOpen.value = true;
 }
 
+function onInventoryModeChange(mode: string | null) {
+  if (mode === 'batch' || mode === 'none') {
+    form.value.createsCustomerAsset = false;
+  } else if (mode === 'serial') {
+    form.value.createsCustomerAsset = true;
+  }
+}
+
 function conflictText(error: unknown): string {
   return formatApiError(error, '保存失败');
 }
@@ -540,7 +548,7 @@ async function openDetail(row: ProductPublic) {
         </el-form-item>
         <el-form-item label="类别" required><el-input v-model="form.category" /></el-form-item>
         <el-form-item label="库存管理方式">
-          <el-select v-model="form.inventoryMode" placeholder="请选择模式（不选为待配置）" clearable style="width: 100%">
+          <el-select v-model="form.inventoryMode" placeholder="请选择模式（不选为待配置）" clearable style="width: 100%" @change="onInventoryModeChange">
             <el-option label="序列号实物 (一台一档、跟踪SN)" value="serial" />
             <el-option label="数量批次 (按数量收发，无SN)" value="batch" />
             <el-option label="非库存品 (服务/耗材/虚拟项)" value="none" />

@@ -3,17 +3,20 @@ import { DELIVERY_ORDER_STATUSES } from '../enums/delivery';
 
 export const deliveryItemInputSchema = z.object({
   contractItemId: z.number().int().positive(),
-  inventoryItemId: z.number().int().positive().optional(),
-  inventoryBatchId: z.number().int().positive().optional(),
   targetAssetId: z.number().int().positive().optional(),
+  inventoryItemId: z.number().int().positive().optional(),
+  serialNo: z.string().trim().optional(),
   quantity: z.number().int().positive(),
 }).superRefine((value, ctx) => {
-  const sourceCount = Number(value.inventoryItemId !== undefined) + Number(value.inventoryBatchId !== undefined);
-  if (sourceCount !== 1) {
+  const hasIdentity =
+    value.targetAssetId !== undefined ||
+    value.inventoryItemId !== undefined ||
+    (value.serialNo !== undefined && value.serialNo !== '');
+  if (hasIdentity && value.quantity !== 1) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: '交付明细必须且只能选择一个库存来源',
-      path: ['inventoryItemId'],
+      message: '指定设备资产或序列号时交付数量必须为 1',
+      path: ['quantity'],
     });
   }
 });
@@ -21,6 +24,7 @@ export type DeliveryItemInput = z.infer<typeof deliveryItemInputSchema>;
 
 export const createDeliveryOrderSchema = z.object({
   contractId: z.number().int().positive(),
+  shippedDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, '发货日期格式应为 YYYY-MM-DD'),
   carrierName: z.string().trim().max(100).optional(),
   trackingNo: z.string().trim().max(100).optional(),
   recipientName: z.string().trim().max(100).optional(),
@@ -42,32 +46,37 @@ export const createDeliveryOrderSchema = z.object({
 });
 export type CreateDeliveryOrderInput = z.infer<typeof createDeliveryOrderSchema>;
 
-export const updateDeliveryOrderSchema = z.object({
-  carrierName: z.string().trim().max(100).nullable().optional(),
-  trackingNo: z.string().trim().max(100).nullable().optional(),
-  recipientName: z.string().trim().max(100).nullable().optional(),
-  recipientPhone: z.string().trim().max(50).nullable().optional(),
-  shippingAddress: z.string().trim().max(500).nullable().optional(),
-  remark: z.string().trim().max(1000).nullable().optional(),
-  items: z.array(deliveryItemInputSchema).min(1).optional(),
-  rowVersion: z.number().int().positive(),
+export const deliveryContractOptionSchema = z.object({
+  contractItemId: z.number().int().positive(),
+  seqNo: z.number().int().positive(),
+  brandSnapshot: z.string(),
+  modelSnapshot: z.string(),
+  description: z.string(),
+  contractQuantity: z.number().int().nonnegative(),
+  shippedQuantity: z.number().int().nonnegative(),
+  remainingQuantity: z.number().int().nonnegative(),
+  lockedQuantity: z.number().int().nonnegative().optional(),
+  createsCustomerAsset: z.boolean(),
+  recommendedAssetIds: z.array(z.number().int().positive()).optional(),
+  isContractSerialFixed: z.boolean().optional(),
+  assets: z.array(
+    z.object({
+      id: z.number().int().positive(),
+      serialNo: z.string(),
+      assetId: z.number().int().positive().nullable().optional(),
+      inventoryItemId: z.number().int().positive().nullable().optional(),
+      source: z.enum(['asset', 'inventory', 'both']).optional(),
+      isLocked: z.boolean().optional(),
+      inboundDate: z.string().nullable().optional(),
+    }),
+  ),
 });
-export type UpdateDeliveryOrderInput = z.infer<typeof updateDeliveryOrderSchema>;
+export type DeliveryContractOption = z.infer<typeof deliveryContractOptionSchema>;
 
-export const readyDeliveryOrderSchema = z.object({
-  rowVersion: z.number().int().positive(),
-  idempotencyKey: z.string().trim().min(1).max(128),
+export const deliveryContractOptionsQuerySchema = z.object({
+  contractId: z.coerce.number().int().positive(),
 });
-export type ReadyDeliveryOrderInput = z.infer<typeof readyDeliveryOrderSchema>;
-
-export const shipDeliveryOrderSchema = z.object({
-  shippedDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, '发货日期格式应为 YYYY-MM-DD'),
-  carrierName: z.string().trim().max(100).optional(),
-  trackingNo: z.string().trim().max(100).optional(),
-  idempotencyKey: z.string().trim().min(1).max(128),
-  rowVersion: z.number().int().positive(),
-});
-export type ShipDeliveryOrderInput = z.infer<typeof shipDeliveryOrderSchema>;
+export type DeliveryContractOptionsQuery = z.infer<typeof deliveryContractOptionsQuerySchema>;
 
 export const deliveryReceiptItemInputSchema = z.object({
   deliveryItemId: z.number().int().positive(),

@@ -26,7 +26,6 @@ import { pricingAnalysisRoutes } from './modules/catalog/pricing-analysis.route'
 import { supplierRoutes } from './modules/procurement/supplier.route';
 import { inventoryRoutes } from './modules/inventory/inventory.route';
 import { procurementRoutes } from './modules/procurement/procurement.route';
-import { allocationRoutes } from './modules/allocation/allocation.route';
 import { deliveryRoutes } from './modules/delivery/delivery.route';
 
 export function createApp() {
@@ -61,7 +60,6 @@ export function createApp() {
   v1.route('/', supplierRoutes);
   v1.route('/', inventoryRoutes);
   v1.route('/', procurementRoutes);
-  v1.route('/', allocationRoutes);
   v1.route('/', deliveryRoutes);
   app.route('/api/v1', v1);
 

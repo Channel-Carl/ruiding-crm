@@ -33,6 +33,9 @@ export interface ContractDetail extends ContractPublic {
     warrantyStartRule: string;
     specifiedWarrantyStartDate: string | null;
     createsCustomerAsset?: boolean;
+    shippedQuantity?: number;
+    remainingQuantity?: number;
+    lockedQuantity?: number;
   }>;
   installmentCount: number;
   derived: {

@@ -28,6 +28,7 @@ web/dist/
 *.db-wal
 *.db-shm
 d1-export*.sql
+backup*.sql
 *.sql.gz
 backups/
 *.bak

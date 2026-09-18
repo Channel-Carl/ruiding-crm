@@ -44,6 +44,9 @@ export const inventoryItemPublicSchema = z.object({
   isSellable: z.boolean(),
   activeAssetId: z.number().int().positive().nullable().optional(),
   activeAssetCustomerName: z.string().nullable().optional(),
+  allocatedContractId: z.number().int().positive().nullable().optional(),
+  allocatedContractNo: z.string().nullable().optional(),
+  allocatedContractTitle: z.string().nullable().optional(),
 });
 export type InventoryItemPublic = z.infer<typeof inventoryItemPublicSchema>;
 
