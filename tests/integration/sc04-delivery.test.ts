@@ -1743,4 +1743,76 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
     expect(batchesFinal.results[1].allocated_quantity).toBe(0);
   });
 
+  it('出库成本快照：发货时自动将在库成本快照锁死至 delivery_item.cost_cents', async () => {
+    const adminToken = 'token_sc04_admin';
+
+    // 1. 创建测试产品
+    const prodRes = await env.DB.prepare(`
+      INSERT INTO product (brand, brand_normalized, model, model_normalized, name, category, inventory_mode, unit, creates_customer_asset, is_active, row_version, created_at, updated_at)
+      VALUES ('LEICA', 'LEICA', 'DM-COST-TEST', 'DM-COST-TEST', '成本测试显微镜', 'microscope', 'serial', '台', 1, 1, 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>();
+    const productId = prodRes!.id;
+
+    // 2. 创建合同与明细
+    const contractId = (await env.DB.prepare(`
+      INSERT INTO contract (contract_no, title, status, amount_cents, actual_amount_cents, owner_account_id, created_by_account_id, sign_date, row_version, created_at, updated_at)
+      VALUES ('RD260918001', '出库成本快照测试合同', 'performing', 1000000, 1000000, 8841, 8841, '2026-09-18', 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>())!.id;
+
+    const contractItemId = (await env.DB.prepare(`
+      INSERT INTO contract_item (contract_id, seq_no, product_id, brand_snapshot, model_snapshot, description, quantity, unit_price_cents, amount_cents, created_at, updated_at)
+      VALUES (?, 1, ?, 'LEICA', 'DM-COST-TEST', '成本测试显微镜', 1, 1000000, 1000000, '${NOW}', '${NOW}')
+      RETURNING id
+    `).bind(contractId, productId).first<{ id: number }>())!.id;
+
+    const assetId = (await env.DB.prepare(`
+      INSERT INTO asset (source_type, contract_item_id, brand, brand_normalized, model, model_normalized, owner_organization_unit_id, installed_organization_unit_id, quantity, lifecycle_status, row_version, created_at, updated_at)
+      VALUES ('our_contract', ?, 'LEICA', 'leica', 'DM-COST-TEST', 'dm-cost-test', 9940, 9940, 1, 'planned', 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).bind(contractItemId).first<{ id: number }>())!.id;
+
+    // 3. 创建入库实物，带有 inbound_cost_cents = 650000 (¥6,500.00)
+    const itemId = (await env.DB.prepare(`
+      INSERT INTO inventory_item (
+        product_id, brand, model, serial_no, normalized_serial_no, ownership,
+        custody_status, intended_use, quality_status, inbound_date, inbound_cost_cents,
+        row_version, created_at, updated_at
+      )
+      VALUES (?, 'LEICA', 'DM-COST-TEST', 'COST-SN-001', 'cost-sn-001', 'company', 'company', 'sale', 'qualified', '2026-09-18', 650000, 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).bind(productId).first<{ id: number }>())!.id;
+
+    // 4. 创建发货单
+    const delRes = await call('/api/v1/deliveries', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({
+        contractId,
+        shippedDate: '2026-09-18',
+        idempotencyKey: 'sc04-cost-snapshot-del-1',
+        items: [{ contractItemId, inventoryItemId: itemId, targetAssetId: assetId, quantity: 1 }],
+      }),
+    });
+    expect(delRes.status).toBe(201);
+    const delData = ((await delRes.json()) as any).data;
+
+    // 5. 验证 delivery_item 中的 cost_cents 是否精准快照为 650000
+    const itemRow = await env.DB.prepare(
+      `SELECT cost_cents, inventory_item_id FROM delivery_item WHERE delivery_order_id = ?`,
+    )
+      .bind(delData.id)
+      .first<{ cost_cents: number; inventory_item_id: number }>();
+    expect(itemRow!.cost_cents).toBe(650000);
+    expect(itemRow!.inventory_item_id).toBe(itemId);
+
+    // 6. 验证详情接口返回 cost_cents
+    const detailRes = await call(`/api/v1/deliveries/${delData.id}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    expect(detailRes.status).toBe(200);
+    const detailData = ((await detailRes.json()) as any).data;
+    expect(detailData.items[0].cost_cents).toBe(650000);
+  });
 });

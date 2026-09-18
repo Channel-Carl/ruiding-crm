@@ -189,7 +189,11 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     expect(listData.total).toBe(2);
     expect(
       listData.items.every(
-        (item) => item.qualityStatus === 'qualified' && item.isSellable && item.inboundDate === '2026-01-15',
+        (item) =>
+          item.qualityStatus === 'qualified' &&
+          item.isSellable &&
+          item.inboundDate === '2026-01-15' &&
+          item.inboundCostCents === 100,
       ),
     ).toBe(true);
 

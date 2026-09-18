@@ -307,6 +307,7 @@ function invalidateContractViews() {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['contracts'] }),
     queryClient.invalidateQueries({ queryKey: ['assets'] }),
+    queryClient.invalidateQueries({ queryKey: ['inventory'] }),
     queryClient.invalidateQueries({ queryKey: ['service-cases'] }),
     queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
   ]).then(() => {
@@ -1211,6 +1212,8 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                 :model-value="shipmentRows"
                 :contract-id="detail.id"
                 :contract-label="`${detail.contractNo} · ${detail.title || '未填写主题'}`"
+                :contract-status="detail.status"
+                :parties="detail.parties"
                 :can-create="canCreateShipment"
                 :can-edit="canEditShipment"
                 @created="onShipmentCreated"

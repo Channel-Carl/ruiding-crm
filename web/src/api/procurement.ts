@@ -19,6 +19,7 @@ export interface PurchaseOrderListItem {
   fx_rate?: number;
   status: string;
   total_amount_cents?: number;
+  other_cost_cents?: number;
   owner_account_id: number;
   owner_name: string;
   order_date: string | null;
@@ -49,6 +50,7 @@ export interface PurchaseOrderDetailData {
     total_price_cents?: number;
     currency?: string;
     fx_rate?: number;
+    landed_unit_cost_cents?: number;
     expected_date: string | null;
     remark: string | null;
   }>;

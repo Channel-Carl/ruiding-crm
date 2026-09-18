@@ -56,6 +56,7 @@ export interface DeliveryItemDetailRow {
   target_asset_id: number | null;
   quantity: number;
   received_quantity: number;
+  cost_cents?: number;
   created_at: string;
   updated_at: string;
 }
@@ -931,14 +932,25 @@ export class DeliveryRepository {
         statements.push(
           this.db.prepare(
             `INSERT INTO delivery_item (
-              delivery_order_id, contract_item_id, target_asset_id, inventory_item_id, inventory_batch_id, quantity, created_at, updated_at
-            ) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM delivery_order WHERE delivery_no = ?`,
+              delivery_order_id, contract_item_id, target_asset_id, inventory_item_id, inventory_batch_id, quantity, cost_cents, created_at, updated_at
+            ) SELECT id, ?, ?, ?, ?, ?,
+              CASE
+                WHEN ? IS NOT NULL THEN COALESCE((SELECT inbound_cost_cents FROM inventory_item WHERE id = ?), 0)
+                WHEN ? IS NOT NULL THEN COALESCE((SELECT inbound_cost_cents * ? FROM inventory_batch WHERE id = ?), 0)
+                ELSE 0
+              END,
+              ?, ? FROM delivery_order WHERE delivery_no = ?`,
           ).bind(
             item.contractItemId,
             item.targetAssetId ?? null,
             item.inventoryItemId ?? null,
             item.inventoryBatchId ?? null,
             item.quantity,
+            item.inventoryItemId ?? null,
+            item.inventoryItemId ?? null,
+            item.inventoryBatchId ?? null,
+            item.quantity,
+            item.inventoryBatchId ?? null,
             now,
             now,
             deliveryNo,

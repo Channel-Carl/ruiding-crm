@@ -1,4 +1,4 @@
-import { beijingToday, normalizeSerialNo } from '@ruiding/shared';
+import { beijingToday, calculateLandedCosts, normalizeSerialNo } from '@ruiding/shared';
 import type {
   CreateGoodsReceiptInput,
   CreatePurchaseOrderInput,
@@ -23,6 +23,7 @@ export interface PurchaseOrderRow {
   fx_rate?: number;
   status: string;
   total_amount_cents?: number;
+  other_cost_cents?: number;
   owner_account_id: number;
   owner_name?: string;
   order_date: string | null;
@@ -52,6 +53,7 @@ export interface PurchaseOrderItemRow {
   total_price_cents?: number;
   currency?: string;
   fx_rate?: number;
+  landed_unit_cost_cents?: number;
   expected_date: string | null;
   remark: string | null;
   created_at: string;
@@ -246,10 +248,10 @@ export class ProcurementRepository {
         this.db
           .prepare(
             `INSERT INTO purchase_order (
-              order_no, supplier_id, currency, fx_rate, status, total_amount_cents,
+              order_no, supplier_id, currency, fx_rate, status, total_amount_cents, other_cost_cents,
               owner_account_id, expected_delivery_date, is_direct_ship, direct_contract_id,
               remark, row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
           )
           .bind(
             orderNo,
@@ -257,6 +259,7 @@ export class ProcurementRepository {
             input.currency,
             input.fxRate,
             Number(totalAmountBig),
+            input.otherCostCents ?? 0,
             ownerAccountId,
             input.expectedDeliveryDate ?? null,
             input.isDirectShip ? 1 : 0,
@@ -315,7 +318,7 @@ export class ProcurementRepository {
     const now = new Date().toISOString();
     const po = await this.db
       .prepare(
-        `SELECT id, order_no, supplier_id, currency, fx_rate, status, total_amount_cents,
+        `SELECT id, order_no, supplier_id, currency, fx_rate, status, total_amount_cents, other_cost_cents,
                 row_version, expected_delivery_date, remark
          FROM purchase_order WHERE id = ?`,
       )
@@ -328,6 +331,7 @@ export class ProcurementRepository {
         fx_rate: number;
         status: string;
         total_amount_cents: number;
+        other_cost_cents: number;
         row_version: number;
         expected_delivery_date: string | null;
         remark: string | null;
@@ -537,7 +541,7 @@ export class ProcurementRepository {
       this.db
         .prepare(
           `UPDATE purchase_order
-           SET supplier_id = ?, currency = ?, fx_rate = ?, total_amount_cents = ?,
+           SET supplier_id = ?, currency = ?, fx_rate = ?, total_amount_cents = ?, other_cost_cents = ?,
                expected_delivery_date = ?, remark = ?, row_version = row_version + 1, updated_at = ?
            WHERE id = ? AND row_version = ?`,
         )
@@ -546,6 +550,7 @@ export class ProcurementRepository {
           targetCurrency,
           overallFxRate,
           Number(totalAmountBig),
+          input.otherCostCents !== undefined ? input.otherCostCents : (po.other_cost_cents ?? 0),
           input.expectedDeliveryDate ?? po.expected_delivery_date,
           input.remark !== undefined ? input.remark : po.remark,
           now,
@@ -655,9 +660,31 @@ export class ProcurementRepository {
       .bind(id)
       .all<any>();
 
+    const rawItems = itemsRes.results ?? [];
+    const landedOutputs = calculateLandedCosts(
+      rawItems.map((it) => {
+        const fxRate = it.fx_rate ?? order.fx_rate ?? 100_000_000;
+        const rmbUnitPriceCents =
+          it.currency === 'CNY'
+            ? (it.unit_price_cents ?? 0)
+            : Math.round(((it.unit_price_cents ?? 0) * fxRate) / 100_000_000);
+        return {
+          id: it.id,
+          quantity: it.ordered_quantity,
+          rmbUnitPriceCents,
+        };
+      }),
+      order.other_cost_cents ?? 0,
+    );
+    const landedMap = new Map(landedOutputs.map((lo) => [lo.id, lo.landedUnitPriceCents]));
+    const items = rawItems.map((it) => ({
+      ...it,
+      landed_unit_cost_cents: landedMap.get(it.id) ?? it.unit_price_cents,
+    }));
+
     return {
       order,
-      items: itemsRes.results ?? [],
+      items,
       goodsReceipts: receiptsRes.results ?? [],
     };
   }
@@ -1001,7 +1028,7 @@ export class ProcurementRepository {
     const now = new Date().toISOString();
     const gr = await this.db
       .prepare(
-        `SELECT gr.*, po.supplier_id, po.status AS po_status
+        `SELECT gr.*, po.supplier_id, po.status AS po_status, po.other_cost_cents, po.currency AS po_currency, po.fx_rate AS po_fx_rate
         FROM goods_receipt gr
         JOIN purchase_order po ON po.id = gr.purchase_order_id
         WHERE gr.id = ?`,
@@ -1014,10 +1041,45 @@ export class ProcurementRepository {
         status: string;
         supplier_id: number;
         po_status: string;
+        other_cost_cents: number;
+        po_currency: string;
+        po_fx_rate: number;
         row_version: number;
       }>();
 
     if (!gr) throw new AppError('NOT_FOUND', '收货单不存在');
+
+    const allPoItemsRes = await this.db
+      .prepare(
+        `SELECT id, ordered_quantity, unit_price_cents, currency, fx_rate
+         FROM purchase_order_item
+         WHERE purchase_order_id = ?`,
+      )
+      .bind(gr.purchase_order_id)
+      .all<{
+        id: number;
+        ordered_quantity: number;
+        unit_price_cents: number;
+        currency: string;
+        fx_rate: number;
+      }>();
+    const poItemsList = allPoItemsRes.results ?? [];
+    const landedOutputs = calculateLandedCosts(
+      poItemsList.map((poi) => {
+        const fxRate = poi.fx_rate ?? gr.po_fx_rate ?? 100_000_000;
+        const rmbUnitPriceCents =
+          poi.currency === 'CNY'
+            ? (poi.unit_price_cents ?? 0)
+            : Math.round(((poi.unit_price_cents ?? 0) * fxRate) / 100_000_000);
+        return {
+          id: poi.id,
+          quantity: poi.ordered_quantity,
+          rmbUnitPriceCents,
+        };
+      }),
+      gr.other_cost_cents ?? 0,
+    );
+    const landedCostMap = new Map(landedOutputs.map((lo) => [lo.id, lo.landedUnitPriceCents]));
 
     const items = await this.db
       .prepare(
@@ -1207,6 +1269,7 @@ export class ProcurementRepository {
 
     for (const item of receiptItems) {
       const config = configByReceiptItemId.get(item.id);
+      const itemCost = landedCostMap.get(item.purchase_order_item_id) ?? 0;
       if (item.inventory_mode === 'serial') {
         const serials = (config?.serialNos ?? []).map((serialNo) => ({
           raw: serialNo.trim(),
@@ -1217,10 +1280,10 @@ export class ProcurementRepository {
             this.db.prepare(
               `INSERT INTO inventory_item (
                 product_id, brand, model, serial_no, normalized_serial_no,
-                supplier_id, receipt_item_id, inbound_date, ownership, custody_status, intended_use,
+                supplier_id, receipt_item_id, inbound_date, inbound_cost_cents, ownership, custody_status, intended_use,
                 quality_status, row_version, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'company', 'company', 'sale', ?, 1, ?, ?)`,
-            ).bind(item.product_id, item.brand, item.model, serial.raw, serial.normalized, gr.supplier_id, item.id, gr.receipt_date, item.quality_status, now, now),
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'company', 'company', 'sale', ?, 1, ?, ?)`,
+            ).bind(item.product_id, item.brand, item.model, serial.raw, serial.normalized, gr.supplier_id, item.id, gr.receipt_date, itemCost, item.quality_status, now, now),
             this.db.prepare(
               `INSERT INTO inventory_movement (
                 movement_type, inventory_item_id, quantity, from_custody_status,
@@ -1236,17 +1299,19 @@ export class ProcurementRepository {
         if (existingBatch) {
           statements.push(this.db.prepare(
             `UPDATE inventory_batch
-             SET on_hand_quantity = on_hand_quantity + ?, row_version = row_version + 1, updated_at = ?
+             SET on_hand_quantity = on_hand_quantity + ?,
+                 inbound_cost_cents = CASE WHEN inbound_cost_cents = 0 THEN ? ELSE inbound_cost_cents END,
+                 row_version = row_version + 1, updated_at = ?
              WHERE id = ?`,
-          ).bind(item.quantity, now, existingBatch.id));
+          ).bind(item.quantity, itemCost, now, existingBatch.id));
         } else {
           statements.push(this.db.prepare(
             `INSERT INTO inventory_batch (
               batch_no, product_id, supplier_id, receipt_item_id, on_hand_quantity,
-              allocated_quantity, ownership, custody_status, intended_use, quality_status,
+              allocated_quantity, inbound_cost_cents, ownership, custody_status, intended_use, quality_status,
               row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 0, 'company', 'company', 'sale', ?, 1, ?, ?)`,
-          ).bind(batchNo, item.product_id, gr.supplier_id, item.id, item.quantity, item.quality_status, now, now));
+            ) VALUES (?, ?, ?, ?, ?, 0, ?, 'company', 'company', 'sale', ?, 1, ?, ?)`,
+          ).bind(batchNo, item.product_id, gr.supplier_id, item.id, item.quantity, itemCost, item.quality_status, now, now));
         }
         statements.push(this.db.prepare(
           `INSERT INTO inventory_movement (

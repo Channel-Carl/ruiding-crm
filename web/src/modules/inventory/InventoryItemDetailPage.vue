@@ -31,6 +31,7 @@ const router = useRouter();
 const auth = useAuthStore();
 
 const canEdit = computed(() => auth.canEdit('inventory'));
+const canViewCost = computed(() => auth.isAdmin || auth.canView('procurement'));
 const itemId = computed(() => Number(route.params.id));
 
 const item = ref<InventoryItemPublic | null>(null);
@@ -158,6 +159,9 @@ onMounted(() => {
               <span>逻辑保管位置：{{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, item.custodyStatus) }}</span>
               <span>用途：{{ labelOf(INVENTORY_INTENDED_USE_LABELS, item.intendedUse) }}</span>
               <span>入库日期：{{ item.inboundDate || '-' }}</span>
+              <span v-if="canViewCost && item.inboundCostCents !== undefined" style="color: #0284c7; font-weight: 600">
+                进货成本：¥{{ (item.inboundCostCents / 100).toFixed(2) }}
+              </span>
               <span v-if="item.isAllocated && item.allocatedContractId">
                 锁定合同：
                 <el-link type="warning" @click="router.push(`/contracts/${item.allocatedContractId}`)">

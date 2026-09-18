@@ -46,6 +46,7 @@ export interface DeliveryOrderDetailData {
     target_asset_id: number | null;
     quantity: number;
     received_quantity: number;
+    cost_cents?: number | null;
     created_at: string;
     updated_at: string;
   }>;

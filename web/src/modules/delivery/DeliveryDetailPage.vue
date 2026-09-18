@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -16,6 +16,7 @@ import { useAuthStore } from '../../stores/auth';
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const canViewCost = computed(() => authStore.isAdmin || authStore.canView('procurement'));
 const deliveryId = Number(route.params.id);
 
 const loading = ref(false);
@@ -344,6 +345,14 @@ onMounted(() => {
               <span :style="{ color: row.received_quantity >= row.quantity ? '#10b981' : '#f59e0b', fontWeight: 'bold' }">
                 {{ row.received_quantity }} / {{ row.quantity }}
               </span>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="canViewCost" label="出库成本快照" width="130" align="right">
+            <template #default="{ row }">
+              <span v-if="row.cost_cents !== undefined && row.cost_cents !== null" class="mono" style="color: #0284c7; font-weight: 600">
+                ¥{{ (row.cost_cents / 100).toFixed(2) }}
+              </span>
+              <span v-else class="mono" style="color: #9ca3af">—</span>
             </template>
           </el-table-column>
         </el-table>

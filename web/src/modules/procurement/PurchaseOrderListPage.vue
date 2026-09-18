@@ -80,6 +80,7 @@ const createForm = ref({
   currency: 'CNY' as CurrencyCode,
   fxRateText: '1',
   expectedDeliveryDate: '',
+  otherCostText: '',
   remark: '',
   items: [
     {
@@ -234,10 +235,14 @@ async function submitCreate() {
       : (createForm.value.fxRateText?.trim()
           ? parseExchangeRate(createForm.value.fxRateText.trim())
           : 100_000_000);
+    const otherCostCents = createForm.value.otherCostText?.trim()
+      ? Math.round(parseFloat(createForm.value.otherCostText.trim()) * 100)
+      : undefined;
     const res = await createPurchaseOrder({
       supplierId: createForm.value.supplierId,
       currency: createForm.value.currency,
       fxRate,
+      otherCostCents,
       isDirectShip: false,
       expectedDeliveryDate: createForm.value.expectedDeliveryDate || undefined,
       remark: createForm.value.remark || undefined,
@@ -354,6 +359,9 @@ onMounted(() => {
               </span>
               <span v-else style="color: #d97706">待到货核算</span>
             </div>
+            <div v-if="row.other_cost_cents" style="font-size: 11px; color: #0284c7; margin-top: 1px" class="mono">
+              含其他杂费: ¥{{ (row.other_cost_cents / 100).toFixed(2) }}
+            </div>
           </div>
         </template>
       </el-table-column>
@@ -460,6 +468,16 @@ onMounted(() => {
             value-format="YYYY-MM-DD"
             placeholder="选择预计到货日期"
           />
+        </el-form-item>
+        <el-form-item label="其他杂费(元)">
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <el-input
+              v-model="createForm.otherCostText"
+              placeholder="运费/关税/其他杂费（人民币），入库时按明细货值分摊"
+              style="width: 240px"
+            />
+            <span style="font-size: 12px; color: #6b7280">选填；入库时系统自动按各行金额比例分摊至单台/单件到岸成本</span>
+          </div>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="createForm.remark" type="textarea" :rows="2" placeholder="选填" />

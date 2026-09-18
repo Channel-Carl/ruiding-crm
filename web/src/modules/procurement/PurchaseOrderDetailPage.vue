@@ -420,6 +420,12 @@ onMounted(() => {
           </span>
           <el-tag v-else size="small" type="warning">待到货核算</el-tag>
         </div>
+        <div v-if="data.order.other_cost_cents" class="meta-item">
+          <span class="label">其他杂费：</span>
+          <span class="val mono" style="color: #0284c7">
+            ¥{{ (data.order.other_cost_cents / 100).toFixed(2) }}
+          </span>
+        </div>
         <div class="meta-item">
           <span class="label">负责人：</span>
           <span class="val">{{ data.order.owner_name }}</span>
@@ -497,6 +503,19 @@ onMounted(() => {
             <span :class="row.fx_rate && row.fx_rate !== 100_000_000 ? 'mono rmb-text' : 'pending-text'">
               {{ itemRmbTotalPrice(row) }}
             </span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-if="data.order.other_cost_cents"
+          label="到岸单价(含杂费)"
+          width="140"
+          align="right"
+        >
+          <template #default="{ row }">
+            <span v-if="row.landed_unit_cost_cents !== undefined" class="mono" style="color: #0284c7; font-weight: 600">
+              ¥{{ (row.landed_unit_cost_cents / 100).toFixed(2) }}
+            </span>
+            <span v-else class="mono">-</span>
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />

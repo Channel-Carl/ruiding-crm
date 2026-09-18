@@ -99,6 +99,7 @@ export type InventoryItemRow = {
   quality_status: InventoryQualityStatus;
   receipt_item_id: number | null;
   inbound_date: string;
+  inbound_cost_cents?: number;
   row_version: number;
   created_at: string;
   updated_at: string;
@@ -126,6 +127,7 @@ export type InventoryBatchRow = {
   receipt_item_id: number | null;
   on_hand_quantity: number;
   allocated_quantity: number;
+  inbound_cost_cents?: number;
   ownership: InventoryOwnership;
   custody_status: InventoryCustodyStatus;
   intended_use: string;
@@ -1125,9 +1127,9 @@ export class InventoryRepository {
       }),
       this.db.prepare(
         `INSERT INTO inventory_batch (
-          id, product_id, batch_no, on_hand_quantity, quality_status, row_version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'qualified', 1, ?, ?)`,
-      ).bind(batchId, row.product_id, batchNo, row.quantity, now, now),
+          id, product_id, batch_no, on_hand_quantity, quality_status, inbound_cost_cents, row_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'qualified', ?, 1, ?, ?)`,
+      ).bind(batchId, row.product_id, batchNo, row.quantity, row.unit_cost_cents ?? 0, now, now),
       this.db.prepare(
         `INSERT INTO inventory_movement (
           movement_type, inventory_batch_id, quantity, from_custody_status,
@@ -1157,7 +1159,7 @@ export class InventoryRepository {
    * 序列号型期初：确认时必须逐台提供真实序列号，本次调用内原子落库存实物与不可变流水。
    */
   private async confirmSerialOpeningBalance(
-    row: { id: number; product_id: number; quantity: number; inbound_date?: string },
+    row: { id: number; product_id: number; quantity: number; unit_cost_cents?: number; inbound_date?: string },
     serialNos: string[],
     actorAccountId: number,
   ): Promise<boolean> {
@@ -1226,8 +1228,8 @@ export class InventoryRepository {
             `INSERT INTO inventory_item (
               brand, model, serial_no, normalized_serial_no, product_id,
               ownership, custody_status, intended_use, quality_status,
-              inbound_date, row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'company', 'company', 'sale', 'qualified', ?, 1, ?, ?)`,
+              inbound_date, inbound_cost_cents, row_version, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'company', 'company', 'sale', 'qualified', ?, ?, 1, ?, ?)`,
           )
           .bind(
             product.brand,
@@ -1236,6 +1238,7 @@ export class InventoryRepository {
             entry.normalizedSerialNo,
             row.product_id,
             row.inbound_date || beijingToday(now),
+            row.unit_cost_cents ?? 0,
             now,
             now,
           ),

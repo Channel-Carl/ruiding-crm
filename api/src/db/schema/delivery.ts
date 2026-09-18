@@ -81,6 +81,7 @@ export const deliveryItem = sqliteTable(
       onDelete: 'restrict',
     }),
     quantity: integer('quantity').notNull(),
+    costCents: integer('cost_cents').notNull().default(0),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },

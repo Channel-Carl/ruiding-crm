@@ -24,6 +24,7 @@ export const purchaseOrder = sqliteTable(
     fxRate: integer('fx_rate').notNull().default(100_000_000),
     status: text('status').notNull().default('draft'),
     totalAmountCents: integer('total_amount_cents').notNull().default(0),
+    otherCostCents: integer('other_cost_cents').notNull().default(0),
     ownerAccountId: integer('owner_account_id')
       .notNull()
       .references(() => account.id, { onDelete: 'restrict' }),

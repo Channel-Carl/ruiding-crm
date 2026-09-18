@@ -25,6 +25,7 @@ export const createPurchaseOrderSchema = z.object({
   expectedDeliveryDate: z.string().trim().optional(),
   isDirectShip: z.boolean().optional().default(false),
   directContractId: z.number().int().positive().nullable().optional(),
+  otherCostCents: z.number().int().min(0).optional().default(0),
   remark: z.string().trim().max(1000).optional(),
   items: z.array(purchaseOrderItemInputSchema).min(1, '至少添加一项采购明细'),
 }).superRefine((input, ctx) => {
@@ -63,6 +64,7 @@ export const updatePurchaseOrderSchema = z.object({
   expectedDeliveryDate: z.string().trim().nullable().optional(),
   isDirectShip: z.boolean().optional(),
   directContractId: z.number().int().positive().nullable().optional(),
+  otherCostCents: z.number().int().min(0).optional(),
   remark: z.string().trim().max(1000).nullable().optional(),
   items: z.array(purchaseOrderItemInputSchema).min(1, '至少保留一项采购明细'),
   rowVersion: z.number().int().positive(),

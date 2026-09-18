@@ -10,6 +10,7 @@ import type { ProductPublic, SupplierPublic } from '@ruiding/shared';
 import {
   CURRENCY_CONFIG,
   SUPPORTED_CURRENCIES,
+  calculateLandedCosts,
   convertCurrency,
   parseCurrencyAmount,
   type CurrencyCode,
@@ -32,18 +33,18 @@ const visible = computed({
 
 const submitting = ref(false);
 const suppliersList = ref<Array<{ id: number; name: string }>>([]);
-const productsList = ref<Array<ProductPublic>>([]);
+const productsList = ref<ProductPublic[]>([]);
 
-function getProductSupplierRelation(p: ProductPublic, sid: number | undefined): string | null {
-  if (!sid) return null;
-  const match = p.suppliers?.find((s) => s.supplierId === sid);
+function getProductSupplierRelation(p: ProductPublic, supplierId: number | undefined): string {
+  if (!supplierId) return '';
+  const match = p.suppliers?.find((s) => s.supplierId === supplierId);
   if (match) {
     return match.remark || (match.isDefault ? '直采原厂' : '国内总代');
   }
-  if (p.supplierId === sid) {
+  if (p.supplierId === supplierId) {
     return '直采原厂';
   }
-  return null;
+  return '';
 }
 
 const sortedProductsList = computed(() => {
@@ -75,6 +76,7 @@ interface ItemFormRow {
 const form = ref({
   supplierId: undefined as number | undefined,
   currency: 'CNY' as CurrencyCode,
+  otherCostText: '',
   expectedDeliveryDate: '',
   remark: '',
   items: [] as ItemFormRow[],
@@ -109,6 +111,7 @@ watch(
       const po = props.orderData.order;
       form.value.supplierId = po.supplier_id;
       form.value.currency = (po.currency as CurrencyCode) || 'CNY';
+      form.value.otherCostText = po.other_cost_cents ? (po.other_cost_cents / 100).toFixed(2) : '';
       form.value.expectedDeliveryDate = po.expected_delivery_date || '';
       form.value.remark = po.remark || '';
 
@@ -203,6 +206,29 @@ const totalRmbAmount = computed(() => {
   return hasAnyRmb ? total : null;
 });
 
+const landedPrices = computed(() => {
+  const otherCostCents = Math.round((parseFloat(form.value.otherCostText) || 0) * 100);
+  const itemsInput = form.value.items.map((it, idx) => {
+    let rmbUnitPriceCents = 0;
+    if (form.value.currency === 'CNY') {
+      rmbUnitPriceCents = parseCurrencyAmount(it.unitPriceText || '0', 'CNY');
+    } else if (it.rmbUnitPriceText.trim()) {
+      rmbUnitPriceCents = parseCurrencyAmount(it.rmbUnitPriceText.trim(), 'CNY');
+    } else {
+      const foreignCents = parseCurrencyAmount(it.unitPriceText || '0', form.value.currency);
+      const fxRate = props.orderData?.order.fx_rate ?? 100_000_000;
+      rmbUnitPriceCents = Math.round((foreignCents * fxRate) / 100_000_000);
+    }
+    return {
+      id: idx,
+      quantity: it.orderedQuantity || 1,
+      rmbUnitPriceCents,
+    };
+  });
+  const outputs = calculateLandedCosts(itemsInput, otherCostCents);
+  return outputs.map((o) => (o.landedUnitPriceCents / 100).toFixed(2));
+});
+
 async function submitSave() {
   if (!props.orderData) return;
   if (!form.value.supplierId) {
@@ -245,9 +271,12 @@ async function submitSave() {
       };
     });
 
+    const otherCostCents = Math.round((parseFloat(form.value.otherCostText) || 0) * 100);
+
     await updatePurchaseOrder(props.orderData.order.id, {
       supplierId: form.value.supplierId,
       currency: form.value.currency,
+      otherCostCents,
       expectedDeliveryDate: form.value.expectedDeliveryDate || null,
       remark: form.value.remark || null,
       rowVersion: props.orderData.order.row_version,
@@ -326,7 +355,15 @@ async function submitSave() {
           />
         </el-form-item>
 
-        <el-form-item label="备注">
+        <el-form-item label="其他杂费(元)">
+          <el-input
+            v-model="form.otherCostText"
+            placeholder="运费/关税/杂费(按货值分摊)"
+            :disabled="isLockedStatus"
+          />
+        </el-form-item>
+
+        <el-form-item label="备注" style="grid-column: 1 / -1">
           <el-input v-model="form.remark" placeholder="采购备注说明" />
         </el-form-item>
       </div>
@@ -442,6 +479,14 @@ async function submitSave() {
               </div>
             </div>
 
+            <!-- 分摊后到岸单价提示 -->
+            <div v-if="form.otherCostText && parseFloat(form.otherCostText) > 0" class="input-cell">
+              <label class="cell-label" style="color: #0284c7">到岸单价(含杂费)</label>
+              <div style="padding-top: 6px; font-weight: 600; color: #0284c7; font-family: monospace">
+                ¥{{ landedPrices[idx] }}
+              </div>
+            </div>
+
             <div class="input-cell flex-1">
               <label class="cell-label">明细备注</label>
               <el-input v-model="it.remark" placeholder="选填" />
@@ -457,6 +502,10 @@ async function submitSave() {
           <strong class="foreign-sum">
             {{ form.currency }} {{ totalForeignAmount.toLocaleString('zh-CN', { minimumFractionDigits: 2 }) }}
           </strong>
+        </div>
+        <div v-if="form.otherCostText && parseFloat(form.otherCostText) > 0" class="summary-middle" style="font-size: 13px; color: #4b5563">
+          <span>其他杂费：</span>
+          <strong style="color: #0284c7; font-family: monospace">¥{{ (parseFloat(form.otherCostText) || 0).toFixed(2) }}</strong>
         </div>
         <div v-if="form.currency !== 'CNY'" class="summary-right">
           <span>核算人民币总额：</span>

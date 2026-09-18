@@ -19,7 +19,23 @@ import {
   listInventoryItems,
   verifyBatchBalance,
 } from '../../api/inventory';
+import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+
+const authStore = useAuthStore();
+const canViewCost = computed(() => authStore.isAdmin || authStore.canView('procurement'));
+
+const totalSerialValueCents = computed(() => {
+  return serialItems.value
+    .filter((item) => item.custodyStatus === 'company')
+    .reduce((sum, item) => sum + (item.inboundCostCents || 0), 0);
+});
+
+const totalBatchValueCents = computed(() => {
+  return batchItems.value
+    .filter((b) => b.custodyStatus === 'company')
+    .reduce((sum, b) => sum + (b.inboundCostCents || 0) * (b.onHandQuantity || 0), 0);
+});
 
 const route = useRoute();
 const router = useRouter();
@@ -188,6 +204,12 @@ async function onVerifyBatch(id: number) {
           <h1>库存台账与批次管理</h1>
           <p class="hint">按稳定实物（序列号一台一档）与数量批次双轨管理仪器库存，全生命周期不可变流水追溯。</p>
         </div>
+        <div v-if="canViewCost" class="cost-summary-badge">
+          <span>{{ activeTab === 'serial' ? '在库实物总货值' : '批次在库总货值' }}：</span>
+          <strong class="cost-summary-amount">
+            ¥{{ ((activeTab === 'serial' ? totalSerialValueCents : totalBatchValueCents) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
+          </strong>
+        </div>
       </div>
     </MotionReveal>
 
@@ -283,6 +305,14 @@ async function onVerifyBatch(id: number) {
                   <el-table-column label="入库日期" width="110">
                     <template #default="{ row: item }">
                       <span>{{ item.inboundDate || '-' }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column v-if="canViewCost" label="进货成本" width="110" align="right">
+                    <template #default="{ row: item }">
+                      <span v-if="item.inboundCostCents !== undefined" class="mono" style="color: #0284c7; font-weight: 600">
+                        ¥{{ (item.inboundCostCents / 100).toFixed(2) }}
+                      </span>
+                      <span v-else class="mono" style="color: #909399">-</span>
                     </template>
                   </el-table-column>
                   <el-table-column label="归属与保管" min-width="150">
@@ -430,6 +460,14 @@ async function onVerifyBatch(id: number) {
               </strong>
             </template>
           </el-table-column>
+          <el-table-column v-if="canViewCost" label="进货成本(单件)" width="130" align="right">
+            <template #default="{ row }">
+              <span v-if="row.inboundCostCents !== undefined" class="mono" style="color: #0284c7; font-weight: 600">
+                ¥{{ (row.inboundCostCents / 100).toFixed(2) }}
+              </span>
+              <span v-else class="mono" style="color: #909399">-</span>
+            </template>
+          </el-table-column>
           <el-table-column label="保管位置" min-width="110">
             <template #default="{ row }">
               {{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.custodyStatus) }}
@@ -492,6 +530,24 @@ async function onVerifyBatch(id: number) {
   margin: 0;
   font-size: 13px;
   color: #86909c;
+}
+
+.cost-summary-badge {
+  display: flex;
+  align-items: center;
+  background-color: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-size: 13px;
+  color: #166534;
+}
+
+.cost-summary-amount {
+  font-size: 16px;
+  font-weight: 700;
+  margin-left: 6px;
+  font-family: monospace;
 }
 
 .filter-card :deep(.el-card__body) {

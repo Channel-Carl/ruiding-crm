@@ -63,9 +63,16 @@ const quickCreateOpen = ref(false);
 const createForm = ref({
   productId: undefined as number | undefined,
   quantity: 1,
-  unitCostText: '0',
+  purchaseCostText: '0',
+  otherCostText: '0',
   inboundDate: beijingToday(),
   notes: '',
+});
+
+const calculatedUnitCost = computed(() => {
+  const p = parseFloat(createForm.value.purchaseCostText) || 0;
+  const o = parseFloat(createForm.value.otherCostText) || 0;
+  return Math.max(0, p + o);
 });
 
 const selectedProduct = computed(() =>
@@ -78,7 +85,8 @@ async function openCreate() {
   createForm.value = {
     productId: undefined,
     quantity: 1,
-    unitCostText: '0',
+    purchaseCostText: '0',
+    otherCostText: '0',
     inboundDate: beijingToday(),
     notes: '',
   };
@@ -115,7 +123,7 @@ async function submitCreate() {
       productId: product.id,
       inventoryMode: product.inventoryMode,
       quantity: createForm.value.quantity,
-      unitCostCents: parseCurrencyAmount(createForm.value.unitCostText, 'CNY'),
+      unitCostCents: parseCurrencyAmount(calculatedUnitCost.value.toFixed(2), 'CNY'),
       currency: 'CNY',
       inboundDate: beijingToday(),
       notes: createForm.value.notes.trim() || undefined,
@@ -336,9 +344,18 @@ onMounted(() => {
             序列号型产品需在确认时逐台登记对应数量的真实序列号
           </span>
         </el-form-item>
-        <el-form-item label="单位成本（元）" required>
-          <el-input v-model="createForm.unitCostText" placeholder="例如 12800" />
-        </el-form-item>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+          <el-form-item label="采购单价（元）" required>
+            <el-input v-model="createForm.purchaseCostText" placeholder="例如 12000" />
+          </el-form-item>
+          <el-form-item label="单件分摊杂费（元）">
+            <el-input v-model="createForm.otherCostText" placeholder="如运费关税，例如 500" />
+          </el-form-item>
+        </div>
+        <div style="margin: -6px 0 14px; padding: 8px 12px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; font-size: 13px; color: #166534">
+          入库到岸单位成本：<strong style="font-family: monospace">¥{{ calculatedUnitCost.toFixed(2) }}</strong>
+          <span style="font-size: 12px; color: #4b5563; margin-left: 8px">（采购单价 + 分摊杂费，确认建账时自动沉淀为台账成本）</span>
+        </div>
         <el-form-item label="备注">
           <el-input v-model="createForm.notes" type="textarea" :rows="2" placeholder="选填" />
         </el-form-item>
