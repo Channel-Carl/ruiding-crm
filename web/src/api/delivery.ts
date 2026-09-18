@@ -6,6 +6,7 @@ import type {
   DeliveryOrderQuery,
   ReceiveDeliveryOrderInput,
   ReverseDeliveryOrderInput,
+  UpdateDeliveryOrderInput,
 } from '@ruiding/shared';
 
 export interface DeliveryOrderListItem {
@@ -91,6 +92,16 @@ export async function createDeliveryOrder(
 ): Promise<{ id: number; deliveryNo: string }> {
   return apiRequest('/api/v1/deliveries', {
     method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateDeliveryOrder(
+  id: number,
+  input: UpdateDeliveryOrderInput,
+): Promise<{ ok: boolean; rowVersion: number }> {
+  return apiRequest(`/api/v1/deliveries/${id}`, {
+    method: 'PATCH',
     body: JSON.stringify(input),
   });
 }

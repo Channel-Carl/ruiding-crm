@@ -5,7 +5,15 @@ import {
   type NotificationRow,
 } from '../../db/repositories/notification.repository';
 
-export function toPublicNotification(row: NotificationRow) {
+export function toPublicNotification(
+  row: NotificationRow,
+  context?: {
+    organizationId?: number | null;
+    organizationName?: string | null;
+    contactId?: number | null;
+    contactName?: string | null;
+  },
+) {
   return {
     id: row.id,
     type: row.type as NotificationType,
@@ -17,6 +25,10 @@ export function toPublicNotification(row: NotificationRow) {
     readAt: row.read_at,
     resolvedAt: row.resolved_at,
     createdAt: row.created_at,
+    organizationId: context?.organizationId ?? null,
+    organizationName: context?.organizationName ?? null,
+    contactId: context?.contactId ?? null,
+    contactName: context?.contactName ?? null,
   };
 }
 
@@ -40,6 +52,225 @@ export class NotificationService {
     return row;
   }
 
+  private async attachNotificationContext(
+    rows: NotificationRow[],
+  ): Promise<Map<string, {
+    organizationId: number | null;
+    organizationName: string | null;
+    contactId: number | null;
+    contactName: string | null;
+  }>> {
+    const contextMap = new Map<string, {
+      organizationId: number | null;
+      organizationName: string | null;
+      contactId: number | null;
+      contactName: string | null;
+    }>();
+
+    if (rows.length === 0) return contextMap;
+
+    const assetIds = [...new Set(rows.filter((r) => r.entity_type === 'asset' && r.entity_id != null).map((r) => r.entity_id as number))];
+    const installmentIds = [...new Set(rows.filter((r) => r.entity_type === 'payment_installment' && r.entity_id != null).map((r) => r.entity_id as number))];
+    const taskIds = [...new Set(rows.filter((r) => r.entity_type === 'task' && r.entity_id != null).map((r) => r.entity_id as number))];
+    const oppIds = [...new Set(rows.filter((r) => r.entity_type === 'opportunity' && r.entity_id != null).map((r) => r.entity_id as number))];
+    const serviceCaseIds = [...new Set(rows.filter((r) => r.entity_type === 'service_case' && r.entity_id != null).map((r) => r.entity_id as number))];
+
+    const queries: Promise<void>[] = [];
+
+    if (assetIds.length > 0) {
+      queries.push((async () => {
+        const placeholders = assetIds.map(() => '?').join(',');
+        const res = await this.db
+          .prepare(
+            `SELECT a.id,
+                    COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id) AS organization_unit_id,
+                    ou.name AS organization_name,
+                    a.custodian_contact_id AS contact_id,
+                    c.name AS contact_name
+             FROM asset a
+             LEFT JOIN organization_unit ou ON ou.id = COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id)
+             LEFT JOIN contact c ON c.id = a.custodian_contact_id
+             WHERE a.id IN (${placeholders})`,
+          )
+          .bind(...assetIds)
+          .all<{
+            id: number;
+            organization_unit_id: number | null;
+            organization_name: string | null;
+            contact_id: number | null;
+            contact_name: string | null;
+          }>();
+        for (const item of res.results) {
+          contextMap.set(`asset:${item.id}`, {
+            organizationId: item.organization_unit_id,
+            organizationName: item.organization_name,
+            contactId: item.contact_id,
+            contactName: item.contact_name,
+          });
+        }
+      })());
+    }
+
+    if (installmentIds.length > 0) {
+      queries.push((async () => {
+        const placeholders = installmentIds.map(() => '?').join(',');
+        const res = await this.db
+          .prepare(
+            `SELECT pi.id,
+                    (SELECT organization_unit_id FROM contract_party WHERE contract_id = c.id AND role = 'buyer' LIMIT 1) AS buyer_org_id,
+                    (SELECT name_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'buyer' LIMIT 1) AS buyer_org_name,
+                    (SELECT contact_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'buyer' LIMIT 1) AS buyer_contact_name,
+                    (SELECT organization_unit_id FROM contract_party WHERE contract_id = c.id AND role = 'end_user' LIMIT 1) AS end_org_id,
+                    (SELECT name_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'end_user' LIMIT 1) AS end_org_name,
+                    (SELECT contact_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'end_user' LIMIT 1) AS end_contact_name
+             FROM payment_installment pi
+             JOIN contract c ON c.id = pi.contract_id
+             WHERE pi.id IN (${placeholders})`,
+          )
+          .bind(...installmentIds)
+          .all<{
+            id: number;
+            buyer_org_id: number | null;
+            buyer_org_name: string | null;
+            buyer_contact_name: string | null;
+            end_org_id: number | null;
+            end_org_name: string | null;
+            end_contact_name: string | null;
+          }>();
+        for (const item of res.results) {
+          contextMap.set(`payment_installment:${item.id}`, {
+            organizationId: item.buyer_org_id ?? item.end_org_id ?? null,
+            organizationName: item.buyer_org_name ?? item.end_org_name ?? null,
+            contactId: null,
+            contactName: item.buyer_contact_name ?? item.end_contact_name ?? null,
+          });
+        }
+      })());
+    }
+
+    if (taskIds.length > 0) {
+      queries.push((async () => {
+        const placeholders = taskIds.map(() => '?').join(',');
+        const res = await this.db
+          .prepare(
+            `SELECT t.id,
+                    t.organization_unit_id,
+                    ou.name AS organization_name,
+                    t.contact_id,
+                    c.name AS contact_name,
+                    opp_ou.id AS opp_org_id,
+                    opp_ou.name AS opp_org_name,
+                    opp_c.id AS opp_contact_id,
+                    opp_c.name AS opp_contact_name
+             FROM task t
+             LEFT JOIN organization_unit ou ON ou.id = t.organization_unit_id
+             LEFT JOIN contact c ON c.id = t.contact_id
+             LEFT JOIN opportunity opp ON opp.id = t.opportunity_id
+             LEFT JOIN organization_unit opp_ou ON opp_ou.id = opp.organization_unit_id
+             LEFT JOIN contact opp_c ON opp_c.id = opp.primary_contact_id
+             WHERE t.id IN (${placeholders})`,
+          )
+          .bind(...taskIds)
+          .all<{
+            id: number;
+            organization_unit_id: number | null;
+            organization_name: string | null;
+            contact_id: number | null;
+            contact_name: string | null;
+            opp_org_id: number | null;
+            opp_org_name: string | null;
+            opp_contact_id: number | null;
+            opp_contact_name: string | null;
+          }>();
+        for (const item of res.results) {
+          contextMap.set(`task:${item.id}`, {
+            organizationId: item.organization_unit_id ?? item.opp_org_id ?? null,
+            organizationName: item.organization_name ?? item.opp_org_name ?? null,
+            contactId: item.contact_id ?? item.opp_contact_id ?? null,
+            contactName: item.contact_name ?? item.opp_contact_name ?? null,
+          });
+        }
+      })());
+    }
+
+    if (oppIds.length > 0) {
+      queries.push((async () => {
+        const placeholders = oppIds.map(() => '?').join(',');
+        const res = await this.db
+          .prepare(
+            `SELECT o.id,
+                    o.organization_unit_id,
+                    ou.name AS organization_name,
+                    o.primary_contact_id AS contact_id,
+                    c.name AS contact_name
+             FROM opportunity o
+             LEFT JOIN organization_unit ou ON ou.id = o.organization_unit_id
+             LEFT JOIN contact c ON c.id = o.primary_contact_id
+             WHERE o.id IN (${placeholders})`,
+          )
+          .bind(...oppIds)
+          .all<{
+            id: number;
+            organization_unit_id: number | null;
+            organization_name: string | null;
+            contact_id: number | null;
+            contact_name: string | null;
+          }>();
+        for (const item of res.results) {
+          contextMap.set(`opportunity:${item.id}`, {
+            organizationId: item.organization_unit_id,
+            organizationName: item.organization_name,
+            contactId: item.contact_id,
+            contactName: item.contact_name,
+          });
+        }
+      })());
+    }
+
+    if (serviceCaseIds.length > 0) {
+      queries.push((async () => {
+        const placeholders = serviceCaseIds.map(() => '?').join(',');
+        const res = await this.db
+          .prepare(
+            `SELECT sc.id,
+                    COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id) AS organization_unit_id,
+                    ou.name AS organization_name,
+                    sc.reported_by_contact_id AS contact_id,
+                    c.name AS contact_name,
+                    c_cust.id AS cust_contact_id,
+                    c_cust.name AS cust_contact_name
+             FROM service_case sc
+             LEFT JOIN asset a ON a.id = sc.asset_id
+             LEFT JOIN organization_unit ou ON ou.id = COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id)
+             LEFT JOIN contact c ON c.id = sc.reported_by_contact_id
+             LEFT JOIN contact c_cust ON c_cust.id = a.custodian_contact_id
+             WHERE sc.id IN (${placeholders})`,
+          )
+          .bind(...serviceCaseIds)
+          .all<{
+            id: number;
+            organization_unit_id: number | null;
+            organization_name: string | null;
+            contact_id: number | null;
+            contact_name: string | null;
+            cust_contact_id: number | null;
+            cust_contact_name: string | null;
+          }>();
+        for (const item of res.results) {
+          contextMap.set(`service_case:${item.id}`, {
+            organizationId: item.organization_unit_id,
+            organizationName: item.organization_name,
+            contactId: item.contact_id ?? item.cust_contact_id ?? null,
+            contactName: item.contact_name ?? item.cust_contact_name ?? null,
+          });
+        }
+      })());
+    }
+
+    await Promise.all(queries);
+    return contextMap;
+  }
+
   async list(input: {
     recipientAccountId: number;
     recipientIsAdmin: boolean;
@@ -53,8 +284,9 @@ export class NotificationService {
     category?: string;
   }) {
     const { rows, total } = await this.repo().list(input);
+    const contextMap = await this.attachNotificationContext(rows);
     return {
-      items: rows.map(toPublicNotification),
+      items: rows.map((row) => toPublicNotification(row, row.entity_id != null ? contextMap.get(`${row.entity_type}:${row.entity_id}`) : undefined)),
       page: input.page,
       pageSize: input.pageSize,
       total,

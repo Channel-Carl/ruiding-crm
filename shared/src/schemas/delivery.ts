@@ -117,6 +117,18 @@ export const reverseDeliveryOrderSchema = z.object({
 });
 export type ReverseDeliveryOrderInput = z.infer<typeof reverseDeliveryOrderSchema>;
 
+export const updateDeliveryOrderSchema = z.object({
+  shippedDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, '发货日期格式应为 YYYY-MM-DD').optional(),
+  carrierName: z.string().trim().max(100).nullable().optional(),
+  trackingNo: z.string().trim().max(100).nullable().optional(),
+  recipientName: z.string().trim().max(100).nullable().optional(),
+  recipientPhone: z.string().trim().max(50).nullable().optional(),
+  shippingAddress: z.string().trim().max(500).nullable().optional(),
+  remark: z.string().trim().max(1000).nullable().optional(),
+  rowVersion: z.number().int().positive('缺少并发版本号'),
+});
+export type UpdateDeliveryOrderInput = z.infer<typeof updateDeliveryOrderSchema>;
+
 export const deliveryOrderQuerySchema = z.object({
   contractId: z.coerce.number().int().positive().optional(),
   status: z.enum(DELIVERY_ORDER_STATUSES).optional(),

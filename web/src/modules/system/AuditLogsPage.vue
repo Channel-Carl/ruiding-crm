@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import type { AuditLogPublic } from '@ruiding/shared';
-import { ENTITY_TYPE_LABELS, auditActionLabel, formatDisplayValue, labelOf } from '@ruiding/shared';
+import { ENTITY_TYPE_LABELS, auditActionLabel, formatBeijingDateTime, formatDisplayValue, labelOf } from '@ruiding/shared';
 import { listAuditLogs } from '../../api/foundation';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -124,7 +124,7 @@ watch([entityType, accountId, action, from, to], () => {
           <el-table :data="items" data-testid="audit-table" class="audit-table">
             <el-table-column prop="createdAt" label="时间" width="180">
               <template #default="{ row }">
-                <span class="mono-date">{{ row.createdAt?.replace('T', ' ').slice(0, 19) }}</span>
+                <span class="mono-date">{{ formatBeijingDateTime(row.createdAt) }}</span>
               </template>
             </el-table-column>
             <el-table-column label="操作" width="140">

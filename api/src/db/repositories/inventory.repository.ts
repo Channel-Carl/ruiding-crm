@@ -13,6 +13,7 @@ import type {
   QueryOpeningBalanceInput,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { autoLockBatchForPendingContracts } from '../../lib/allocation-sql';
 import { isGuardedAuditFailure, isUniqueConstraintFailure } from '../transaction/guarded-batch';
 
 const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
@@ -116,6 +117,8 @@ export type InventoryBatchRow = {
   batch_no: string;
   product_id: number;
   product_name?: string;
+  product_brand?: string;
+  product_model?: string;
   product_category?: string;
   product_unit?: string | null;
   supplier_id: number | null;
@@ -412,6 +415,8 @@ export class InventoryRepository {
         `SELECT 
           b.*, 
           p.name AS product_name, 
+          p.brand AS product_brand,
+          p.model AS product_model,
           p.category AS product_category,
           p.unit AS product_unit,
           s.name AS supplier_name
@@ -427,7 +432,13 @@ export class InventoryRepository {
   async findBatchByNo(batchNo: string): Promise<InventoryBatchRow | null> {
     return this.db
       .prepare(
-        `SELECT b.*, p.name AS product_name, p.category AS product_category, p.unit AS product_unit
+        `SELECT 
+          b.*, 
+          p.name AS product_name, 
+          p.brand AS product_brand,
+          p.model AS product_model,
+          p.category AS product_category, 
+          p.unit AS product_unit
         FROM inventory_batch b
         JOIN product p ON p.id = b.product_id
         WHERE b.batch_no = ?`,
@@ -479,8 +490,8 @@ export class InventoryRepository {
     }
     if (filters.q?.trim()) {
       const escaped = escapeLike(filters.q.trim());
-      conditions.push('(b.batch_no LIKE ? OR p.name LIKE ?)');
-      params.push(`%${escaped}%`, `%${escaped}%`);
+      conditions.push('(b.batch_no LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.model LIKE ?)');
+      params.push(`%${escaped}%`, `%${escaped}%`, `%${escaped}%`, `%${escaped}%`);
     }
 
     const whereClause = conditions.join(' AND ');
@@ -493,6 +504,8 @@ export class InventoryRepository {
       SELECT 
         b.*, 
         p.name AS product_name, 
+        p.brand AS product_brand,
+        p.model AS product_model,
         p.category AS product_category,
         p.unit AS product_unit,
         s.name AS supplier_name
@@ -1135,6 +1148,8 @@ export class InventoryRepository {
       }
       throw error;
     }
+    // 批次入库后，自动为等待该产品的生效合同补充批次锁定
+    await autoLockBatchForPendingContracts(this.db, row.product_id, now);
     return true;
   }
 

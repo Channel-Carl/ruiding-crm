@@ -129,9 +129,60 @@ export class NotificationRepository {
       }
     }
     if (input.q && input.q.trim()) {
-      where.push('(title LIKE ? OR message LIKE ?)');
       const term = `%${input.q.trim()}%`;
-      params.push(term, term);
+      const fixedParamCount = params.length;
+      where.push(`(
+        notification.title LIKE ? OR notification.message LIKE ?
+        OR EXISTS (
+          SELECT 1 FROM asset a
+          LEFT JOIN organization_unit ou ON ou.id = COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id)
+          LEFT JOIN contact ct ON ct.id = a.custodian_contact_id
+          WHERE notification.entity_type = 'asset' AND a.id = notification.entity_id
+            AND (ou.name LIKE ? OR ct.name LIKE ? OR COALESCE(a.serial_no, a.model, a.brand) LIKE ?)
+        )
+        OR EXISTS (
+          SELECT 1 FROM task t
+          LEFT JOIN organization_unit ou ON ou.id = t.organization_unit_id
+          LEFT JOIN contact ct ON ct.id = t.contact_id
+          LEFT JOIN opportunity opp ON opp.id = t.opportunity_id
+          LEFT JOIN organization_unit opp_ou ON opp_ou.id = opp.organization_unit_id
+          LEFT JOIN contact opp_ct ON opp_ct.id = opp.primary_contact_id
+          WHERE notification.entity_type = 'task' AND t.id = notification.entity_id
+            AND (ou.name LIKE ? OR ct.name LIKE ? OR opp_ou.name LIKE ? OR opp_ct.name LIKE ?)
+        )
+        OR EXISTS (
+          SELECT 1 FROM opportunity o
+          LEFT JOIN organization_unit ou ON ou.id = o.organization_unit_id
+          LEFT JOIN contact ct ON ct.id = o.primary_contact_id
+          WHERE notification.entity_type = 'opportunity' AND o.id = notification.entity_id
+            AND (ou.name LIKE ? OR ct.name LIKE ?)
+        )
+        OR EXISTS (
+          SELECT 1 FROM payment_installment pi
+          JOIN contract c ON c.id = pi.contract_id
+          WHERE notification.entity_type = 'payment_installment' AND pi.id = notification.entity_id
+            AND (
+              c.contract_no LIKE ?
+              OR (SELECT name_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'buyer' LIMIT 1) LIKE ?
+              OR (SELECT contact_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'buyer' LIMIT 1) LIKE ?
+              OR (SELECT name_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'end_user' LIMIT 1) LIKE ?
+              OR (SELECT contact_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'end_user' LIMIT 1) LIKE ?
+            )
+        )
+        OR EXISTS (
+          SELECT 1 FROM service_case sc
+          LEFT JOIN asset a ON a.id = sc.asset_id
+          LEFT JOIN organization_unit ou ON ou.id = COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id)
+          LEFT JOIN contact ct ON ct.id = sc.reported_by_contact_id
+          LEFT JOIN contact a_ct ON a_ct.id = a.custodian_contact_id
+          WHERE notification.entity_type = 'service_case' AND sc.id = notification.entity_id
+            AND (ou.name LIKE ? OR ct.name LIKE ? OR a_ct.name LIKE ?)
+        )
+      )`);
+      const searchPlaceholders = (where.join(' AND ').match(/\?/g)?.length ?? 0) - fixedParamCount;
+      for (let index = 0; index < searchPlaceholders; index += 1) {
+        params.push(term);
+      }
     }
     const whereClause = `WHERE ${where.join(' AND ')}`;
     const countRow = await this.db

@@ -8,6 +8,8 @@ import type {
   InventoryMovementPublic,
 } from '@ruiding/shared';
 import {
+  beijingCalendarDate,
+  formatBeijingDateTime,
   INVENTORY_CUSTODY_STATUS_LABELS,
   INVENTORY_INTENDED_USE_LABELS,
   INVENTORY_MOVEMENT_TYPE_LABELS,
@@ -162,7 +164,7 @@ onMounted(() => {
                   {{ item.allocatedContractNo }}
                 </el-link>
               </span>
-              <span>录入时间：{{ item.createdAt.slice(0, 10) }}</span>
+              <span>录入时间：{{ beijingCalendarDate(item.createdAt) }}</span>
             </div>
           </div>
 
@@ -224,7 +226,7 @@ onMounted(() => {
             <el-table-column prop="changedByAccountName" label="操作人" width="140" />
             <el-table-column prop="createdAt" label="更正时间" width="180">
               <template #default="{ row }">
-                {{ row.createdAt.slice(0, 19).replace('T', ' ') }}
+                {{ formatBeijingDateTime(row.createdAt) }}
               </template>
             </el-table-column>
           </el-table>
@@ -258,7 +260,7 @@ onMounted(() => {
             <el-table-column prop="createdByAccountName" label="经办人" width="120" />
             <el-table-column prop="createdAt" label="发生时间" width="170">
               <template #default="{ row }">
-                {{ row.createdAt.slice(0, 19).replace('T', ' ') }}
+                {{ formatBeijingDateTime(row.createdAt) }}
               </template>
             </el-table-column>
           </el-table>

@@ -6,6 +6,7 @@ import type {
   DeliveryOrderQuery,
   ReceiveDeliveryOrderInput,
   ReverseDeliveryOrderInput,
+  UpdateDeliveryOrderInput,
 } from '@ruiding/shared';
 
 export class DeliveryService {
@@ -31,6 +32,14 @@ export class DeliveryService {
 
   async createDeliveryOrder(input: CreateDeliveryOrderInput, creatorAccountId: number) {
     return this.repo.createDeliveryOrder(input, creatorAccountId);
+  }
+
+  async updateDeliveryOrder(
+    id: number,
+    input: UpdateDeliveryOrderInput,
+    actorAccountId: number,
+  ) {
+    return this.repo.updateDeliveryOrder(id, input, actorAccountId);
   }
 
   async receiveDeliveryOrder(

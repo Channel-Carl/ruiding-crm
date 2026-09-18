@@ -9,5 +9,6 @@ export {
   beijingInputToUtc,
   beijingToday,
   compareBusinessDates,
+  formatBeijingDateTime,
   isSameBeijingDay,
 } from '@ruiding/shared';

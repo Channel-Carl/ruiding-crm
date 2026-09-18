@@ -227,6 +227,7 @@ function syncFromDetail() {
     recipientContact: row.recipientContact ?? '',
     recipientPhone: row.recipientPhone ?? '',
     remark: row.remark ?? '',
+    rowVersion: row.rowVersion,
   }));
 }
 
@@ -316,6 +317,11 @@ function invalidateContractViews() {
 async function onShipmentCreated() {
   await invalidateContractViews();
   ElMessage.success('发货记录已保存');
+  await load();
+}
+
+async function onShipmentUpdated() {
+  await invalidateContractViews();
   await load();
 }
 
@@ -851,6 +857,10 @@ const canCreateShipment = computed(() =>
     ['signed', 'performing'].includes(detail.value.status),
   ),
 );
+// 物流与收件信息属于事后可更正的事实记录，合同完成后仍允许改；具体单据能否编辑由面板按状态判断。
+const canEditShipment = computed(() =>
+  Boolean(auth.canEdit('delivery') && detail.value && !detail.value.archivedAt),
+);
 const canRegisterPayment = computed(() =>
   Boolean(
     canEditPayment.value &&
@@ -1202,7 +1212,9 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                 :contract-id="detail.id"
                 :contract-label="`${detail.contractNo} · ${detail.title || '未填写主题'}`"
                 :can-create="canCreateShipment"
+                :can-edit="canEditShipment"
                 @created="onShipmentCreated"
+                @updated="onShipmentUpdated"
               />
 
               <ContractWarrantyForm

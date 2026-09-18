@@ -6,6 +6,7 @@ import { sha256Hex } from '../../api/src/lib/crypto';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
 import { foreignKeyCheck } from './sc00-framework.test';
 import type {
+  InventoryBatchPublic,
   InventoryItemPublic,
   InventoryMovementPublic,
 } from '@ruiding/shared';
@@ -452,6 +453,33 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
     expect(verifyData.currentOnHand).toBe(50);
     expect(verifyData.reconstructedBalance).toBe(50);
     expect(verifyData.isConsistent).toBe(true);
+
+    // 查询数量批次列表，断言品牌与产品型号正确带出
+    const batchListRes = await call(`/api/v1/inventory/batches?productId=${productId}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    expect(batchListRes.status).toBe(200);
+    const batchListData = ((await batchListRes.json()) as { data: { items: InventoryBatchPublic[]; total: number } }).data;
+    expect(batchListData.total).toBe(1);
+    expect(batchListData.items[0].brand).toBe('SIGMA');
+    expect(batchListData.items[0].model).toBe('ALB-500G');
+    expect(batchListData.items[0].productBrand).toBe('SIGMA');
+    expect(batchListData.items[0].productModel).toBe('ALB-500G');
+    expect(batchListData.items[0].productName).toBe('牛血清白蛋白');
+
+    // 搜索框按品牌模糊查询
+    const searchBrandRes = await call('/api/v1/inventory/batches?q=SIGMA', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    const searchBrandData = ((await searchBrandRes.json()) as { data: { items: InventoryBatchPublic[] } }).data;
+    expect(searchBrandData.items.some((b) => b.id === batchId)).toBe(true);
+
+    // 搜索框按型号模糊查询
+    const searchModelRes = await call('/api/v1/inventory/batches?q=ALB-500G', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    const searchModelData = ((await searchModelRes.json()) as { data: { items: InventoryBatchPublic[] } }).data;
+    expect(searchModelData.items.some((b) => b.id === batchId)).toBe(true);
 
     // 查询全局流水列表，确认流水已入账
     const moveRes = await call(`/api/v1/inventory/movements?inventoryBatchId=${batchId}`, {

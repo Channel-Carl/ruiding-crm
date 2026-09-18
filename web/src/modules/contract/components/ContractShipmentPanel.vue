@@ -2,8 +2,11 @@
 import { computed, ref, watch } from 'vue';
 import { Van } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
+import { ElMessage } from 'element-plus';
 import { DELIVERY_ORDER_STATUS_LABELS } from '@ruiding/shared';
 import DeliveryRecordCreateDialog from '../../delivery/components/DeliveryRecordCreateDialog.vue';
+import { updateDeliveryOrder } from '../../../api/delivery';
+import { formatApiError } from '../../../lib/api-error';
 
 export interface ShipmentRow {
   id: number;
@@ -16,6 +19,7 @@ export interface ShipmentRow {
   recipientContact: string;
   recipientPhone: string;
   remark: string;
+  rowVersion: number;
 }
 
 const props = defineProps<{
@@ -23,15 +27,28 @@ const props = defineProps<{
   contractId: number;
   contractLabel: string;
   canCreate: boolean;
+  canEdit?: boolean;
 }>();
 
 const emit = defineEmits<{
   (event: 'created'): void;
+  (event: 'updated'): void;
 }>();
 
 const router = useRouter();
 const shipmentPage = ref(1);
 const createDialogOpen = ref(false);
+const saving = ref(false);
+
+const editForm = ref({
+  carrierName: '',
+  trackingNo: '',
+  shippedAt: '',
+  recipientContact: '',
+  recipientPhone: '',
+  recipientAddress: '',
+  remark: '',
+});
 
 watch(
   () => props.modelValue.length,
@@ -44,8 +61,88 @@ watch(
 
 const activeShipment = computed(() => props.modelValue[shipmentPage.value - 1] ?? null);
 
-function displayDate(value: string | null): string {
-  return value ? value.replace(/-/g, '/') : '—';
+function syncForm(shipment: ShipmentRow | null) {
+  if (!shipment) {
+    editForm.value = {
+      carrierName: '',
+      trackingNo: '',
+      shippedAt: '',
+      recipientContact: '',
+      recipientPhone: '',
+      recipientAddress: '',
+      remark: '',
+    };
+    return;
+  }
+  editForm.value = {
+    carrierName: shipment.carrierName || '',
+    trackingNo: shipment.trackingNo || '',
+    shippedAt: shipment.shippedAt || '',
+    recipientContact: shipment.recipientContact || '',
+    recipientPhone: shipment.recipientPhone || '',
+    recipientAddress: shipment.recipientAddress || '',
+    remark: shipment.remark || '',
+  };
+}
+
+watch(
+  activeShipment,
+  (curr) => {
+    syncForm(curr);
+  },
+  { immediate: true },
+);
+
+const isTerminalStatus = computed(() => {
+  if (!activeShipment.value) return true;
+  return ['cancelled', 'reversed'].includes(activeShipment.value.status);
+});
+
+const isEditable = computed(() => {
+  return Boolean(props.canEdit) && !isTerminalStatus.value;
+});
+
+const hasChanges = computed(() => {
+  if (!activeShipment.value) return false;
+  const s = activeShipment.value;
+  return (
+    editForm.value.carrierName.trim() !== (s.carrierName || '').trim() ||
+    editForm.value.trackingNo.trim() !== (s.trackingNo || '').trim() ||
+    (editForm.value.shippedAt || '') !== (s.shippedAt || '') ||
+    editForm.value.recipientContact.trim() !== (s.recipientContact || '').trim() ||
+    editForm.value.recipientPhone.trim() !== (s.recipientPhone || '').trim() ||
+    editForm.value.recipientAddress.trim() !== (s.recipientAddress || '').trim() ||
+    editForm.value.remark.trim() !== (s.remark || '').trim()
+  );
+});
+
+function resetChanges() {
+  syncForm(activeShipment.value);
+}
+
+async function saveShipment() {
+  if (!activeShipment.value) return;
+  if (!hasChanges.value) return;
+
+  saving.value = true;
+  try {
+    await updateDeliveryOrder(activeShipment.value.id, {
+      carrierName: editForm.value.carrierName.trim() || null,
+      trackingNo: editForm.value.trackingNo.trim() || null,
+      shippedDate: editForm.value.shippedAt || undefined,
+      recipientName: editForm.value.recipientContact.trim() || null,
+      recipientPhone: editForm.value.recipientPhone.trim() || null,
+      shippingAddress: editForm.value.recipientAddress.trim() || null,
+      remark: editForm.value.remark.trim() || null,
+      rowVersion: activeShipment.value.rowVersion,
+    });
+    ElMessage.success('发货信息已保存');
+    emit('updated');
+  } catch (err: any) {
+    ElMessage.error(formatApiError(err, '保存发货信息失败'));
+  } finally {
+    saving.value = false;
+  }
 }
 
 function openRecord(id: number) {
@@ -86,51 +183,120 @@ function handleCreated() {
           查看 / 办理
         </el-button>
       </div>
-      <dl class="delivery-details">
-        <div>
-          <dt>物流信息</dt>
-          <dd>
-            {{ activeShipment.carrierName || '' }}
-            {{ activeShipment.trackingNo || '—' }}
-          </dd>
+
+      <div class="shipment-form">
+        <div class="form-item">
+          <label class="form-label">物流公司</label>
+          <el-input
+            v-model="editForm.carrierName"
+            :disabled="!isEditable"
+            size="small"
+            placeholder="如顺丰速运"
+          />
         </div>
-        <div>
-          <dt>发货时间</dt>
-          <dd>{{ displayDate(activeShipment.shippedAt) }}</dd>
+        <div class="form-item">
+          <label class="form-label">物流单号</label>
+          <el-input
+            v-model="editForm.trackingNo"
+            :disabled="!isEditable"
+            size="small"
+            placeholder="快递单号"
+          />
         </div>
-        <div class="span-2">
-          <dt>收件地址</dt>
-          <dd>{{ activeShipment.recipientAddress || '—' }}</dd>
+
+        <div class="form-item">
+          <label class="form-label">发货时间</label>
+          <el-date-picker
+            v-model="editForm.shippedAt"
+            :disabled="!isEditable"
+            type="date"
+            value-format="YYYY-MM-DD"
+            size="small"
+            placeholder="选择日期"
+            style="width: 100%"
+          />
         </div>
-        <div>
-          <dt>收件联系人</dt>
-          <dd>
-            {{ activeShipment.recipientContact || '—' }}
-            {{ activeShipment.recipientPhone || '' }}
-          </dd>
+        <div class="form-item">
+          <label class="form-label">收件联系人</label>
+          <el-input
+            v-model="editForm.recipientContact"
+            :disabled="!isEditable"
+            size="small"
+            placeholder="姓名"
+          />
         </div>
-        <div>
-          <dt>备注</dt>
-          <dd>{{ activeShipment.remark || '—' }}</dd>
+
+        <div class="form-item span-2">
+          <label class="form-label">联系电话</label>
+          <el-input
+            v-model="editForm.recipientPhone"
+            :disabled="!isEditable"
+            size="small"
+            placeholder="收件联系电话"
+          />
         </div>
-      </dl>
+
+        <div class="form-item span-2">
+          <label class="form-label">收件地址</label>
+          <el-input
+            v-model="editForm.recipientAddress"
+            :disabled="!isEditable"
+            size="small"
+            placeholder="收件地址"
+          />
+        </div>
+
+        <div class="form-item span-2">
+          <label class="form-label">备注</label>
+          <el-input
+            v-model="editForm.remark"
+            :disabled="!isEditable"
+            type="textarea"
+            :rows="2"
+            size="small"
+            placeholder="发货备注"
+          />
+        </div>
+      </div>
+
+      <div class="delivery-pane__footer">
+        <div class="footer-actions">
+          <el-button
+            v-if="isEditable"
+            type="primary"
+            size="small"
+            :loading="saving"
+            :disabled="saving || !hasChanges"
+            @click="saveShipment"
+          >
+            保存发货信息
+          </el-button>
+          <el-button
+            v-if="isEditable && hasChanges"
+            size="small"
+            :disabled="saving"
+            @click="resetChanges"
+          >
+            还原
+          </el-button>
+        </div>
+
+        <el-pagination
+          v-if="modelValue.length > 1"
+          v-model:current-page="shipmentPage"
+          :page-size="1"
+          :total="modelValue.length"
+          layout="prev, next"
+          small
+          background
+        />
+      </div>
     </template>
     <div v-else class="empty-copy">
       <p>暂无发货记录</p>
       <el-button v-if="canCreate" size="small" @click="createDialogOpen = true">
         添加发货记录
       </el-button>
-    </div>
-
-    <div v-if="modelValue.length > 1" class="delivery-pane__footer">
-      <el-pagination
-        v-model:current-page="shipmentPage"
-        :page-size="1"
-        :total="modelValue.length"
-        layout="prev, next"
-        small
-        background
-      />
     </div>
 
     <DeliveryRecordCreateDialog
@@ -195,7 +361,7 @@ function handleCreated() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px 0;
+  padding: 10px 14px 4px;
 }
 
 .record-number {
@@ -205,25 +371,23 @@ function handleCreated() {
   font-weight: 600;
 }
 
-.delivery-details {
+.shipment-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
-  margin: 0;
-  padding: 14px;
+  gap: 10px 14px;
+  padding: 10px 14px 14px;
 }
 
-.delivery-details dt {
-  margin-bottom: 3px;
+.form-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+}
+
+.form-label {
   color: var(--rd-text-muted);
   font-size: 12px;
-}
-
-.delivery-details dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--rd-text);
-  font-size: 13px;
   font-weight: 500;
 }
 
@@ -244,13 +408,23 @@ function handleCreated() {
 
 .delivery-pane__footer {
   display: flex;
-  justify-content: flex-end;
+  min-height: 42px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 8px 14px;
   border-top: 1px solid color-mix(in srgb, var(--rd-line) 72%, #fff);
+  background: #fbfcfe;
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 @media (max-width: 520px) {
-  .delivery-details {
+  .shipment-form {
     grid-template-columns: 1fr;
   }
 
@@ -259,3 +433,4 @@ function handleCreated() {
   }
 }
 </style>
+

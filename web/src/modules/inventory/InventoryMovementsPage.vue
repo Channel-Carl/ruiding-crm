@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { InventoryMovementPublic } from '@ruiding/shared';
 import {
+  formatBeijingDateTime,
   INVENTORY_CUSTODY_STATUS_LABELS,
   INVENTORY_MOVEMENT_TYPE_LABELS,
   INVENTORY_REFERENCE_TYPE_LABELS,
@@ -179,7 +180,7 @@ watch(
           <el-table-column prop="createdByAccountName" label="经办人" width="120" />
           <el-table-column prop="createdAt" label="发生时间" width="170">
             <template #default="{ row }">
-              {{ row.createdAt.slice(0, 19).replace('T', ' ') }}
+              {{ formatBeijingDateTime(row.createdAt) }}
             </template>
           </el-table-column>
         </el-table>

@@ -602,4 +602,154 @@ describe('slice-4 notification module', () => {
       expect(batchUnreadRes.status).toBe(200);
     }
   });
+
+  it('reveals related customer organization and contact for asset and payment notifications', async () => {
+    // 本文件前面的用例用 2030 年时间点跑过 cron 清理，会删掉包括管理员在内的全部会话，
+    // 因此这里必须重新登录，不能复用 adminCookie() 的缓存。
+    const login = await call('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'notify-root', password: 'LocalDevPassw0rd!' }),
+    });
+    expect(login.status).toBe(200);
+    const cookie = `${SESSION_COOKIE_NAME}=${cookieFrom(login)}`;
+    const me = await call('/api/v1/auth/me', { headers: { Cookie: cookie } });
+    expect(me.status).toBe(200);
+    const accountId = ((await me.json()) as { data: { id: number } }).data.id;
+    const now = new Date().toISOString();
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+    const orgResponse = await call('/api/v1/organization-units', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ type: 'university', name: `通知机构-${stamp}` }),
+    });
+    expect(orgResponse.status).toBe(201);
+    const orgId = ((await orgResponse.json()) as { data: { id: number } }).data.id;
+
+    const contactResponse = await call('/api/v1/contacts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        name: `通知联系人-${stamp}`,
+        affiliation: { organizationUnitId: orgId, isPrimary: true },
+      }),
+    });
+    expect(contactResponse.status).toBe(201);
+    const contactId = ((await contactResponse.json()) as { data: { id: number } }).data.id;
+
+    const assetResponse = await call('/api/v1/assets', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        sourceType: 'unknown',
+        brand: `NotifyOrgBrand-${stamp}`,
+        model: 'ORG1',
+        ownerOrganizationUnitId: orgId,
+        installedOrganizationUnitId: orgId,
+        custodianContactId: contactId,
+        lifecycleStatus: 'active',
+      }),
+    });
+    expect(assetResponse.status).toBe(201);
+    const assetId = ((await assetResponse.json()) as { data: { id: number } }).data.id;
+
+    const assetNotification = await env.DB.prepare(
+      `INSERT INTO notification (
+         recipient_account_id, type, title, message, entity_type, entity_id, dedup_key, remind_at, created_at
+       ) VALUES (?, 'warranty_expiry', '设备保修即将到期', '保修即将到期', 'asset', ?, ?, ?, ?)`,
+    )
+      .bind(accountId, assetId, `ctx-asset:${stamp}`, now, now)
+      .run();
+    const assetNotificationId = Number(assetNotification.meta.last_row_id);
+
+    const { contractId, installmentId } = await seedShippedContract({
+      accountId,
+      contractNo: `RD${String(Date.now()).slice(-9)}`,
+      shipmentDates: [],
+    });
+    const buyerName = `通知买方机构-${stamp}`;
+    await env.DB.prepare(
+      `INSERT INTO contract_party (
+         contract_id, organization_unit_id, role, name_snapshot, contact_snapshot, created_at, updated_at
+       ) VALUES (?, ?, 'buyer', ?, ?, ?, ?)`,
+    )
+      .bind(contractId, orgId, buyerName, `买方联系人-${stamp}`, now, now)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO contract_party (
+         contract_id, organization_unit_id, role, name_snapshot, created_at, updated_at
+       ) VALUES (?, ?, 'end_user', ?, ?, ?)`,
+    )
+      .bind(contractId, orgId, `通知最终用户-${stamp}`, now, now)
+      .run();
+    const paymentNotification = await env.DB.prepare(
+      `INSERT INTO notification (
+         recipient_account_id, type, title, message, entity_type, entity_id, dedup_key, remind_at, created_at
+       ) VALUES (?, 'payment_overdue', '回款逾期提醒', '满 90 天仍未全额回款', 'payment_installment', ?, ?, ?, ?)`,
+    )
+      .bind(accountId, installmentId, `ctx-payment:${stamp}`, now, now)
+      .run();
+    const paymentNotificationId = Number(paymentNotification.meta.last_row_id);
+
+    const list = await call(`/api/v1/notifications?q=${encodeURIComponent(`通知机构-${stamp}`)}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(list.status).toBe(200);
+    const listBody = (await list.json()) as {
+      data: {
+        items: Array<{
+          id: number;
+          organizationId: number | null;
+          organizationName: string | null;
+          contactId: number | null;
+          contactName: string | null;
+        }>;
+        total: number;
+      };
+    };
+
+    const assetItem = listBody.data.items.find((item) => item.id === assetNotificationId);
+    expect(assetItem).toBeDefined();
+    expect(assetItem?.organizationId).toBe(orgId);
+    expect(assetItem?.organizationName).toBe(`通知机构-${stamp}`);
+    expect(assetItem?.contactId).toBe(contactId);
+    expect(assetItem?.contactName).toBe(`通知联系人-${stamp}`);
+
+    // 合同同时有买方与最终用户：JOIN 不得让同一通知重复出现或虚增总数
+    expect(listBody.data.total).toBe(1);
+    expect(listBody.data.items.map((item) => item.id)).toEqual([assetNotificationId]);
+
+    const paymentList = await call(
+      `/api/v1/notifications?q=${encodeURIComponent(`通知买方机构-${stamp}`)}`,
+      { headers: { Cookie: cookie } },
+    );
+    expect(paymentList.status).toBe(200);
+    const paymentBody = (await paymentList.json()) as {
+      data: {
+        items: Array<{
+          id: number;
+          organizationId: number | null;
+          organizationName: string | null;
+          contactName: string | null;
+        }>;
+        total: number;
+      };
+    };
+    expect(paymentBody.data.total).toBe(1);
+    const paymentItem = paymentBody.data.items.find((item) => item.id === paymentNotificationId);
+    expect(paymentItem).toBeDefined();
+    expect(paymentItem?.organizationId).toBe(orgId);
+    expect(paymentItem?.organizationName).toBe(buyerName);
+    expect(paymentItem?.contactName).toBe(`买方联系人-${stamp}`);
+
+    const contactSearch = await call(
+      `/api/v1/notifications?q=${encodeURIComponent(`通知联系人-${stamp}`)}`,
+      { headers: { Cookie: cookie } },
+    );
+    expect(contactSearch.status).toBe(200);
+    const contactSearchBody = (await contactSearch.json()) as {
+      data: { items: Array<{ id: number }>; total: number };
+    };
+    expect(contactSearchBody.data.items.map((item) => item.id)).toEqual([assetNotificationId]);
+  });
 });

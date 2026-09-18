@@ -142,8 +142,10 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
   while (true) {
     const rows = await ctx.db
       .prepare(
-        `SELECT a.id, a.brand, a.model, a.warranty_until, a.service_owner_account_id
+        `SELECT a.id, a.brand, a.model, a.warranty_until, a.service_owner_account_id,
+                ou.name AS organization_name
          FROM asset a
+         LEFT JOIN organization_unit ou ON ou.id = COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id)
          WHERE a.archived_at IS NULL
            AND a.lifecycle_status != 'retired'
            AND a.warranty_until IS NOT NULL
@@ -161,6 +163,7 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
         model: string;
         warranty_until: string;
         service_owner_account_id: number;
+        organization_name: string | null;
       }>();
 
     if (rows.results.length === 0) {
@@ -175,11 +178,12 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
           continue;
         }
         const dedupKey = `warranty_expiry:asset:${asset.id}:until:${asset.warranty_until}`;
+        const orgPrefix = asset.organization_name ? `【${asset.organization_name}】` : '';
         const created = await ctx.notifications.createIfAbsent({
           recipientAccountId: asset.service_owner_account_id,
           type: 'warranty_expiry',
           title: '设备保修即将到期',
-          message: `${asset.brand} ${asset.model} 保修将于 ${asset.warranty_until} 到期`,
+          message: `${orgPrefix}${asset.brand} ${asset.model} 保修将于 ${asset.warranty_until} 到期`,
           entityType: 'asset',
           entityId: asset.id,
           dedupKey,
@@ -272,6 +276,10 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
       .prepare(
         `SELECT c.id AS contract_id, c.contract_no, c.title,
                 c.owner_account_id,
+                COALESCE(
+                  (SELECT name_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'buyer' LIMIT 1),
+                  (SELECT name_snapshot FROM contract_party WHERE contract_id = c.id AND role = 'end_user' LIMIT 1)
+                ) AS customer_name,
                 ${LATEST_CONTRACT_SHIPMENT_SQL} AS latest_shipped_at,
                 ${ACTIVE_INSTALLMENT_ID_SQL} AS installment_id,
                 ${EFFECTIVE_CONTRACT_RECEIVED_SQL} AS received
@@ -292,6 +300,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
         contract_no: string;
         title: string | null;
         owner_account_id: number;
+        customer_name: string | null;
         latest_shipped_at: string;
         installment_id: number;
         received: number;
@@ -310,12 +319,13 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
           recipients.add(row.owner_account_id);
         }
         const dedupKey = `payment_overdue:contract:${row.contract_id}:shipment:${row.latest_shipped_at}`;
+        const orgPrefix = row.customer_name ? `【${row.customer_name}】` : '';
         for (const recipientId of recipients) {
           const created = await ctx.notifications.createIfAbsent({
             recipientAccountId: recipientId,
             type: 'payment_overdue',
             title: '回款逾期提醒',
-            message: `合同 ${row.contract_no} 最近一次发货于 ${row.latest_shipped_at}，满 90 天仍未全额回款`,
+            message: `${orgPrefix}合同 ${row.contract_no} 最近一次发货于 ${row.latest_shipped_at}，满 90 天仍未全额回款`,
             entityType: 'payment_installment',
             entityId: row.installment_id,
             dedupKey,
@@ -411,8 +421,12 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
   while (true) {
     const rows = await ctx.db
       .prepare(
-        `SELECT t.id, t.title, t.due_at, t.assignee_account_id
+        `SELECT t.id, t.title, t.due_at, t.assignee_account_id,
+                COALESCE(ou.name, opp_ou.name) AS organization_name
          FROM task t
+         LEFT JOIN organization_unit ou ON ou.id = t.organization_unit_id
+         LEFT JOIN opportunity opp ON opp.id = t.opportunity_id
+         LEFT JOIN organization_unit opp_ou ON opp_ou.id = opp.organization_unit_id
          WHERE t.archived_at IS NULL
            AND t.status = 'pending'
            AND t.id > ?
@@ -425,6 +439,7 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
         title: string;
         due_at: string;
         assignee_account_id: number;
+        organization_name: string | null;
       }>();
 
     if (rows.results.length === 0) {
@@ -443,11 +458,12 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
           continue;
         }
         const dedupKey = `task_due:task:${task.id}:due:${task.due_at}`;
+        const orgPrefix = task.organization_name ? `【${task.organization_name}】` : '';
         const created = await ctx.notifications.createIfAbsent({
           recipientAccountId: task.assignee_account_id,
           type: 'task_due',
           title: '待办到期提醒',
-          message: `待办「${task.title}」已到期或即将到期`,
+          message: `${orgPrefix}待办「${task.title}」已到期或即将到期`,
           entityType: 'task',
           entityId: task.id,
           dedupKey,
@@ -542,8 +558,10 @@ async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats
     const rows = await ctx.db
       .prepare(
         `SELECT o.id, o.title, o.status, o.owner_account_id,
-                o.next_action_summary, o.next_action_due_date
+                o.next_action_summary, o.next_action_due_date,
+                ou.name AS organization_name
          FROM opportunity o
+         LEFT JOIN organization_unit ou ON ou.id = o.organization_unit_id
          WHERE o.archived_at IS NULL
            AND o.status = 'open'
            AND o.id > ?
@@ -558,6 +576,7 @@ async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats
         owner_account_id: number;
         next_action_summary: string | null;
         next_action_due_date: string | null;
+        organization_name: string | null;
       }>();
 
     if (rows.results.length === 0) {
@@ -574,11 +593,12 @@ async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats
 
         if (isMissingNextAction(opp.next_action_summary, opp.next_action_due_date)) {
           const dedupKey = `opportunity_no_next_action:opportunity:${opp.id}`;
+          const orgPrefix = opp.organization_name ? `【${opp.organization_name}】` : '';
           const created = await ctx.notifications.createIfAbsent({
             recipientAccountId: opp.owner_account_id,
             type: 'opportunity_no_next_action',
             title: '商机缺少下一步',
-            message: `商机「${opp.title}」尚未填写下一步行动`,
+            message: `${orgPrefix}商机「${opp.title}」尚未填写下一步行动`,
             entityType: 'opportunity',
             entityId: opp.id,
             dedupKey,
@@ -662,8 +682,11 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
   while (true) {
     const rows = await ctx.db
       .prepare(
-        `SELECT sc.id, sc.case_no, sc.subject, sc.scheduled_at, sc.owner_account_id
+        `SELECT sc.id, sc.case_no, sc.subject, sc.scheduled_at, sc.owner_account_id,
+                ou.name AS organization_name
          FROM service_case sc
+         LEFT JOIN asset a ON a.id = sc.asset_id
+         LEFT JOIN organization_unit ou ON ou.id = COALESCE(a.installed_organization_unit_id, a.owner_organization_unit_id)
          WHERE sc.archived_at IS NULL
            AND sc.scheduled_at IS NOT NULL
            AND sc.status NOT IN ('closed', 'cancelled')
@@ -680,6 +703,7 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
         subject: string;
         scheduled_at: string;
         owner_account_id: number;
+        organization_name: string | null;
       }>();
 
     if (rows.results.length === 0) {
@@ -694,11 +718,12 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
           continue;
         }
         const dedupKey = `service_schedule:case:${row.id}:at:${row.scheduled_at}`;
+        const orgPrefix = row.organization_name ? `【${row.organization_name}】` : '';
         const created = await ctx.notifications.createIfAbsent({
           recipientAccountId: row.owner_account_id,
           type: 'service_schedule',
           title: '售后预约提醒',
-          message: `售后事件 ${row.case_no}「${row.subject}」将于明日预约处理`,
+          message: `${orgPrefix}售后事件 ${row.case_no}「${row.subject}」将于明日预约处理`,
           entityType: 'service_case',
           entityId: row.id,
           dedupKey,

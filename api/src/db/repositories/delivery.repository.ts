@@ -6,6 +6,7 @@ import type {
   DeliveryOrderQuery,
   ReceiveDeliveryOrderInput,
   ReverseDeliveryOrderInput,
+  UpdateDeliveryOrderInput,
 } from '@ruiding/shared';
 import { beijingToday } from '@ruiding/shared';
 import { normalizeSerial } from '../../lib/asset-normalize';
@@ -73,6 +74,14 @@ type ContractItemRow = {
   inventory_mode: string | null;
 };
 type ActionReplay = { entityId: number; payload: unknown };
+
+/** 数量批次出库计划：单个批次要扣减的在手量与锁定占用，以及需要按量核销的分配行。 */
+interface BatchDeduction {
+  batchId: number;
+  quantity: number;
+  lockedQuantity: number;
+  allocations: Array<{ id: number; quantity: number }>;
+}
 
 export class DeliveryRepository {
   constructor(private readonly db: D1Database) {}
@@ -499,6 +508,71 @@ export class DeliveryRepository {
     return options;
   }
 
+  /**
+   * 数量批次出库计划：先按 FIFO 核销本合同明细的有效锁定，不足部分按 FIFO 用合格在库余额补足。
+   * 现货仍不足时只扣减已存在的部分，不阻断发货。
+   */
+  private async planBatchDeduction(
+    productId: number,
+    contractItemId: number,
+    quantity: number,
+  ): Promise<BatchDeduction[]> {
+    const allocations = await this.db
+      .prepare(
+        `SELECT id, inventory_batch_id, allocated_quantity
+         FROM supply_allocation
+         WHERE contract_item_id = ? AND status = 'active'
+           AND allocation_source_type = 'on_hand_batch' AND inventory_batch_id IS NOT NULL
+         ORDER BY id ASC`,
+      )
+      .bind(contractItemId)
+      .all<{ id: number; inventory_batch_id: number; allocated_quantity: number }>();
+
+    const availableBatches = await this.db
+      .prepare(
+        `SELECT id, (on_hand_quantity - allocated_quantity) AS available_quantity
+         FROM inventory_batch
+         WHERE product_id = ?
+           AND custody_status = 'company'
+           AND ownership = 'company'
+           AND quality_status = 'qualified'
+           AND (on_hand_quantity - allocated_quantity) > 0
+         ORDER BY id ASC`,
+      )
+      .bind(productId)
+      .all<{ id: number; available_quantity: number }>();
+
+    const plan = new Map<number, BatchDeduction>();
+    const pick = (batchId: number): BatchDeduction => {
+      let entry = plan.get(batchId);
+      if (!entry) {
+        entry = { batchId, quantity: 0, lockedQuantity: 0, allocations: [] };
+        plan.set(batchId, entry);
+      }
+      return entry;
+    };
+
+    let remaining = quantity;
+    for (const allocation of allocations.results ?? []) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, allocation.allocated_quantity);
+      if (take <= 0) continue;
+      const entry = pick(allocation.inventory_batch_id);
+      entry.quantity += take;
+      entry.lockedQuantity += take;
+      entry.allocations.push({ id: allocation.id, quantity: take });
+      remaining -= take;
+    }
+    for (const batch of availableBatches.results ?? []) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, batch.available_quantity);
+      if (take <= 0) continue;
+      pick(batch.id).quantity += take;
+      remaining -= take;
+    }
+    return [...plan.values()];
+  }
+
   async createDeliveryOrder(
     input: CreateDeliveryOrderInput,
     creatorAccountId: number,
@@ -533,6 +607,8 @@ export class DeliveryRepository {
       quantity: number;
       targetAssetId?: number;
       inventoryItemId?: number;
+      inventoryBatchId?: number;
+      batchPlan?: BatchDeduction[];
       serialNo?: string;
     };
     const resolvedItems: ResolvedItem[] = [];
@@ -732,9 +808,16 @@ export class DeliveryRepository {
           serialNo,
         });
       } else {
+        // 数量批次产品：按 FIFO 生成出库扣减计划（可跨批次分摊）
+        const batchPlan =
+          ci.inventory_mode === 'batch' && ci.product_id
+            ? await this.planBatchDeduction(ci.product_id, item.contractItemId, item.quantity)
+            : [];
         resolvedItems.push({
           contractItemId: item.contractItemId,
           quantity: item.quantity,
+          inventoryBatchId: batchPlan[0]?.batchId,
+          batchPlan,
         });
       }
 
@@ -807,6 +890,29 @@ export class DeliveryRepository {
         conditionParams.push(invId);
       }
 
+      const batchTakes = new Map<number, number>();
+      const allocationTakes = new Map<number, number>();
+      for (const item of resolvedItems) {
+        for (const deduction of item.batchPlan ?? []) {
+          batchTakes.set(deduction.batchId, (batchTakes.get(deduction.batchId) ?? 0) + deduction.quantity);
+          for (const allocation of deduction.allocations) {
+            allocationTakes.set(allocation.id, allocation.quantity);
+          }
+        }
+      }
+      for (const [batchId, take] of batchTakes) {
+        conditions.push(
+          `EXISTS (SELECT 1 FROM inventory_batch WHERE id = ? AND custody_status = 'company' AND ownership = 'company' AND quality_status = 'qualified' AND on_hand_quantity >= ?)`,
+        );
+        conditionParams.push(batchId, take);
+      }
+      for (const [allocationId, take] of allocationTakes) {
+        conditions.push(
+          `EXISTS (SELECT 1 FROM supply_allocation WHERE id = ? AND status = 'active' AND allocated_quantity >= ?)`,
+        );
+        conditionParams.push(allocationId, take);
+      }
+
       statements.push(
         this.actionGuard({
           actorAccountId: creatorAccountId,
@@ -825,12 +931,13 @@ export class DeliveryRepository {
         statements.push(
           this.db.prepare(
             `INSERT INTO delivery_item (
-              delivery_order_id, contract_item_id, target_asset_id, inventory_item_id, quantity, created_at, updated_at
-            ) SELECT id, ?, ?, ?, ?, ?, ? FROM delivery_order WHERE delivery_no = ?`,
+              delivery_order_id, contract_item_id, target_asset_id, inventory_item_id, inventory_batch_id, quantity, created_at, updated_at
+            ) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM delivery_order WHERE delivery_no = ?`,
           ).bind(
             item.contractItemId,
             item.targetAssetId ?? null,
             item.inventoryItemId ?? null,
+            item.inventoryBatchId ?? null,
             item.quantity,
             now,
             now,
@@ -899,19 +1006,50 @@ export class DeliveryRepository {
             );
           }
         } else {
-          // 数量批次或非库存服务：消费该合同明细对应的有效批次分配
-          statements.push(
-            this.db.prepare(
-              `UPDATE supply_allocation
-               SET status = 'consumed', updated_at = ?
-               WHERE id IN (
-                 SELECT id FROM supply_allocation
-                 WHERE contract_item_id = ? AND status = 'active'
-                 ORDER BY id ASC
-                 LIMIT ?
-               )`,
-            ).bind(now, item.contractItemId, item.quantity),
-          );
+          // 数量批次：按 FIFO 扣减批次在手量、按量核销锁定分配并记录出库流水
+          for (const deduction of item.batchPlan ?? []) {
+            statements.push(
+              this.db.prepare(
+                `UPDATE inventory_batch
+                 SET on_hand_quantity = on_hand_quantity - ?,
+                     allocated_quantity = MAX(0, allocated_quantity - ?),
+                     row_version = row_version + 1, updated_at = ?
+                 WHERE id = ? AND on_hand_quantity >= ?`,
+              ).bind(deduction.quantity, deduction.lockedQuantity, now, deduction.batchId, deduction.quantity),
+              this.db.prepare(
+                `INSERT INTO inventory_movement (
+                  movement_type, inventory_batch_id, quantity,
+                  from_custody_status, to_custody_status,
+                  reference_type, reference_id,
+                  created_by_account_id, created_at
+                ) VALUES (
+                  'issue', ?, ?,
+                  'company', 'customer',
+                  'delivery_order', (SELECT id FROM delivery_order WHERE delivery_no = ?),
+                  ?, ?
+                )`,
+              ).bind(deduction.batchId, deduction.quantity, deliveryNo, creatorAccountId, now),
+            );
+            for (const allocation of deduction.allocations) {
+              // 分配行不允许出现 0 数量：整行核销时保留数量并置为 consumed，部分核销才扣减数量
+              statements.push(
+                this.db.prepare(
+                  `UPDATE supply_allocation
+                   SET allocated_quantity = CASE WHEN allocated_quantity > ? THEN allocated_quantity - ? ELSE allocated_quantity END,
+                       status = CASE WHEN allocated_quantity > ? THEN status ELSE 'consumed' END,
+                       updated_at = ?
+                   WHERE id = ? AND status = 'active' AND allocated_quantity >= ?`,
+                ).bind(
+                  allocation.quantity,
+                  allocation.quantity,
+                  allocation.quantity,
+                  now,
+                  allocation.id,
+                  allocation.quantity,
+                ),
+              );
+            }
+          }
         }
       }
 
@@ -1045,6 +1183,96 @@ export class DeliveryRepository {
     }
   }
 
+  async updateDeliveryOrder(
+    id: number,
+    input: UpdateDeliveryOrderInput,
+    actorAccountId: number,
+  ): Promise<{ ok: boolean; rowVersion: number }> {
+    const order = await this.db
+      .prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
+      .bind(id)
+      .first<DeliveryOrderRow>();
+    if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
+    if (['cancelled', 'reversed'].includes(order.status)) {
+      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '已作废或已冲销的发货记录不可修改');
+    }
+    if (order.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
+    }
+
+    const now = new Date().toISOString();
+    const newShippedDate = input.shippedDate !== undefined ? input.shippedDate : order.shipped_date;
+    const newCarrierName = input.carrierName !== undefined ? (input.carrierName || null) : order.carrier_name;
+    const newTrackingNo = input.trackingNo !== undefined ? (input.trackingNo || null) : order.tracking_no;
+    const newRecipientName = input.recipientName !== undefined ? (input.recipientName || null) : order.recipient_name;
+    const newRecipientPhone = input.recipientPhone !== undefined ? (input.recipientPhone || null) : order.recipient_phone;
+    const newShippingAddress = input.shippingAddress !== undefined ? (input.shippingAddress || null) : order.shipping_address;
+    const newRemark = input.remark !== undefined ? (input.remark || null) : order.remark;
+
+    const statements: D1PreparedStatement[] = [
+      this.actionGuard({
+        actorAccountId,
+        action: 'delivery_order.update',
+        conditions: [
+          `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status NOT IN ('cancelled', 'reversed'))`,
+        ],
+        conditionParams: [id, input.rowVersion],
+        requestId: `delivery:update:${id}:${input.rowVersion}:${Date.now()}`,
+        entityIdParams: [id],
+        after: {
+          shippedDate: newShippedDate,
+          carrierName: newCarrierName,
+          trackingNo: newTrackingNo,
+          recipientName: newRecipientName,
+          recipientPhone: newRecipientPhone,
+          shippingAddress: newShippingAddress,
+          remark: newRemark,
+        },
+        now,
+      }),
+      this.db.prepare(
+        `UPDATE delivery_order
+         SET shipped_date = ?,
+             carrier_name = ?,
+             tracking_no = ?,
+             recipient_name = ?,
+             recipient_phone = ?,
+             shipping_address = ?,
+             remark = ?,
+             row_version = row_version + 1,
+             updated_at = ?
+         WHERE id = ? AND row_version = ? AND status NOT IN ('cancelled', 'reversed')`,
+      ).bind(
+        newShippedDate,
+        newCarrierName,
+        newTrackingNo,
+        newRecipientName,
+        newRecipientPhone,
+        newShippingAddress,
+        newRemark,
+        now,
+        id,
+        input.rowVersion,
+      ),
+    ];
+
+    if (newShippedDate && newShippedDate !== order.shipped_date) {
+      statements.push(
+        this.db.prepare(
+          `UPDATE asset
+           SET delivery_date = ?, updated_at = ?
+           WHERE id IN (
+             SELECT target_asset_id FROM delivery_item
+             WHERE delivery_order_id = ? AND target_asset_id IS NOT NULL
+           ) AND archived_at IS NULL`,
+        ).bind(newShippedDate, now, id),
+      );
+    }
+
+    await runGuardedBatch(this.db, statements);
+    return { ok: true, rowVersion: order.row_version + 1 };
+  }
+
   async cancelDeliveryOrder(id: number, input: CancelDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
     const order = await this.db
       .prepare(`SELECT status, row_version FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
@@ -1106,6 +1334,18 @@ export class DeliveryRepository {
     const items = itemResult.results ?? [];
     const now = new Date().toISOString();
 
+    // 批次出库实际上账依据不可变流水：一个发货单可能跨多个批次分摊
+    const batchIssueRows = await this.db
+      .prepare(
+        `SELECT inventory_batch_id, SUM(quantity) AS quantity
+         FROM inventory_movement
+         WHERE reference_type = 'delivery_order' AND reference_id = ?
+           AND movement_type = 'issue' AND inventory_batch_id IS NOT NULL
+         GROUP BY inventory_batch_id`,
+      )
+      .bind(id)
+      .all<{ inventory_batch_id: number; quantity: number }>();
+
     const conditions = [
       `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status = 'shipped' AND archived_at IS NULL)`,
       `NOT EXISTS (SELECT 1 FROM delivery_receipt WHERE delivery_order_id = ?)`,
@@ -1132,6 +1372,11 @@ export class DeliveryRepository {
         );
         conditionParams.push(item.target_asset_id, item.contract_item_id);
       }
+    }
+
+    for (const row of batchIssueRows.results ?? []) {
+      conditions.push(`EXISTS (SELECT 1 FROM inventory_batch WHERE id = ?)`);
+      conditionParams.push(row.inventory_batch_id);
     }
 
     const statements: D1PreparedStatement[] = [
@@ -1161,6 +1406,19 @@ export class DeliveryRepository {
     ];
 
     const batchTotals = new Map<number, number>();
+    for (const row of batchIssueRows.results ?? []) {
+      batchTotals.set(row.inventory_batch_id, row.quantity);
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO inventory_movement (
+              movement_type, inventory_batch_id, quantity, from_custody_status, to_custody_status,
+              reference_type, reference_id, created_by_account_id, created_at
+            ) VALUES ('reversal', ?, ?, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
+          )
+          .bind(row.inventory_batch_id, row.quantity, id, actorAccountId, now),
+      );
+    }
 
     for (const item of items) {
       if (item.inventory_item_id) {
@@ -1206,18 +1464,6 @@ export class DeliveryRepository {
               .bind(now, item.target_asset_id, item.inventory_item_id),
           );
         }
-      } else if (item.inventory_batch_id) {
-        batchTotals.set(item.inventory_batch_id, (batchTotals.get(item.inventory_batch_id) ?? 0) + item.quantity);
-        statements.push(
-          this.db
-            .prepare(
-              `INSERT INTO inventory_movement (
-                movement_type, inventory_batch_id, quantity, from_custody_status, to_custody_status,
-                reference_type, reference_id, created_by_account_id, created_at
-              ) VALUES ('reversal', ?, ?, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
-            )
-            .bind(item.inventory_batch_id, item.quantity, id, actorAccountId, now),
-        );
       } else {
         // New-style delivery line: item.target_asset_id does NOT clear serial_no!
         if (item.target_asset_id) {
@@ -1261,6 +1507,15 @@ export class DeliveryRepository {
     }
 
     await runGuardedBatch(this.db, statements, '发货记录或下游事实已变化，请刷新后重试');
+
+    // 冲销后待发数量恢复，为仍在履约的合同重新锁定批次现货
+    const contract = await this.db
+      .prepare(`SELECT status FROM contract WHERE id = ?`)
+      .bind(order.contract_id)
+      .first<{ status: string }>();
+    if (contract && ['signed', 'performing'].includes(contract.status)) {
+      await autoLockStockForContract(this.db, order.contract_id, now);
+    }
     return true;
   }
 }

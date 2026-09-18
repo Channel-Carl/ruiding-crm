@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { ArchiveEntityType, ArchivedRecord } from '@ruiding/shared';
+import { formatBeijingDateTime } from '@ruiding/shared';
 import { listArchivedRecords } from '../../api/system';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -147,7 +148,11 @@ watch([type, q, page, pageSize], load);
           <el-table-column label="补充信息" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.subtitle || '—' }}</template>
           </el-table-column>
-          <el-table-column prop="archivedAt" label="归档时间" width="190" />
+          <el-table-column prop="archivedAt" label="归档时间" width="190">
+            <template #default="{ row }">
+              {{ formatBeijingDateTime(row.archivedAt) }}
+            </template>
+          </el-table-column>
           <el-table-column label="归档人" width="120">
             <template #default="{ row }">{{ row.archivedByName || '系统记录缺失' }}</template>
           </el-table-column>

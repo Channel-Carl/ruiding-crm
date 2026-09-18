@@ -37,7 +37,7 @@ import {
   serviceScheduleInput as formatScheduledInput,
   serviceScheduleUtc,
 } from '../../lib/service-schedule';
-import { beijingDateTimeInput } from '../../lib/beijing-time';
+import { beijingDateTimeInput, formatBeijingDateTime } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 
@@ -200,7 +200,7 @@ const progressSteps = computed<ProgressStep[]>(() => {
 
 function formatDateTime(value: string | null | undefined): string {
   if (!value) return '未填写';
-  return value.replace('T', ' ').slice(0, 16);
+  return formatBeijingDateTime(value, 'minute') || '未填写';
 }
 
 function syncEditForm() {

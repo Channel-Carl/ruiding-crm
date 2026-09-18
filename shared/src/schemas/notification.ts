@@ -14,6 +14,10 @@ export const notificationPublicSchema = z.object({
   readAt: z.string().nullable(),
   resolvedAt: z.string().nullable(),
   createdAt: z.string(),
+  organizationId: z.number().int().positive().nullable().optional(),
+  organizationName: z.string().nullable().optional(),
+  contactId: z.number().int().positive().nullable().optional(),
+  contactName: z.string().nullable().optional(),
 });
 export type NotificationPublic = z.infer<typeof notificationPublicSchema>;
 

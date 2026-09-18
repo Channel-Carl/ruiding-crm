@@ -397,30 +397,40 @@ async function onVerifyBatch(id: number) {
           style="width: 100%"
           empty-text="暂无数量批次库存"
         >
-          <el-table-column prop="batchNo" label="批次编号" min-width="160">
+          <el-table-column prop="batchNo" label="批次编号" min-width="150">
             <template #default="{ row }">
               <strong>{{ row.batchNo }}</strong>
             </template>
           </el-table-column>
+          <el-table-column prop="brand" label="品牌" min-width="120">
+            <template #default="{ row }">
+              {{ row.brand || '-' }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="model" label="产品型号" min-width="140">
+            <template #default="{ row }">
+              {{ row.model || '-' }}
+            </template>
+          </el-table-column>
           <el-table-column prop="productName" label="产品名称" min-width="160" />
-          <el-table-column label="在库数量" width="120" align="right">
+          <el-table-column label="在库数量" width="110" align="right">
             <template #default="{ row }">
               {{ row.onHandQuantity }} {{ row.productUnit || '件' }}
             </template>
           </el-table-column>
-          <el-table-column label="占用数量" width="120" align="right">
+          <el-table-column label="占用数量" width="110" align="right">
             <template #default="{ row }">
               {{ row.allocatedQuantity }} {{ row.productUnit || '件' }}
             </template>
           </el-table-column>
-          <el-table-column label="可用数量" width="120" align="right">
+          <el-table-column label="可用数量" width="110" align="right">
             <template #default="{ row }">
               <strong :style="{ color: row.availableQuantity > 0 ? '#67C23A' : '#909399' }">
                 {{ row.availableQuantity }} {{ row.productUnit || '件' }}
               </strong>
             </template>
           </el-table-column>
-          <el-table-column label="保管位置" min-width="120">
+          <el-table-column label="保管位置" min-width="110">
             <template #default="{ row }">
               {{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.custodyStatus) }}
             </template>
@@ -432,7 +442,7 @@ async function onVerifyBatch(id: number) {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column label="操作" width="110" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="onVerifyBatch(row.id)">
                 核对流水

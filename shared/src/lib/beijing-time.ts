@@ -1,14 +1,45 @@
 const TIME_ZONE = 'Asia/Shanghai';
 const DAY_MS = 86_400_000;
 
+function parseUtcDate(value: string): Date {
+  let str = value.trim();
+  if (str.includes(' ') && !str.includes('T')) {
+    str = str.replace(' ', 'T');
+  }
+  if (!str.endsWith('Z') && !/[+-]\d{2}(:\d{2})?$/.test(str)) {
+    str = `${str}Z`;
+  }
+  return new Date(str);
+}
+
 /** Beijing calendar date (YYYY-MM-DD) for a UTC ISO timestamp. */
 export function beijingCalendarDate(utcIso: string): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE }).format(new Date(utcIso));
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE }).format(parseUtcDate(utcIso));
 }
 
 /** Today's Beijing calendar date for a UTC instant (defaults to now). */
 export function beijingToday(utcIso = new Date().toISOString()): string {
   return beijingCalendarDate(utcIso);
+}
+
+/** Format a UTC instant for Beijing datetime display (`YYYY-MM-DD HH:mm:ss` or `YYYY-MM-DD HH:mm`). */
+export function formatBeijingDateTime(
+  utcIso: string | null | undefined,
+  precision: 'minute' | 'second' = 'second',
+): string {
+  if (!utcIso) return '';
+  const date = parseUtcDate(utcIso);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: precision === 'second' ? '2-digit' : undefined,
+    hourCycle: 'h23',
+  }).format(date);
 }
 
 /** UTC instant for the start of a Beijing business date (inclusive). */

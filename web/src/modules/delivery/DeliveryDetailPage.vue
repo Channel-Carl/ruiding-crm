@@ -7,6 +7,7 @@ import {
   receiveDeliveryOrder,
   cancelDeliveryOrder,
   reverseDeliveryOrder,
+  updateDeliveryOrder,
   type DeliveryOrderDetailData,
 } from '../../api/delivery';
 import { DELIVERY_ORDER_STATUS_LABELS, beijingToday } from '@ruiding/shared';
@@ -149,6 +150,57 @@ async function handleReverse() {
   }
 }
 
+const showEditDialog = ref(false);
+const editSaving = ref(false);
+const editForm = ref({
+  shippedDate: '',
+  carrierName: '',
+  trackingNo: '',
+  recipientName: '',
+  recipientPhone: '',
+  shippingAddress: '',
+  remark: '',
+});
+
+function openEditDialog() {
+  if (!data.value) return;
+  const o = data.value.order;
+  editForm.value = {
+    shippedDate: o.shipped_date || '',
+    carrierName: o.carrier_name || '',
+    trackingNo: o.tracking_no || '',
+    recipientName: o.recipient_name || '',
+    recipientPhone: o.recipient_phone || '',
+    shippingAddress: o.shipping_address || '',
+    remark: o.remark || '',
+  };
+  showEditDialog.value = true;
+}
+
+async function submitEdit() {
+  if (!data.value) return;
+  editSaving.value = true;
+  try {
+    await updateDeliveryOrder(deliveryId, {
+      shippedDate: editForm.value.shippedDate || undefined,
+      carrierName: editForm.value.carrierName.trim() || null,
+      trackingNo: editForm.value.trackingNo.trim() || null,
+      recipientName: editForm.value.recipientName.trim() || null,
+      recipientPhone: editForm.value.recipientPhone.trim() || null,
+      shippingAddress: editForm.value.shippingAddress.trim() || null,
+      remark: editForm.value.remark.trim() || null,
+      rowVersion: data.value.order.row_version,
+    });
+    ElMessage.success('发货信息已保存');
+    showEditDialog.value = false;
+    await loadData();
+  } catch (err: any) {
+    ElMessage.error(err.message || '保存发货信息失败');
+  } finally {
+    editSaving.value = false;
+  }
+}
+
 onMounted(() => {
   loadData();
 });
@@ -189,6 +241,13 @@ onMounted(() => {
           </div>
 
           <div v-if="authStore.canEdit('delivery')" class="action-buttons">
+            <el-button
+              v-if="!['cancelled', 'reversed'].includes(data.order.status)"
+              plain
+              @click="openEditDialog"
+            >
+              编辑物流信息
+            </el-button>
             <el-button
               v-if="data.order.status === 'shipped'"
               type="success"
@@ -311,6 +370,43 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <!-- 编辑物流与收件信息 -->
+    <el-dialog v-model="showEditDialog" title="编辑物流与收件信息" width="560px">
+      <el-form label-width="90px">
+        <el-form-item label="发货日期">
+          <el-date-picker
+            v-model="editForm.shippedDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="选择日期"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="物流承运商">
+          <el-input v-model="editForm.carrierName" placeholder="如顺丰速运" />
+        </el-form-item>
+        <el-form-item label="物流单号">
+          <el-input v-model="editForm.trackingNo" placeholder="快递单号" />
+        </el-form-item>
+        <el-form-item label="收件人">
+          <el-input v-model="editForm.recipientName" placeholder="姓名" />
+        </el-form-item>
+        <el-form-item label="联系电话">
+          <el-input v-model="editForm.recipientPhone" placeholder="收件联系电话" />
+        </el-form-item>
+        <el-form-item label="收件地址">
+          <el-input v-model="editForm.shippingAddress" placeholder="收件地址" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="editForm.remark" type="textarea" :rows="2" placeholder="发货备注" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showEditDialog = false">取消</el-button>
+        <el-button type="primary" :loading="editSaving" @click="submitEdit">保存</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 签收确认弹窗 -->
     <el-dialog v-model="showReceiveDialog" title="客户签收登记" width="600px">

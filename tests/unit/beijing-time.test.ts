@@ -7,6 +7,7 @@ import {
   beijingDayEndExclusiveUtc,
   beijingDayStartUtc,
   beijingToday,
+  formatBeijingDateTime,
   isSameBeijingDay,
 } from '@ruiding/shared';
 
@@ -48,5 +49,19 @@ describe('beijing time helpers', () => {
   it('adds months on business dates without timezone drift', () => {
     expect(addMonthsToBusinessDate('2026-01-31', 1)).toBe('2026-02-28');
     expect(addMonthsToBusinessDate('2025-12-15', 2)).toBe('2026-02-15');
+  });
+
+  it('formats UTC ISO timestamps into Beijing wall time with second or minute precision', () => {
+    // 07:20:49 UTC -> 15:20:49 Beijing time (+8 hours)
+    expect(formatBeijingDateTime('2026-09-18T07:20:49.000Z')).toBe('2026-09-18 15:20:49');
+    expect(formatBeijingDateTime('2026-09-18T07:20:49.000Z', 'minute')).toBe('2026-09-18 15:20');
+    // Across day boundary: 18:30:00 UTC on 9-18 -> 02:30:00 on 9-19 in Beijing
+    expect(formatBeijingDateTime('2026-09-18T18:30:00.000Z', 'minute')).toBe('2026-09-19 02:30');
+    // SQLite format without T / Z
+    expect(formatBeijingDateTime('2026-09-18 07:20:49', 'minute')).toBe('2026-09-18 15:20');
+    // Empty or invalid input
+    expect(formatBeijingDateTime(null)).toBe('');
+    expect(formatBeijingDateTime(undefined)).toBe('');
+    expect(formatBeijingDateTime('invalid')).toBe('');
   });
 });

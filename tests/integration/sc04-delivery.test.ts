@@ -44,6 +44,70 @@ async function createTestSession(
   return tokenRaw;
 }
 
+/** 建一条已发货记录（含合同、产品、明细、设备），供「发货记录后期修改」用例复用。 */
+async function seedShippedOrder(
+  adminToken: string,
+  opts: {
+    contractNo: string;
+    model: string;
+    serialNo: string;
+    shippedDate: string;
+    idempotencyKey: string;
+    carrierName?: string;
+  },
+): Promise<{ contractId: number; itemId: number; deliveryId: number }> {
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO organization_unit (id, name, normalized_name, type, created_at, updated_at)
+    VALUES (9940, '清华大学生命科学馆', '清华大学生命科学馆', 'department', '${NOW}', '${NOW}')
+  `).run();
+
+  const productId = (await env.DB.prepare(`
+    INSERT INTO product (brand, brand_normalized, model, model_normalized, name, category, inventory_mode, unit, creates_customer_asset, is_active, row_version, created_at, updated_at)
+    VALUES ('RD', 'RD', ?, ?, '发货修改测试仪', 'chromatograph', 'serial', '台', 1, 1, 1, '${NOW}', '${NOW}')
+    RETURNING id
+  `).bind(opts.model, opts.model).first<{ id: number }>())!.id;
+
+  const contractId = (await env.DB.prepare(`
+    INSERT INTO contract (contract_no, title, status, amount_cents, actual_amount_cents, owner_account_id, created_by_account_id, sign_date, row_version, created_at, updated_at)
+    VALUES ('${opts.contractNo}', '发货记录修改测试合同', 'performing', 5000000, 5000000, 8841, 8841, '2026-09-01', 1, '${NOW}', '${NOW}')
+    RETURNING id
+  `).first<{ id: number }>())!.id;
+
+  const itemId = (await env.DB.prepare(`
+    INSERT INTO contract_item (contract_id, seq_no, product_id, brand_snapshot, model_snapshot, description, quantity, unit_price_cents, amount_cents, created_at, updated_at)
+    VALUES (?, 1, ?, 'RD', ?, '高效色谱仪', 1, 5000000, 5000000, '${NOW}', '${NOW}')
+    RETURNING id
+  `).bind(contractId, productId, opts.model).first<{ id: number }>())!.id;
+
+  const assetId = (await env.DB.prepare(`
+    INSERT INTO asset (source_type, contract_item_id, brand, brand_normalized, model, model_normalized, serial_no, serial_no_normalized, owner_organization_unit_id, installed_organization_unit_id, quantity, lifecycle_status, row_version, created_at, updated_at)
+    VALUES ('our_contract', ?, 'RD', 'rd', ?, ?, ?, ?, 9940, 9940, 1, 'planned', 1, '${NOW}', '${NOW}')
+    RETURNING id
+  `).bind(itemId, opts.model, opts.model, opts.serialNo, opts.serialNo.toLowerCase()).first<{ id: number }>())!.id;
+
+  const createRes = await call('/api/v1/deliveries', {
+    method: 'POST',
+    headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    body: JSON.stringify({
+      contractId,
+      shippedDate: opts.shippedDate,
+      carrierName: opts.carrierName ?? '顺丰速运',
+      trackingNo: 'SF0000001',
+      recipientName: '原收件人',
+      recipientPhone: '13900000000',
+      shippingAddress: '原收件地址',
+      remark: '原备注',
+      idempotencyKey: opts.idempotencyKey,
+      items: [{ contractItemId: itemId, targetAssetId: assetId, quantity: 1 }],
+    }),
+  });
+  if (createRes.status !== 201) {
+    throw new Error(`seedShippedOrder 建单失败: ${createRes.status} ${await createRes.text()}`);
+  }
+  const deliveryId = ((await createRes.json()) as any).data.id;
+  return { contractId, itemId, deliveryId };
+}
+
 describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集成测试', () => {
   it('验证 migration 0021 应用后外键检查为 0', async () => {
     const fkErrors = await foreignKeyCheck(env.DB);
@@ -623,7 +687,7 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
     // 2. 准备合同
     const contract = await env.DB.prepare(`
       INSERT INTO contract (contract_no, title, status, amount_cents, actual_amount_cents, owner_account_id, created_by_account_id, sign_date, row_version, created_at, updated_at)
-      VALUES ('RD260901846', 'SC04 批次与服务发货测试合同', 'performing', 80000, 80000, 8841, 8841, '2026-09-01', 1, '${NOW}', '${NOW}')
+      VALUES ('RD260901870', 'SC04 批次与服务发货测试合同', 'performing', 80000, 80000, 8841, 8841, '2026-09-01', 1, '${NOW}', '${NOW}')
       RETURNING id
     `).first<{ id: number }>();
     const contractId = contract!.id;
@@ -1203,5 +1267,480 @@ describe('SC-04: 交付履约、设备绑定、发货冲销与旧发货切换集
     `).bind(ci1Id).all();
     expect(contract1AllocsNonInv.results).toHaveLength(0);
   });
-});
 
+  it('发货记录后期修改：物流与收件信息落库，版本自增并写审计', async () => {
+    const adminToken = 'token_sc04_admin';
+    const { contractId, deliveryId } = await seedShippedOrder(adminToken, {
+      contractNo: 'RD260901876',
+      model: 'SC04-EDIT-FULL',
+      serialNo: 'SN-SC04-EDIT-1',
+      shippedDate: '2026-09-12',
+      idempotencyKey: 'sc04-edit-full',
+    });
+
+    const res = await call(`/api/v1/deliveries/${deliveryId}`, {
+      method: 'PATCH',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({
+        carrierName: '中通快递',
+        trackingNo: 'ZT99008811',
+        recipientName: '李工',
+        recipientPhone: '13700001111',
+        shippingAddress: '北京大学物理楼302',
+        remark: '改由中通补发',
+        rowVersion: 1,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.data.ok).toBe(true);
+    expect(body.data.rowVersion).toBe(2);
+
+    const row = await env.DB.prepare('SELECT * FROM delivery_order WHERE id = ?')
+      .bind(deliveryId).first<any>();
+    expect(row.carrier_name).toBe('中通快递');
+    expect(row.tracking_no).toBe('ZT99008811');
+    expect(row.recipient_name).toBe('李工');
+    expect(row.recipient_phone).toBe('13700001111');
+    expect(row.shipping_address).toBe('北京大学物理楼302');
+    expect(row.remark).toBe('改由中通补发');
+    // 未提交发货日期时不改动原值
+    expect(row.shipped_date).toBe('2026-09-12');
+    expect(row.row_version).toBe(2);
+
+    // 合同详情侧读取到最新值
+    const detail = ((await (await call(`/api/v1/contracts/${contractId}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    })).json()) as any).data;
+    const shipment = detail.shipments.find((s: any) => s.id === deliveryId);
+    expect(shipment.carrierName).toBe('中通快递');
+    expect(shipment.recipientPhone).toBe('13700001111');
+    expect(shipment.rowVersion).toBe(2);
+
+    const audit = await env.DB.prepare(
+      `SELECT * FROM audit_log WHERE action = 'delivery_order.update' AND entity_id = ?`,
+    ).bind(deliveryId).first<any>();
+    expect(audit).toBeDefined();
+    expect(audit.entity_type).toBe('delivery_order');
+    expect(JSON.parse(audit.after_json).carrierName).toBe('中通快递');
+    expect(JSON.parse(audit.after_json).shippedDate).toBe('2026-09-12');
+  });
+
+  it('修改发货日期：关联设备交付日期同步更新', async () => {
+    const adminToken = 'token_sc04_admin';
+    const { contractId, itemId, deliveryId } = await seedShippedOrder(adminToken, {
+      contractNo: 'RD260901871',
+      model: 'SC04-EDIT-DATE',
+      serialNo: 'SN-SC04-EDIT-2',
+      shippedDate: '2026-09-12',
+      idempotencyKey: 'sc04-edit-date',
+    });
+    // 该发货单外的另一台设备，其交付日期不应被牵连
+    const otherAssetId = (await env.DB.prepare(`
+      INSERT INTO asset (source_type, contract_item_id, brand, brand_normalized, model, model_normalized,
+        serial_no, serial_no_normalized, owner_organization_unit_id, installed_organization_unit_id,
+        quantity, lifecycle_status, row_version, created_at, updated_at)
+      VALUES ('our_contract', ?, 'RD', 'rd', 'SC04-EDIT-DATE', 'sc04-edit-date',
+        'SN-SC04-EDIT-OTHER', 'sn-sc04-edit-other', 9940, 9940, 1, 'planned', 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).bind(itemId).first<{ id: number }>())!.id;
+
+    const res = await call(`/api/v1/deliveries/${deliveryId}`, {
+      method: 'PATCH',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ shippedDate: '2026-09-20', rowVersion: 1 }),
+    });
+    expect(res.status).toBe(200);
+
+    const bound = await env.DB.prepare('SELECT delivery_date, serial_no FROM asset WHERE id = ?')
+      .bind((await env.DB.prepare('SELECT target_asset_id FROM delivery_item WHERE delivery_order_id = ?')
+        .bind(deliveryId).first<any>())!.target_asset_id).first<any>();
+    expect(bound.delivery_date).toBe('2026-09-20');
+    expect(bound.serial_no).toBe('SN-SC04-EDIT-2');
+
+    const untouched = await env.DB.prepare('SELECT delivery_date FROM asset WHERE id = ?')
+      .bind(otherAssetId).first<any>();
+    expect(untouched.delivery_date).toBeNull();
+
+    // 合同侧发货日期同步可见
+    const detail = ((await (await call(`/api/v1/contracts/${contractId}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    })).json()) as any).data;
+    expect(detail.shipments.find((s: any) => s.id === deliveryId).shippedAt).toBe('2026-09-20');
+  });
+
+  it('并发保护：陈旧 rowVersion 修改被拦截且不写入任何字段', async () => {
+    const adminToken = 'token_sc04_admin';
+    const { deliveryId } = await seedShippedOrder(adminToken, {
+      contractNo: 'RD260901872',
+      model: 'SC04-EDIT-STALE',
+      serialNo: 'SN-SC04-EDIT-3',
+      shippedDate: '2026-09-12',
+      idempotencyKey: 'sc04-edit-stale',
+    });
+
+    const before = await env.DB.prepare('SELECT carrier_name, row_version FROM delivery_order WHERE id = ?')
+      .bind(deliveryId).first<any>();
+    const auditBefore = await env.DB.prepare(
+      `SELECT COUNT(*) AS c FROM audit_log WHERE action = 'delivery_order.update' AND entity_id = ?`,
+    ).bind(deliveryId).first<any>();
+
+    const res = await call(`/api/v1/deliveries/${deliveryId}`, {
+      method: 'PATCH',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ carrierName: '不应生效', rowVersion: 99 }),
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as any).error.code).toBe('STALE_WRITE');
+
+    const after = await env.DB.prepare('SELECT carrier_name, row_version FROM delivery_order WHERE id = ?')
+      .bind(deliveryId).first<any>();
+    expect(after.carrier_name).toBe(before.carrier_name);
+    expect(after.row_version).toBe(before.row_version);
+    const auditAfter = await env.DB.prepare(
+      `SELECT COUNT(*) AS c FROM audit_log WHERE action = 'delivery_order.update' AND entity_id = ?`,
+    ).bind(deliveryId).first<any>();
+    expect(auditAfter!.c).toBe(auditBefore!.c);
+  });
+
+  it('终态保护：已冲销的发货记录不可修改', async () => {
+    const adminToken = 'token_sc04_admin';
+    const reversed = await seedShippedOrder(adminToken, {
+      contractNo: 'RD260901873',
+      model: 'SC04-EDIT-REV',
+      serialNo: 'SN-SC04-EDIT-5',
+      shippedDate: '2026-09-12',
+      idempotencyKey: 'sc04-edit-rev',
+    });
+
+    const reverseRes = await call(`/api/v1/deliveries/${reversed.deliveryId}/reverse`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ reason: '发货误录', rowVersion: 1 }),
+    });
+    expect(reverseRes.status).toBe(200);
+
+    const res = await call(`/api/v1/deliveries/${reversed.deliveryId}`, {
+      method: 'PATCH',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ carrierName: '不应生效', rowVersion: 1 }),
+    });
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as any).error.code).toBe('DELIVERY_ORDER_STATUS_INVALID');
+    const row = await env.DB.prepare('SELECT carrier_name FROM delivery_order WHERE id = ?')
+      .bind(reversed.deliveryId).first<any>();
+    expect(row.carrier_name).not.toBe('不应生效');
+
+    const missing = await call('/api/v1/deliveries/999999', {
+      method: 'PATCH',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ carrierName: 'X', rowVersion: 1 }),
+    });
+    expect(missing.status).toBe(404);
+  });
+
+  it('权限卡点：无 delivery 编辑权限的账号修改发货信息返回 403', async () => {
+    const adminToken = 'token_sc04_admin';
+    const { deliveryId } = await seedShippedOrder(adminToken, {
+      contractNo: 'RD260901875',
+      model: 'SC04-EDIT-PERM',
+      serialNo: 'SN-SC04-EDIT-6',
+      shippedDate: '2026-09-12',
+      idempotencyKey: 'sc04-edit-perm',
+      carrierName: 'ZTO-原承运商',
+    });
+
+    const userToken = await createTestSession(env.DB, 8840, 'token_sc04_user_edit');
+    const res = await call(`/api/v1/deliveries/${deliveryId}`, {
+      method: 'PATCH',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${userToken}` },
+      body: JSON.stringify({ carrierName: '顺丰速运', rowVersion: 1 }),
+    });
+    expect(res.status).toBe(403);
+
+    const row = await env.DB.prepare('SELECT carrier_name, row_version FROM delivery_order WHERE id = ?')
+      .bind(deliveryId).first<any>();
+    expect(row.carrier_name).toBe('ZTO-原承运商');
+    expect(row.row_version).toBe(1);
+  });
+
+  it('数量批次入库自动锁定待履约合同 -> 发货扣减在库与占用并写出库流水 -> 冲销恢复在库与占用', async () => {
+    const adminToken = 'token_sc04_admin';
+
+    // 1. 数量批次产品 + 履约中合同明细（数量 3，入库前无任何库存）
+    const prod = await env.DB.prepare(`
+      INSERT INTO product (brand, brand_normalized, model, model_normalized, name, category, inventory_mode, unit, creates_customer_asset, is_active, row_version, created_at, updated_at)
+      VALUES ('RD-BATCH2', 'rd-batch2', 'BATCH-LOCK-1', 'batch-lock-1', '批次锁定测试耗材', 'consumable', 'batch', '包', 0, 1, 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>();
+    const productId = prod!.id;
+
+    const contract = await env.DB.prepare(`
+      INSERT INTO contract (contract_no, title, status, amount_cents, actual_amount_cents, owner_account_id, created_by_account_id, sign_date, row_version, created_at, updated_at)
+      VALUES ('RD260901880', 'SC04 批次锁定与出库测试合同', 'performing', 30000, 30000, 8841, 8841, '2026-09-01', 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>();
+    const contractId = contract!.id;
+
+    const ci = await env.DB.prepare(`
+      INSERT INTO contract_item (contract_id, seq_no, product_id, brand_snapshot, model_snapshot, description, quantity, unit_price_cents, amount_cents, created_at, updated_at)
+      VALUES (?, 1, ?, 'RD-BATCH2', 'BATCH-LOCK-1', '批次锁定测试耗材', 3, 10000, 30000, '${NOW}', '${NOW}')
+      RETURNING id
+    `).bind(contractId, productId).first<{ id: number }>();
+    const contractItemId = ci!.id;
+
+    // 2. 期初建账 2 并确认：批次入库后自动为待履约合同锁定 2（现货不足不阻断）
+    const obRes = await call('/api/v1/inventory/opening-balances', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({
+        productId,
+        inventoryMode: 'batch',
+        quantity: 2,
+        unitCostCents: 5000,
+        inboundDate: '2026-09-18',
+      }),
+    });
+    expect(obRes.status).toBe(201);
+    const obId = ((await obRes.json()) as any).data.id;
+    const confirmRes = await call(`/api/v1/inventory/opening-balances/${obId}/confirm`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({}),
+    });
+    expect(confirmRes.status).toBe(200);
+
+    const batch = await env.DB.prepare(
+      `SELECT id, on_hand_quantity, allocated_quantity FROM inventory_batch WHERE product_id = ?`,
+    )
+      .bind(productId)
+      .first<any>();
+    expect(batch.on_hand_quantity).toBe(2);
+    expect(batch.allocated_quantity).toBe(2);
+
+    const alloc = await env.DB.prepare(
+      `SELECT inventory_batch_id, allocated_quantity, status FROM supply_allocation WHERE contract_item_id = ?`,
+    )
+      .bind(contractItemId)
+      .all<any>();
+    expect(alloc.results).toHaveLength(1);
+    expect(alloc.results[0].inventory_batch_id).toBe(batch.id);
+    expect(alloc.results[0].allocated_quantity).toBe(2);
+    expect(alloc.results[0].status).toBe('active');
+
+    // 库存台账口径：可用 = 在库 2 - 占用 2 = 0
+    const batchList = await call(`/api/v1/inventory/batches?productId=${productId}`, {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+    });
+    const batchListData = ((await batchList.json()) as any).data;
+    expect(batchListData.items[0].onHandQuantity).toBe(2);
+    expect(batchListData.items[0].allocatedQuantity).toBe(2);
+    expect(batchListData.items[0].availableQuantity).toBe(0);
+
+    // 3. 发货 2：扣减在库与占用，写入 delivery_item 批次与出库流水
+    const delRes = await call('/api/v1/deliveries', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({
+        contractId,
+        shippedDate: '2026-09-18',
+        idempotencyKey: 'sc04-batch-lock-delivery-1',
+        items: [{ contractItemId, quantity: 2 }],
+      }),
+    });
+    expect(delRes.status).toBe(201);
+    const deliveryId = ((await delRes.json()) as any).data.id;
+
+    const batchAfterDelivery = await env.DB.prepare(
+      `SELECT on_hand_quantity, allocated_quantity FROM inventory_batch WHERE id = ?`,
+    )
+      .bind(batch.id)
+      .first<any>();
+    expect(batchAfterDelivery.on_hand_quantity).toBe(0);
+    expect(batchAfterDelivery.allocated_quantity).toBe(0);
+
+    const deliveryItem = await env.DB.prepare(
+      `SELECT inventory_batch_id, quantity FROM delivery_item WHERE delivery_order_id = ?`,
+    )
+      .bind(deliveryId)
+      .first<any>();
+    expect(deliveryItem.inventory_batch_id).toBe(batch.id);
+    expect(deliveryItem.quantity).toBe(2);
+
+    const issueMovements = await env.DB.prepare(
+      `SELECT movement_type, inventory_batch_id, quantity FROM inventory_movement
+       WHERE reference_type = 'delivery_order' AND reference_id = ? ORDER BY id ASC`,
+    )
+      .bind(deliveryId)
+      .all<any>();
+    expect(issueMovements.results).toHaveLength(1);
+    expect(issueMovements.results[0].movement_type).toBe('issue');
+    expect(issueMovements.results[0].inventory_batch_id).toBe(batch.id);
+    expect(issueMovements.results[0].quantity).toBe(2);
+
+    // 4. 冲销：在库与占用恢复（待发数量回到 3 后重新锁定 2），写出 reversal 流水
+    const reverseRes = await call(`/api/v1/deliveries/${deliveryId}/reverse`, {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({ reason: '批次出库冲销测试', rowVersion: 1 }),
+    });
+    expect(reverseRes.status).toBe(200);
+
+    const batchAfterReversal = await env.DB.prepare(
+      `SELECT on_hand_quantity, allocated_quantity FROM inventory_batch WHERE id = ?`,
+    )
+      .bind(batch.id)
+      .first<any>();
+    expect(batchAfterReversal.on_hand_quantity).toBe(2);
+    expect(batchAfterReversal.allocated_quantity).toBe(2);
+
+    const reversalMovements = await env.DB.prepare(
+      `SELECT movement_type, inventory_batch_id, quantity FROM inventory_movement
+       WHERE reference_type = 'delivery_order' AND reference_id = ? AND movement_type = 'reversal'`,
+    )
+      .bind(deliveryId)
+      .all<any>();
+    expect(reversalMovements.results).toHaveLength(1);
+    expect(reversalMovements.results[0].inventory_batch_id).toBe(batch.id);
+    expect(reversalMovements.results[0].quantity).toBe(2);
+  });
+
+  it('数量批次跨多批次 FIFO 出库与部分发货：按批次分摊扣减，剩余锁定与可用数量不失真', async () => {
+    const adminToken = 'token_sc04_admin';
+
+    const prod = await env.DB.prepare(`
+      INSERT INTO product (brand, brand_normalized, model, model_normalized, name, category, inventory_mode, unit, creates_customer_asset, is_active, row_version, created_at, updated_at)
+      VALUES ('RD-BATCH3', 'rd-batch3', 'BATCH-FIFO-1', 'batch-fifo-1', '跨批次出库测试耗材', 'consumable', 'batch', '包', 0, 1, 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>();
+    const productId = prod!.id;
+
+    const contract = await env.DB.prepare(`
+      INSERT INTO contract (contract_no, title, status, amount_cents, actual_amount_cents, owner_account_id, created_by_account_id, sign_date, row_version, created_at, updated_at)
+      VALUES ('RD260901881', 'SC04 跨批次出库测试合同', 'performing', 50000, 50000, 8841, 8841, '2026-09-01', 1, '${NOW}', '${NOW}')
+      RETURNING id
+    `).first<{ id: number }>();
+    const contractId = contract!.id;
+
+    const ci = await env.DB.prepare(`
+      INSERT INTO contract_item (contract_id, seq_no, product_id, brand_snapshot, model_snapshot, description, quantity, unit_price_cents, amount_cents, created_at, updated_at)
+      VALUES (?, 1, ?, 'RD-BATCH3', 'BATCH-FIFO-1', '跨批次出库测试耗材', 5, 10000, 50000, '${NOW}', '${NOW}')
+      RETURNING id
+    `).bind(contractId, productId).first<{ id: number }>();
+    const contractItemId = ci!.id;
+
+    const confirmOpeningBalance = async (quantity: number) => {
+      const created = await call('/api/v1/inventory/opening-balances', {
+        method: 'POST',
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+        body: JSON.stringify({
+          productId,
+          inventoryMode: 'batch',
+          quantity,
+          unitCostCents: 5000,
+          inboundDate: '2026-09-18',
+        }),
+      });
+      expect(created.status).toBe(201);
+      const createdId = ((await created.json()) as any).data.id;
+      const confirmed = await call(`/api/v1/inventory/opening-balances/${createdId}/confirm`, {
+        method: 'POST',
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+        body: JSON.stringify({}),
+      });
+      expect(confirmed.status).toBe(200);
+    };
+
+    // 1. 两次入库形成两个批次：第一次锁 2，第二次把剩余 3 锁到新批次
+    await confirmOpeningBalance(2);
+    await confirmOpeningBalance(3);
+
+    const batches = await env.DB.prepare(
+      `SELECT id, on_hand_quantity, allocated_quantity FROM inventory_batch WHERE product_id = ? ORDER BY id ASC`,
+    )
+      .bind(productId)
+      .all<any>();
+    expect(batches.results).toHaveLength(2);
+    const [firstBatch, secondBatch] = batches.results;
+    expect(firstBatch.on_hand_quantity).toBe(2);
+    expect(firstBatch.allocated_quantity).toBe(2);
+    expect(secondBatch.on_hand_quantity).toBe(3);
+    expect(secondBatch.allocated_quantity).toBe(3);
+
+    // 2. 发货 3：跨两个批次按 FIFO 分摊（2 + 1），逐批次扣减并各写一条出库流水
+    const delRes = await call('/api/v1/deliveries', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({
+        contractId,
+        shippedDate: '2026-09-18',
+        idempotencyKey: 'sc04-batch-fifo-delivery-1',
+        items: [{ contractItemId, quantity: 3 }],
+      }),
+    });
+    expect(delRes.status).toBe(201);
+    const deliveryId = ((await delRes.json()) as any).data.id;
+
+    const batchesAfterDelivery = await env.DB.prepare(
+      `SELECT id, on_hand_quantity, allocated_quantity FROM inventory_batch WHERE product_id = ? ORDER BY id ASC`,
+    )
+      .bind(productId)
+      .all<any>();
+    expect(batchesAfterDelivery.results[0].on_hand_quantity).toBe(0);
+    expect(batchesAfterDelivery.results[0].allocated_quantity).toBe(0);
+    expect(batchesAfterDelivery.results[1].on_hand_quantity).toBe(2);
+    expect(batchesAfterDelivery.results[1].allocated_quantity).toBe(2);
+
+    const deliveryItem = await env.DB.prepare(
+      `SELECT inventory_batch_id FROM delivery_item WHERE delivery_order_id = ?`,
+    )
+      .bind(deliveryId)
+      .first<any>();
+    expect(deliveryItem.inventory_batch_id).toBe(firstBatch.id);
+
+    const issueMovements = await env.DB.prepare(
+      `SELECT inventory_batch_id, quantity FROM inventory_movement
+       WHERE reference_type = 'delivery_order' AND reference_id = ? AND movement_type = 'issue'
+       ORDER BY id ASC`,
+    )
+      .bind(deliveryId)
+      .all<any>();
+    expect(issueMovements.results).toHaveLength(2);
+    expect(issueMovements.results[0].inventory_batch_id).toBe(firstBatch.id);
+    expect(issueMovements.results[0].quantity).toBe(2);
+    expect(issueMovements.results[1].inventory_batch_id).toBe(secondBatch.id);
+    expect(issueMovements.results[1].quantity).toBe(1);
+
+    // 剩余锁定不丢失：第二批次占用 2 = 有效分配 2，可用为 0（不得出现"占用但无人锁"的账面失真）
+    const activeAllocations = await env.DB.prepare(
+      `SELECT SUM(allocated_quantity) AS locked FROM supply_allocation WHERE contract_item_id = ? AND status = 'active'`,
+    )
+      .bind(contractItemId)
+      .first<any>();
+    expect(activeAllocations.locked).toBe(2);
+
+    // 3. 剩余 2 继续发货：第二批次扣减至 0，分配核销完毕
+    const delRes2 = await call('/api/v1/deliveries', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${adminToken}` },
+      body: JSON.stringify({
+        contractId,
+        shippedDate: '2026-09-18',
+        idempotencyKey: 'sc04-batch-fifo-delivery-2',
+        items: [{ contractItemId, quantity: 2 }],
+      }),
+    });
+    expect(delRes2.status).toBe(201);
+
+    const batchesFinal = await env.DB.prepare(
+      `SELECT id, on_hand_quantity, allocated_quantity FROM inventory_batch WHERE product_id = ? ORDER BY id ASC`,
+    )
+      .bind(productId)
+      .all<any>();
+    expect(batchesFinal.results[0].on_hand_quantity).toBe(0);
+    expect(batchesFinal.results[0].allocated_quantity).toBe(0);
+    expect(batchesFinal.results[1].on_hand_quantity).toBe(0);
+    expect(batchesFinal.results[1].allocated_quantity).toBe(0);
+  });
+
+});

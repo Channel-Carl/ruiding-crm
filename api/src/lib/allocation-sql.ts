@@ -7,8 +7,8 @@ export interface LockResult {
 
 /**
  * 针对指定合同，按照先进先出（FIFO）原则自动锁定在库合格现货。
- * - 序列号实物（serial）：按入库日期升序（inbound_date ASC, id ASC）锁定 inventory_item；
- * - 数量批次（batch）：按批次 ID 升序（id ASC）锁定 inventory_batch 余额并累加 allocated_quantity。
+ * - 序列号实物（serial）：严禁系统自动锁库，严格由人工在合同产品明细中选定具体序列号保存后锁定；
+ * - 数量批次（batch）：按批次 ID 升序（id ASC）自动锁定 inventory_batch 可用余额并累加 allocated_quantity。
  * 现货不足时不抛错，最大限度锁定当前已有现货。
  */
 export async function autoLockStockForContract(
@@ -16,7 +16,7 @@ export async function autoLockStockForContract(
   contractId: number,
   now: string,
 ): Promise<LockResult> {
-  // 1. 查询该合同下仍有未发货数量且属于 serial 或 batch 的产品明细
+  // 1. 查询该合同下仍有未发货数量且属于数量批次（batch）的产品明细
   const itemRows = await db
     .prepare(
       `SELECT
@@ -25,7 +25,6 @@ export async function autoLockStockForContract(
         ci.quantity AS contract_quantity,
         (${CONTRACT_ITEM_REMAINING_QTY_SQL}) AS remaining_quantity,
         p.inventory_mode,
-        COALESCE(p.creates_customer_asset, 0) AS creates_customer_asset,
         COALESCE((
           SELECT SUM(sa.allocated_quantity)
           FROM supply_allocation sa
@@ -34,7 +33,7 @@ export async function autoLockStockForContract(
       FROM contract_item ci
       JOIN product p ON p.id = ci.product_id
       WHERE ci.contract_id = ?
-        AND (p.inventory_mode IN ('serial', 'batch') OR (p.inventory_mode IS NULL AND p.creates_customer_asset = 1))
+        AND p.inventory_mode = 'batch'
       ORDER BY ci.seq_no ASC, ci.id ASC`,
     )
     .bind(contractId)
@@ -44,7 +43,6 @@ export async function autoLockStockForContract(
       contract_quantity: number;
       remaining_quantity: number;
       inventory_mode: string | null;
-      creates_customer_asset: number;
       active_locked_quantity: number;
     }>();
 
@@ -52,102 +50,94 @@ export async function autoLockStockForContract(
   let lockedBatchesCount = 0;
 
   for (const item of itemRows.results ?? []) {
-    const isSerial =
-      item.inventory_mode === 'serial' ||
-      (item.inventory_mode === null && item.creates_customer_asset === 1);
     const needed = Math.max(0, item.remaining_quantity - item.active_locked_quantity);
     if (needed <= 0) continue;
 
-    if (isSerial) {
-      // 查询未被任何活动供应分配锁定、未被有效资产链接占用、在库合格的实物设备，严格按 FIFO 排序
-      const availableItems = await db
-        .prepare(
-          `SELECT id, serial_no, inbound_date
-           FROM inventory_item
-           WHERE product_id = ?
-             AND custody_status = 'company'
-             AND ownership = 'company'
-             AND quality_status = 'qualified'
-             AND archived_at IS NULL
-             AND NOT EXISTS (
-               SELECT 1 FROM supply_allocation
-               WHERE inventory_item_id = inventory_item.id AND status = 'active'
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM asset_inventory_item_link
-               WHERE inventory_item_id = inventory_item.id AND is_active = 1
-             )
-           ORDER BY inbound_date ASC, id ASC
-           LIMIT ?`,
-        )
-        .bind(item.product_id, needed)
-        .all<{ id: number; serial_no: string; inbound_date: string }>();
+    // 数量批次产品：查询有可用余额的合格在库批次，按 FIFO（id ASC）锁定
+    const availableBatches = await db
+      .prepare(
+        `SELECT id, batch_no, (on_hand_quantity - allocated_quantity) AS available_quantity
+         FROM inventory_batch
+         WHERE product_id = ?
+           AND custody_status = 'company'
+           AND ownership = 'company'
+           AND quality_status = 'qualified'
+           AND (on_hand_quantity - allocated_quantity) > 0
+         ORDER BY id ASC`,
+      )
+      .bind(item.product_id)
+      .all<{ id: number; batch_no: string; available_quantity: number }>();
 
-      const itemsToLock = availableItems.results ?? [];
-      if (itemsToLock.length > 0) {
-        const statements: D1PreparedStatement[] = itemsToLock.map((inv) =>
-          db
-            .prepare(
-              `INSERT INTO supply_allocation (
-                contract_item_id, allocation_source_type, inventory_item_id,
-                allocated_quantity, status, created_at, updated_at
-              ) VALUES (?, 'on_hand_item', ?, 1, 'active', ?, ?)`,
-            )
-            .bind(item.contract_item_id, inv.id, now, now),
-        );
-        await db.batch(statements);
-        lockedItemsCount += itemsToLock.length;
-      }
-    } else if (item.inventory_mode === 'batch') {
-      // 数量批次产品：查询有可用余额的合格在库批次，按 FIFO（id ASC）锁定
-      const availableBatches = await db
-        .prepare(
-          `SELECT id, batch_no, (on_hand_quantity - allocated_quantity) AS available_quantity
-           FROM inventory_batch
-           WHERE product_id = ?
-             AND custody_status = 'company'
-             AND ownership = 'company'
-             AND quality_status = 'qualified'
-             AND (on_hand_quantity - allocated_quantity) > 0
-           ORDER BY id ASC`,
-        )
-        .bind(item.product_id)
-        .all<{ id: number; batch_no: string; available_quantity: number }>();
+    let remainingToLock = needed;
+    const statements: D1PreparedStatement[] = [];
 
-      let remainingToLock = needed;
-      const statements: D1PreparedStatement[] = [];
+    for (const batch of availableBatches.results ?? []) {
+      if (remainingToLock <= 0) break;
+      const allocQty = Math.min(remainingToLock, batch.available_quantity);
+      statements.push(
+        db
+          .prepare(
+            `UPDATE inventory_batch
+             SET allocated_quantity = allocated_quantity + ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .bind(allocQty, now, batch.id),
+        db
+          .prepare(
+            `INSERT INTO supply_allocation (
+              contract_item_id, allocation_source_type, inventory_batch_id,
+              allocated_quantity, status, created_at, updated_at
+            ) VALUES (?, 'on_hand_batch', ?, ?, 'active', ?, ?)`,
+          )
+          .bind(item.contract_item_id, batch.id, allocQty, now, now),
+      );
+      remainingToLock -= allocQty;
+      lockedBatchesCount += allocQty;
+    }
 
-      for (const batch of availableBatches.results ?? []) {
-        if (remainingToLock <= 0) break;
-        const allocQty = Math.min(remainingToLock, batch.available_quantity);
-        statements.push(
-          db
-            .prepare(
-              `UPDATE inventory_batch
-               SET allocated_quantity = allocated_quantity + ?, updated_at = ?
-               WHERE id = ?`,
-            )
-            .bind(allocQty, now, batch.id),
-          db
-            .prepare(
-              `INSERT INTO supply_allocation (
-                contract_item_id, allocation_source_type, inventory_batch_id,
-                allocated_quantity, status, created_at, updated_at
-              ) VALUES (?, 'on_hand_batch', ?, ?, 'active', ?, ?)`,
-            )
-            .bind(item.contract_item_id, batch.id, allocQty, now, now),
-        );
-        remainingToLock -= allocQty;
-        lockedBatchesCount += allocQty;
-      }
-
-      if (statements.length > 0) {
-        await db.batch(statements);
-      }
+    if (statements.length > 0) {
+      await db.batch(statements);
     }
   }
 
   return { lockedItemsCount, lockedBatchesCount };
+}
+
+/**
+ * 当期初建账确认或采购收货完成使批次库存增加时，
+ * 自动为所有等待履约该产品的生效合同（按合同创建先后顺序）补充分配批次锁定。
+ */
+export async function autoLockBatchForPendingContracts(
+  db: D1Database,
+  productId: number,
+  now: string,
+): Promise<number> {
+  const pendingContracts = await db
+    .prepare(
+      `SELECT DISTINCT c.id AS contract_id
+       FROM contract_item ci
+       JOIN contract c ON c.id = ci.contract_id
+       JOIN product p ON p.id = ci.product_id
+       WHERE ci.product_id = ?
+         AND p.inventory_mode = 'batch'
+         AND c.status IN ('signed', 'performing')
+         AND c.archived_at IS NULL
+         AND (${CONTRACT_ITEM_REMAINING_QTY_SQL}) > COALESCE((
+           SELECT SUM(sa.allocated_quantity)
+           FROM supply_allocation sa
+           WHERE sa.contract_item_id = ci.id AND sa.status = 'active'
+         ), 0)
+       ORDER BY c.id ASC`,
+    )
+    .bind(productId)
+    .all<{ contract_id: number }>();
+
+  let totalLocked = 0;
+  for (const row of pendingContracts.results ?? []) {
+    const res = await autoLockStockForContract(db, row.contract_id, now);
+    totalLocked += res.lockedBatchesCount;
+  }
+  return totalLocked;
 }
 
 /**

@@ -33,7 +33,7 @@ import {
   CONTRACT_RECEIVABLE_TARGET_SQL,
   contractReceivableTargetCents,
 } from '../../lib/payment-sql';
-import { releaseStockForContract } from '../../lib/allocation-sql';
+import { autoLockStockForContract, releaseStockForContract } from '../../lib/allocation-sql';
 
 export interface ServiceBase {
   actor: AccountRow;
@@ -1070,6 +1070,8 @@ export class ContractService {
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
     await runGuardedBatch(this.db, statements);
+    // 替换明细后重新为数量批次产品锁定在库现货
+    await autoLockStockForContract(this.db, current.id, input.now);
     return this.get(input.id);
   }
 
@@ -1130,6 +1132,8 @@ export class ContractService {
         .bind(input.now, current.id, input.rowVersion),
     ];
     await runGuardedBatch(this.db, statements);
+    // 补挂产品后自动为数量批次产品锁定在库现货
+    await autoLockStockForContract(this.db, current.id, input.now);
     return this.get(input.id);
   }
 
@@ -1417,6 +1421,8 @@ export class ContractService {
       throw error;
     }
     const assetWarnings = await this.autoGenerateAssetsFromContract(input, current.id);
+    // 签署后自动为数量批次产品锁定在库现货（仪器序列号由人工选号锁定，不在此处自动锁）
+    await autoLockStockForContract(this.db, current.id, input.now);
     const signed = await this.get(input.id);
     return assetWarnings.length
       ? { ...signed, warnings: [...signed.warnings, ...assetWarnings] }

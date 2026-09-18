@@ -35,7 +35,7 @@ import {
   restoreTask,
 } from '../../api/work';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
-import { beijingCalendarDate, beijingDateTimeInput } from '../../lib/beijing-time';
+import { beijingCalendarDate, beijingDateTimeInput, formatBeijingDateTime } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import { gsap, motionDuration } from '../../lib/motion';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -225,7 +225,7 @@ function parseDueInput(value: string): string {
 }
 
 function formatDue(value: string): string {
-  return value.replace('T', ' ').slice(0, 16);
+  return formatBeijingDateTime(value, 'minute');
 }
 
 function isOverdue(task: TaskPublic): boolean {
@@ -964,7 +964,7 @@ watch(
                   <el-timeline-item
                     v-for="item in activities"
                     :key="item.id"
-                    :timestamp="item.occurredAt"
+                    :timestamp="formatBeijingDateTime(item.occurredAt, 'minute')"
                     :type="item.isMeaningfulProgress ? 'primary' : undefined"
                     :class="{ 'row-highlight': highlightActivityId === item.id }"
                   >

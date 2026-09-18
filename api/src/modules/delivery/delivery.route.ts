@@ -6,6 +6,7 @@ import {
   deliveryOrderQuerySchema,
   receiveDeliveryOrderSchema,
   reverseDeliveryOrderSchema,
+  updateDeliveryOrderSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -53,6 +54,14 @@ deliveryRoutes.get('/deliveries/:id', requireModule('delivery', 'view'), async (
   const id = Number(c.req.param('id'));
   const data = await new DeliveryService(c.env.DB).getDeliveryOrder(id);
   return c.json(success(data, c.get('requestId')));
+});
+
+deliveryRoutes.patch('/deliveries/:id', requireModule('delivery', 'edit'), async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const id = Number(c.req.param('id'));
+  const body = await parseJson(c.req.raw, updateDeliveryOrderSchema);
+  const result = await new DeliveryService(c.env.DB).updateDeliveryOrder(id, body, actor.id);
+  return c.json(success(result, c.get('requestId')));
 });
 
 deliveryRoutes.post('/deliveries/:id/receive', requireModule('delivery', 'edit'), async (c) => {

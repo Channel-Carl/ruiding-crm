@@ -7,6 +7,7 @@ import type {
   UpdatePurchaseOrderInput,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { autoLockBatchForPendingContracts } from '../../lib/allocation-sql';
 import {
   isGuardedAuditFailure,
   isUniqueConstraintFailure,
@@ -1307,6 +1308,11 @@ export class ProcurementRepository {
         throw new AppError('GOODS_RECEIPT_STATUS_INVALID', '收货单或采购单状态已变更，请刷新后重试');
       }
       throw error;
+    }
+    // 采购收货后，自动为等待这些批次产品的生效合同补充批次锁定
+    const batchProductIds = [...new Set(receiptItems.filter(i => i.inventory_mode === 'batch').map(i => i.product_id))];
+    for (const pid of batchProductIds) {
+      await autoLockBatchForPendingContracts(this.db, pid, now);
     }
   }
 

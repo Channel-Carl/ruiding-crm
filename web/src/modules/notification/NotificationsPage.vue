@@ -471,7 +471,7 @@ async function goToEntity(item: NotificationPublic) {
         <div class="toolbar__center">
           <el-input
             :model-value="searchInput"
-            placeholder="搜索标题、内容或合同编号..."
+            placeholder="搜索标题、内容、合同、客户机构或联系人..."
             :prefix-icon="Search"
             clearable
             class="search-input"
@@ -558,13 +558,33 @@ async function goToEntity(item: NotificationPublic) {
               </template>
             </el-table-column>
 
-            <el-table-column prop="title" label="标题" width="150" show-overflow-tooltip>
+            <el-table-column prop="title" label="标题" width="140" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="title-text">{{ row.title }}</span>
               </template>
             </el-table-column>
 
-            <el-table-column prop="message" label="内容" min-width="320" show-overflow-tooltip>
+            <el-table-column label="客户机构" width="160" show-overflow-tooltip>
+              <template #default="{ row }">
+                <router-link
+                  v-if="row.organizationId && auth.canView('customer_map')"
+                  :to="`/customer-map?id=${row.organizationId}`"
+                  class="org-link"
+                  @click.stop
+                >
+                  {{ row.organizationName || '—' }}
+                </router-link>
+                <span v-else class="cell-subtle">{{ row.organizationName || '—' }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="联系人" width="110" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="contact-text">{{ row.contactName || '—' }}</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column prop="message" label="内容" min-width="260" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="message-text">{{ row.message }}</span>
               </template>
@@ -1019,6 +1039,26 @@ async function goToEntity(item: NotificationPublic) {
 .title-text {
   color: var(--rd-ink);
   font-weight: 500;
+}
+
+.org-link {
+  color: var(--rd-accent, #1468dc);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 0.15s ease;
+}
+
+.org-link:hover {
+  text-decoration: underline;
+  color: #0d4db0;
+}
+
+.cell-subtle {
+  color: var(--rd-ink-soft, #64748b);
+}
+
+.contact-text {
+  color: var(--rd-ink, #1e293b);
 }
 
 .message-text {
