@@ -113,13 +113,31 @@ test('2E-1/2: setup, org tree, teacher and a unified sales opportunity journey',
   await page.getByRole('button', { name: '新建机会' }).click();
   const dialog = page.getByRole('dialog', { name: '新建销售机会' });
   await dialog.locator('input').first().fill(OPP);
-  await dialog.locator('input').nth(1).fill(String(group.id));
-  await dialog.locator('input').nth(2).fill(String(contact.id));
+  await dialog.getByRole('textbox', { name: '所属机构' }).fill(`${UNIVERSITY}-课题组`);
+  await page.locator('.el-autocomplete-suggestion__list li').filter({ hasText: `${UNIVERSITY}-课题组` }).first().click();
+  await dialog.getByRole('textbox', { name: '相关联系人' }).fill(`E2E老师-${STAMP}`);
+  await page.locator('.el-autocomplete-suggestion__list li').filter({ hasText: `E2E老师-${STAMP}` }).first().click();
   await dialog.getByRole('button', { name: '保存' }).click();
   await expect(page).toHaveURL(/\/opportunities\/\d+/, { timeout: 15_000 });
 
-  // Detail shows the unified fields; save tracking status preset.
-  await expect(page.getByRole('heading', { name: '跟踪记录' })).toBeVisible({ timeout: 15_000 });
+  // Detail shows the selected contact and allows replacing it later.
+  await expect(page.getByText('跟踪记录', { exact: true }).last()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(`联系人：E2E老师-${STAMP}`)).toBeVisible();
+
+  const replacementName = `E2E接替老师-${STAMP}`;
+  await api(page, '/api/v1/contacts', {
+    method: 'POST',
+    data: {
+      name: replacementName,
+      confirmDuplicate: true,
+      affiliation: { organizationUnitId: group.id, position: '副教授', isPrimary: true, startDate: '2025-01-01' },
+    },
+  });
+  const detailContact = page.getByPlaceholder('搜索联系人姓名（可空）');
+  await detailContact.fill(replacementName);
+  await page.locator('.el-autocomplete-suggestion__list li').filter({ hasText: replacementName }).first().click();
+  await page.getByRole('button', { name: '保存修改' }).click();
+  await expect(page.getByText(`联系人：${replacementName}`)).toBeVisible();
 
   const oppRow = await searchOppByTitle(page, OPP);
   expect(oppRow).toBeDefined();

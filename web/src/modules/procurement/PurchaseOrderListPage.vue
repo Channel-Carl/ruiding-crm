@@ -359,10 +359,12 @@ onMounted(() => {
               </span>
               <span v-else style="color: #d97706">待到货核算</span>
             </div>
-            <div v-if="row.other_cost_cents" style="font-size: 11px; color: #0284c7; margin-top: 1px" class="mono">
-              含其他杂费: ¥{{ (row.other_cost_cents / 100).toFixed(2) }}
-            </div>
           </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="其他杂费" width="120" align="right">
+        <template #default="{ row }">
+          <span class="mono">¥{{ ((row.other_cost_cents ?? 0) / 100).toFixed(2) }}</span>
         </template>
       </el-table-column>
       <el-table-column prop="owner_name" label="负责人" width="110" />

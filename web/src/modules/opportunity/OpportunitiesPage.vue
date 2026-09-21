@@ -15,6 +15,7 @@ import { useAuthStore } from '../../stores/auth';
 import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
 import MotionReveal from '../../components/MotionReveal.vue';
 import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
+import ContactPicker from '../../components/ContactPicker.vue';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
@@ -29,13 +30,12 @@ const canEdit = computed(() => auth.canEdit('opportunity') || auth.canEdit('rese
 const owners = ref<AccountOption[]>([]);
 
 const editorOpen = ref(false);
-const prefillOrgLabel = ref('');
-const prefillContactLabel = ref('');
 const form = ref({
   title: '',
   organizationUnitId: 0,
   organizationLabel: '',
   primaryContactId: '',
+  primaryContactLabel: '',
   sourceChoice: '',
   customSourceLabel: '',
   amountYuan: '',
@@ -167,18 +167,18 @@ onMounted(async () => {
     if (form.value.organizationUnitId) {
       try {
         const org = await getOrg(form.value.organizationUnitId);
-        prefillOrgLabel.value = org.path.join(' / ');
-        form.value.organizationLabel = prefillOrgLabel.value;
+        form.value.organizationLabel = org.path.join(' / ');
       } catch {
-        prefillOrgLabel.value = '';
+        form.value.organizationLabel = '';
       }
     }
     if (form.value.primaryContactId) {
       try {
         const contact = await getContact(Number(form.value.primaryContactId));
-        prefillContactLabel.value = contact.name;
+        form.value.primaryContactLabel = contact.name;
       } catch {
-        prefillContactLabel.value = '';
+        form.value.primaryContactLabel = '';
+        form.value.primaryContactId = '';
       }
     }
     if (canEdit.value) editorOpen.value = true;
@@ -309,8 +309,26 @@ function onOrgCreated(org: OrganizationUnitPublic) {
 }
 
 function onPickOrganization(item: { id: number; value: string }) {
+  if (form.value.organizationUnitId !== item.id) {
+    form.value.primaryContactId = '';
+    form.value.primaryContactLabel = '';
+  }
   form.value.organizationUnitId = item.id;
   form.value.organizationLabel = item.value;
+}
+
+function onOrganizationInput() {
+  if (form.value.organizationUnitId) {
+    form.value.organizationUnitId = 0;
+    form.value.primaryContactId = '';
+    form.value.primaryContactLabel = '';
+  }
+}
+
+function onOrganizationClear() {
+  form.value.organizationUnitId = 0;
+  form.value.primaryContactId = '';
+  form.value.primaryContactLabel = '';
 }
 
 function yuanToCents(input: string): number | null {
@@ -595,10 +613,7 @@ async function onCreate() {
         <el-form-item label="主题"
           ><el-input v-model="form.title" placeholder="例如：中国林科院 · 三四干"
         /></el-form-item>
-        <el-form-item v-if="prefillOrgLabel" label="所属机构">
-          <el-input :model-value="prefillOrgLabel" disabled />
-        </el-form-item>
-        <el-form-item v-else label="所属机构">
+        <el-form-item label="所属机构">
           <div style="display: flex; gap: 8px; width: 100%">
             <el-autocomplete
               v-model="form.organizationLabel"
@@ -606,14 +621,23 @@ async function onCreate() {
               placeholder="搜索机构名称"
               clearable
               style="flex: 1"
+              data-testid="opportunity-organization"
+              @input="onOrganizationInput"
               @select="onPickOrganization"
-              @clear="form.organizationUnitId = 0"
+              @clear="onOrganizationClear"
             />
             <el-button link type="primary" @click="quickOrgOpen = true">新建机构</el-button>
           </div>
         </el-form-item>
-        <el-form-item v-if="prefillContactLabel" label="联系人">
-          <el-input :model-value="prefillContactLabel" disabled />
+        <el-form-item label="相关联系人">
+          <ContactPicker
+            :model-value="form.primaryContactId ? Number(form.primaryContactId) : null"
+            :label="form.primaryContactLabel"
+            :organization-unit-id="form.organizationUnitId || null"
+            data-testid="opportunity-contact"
+            @update:model-value="form.primaryContactId = $event ? String($event) : ''"
+            @update:label="form.primaryContactLabel = $event"
+          />
         </el-form-item>
         <el-form-item label="来源渠道">
           <div class="source-create-editor">

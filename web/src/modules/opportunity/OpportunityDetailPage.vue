@@ -7,11 +7,14 @@ import { ArrowLeft } from '@element-plus/icons-vue';
 import type { ActivityPublic, ContractListItem, OpportunityDetail } from '@ruiding/shared';
 import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
 import { archiveOpp, getOpp, patchOpp, reopenOpp } from '../../api/opportunity';
+import { listAccountOptions, type AccountOption } from '../../api/auth';
 import { listContracts } from '../../api/contract';
 import { createActivity, listActivities } from '../../api/work';
 import { ApiClientError } from '../../api/client';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { fetchOrganizationSuggestions } from '../../lib/org-search';
 import { useAuthStore } from '../../stores/auth';
+import ContactPicker from '../../components/ContactPicker.vue';
 import MotionReveal from '../../components/MotionReveal.vue';
 import EntityTimeline from '../../components/EntityTimeline.vue';
 
@@ -31,6 +34,11 @@ const forbiddenEmpty = ref(false);
 const notFound = ref(false);
 
 const editTitle = ref('');
+const editOrganizationUnitId = ref(0);
+const editOrganizationLabel = ref('');
+const editPrimaryContactId = ref<number | null>(null);
+const editPrimaryContactLabel = ref('');
+const editOwnerAccountId = ref(0);
 const trackingStatus = ref('');
 const customStatus = ref('');
 const sourceChoice = ref('');
@@ -40,7 +48,9 @@ const editExpectedDate = ref('');
 const editProjectName = ref('');
 const editProjectCode = ref('');
 const editFundingSource = ref('');
+const editRemark = ref('');
 const saving = ref(false);
+const owners = ref<AccountOption[]>([]);
 
 const isArchived = computed(() => Boolean(detail.value?.archivedAt));
 const isOpen = computed(() => detail.value?.status === 'open' && !isArchived.value);
@@ -117,6 +127,11 @@ async function load() {
 
 function hydrateForm(row: OpportunityDetail) {
   editTitle.value = row.title ?? '';
+  editOrganizationUnitId.value = row.organizationUnitId;
+  editOrganizationLabel.value = row.organizationName;
+  editPrimaryContactId.value = row.primaryContactId;
+  editPrimaryContactLabel.value = row.primaryContactName ?? '';
+  editOwnerAccountId.value = row.ownerAccountId;
   const blocker = row.currentBlocker ?? '';
   if ((TRACKING_STATUS_PRESETS as readonly string[]).includes(blocker)) {
     trackingStatus.value = blocker;
@@ -145,9 +160,46 @@ function hydrateForm(row: OpportunityDetail) {
   editProjectName.value = row.projectName ?? '';
   editProjectCode.value = row.projectCode ?? '';
   editFundingSource.value = row.fundingSource ?? '';
+  editRemark.value = row.remark ?? '';
 }
 
-onMounted(load);
+function ownerName(ownerAccountId: number): string {
+  return owners.value.find((owner) => owner.id === ownerAccountId)?.displayName ?? `账号 ${ownerAccountId}`;
+}
+
+onMounted(() => {
+  void load();
+  void listAccountOptions()
+    .then((data) => {
+      owners.value = data;
+    })
+    .catch(() => {
+      owners.value = [];
+    });
+});
+
+function onPickOrganization(item: { id: number; value: string }) {
+  if (editOrganizationUnitId.value !== item.id) {
+    editPrimaryContactId.value = null;
+    editPrimaryContactLabel.value = '';
+  }
+  editOrganizationUnitId.value = item.id;
+  editOrganizationLabel.value = item.value;
+}
+
+function onOrganizationInput() {
+  if (editOrganizationUnitId.value) {
+    editOrganizationUnitId.value = 0;
+    editPrimaryContactId.value = null;
+    editPrimaryContactLabel.value = '';
+  }
+}
+
+function onOrganizationClear() {
+  editOrganizationUnitId.value = 0;
+  editPrimaryContactId.value = null;
+  editPrimaryContactLabel.value = '';
+}
 
 function invalidateOpportunityViews() {
   return Promise.all([
@@ -179,7 +231,27 @@ async function onSave() {
       payload.title = trimmedTitle;
     }
 
+    if (editOwnerAccountId.value && editOwnerAccountId.value !== detail.value.ownerAccountId) {
+      payload.ownerAccountId = editOwnerAccountId.value;
+    }
+
+    const nextRemark = editRemark.value.trim() || null;
+    if (nextRemark !== detail.value.remark) {
+      payload.remark = nextRemark;
+    }
+
     if (isOpen.value) {
+      if (!editOrganizationUnitId.value) {
+        ElMessage.warning('请选择所属机构');
+        return;
+      }
+      if (editOrganizationUnitId.value !== detail.value.organizationUnitId) {
+        payload.organizationUnitId = editOrganizationUnitId.value;
+      }
+      if (editPrimaryContactId.value !== detail.value.primaryContactId) {
+        payload.primaryContactId = editPrimaryContactId.value;
+      }
+
       const nextBlocker =
         trackingStatus.value === 'custom'
           ? customStatus.value?.trim() || null
@@ -489,11 +561,49 @@ async function onReopenFollowUp() {
                 </el-descriptions-item>
 
                 <el-descriptions-item label="所属机构">
-                  {{ detail.organizationName }}
+                  <el-autocomplete
+                    v-if="isCoreEditable"
+                    v-model="editOrganizationLabel"
+                    :fetch-suggestions="fetchOrganizationSuggestions"
+                    placeholder="搜索机构名称"
+                    clearable
+                    style="width: 100%"
+                    data-testid="opportunity-detail-organization"
+                    @input="onOrganizationInput"
+                    @select="onPickOrganization"
+                    @clear="onOrganizationClear"
+                  />
+                  <template v-else>{{ detail.organizationName }}</template>
                 </el-descriptions-item>
 
-                <el-descriptions-item label="联系人">
-                  {{ detail.primaryContactName ?? '未关联' }}
+                <el-descriptions-item label="相关联系人">
+                  <ContactPicker
+                    v-if="isCoreEditable"
+                    v-model="editPrimaryContactId"
+                    v-model:label="editPrimaryContactLabel"
+                    :organization-unit-id="editOrganizationUnitId || null"
+                    data-testid="opportunity-detail-contact"
+                  />
+                  <template v-else>{{ detail.primaryContactName ?? '未关联' }}</template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="负责人">
+                  <el-select
+                    v-if="isEditable"
+                    v-model="editOwnerAccountId"
+                    placeholder="选择负责人"
+                    style="width: 100%"
+                  >
+                    <el-option
+                      v-for="owner in owners"
+                      :key="owner.id"
+                      :label="owner.displayName"
+                      :value="owner.id"
+                    />
+                  </el-select>
+                  <template v-else>
+                    {{ ownerName(detail.ownerAccountId) }}
+                  </template>
                 </el-descriptions-item>
 
                 <el-descriptions-item label="来源渠道">
@@ -608,6 +718,19 @@ async function onReopenFollowUp() {
                     style="max-width: 320px"
                   />
                   <template v-else>{{ detail.fundingSource ?? '未填写' }}</template>
+                </el-descriptions-item>
+
+                <el-descriptions-item label="备注" :span="2">
+                  <el-input
+                    v-if="isEditable"
+                    v-model="editRemark"
+                    type="textarea"
+                    :rows="3"
+                    maxlength="5000"
+                    show-word-limit
+                    placeholder="补充说明（可空）"
+                  />
+                  <template v-else>{{ detail.remark ?? '未填写' }}</template>
                 </el-descriptions-item>
               </el-descriptions>
             </el-card>
