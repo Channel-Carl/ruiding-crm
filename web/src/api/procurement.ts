@@ -53,6 +53,8 @@ export interface PurchaseOrderDetailData {
     landed_unit_cost_cents?: number;
     expected_date: string | null;
     remark: string | null;
+    serials?: Array<{ id: number; serial_no: string }>;
+    batches?: Array<{ id: number; batch_no: string }>;
   }>;
   goodsReceipts: Array<{
     id: number;
@@ -63,6 +65,8 @@ export interface PurchaseOrderDetailData {
     remark: string | null;
     created_at: string;
     row_version: number;
+    serials?: Array<{ id: number; serial_no: string }>;
+    batches?: Array<{ id: number; batch_no: string }>;
   }>;
 }
 

@@ -186,6 +186,21 @@ describe('SC-03 整改：采购成本隔离、收货守卫与关键动作', () =
       body: JSON.stringify({ items: [{ purchaseOrderItemId: PO_ITEM_ID, serialNos: ['SC03-FIX-SERIAL'] }] }),
     });
     expect(goodConfirm.status).toBe(200);
+
+    const poWithSerialsRes = await call(`/api/v1/purchase-orders/${PO_ID}`, adminToken);
+    const poWithSerialsJson = (await poWithSerialsRes.json()) as {
+      data: {
+        items: Array<{ id: number; serials?: Array<{ id: number; serial_no: string }> }>;
+        goodsReceipts: Array<{ id: number; serials?: Array<{ id: number; serial_no: string }> }>;
+      };
+    };
+    expect(poWithSerialsJson.data.items[0]?.serials).toEqual(
+      expect.arrayContaining([expect.objectContaining({ serial_no: 'SC03-FIX-SERIAL' })]),
+    );
+    expect(poWithSerialsJson.data.goodsReceipts[0]?.serials).toEqual(
+      expect.arrayContaining([expect.objectContaining({ serial_no: 'SC03-FIX-SERIAL' })]),
+    );
+
     const forbiddenReverse = await call(`/api/v1/goods-receipts/${receipt!.id}/reverse`, buyerToken, {
       method: 'POST',
       body: JSON.stringify({ reason: '越权测试', rowVersion: 2, idempotencyKey: 'sc03-reverse-forbidden' }),

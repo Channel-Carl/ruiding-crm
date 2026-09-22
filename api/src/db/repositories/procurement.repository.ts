@@ -56,6 +56,8 @@ export interface PurchaseOrderItemRow {
   landed_unit_cost_cents?: number;
   expected_date: string | null;
   remark: string | null;
+  serials?: Array<{ id: number; serial_no: string }>;
+  batches?: Array<{ id: number; batch_no: string }>;
   created_at: string;
   updated_at: string;
 }
@@ -660,6 +662,67 @@ export class ProcurementRepository {
       .bind(id)
       .all<any>();
 
+    const serialsRes = await this.db
+      .prepare(
+        `SELECT 
+          ii.id, 
+          ii.serial_no, 
+          gri.purchase_order_item_id, 
+          gri.goods_receipt_id
+        FROM inventory_item ii
+        JOIN goods_receipt_item gri ON gri.id = ii.receipt_item_id
+        JOIN goods_receipt gr ON gr.id = gri.goods_receipt_id
+        WHERE gr.purchase_order_id = ? AND gr.status = 'confirmed' AND ii.archived_at IS NULL
+        ORDER BY ii.id ASC`,
+      )
+      .bind(id)
+      .all<{ id: number; serial_no: string; purchase_order_item_id: number; goods_receipt_id: number }>();
+
+    const batchesRes = await this.db
+      .prepare(
+        `SELECT 
+          ib.id, 
+          ib.batch_no, 
+          gri.purchase_order_item_id, 
+          gri.goods_receipt_id
+        FROM inventory_batch ib
+        JOIN goods_receipt_item gri ON gri.id = ib.receipt_item_id
+        JOIN goods_receipt gr ON gr.id = gri.goods_receipt_id
+        WHERE gr.purchase_order_id = ? AND gr.status = 'confirmed'
+        ORDER BY ib.id ASC`,
+      )
+      .bind(id)
+      .all<{ id: number; batch_no: string; purchase_order_item_id: number; goods_receipt_id: number }>();
+
+    const serialRows = serialsRes.results ?? [];
+    const batchRows = batchesRes.results ?? [];
+
+    const serialsByPoItem = new Map<number, Array<{ id: number; serial_no: string }>>();
+    for (const row of serialRows) {
+      const list = serialsByPoItem.get(row.purchase_order_item_id) ?? [];
+      list.push({ id: row.id, serial_no: row.serial_no });
+      serialsByPoItem.set(row.purchase_order_item_id, list);
+    }
+    const batchesByPoItem = new Map<number, Array<{ id: number; batch_no: string }>>();
+    for (const row of batchRows) {
+      const list = batchesByPoItem.get(row.purchase_order_item_id) ?? [];
+      list.push({ id: row.id, batch_no: row.batch_no });
+      batchesByPoItem.set(row.purchase_order_item_id, list);
+    }
+
+    const serialsByGr = new Map<number, Array<{ id: number; serial_no: string }>>();
+    for (const row of serialRows) {
+      const list = serialsByGr.get(row.goods_receipt_id) ?? [];
+      list.push({ id: row.id, serial_no: row.serial_no });
+      serialsByGr.set(row.goods_receipt_id, list);
+    }
+    const batchesByGr = new Map<number, Array<{ id: number; batch_no: string }>>();
+    for (const row of batchRows) {
+      const list = batchesByGr.get(row.goods_receipt_id) ?? [];
+      list.push({ id: row.id, batch_no: row.batch_no });
+      batchesByGr.set(row.goods_receipt_id, list);
+    }
+
     const rawItems = itemsRes.results ?? [];
     const landedOutputs = calculateLandedCosts(
       rawItems.map((it) => {
@@ -680,12 +743,20 @@ export class ProcurementRepository {
     const items = rawItems.map((it) => ({
       ...it,
       landed_unit_cost_cents: landedMap.get(it.id) ?? it.unit_price_cents,
+      serials: serialsByPoItem.get(it.id) ?? [],
+      batches: batchesByPoItem.get(it.id) ?? [],
+    }));
+
+    const goodsReceipts = (receiptsRes.results ?? []).map((gr: any) => ({
+      ...gr,
+      serials: serialsByGr.get(gr.id) ?? [],
+      batches: batchesByGr.get(gr.id) ?? [],
     }));
 
     return {
       order,
       items,
-      goodsReceipts: receiptsRes.results ?? [],
+      goodsReceipts,
     };
   }
 

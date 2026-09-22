@@ -134,7 +134,11 @@ async function onSubmit() {
         </el-select>
       </el-form-item>
       <el-form-item label="计量单位">
-        <el-input v-model="form.unit" maxlength="20" placeholder="例如：台、套、件、包、支" />
+        <el-input
+          v-model="form.unit"
+          maxlength="20"
+          placeholder="只填单位名称，例如：台、套、件、包、支"
+        />
       </el-form-item>
       <el-form-item label="自动建设备档案">
         <div style="display: flex; align-items: flex-start; gap: 10px">

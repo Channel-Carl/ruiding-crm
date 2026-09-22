@@ -41,6 +41,15 @@ export const productSupplierInputSchema = z.object({
   remark: z.string().max(200).nullable().optional(),
 });
 
+const productUnitSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(20)
+  .refine((value) => !/^\d+(?:\.\d+)?$/.test(value), {
+    message: '计量单位不能是纯数字，请填写“个、件、台”等单位名称',
+  });
+
 export const createProductRequestSchema = z.object({
   brand: z.string().max(100).optional(),
   model: z.string().max(100).optional(),
@@ -48,7 +57,7 @@ export const createProductRequestSchema = z.object({
   category: z.string().max(100).optional(),
   description: z.string().max(2000).nullable().optional(),
   inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
-  unit: z.string().trim().max(20).nullable().optional(),
+  unit: productUnitSchema.nullable().optional(),
   createsCustomerAsset: z.boolean().optional(),
   supplierId: z.number().int().positive().nullable().optional(),
   suppliers: z.array(productSupplierInputSchema).optional(),
@@ -61,7 +70,7 @@ export const patchProductRequestSchema = z.object({
   category: z.string().min(1).max(100).optional(),
   description: z.string().max(2000).nullable().optional(),
   inventoryMode: z.enum(INVENTORY_MODES).nullable().optional(),
-  unit: z.string().trim().max(20).nullable().optional(),
+  unit: productUnitSchema.nullable().optional(),
   createsCustomerAsset: z.boolean().optional(),
   supplierId: z.number().int().positive().nullable().optional(),
   suppliers: z.array(productSupplierInputSchema).optional(),

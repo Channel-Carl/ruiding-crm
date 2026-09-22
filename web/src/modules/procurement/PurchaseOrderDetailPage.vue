@@ -264,6 +264,34 @@ async function handleReverseReceipt(row: PurchaseOrderDetailData['goodsReceipts'
   }
 }
 
+function goToInventoryItem(id: number) {
+  if (authStore.canView('inventory')) {
+    router.push(`/inventory/items/${id}`);
+  }
+}
+
+function goToInventoryBatch(batchNo: string) {
+  if (authStore.canView('inventory')) {
+    router.push({ path: '/inventory', query: { tab: 'batch', q: batchNo } });
+  }
+}
+
+const expandedSerialRows = ref<Record<number, boolean>>({});
+const expandedBatchRows = ref<Record<number, boolean>>({});
+const expandedReceiptSerials = ref<Record<number, boolean>>({});
+
+function toggleSerialExpand(id: number) {
+  expandedSerialRows.value[id] = !expandedSerialRows.value[id];
+}
+
+function toggleBatchExpand(id: number) {
+  expandedBatchRows.value[id] = !expandedBatchRows.value[id];
+}
+
+function toggleReceiptSerialExpand(id: number) {
+  expandedReceiptSerials.value[id] = !expandedReceiptSerials.value[id];
+}
+
 async function submitReceipt() {
   const activeItems = receiptItems.value.filter((it) => it.receivingQuantity > 0);
   if (activeItems.length === 0) {
@@ -438,6 +466,10 @@ onMounted(() => {
           <span class="label">预计交期：</span>
           <span class="val">{{ data.order.expected_delivery_date || '-' }}</span>
         </div>
+        <div class="meta-item meta-item--full">
+          <span class="label">备注：</span>
+          <span class="val">{{ data.order.remark || '-' }}</span>
+        </div>
       </div>
     </div>
 
@@ -445,10 +477,70 @@ onMounted(() => {
     <div v-if="data" class="content-section">
       <h3 class="section-title">采购明细</h3>
       <el-table :data="data.items" border stripe style="width: 100%">
-        <el-table-column label="产品" min-width="200">
+        <el-table-column label="产品" min-width="240">
           <template #default="{ row }">
-            <div><strong>{{ row.product_brand }} {{ row.product_model }}</strong></div>
-            <div style="font-size: 12px; color: #6b7280">{{ row.product_name }}</div>
+            <div>
+              <strong>{{ row.product_brand }} {{ row.product_model }}</strong>
+              <span v-if="row.product_name" style="font-size: 12px; color: #6b7280; margin-left: 6px">({{ row.product_name }})</span>
+            </div>
+            <!-- 第二行：序列号（大于两个可折叠） -->
+            <div
+              v-if="row.inventory_mode === 'serial' && row.serials && row.serials.length > 0"
+              class="product-serial-row"
+            >
+              <span class="serial-lbl">SN:</span>
+              <div class="serial-tag-list">
+                <el-tag
+                  v-for="s in (expandedSerialRows[row.id] ? row.serials : row.serials.slice(0, 2))"
+                  :key="s.id"
+                  size="small"
+                  type="primary"
+                  :class="{ 'clickable-serial-tag': authStore.canView('inventory') }"
+                  @click.stop="goToInventoryItem(s.id)"
+                >
+                  {{ s.serial_no }}
+                </el-tag>
+                <el-button
+                  v-if="row.serials.length > 2"
+                  link
+                  type="primary"
+                  size="small"
+                  class="expand-btn"
+                  @click.stop="toggleSerialExpand(row.id)"
+                >
+                  {{ expandedSerialRows[row.id] ? '收起' : `+${row.serials.length - 2} 展开` }}
+                </el-button>
+              </div>
+            </div>
+            <!-- 第二行：批次（大于两个可折叠） -->
+            <div
+              v-else-if="row.inventory_mode === 'batch' && row.batches && row.batches.length > 0"
+              class="product-serial-row"
+            >
+              <span class="serial-lbl">批次:</span>
+              <div class="serial-tag-list">
+                <el-tag
+                  v-for="b in (expandedBatchRows[row.id] ? row.batches : row.batches.slice(0, 2))"
+                  :key="b.id"
+                  size="small"
+                  type="info"
+                  :class="{ 'clickable-serial-tag': authStore.canView('inventory') }"
+                  @click.stop="goToInventoryBatch(b.batch_no)"
+                >
+                  {{ b.batch_no }}
+                </el-tag>
+                <el-button
+                  v-if="row.batches.length > 2"
+                  link
+                  type="primary"
+                  size="small"
+                  class="expand-btn"
+                  @click.stop="toggleBatchExpand(row.id)"
+                >
+                  {{ expandedBatchRows[row.id] ? '收起' : `+${row.batches.length - 2} 展开` }}
+                </el-button>
+              </div>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="库存模式" width="100">
@@ -518,7 +610,11 @@ onMounted(() => {
             <span v-else class="mono">-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.remark || '-' }}
+          </template>
+        </el-table-column>
       </el-table>
     </div>
 
@@ -536,6 +632,45 @@ onMounted(() => {
           </template>
         </el-table-column>
         <el-table-column prop="received_by_name" label="收货经手人" width="120" />
+        <el-table-column label="入库序列号 / 批次" min-width="180">
+          <template #default="{ row }">
+            <div v-if="row.serials && row.serials.length > 0" class="serial-tag-list">
+              <el-tag
+                v-for="s in (expandedReceiptSerials[row.id] ? row.serials : row.serials.slice(0, 2))"
+                :key="s.id"
+                size="small"
+                type="success"
+                :class="{ 'clickable-serial-tag': authStore.canView('inventory') }"
+                @click="goToInventoryItem(s.id)"
+              >
+                {{ s.serial_no }}
+              </el-tag>
+              <el-button
+                v-if="row.serials.length > 2"
+                link
+                type="primary"
+                size="small"
+                class="expand-btn"
+                @click.stop="toggleReceiptSerialExpand(row.id)"
+              >
+                {{ expandedReceiptSerials[row.id] ? '收起' : `+${row.serials.length - 2} 展开` }}
+              </el-button>
+            </div>
+            <div v-else-if="row.batches && row.batches.length > 0" class="serial-tag-list">
+              <el-tag
+                v-for="b in row.batches"
+                :key="b.id"
+                size="small"
+                type="info"
+                :class="{ 'clickable-serial-tag': authStore.canView('inventory') }"
+                @click="goToInventoryBatch(b.batch_no)"
+              >
+                批次: {{ b.batch_no }}
+              </el-tag>
+            </div>
+            <span v-else style="color: #9ca3af">—</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="150" />
         <el-table-column prop="created_at" label="登记时间" width="160">
           <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
@@ -673,6 +808,14 @@ onMounted(() => {
   display: flex;
   align-items: center;
 }
+.meta-item--full {
+  grid-column: 1 / -1;
+  align-items: flex-start;
+}
+.meta-item--full .val {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .meta-item .label {
   color: #6b7280;
   width: 80px;
@@ -755,5 +898,35 @@ onMounted(() => {
 .pending-text {
   color: #d97706;
   font-size: 12px;
+}
+.serial-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.clickable-serial-tag {
+  font-family: monospace;
+  font-weight: 600;
+  cursor: pointer;
+}
+.clickable-serial-tag:hover {
+  opacity: 0.85;
+}
+.product-serial-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.serial-lbl {
+  font-size: 11px;
+  color: #6b7280;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.expand-btn {
+  padding: 0 4px;
+  font-size: 11px;
+  height: auto;
 }
 </style>

@@ -374,6 +374,9 @@ onMounted(() => {
       <el-table-column prop="expected_delivery_date" label="预计交期" width="110">
         <template #default="{ row }">{{ row.expected_delivery_date || '-' }}</template>
       </el-table-column>
+      <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.remark || '-' }}</template>
+      </el-table-column>
       <el-table-column prop="created_at" label="创建时间" width="160">
         <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
       </el-table-column>
