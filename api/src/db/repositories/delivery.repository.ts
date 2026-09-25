@@ -12,6 +12,7 @@ import { beijingToday } from '@ruiding/shared';
 import { normalizeSerial } from '../../lib/asset-normalize';
 import { autoLockStockForContract } from '../../lib/allocation-sql';
 import { AppError } from '../../lib/errors';
+import { fulfillmentMode } from '../../lib/fulfillment-mode';
 import {
   CONTRACT_ITEM_REMAINING_QTY_SQL,
   CONTRACT_ITEM_SHIPPED_QTY_SQL,
@@ -331,11 +332,9 @@ export class DeliveryRepository {
 
     const options: DeliveryContractOption[] = [];
     for (const item of itemRows.results ?? []) {
-      // 数量批次（batch）与非库存品（none）按数量流转，不需要绑定序列号；
-      // 只有明确为序列号实物（serial）或历史未配置库存模式且开启自动建档案的仪器才需要绑定序列号。
+      // 数量批次（batch）与非库存品（none）按数量流转，不需要绑定序列号。
       const createsCustomerAsset =
-        item.inventory_mode === 'serial' ||
-        (item.inventory_mode === null && item.creates_customer_asset === 1);
+        fulfillmentMode(item.inventory_mode, item.creates_customer_asset) === 'serial';
       let assets: Array<{
         id: number;
         serialNo: string;
@@ -637,8 +636,7 @@ export class DeliveryRepository {
 
       const ci = contractItemMap.get(item.contractItemId)!;
       const isSerialItem =
-        ci.inventory_mode === 'serial' ||
-        (ci.inventory_mode === null && ci.creates_customer_asset === 1);
+        fulfillmentMode(ci.inventory_mode, ci.creates_customer_asset) === 'serial';
 
       if (isSerialItem) {
         let serialNo = item.serialNo?.trim() || '';
@@ -811,7 +809,7 @@ export class DeliveryRepository {
       } else {
         // 数量批次产品：按 FIFO 生成出库扣减计划（可跨批次分摊）
         const batchPlan =
-          ci.inventory_mode === 'batch' && ci.product_id
+          fulfillmentMode(ci.inventory_mode, ci.creates_customer_asset) === 'batch' && ci.product_id
             ? await this.planBatchDeduction(ci.product_id, item.contractItemId, item.quantity)
             : [];
         resolvedItems.push({

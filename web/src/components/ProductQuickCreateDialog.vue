@@ -34,6 +34,18 @@ const form = ref({
   createsCustomerAsset: true,
 });
 
+// 服务、运费等没有实物库存的条目按“非库存品”建档：品牌/型号位改填提供方与服务名称，
+// 便于和实物商品区分（数据库两列非空且有唯一约束，不能留空或填统一占位值）。
+const nonInventory = computed(() => form.value.inventoryMode === 'none');
+const brandLabel = computed(() => (nonInventory.value ? '提供方' : '品牌'));
+const modelLabel = computed(() => (nonInventory.value ? '服务或项目名称' : '型号'));
+const brandPlaceholder = computed(() =>
+  nonInventory.value ? '例如：瑞顶、外部服务商' : '例如：EcoFlux',
+);
+const modelPlaceholder = computed(() =>
+  nonInventory.value ? '例如：上门培训服务、年度维保' : '例如：EF-100',
+);
+
 function reset() {
   form.value = {
     brand: '',
@@ -63,7 +75,7 @@ async function onSubmit() {
   const brand = form.value.brand.trim();
   const model = form.value.model.trim();
   if (!brand || !model) {
-    errorMessage.value = '请填写品牌与型号';
+    errorMessage.value = `请填写${brandLabel.value}与${modelLabel.value}`;
     return;
   }
   if (!form.value.inventoryMode) {
@@ -78,7 +90,7 @@ async function onSubmit() {
       brand,
       model,
       name: form.value.name.trim() || `${brand} ${model}`,
-      category: 'instrument',
+      category: form.value.inventoryMode === 'none' ? 'service' : 'instrument',
       inventoryMode: form.value.inventoryMode,
       unit: form.value.unit.trim() || null,
       createsCustomerAsset: form.value.createsCustomerAsset,
@@ -117,14 +129,14 @@ async function onSubmit() {
           {{ props.supplierName || `供应商 #${props.supplierId}` }}
         </el-tag>
       </el-form-item>
-      <el-form-item label="品牌" required>
-        <el-input v-model="form.brand" maxlength="100" placeholder="例如：EcoFlux" />
+      <el-form-item :label="brandLabel" required>
+        <el-input v-model="form.brand" maxlength="100" :placeholder="brandPlaceholder" />
       </el-form-item>
-      <el-form-item label="型号" required>
-        <el-input v-model="form.model" maxlength="100" placeholder="例如：EF-100" />
+      <el-form-item :label="modelLabel" required>
+        <el-input v-model="form.model" maxlength="100" :placeholder="modelPlaceholder" />
       </el-form-item>
       <el-form-item label="名称">
-        <el-input v-model="form.name" maxlength="200" placeholder="可空，默认品牌 + 型号" />
+        <el-input v-model="form.name" maxlength="200" placeholder="可空，默认名称 + 型号/服务名" />
       </el-form-item>
       <el-form-item label="库存管理方式" required>
         <el-select v-model="form.inventoryMode" placeholder="请选择模式" style="width: 100%">
@@ -132,6 +144,9 @@ async function onSubmit() {
           <el-option label="数量批次 (按数量收发，无SN)" value="batch" />
           <el-option label="非库存品 (服务/运费/虚拟项)" value="none" />
         </el-select>
+        <p v-if="nonInventory" style="margin: 6px 0 0; color: var(--rd-muted); font-size: 13px">
+          服务、运费、培训等没有实物库存的条目选这个：合同和发货只按数量记录，不占用库存、不建设备档案、不产生采购成本。
+        </p>
       </el-form-item>
       <el-form-item label="计量单位">
         <el-input

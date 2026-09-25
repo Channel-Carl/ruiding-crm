@@ -29,6 +29,7 @@ import {
   type ContractFieldAccess,
 } from '../../middleware/session';
 import { ContractService } from './contract.service';
+import { ContractMarginService } from './contract-margin.service';
 import {
   redactContractData,
   redactReceivableList,
@@ -147,6 +148,13 @@ contractRoutes.post('/contracts', requireAuth, edit, async (c) => {
   });
   return c.json(success(redactContractData(created, access), c.get('requestId')), 201);
 });
+
+contractRoutes.get('/contracts/:id/margin', requireAuth, view,
+  requireContractField('actualAmount'), requireModule('procurement', 'view'), async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isSafeInteger(id) || id <= 0) throw new AppError('VALIDATION_ERROR', '合同编号无效');
+    return c.json(success(await new ContractMarginService(c.env.DB).get(id), c.get('requestId')));
+  });
 
 contractRoutes.get('/contracts/:id', requireAuth, view, async (c) => {
   const data = await new ContractService(c.env.DB).get(Number(c.req.param('id')));

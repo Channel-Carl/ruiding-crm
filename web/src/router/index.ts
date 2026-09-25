@@ -129,6 +129,12 @@ export const router = createRouter({
           meta: { module: 'payment' },
         },
         {
+          path: 'monthly-profit',
+          name: 'monthly-profit',
+          component: () => import('../modules/contract/MonthlyProfitPage.vue'),
+          meta: { admin: true },
+        },
+        {
           path: 'assets',
           name: 'assets',
           component: () => import('../modules/asset/AssetsPage.vue'),

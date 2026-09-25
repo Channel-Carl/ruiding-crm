@@ -36,7 +36,6 @@ import {
   startPerformance,
   updateWarranty,
 } from '../../api/contract';
-import type { AssetPublic } from '@ruiding/shared';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { listServiceCases } from '../../api/service-case';
 import { getOrg } from '../../api/organization';
@@ -52,6 +51,7 @@ import ContactQuickCreateDialog from '../../components/ContactQuickCreateDialog.
 import type { OrganizationUnitPublic } from '@ruiding/shared';
 import EntityTimeline from '../../components/EntityTimeline.vue';
 import ContractSummaryCards from './components/ContractSummaryCards.vue';
+import ContractMarginPanel from './components/ContractMarginPanel.vue';
 import ContractSignDialog from './components/ContractSignDialog.vue';
 import ContractCompletionDialog from './components/ContractCompletionDialog.vue';
 import ContractShipmentPanel, { type ShipmentRow } from './components/ContractShipmentPanel.vue';
@@ -999,6 +999,11 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
         :warranty-end="warrantyEnd"
         :can-view-amount="canViewAmount"
         :can-view-payment-status="canViewPaymentStatus"
+      />
+
+      <ContractMarginPanel
+        v-if="canViewActualAmount && auth.canView('procurement')"
+        :contract="detail"
       />
 
       <nav class="section-nav" aria-label="合同详情分区">

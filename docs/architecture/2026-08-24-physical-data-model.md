@@ -1,5 +1,16 @@
 # 瑞顶科研仪器 CRM：物理数据库设计
 
+## 2026-09-25 增补：合同毛利与月度经营费用（用户已批准）
+
+本增补优先于下文旧成本模块描述。设计变更请求及验收范围见 `docs/implementation/2026-09-25-contract-margin-and-monthly-profit-design.md`。
+
+- 合同毛利为 `actual_amount_cents` 减所属商品采购成本及进货费用，服务端动态计算；不新增毛利持久化字段，不改变应收依据。
+- 出库实际来源加剩余有效库存分配确定商品归属；采购商品使用最新采购核算价，期初库存使用录入进货成本；缺来源、零成本或混合来源不输出完整毛利。
+- 新增 `monthly_operating_expense`（migration 0029），`expense_month` TEXT 主键（`YYYY-MM`）；四个费用字段 `outbound_freight_cents/labor_cents/rent_cents/other_cents` 为可空非负安全整数分，NULL 待补、0 明确无费用；`remark` 可空；`status` 为 `draft/confirmed`，confirmed 必须四项金额齐全。
+- 审计字段 `created_by_account_id/updated_by_account_id` 引用 account（ON DELETE RESTRICT）；`created_at/updated_at` TEXT，`row_version` INTEGER >=1。月份唯一，写入与审计同事务并校验版本，禁止隐式覆盖并发更新。
+- 全合同商品有效发货数量等于合同数量时，以最后一次有效发货月归属整单毛利；每份合同只计一次。月费用确认不会冻结毛利，后补成本动态反映到归属月。
+- 首版月报与月费用仅管理员可用；没有历史费用自动回填，没有生产迁移授权。
+
 - 日期：2026-08-24（2026-09-12 扩充修订）
 - 版本：v1.1（纳入进销存供应链扩展物理模型基线）
 - 状态：实施基线（含 CRM V1 及进销存供应链第一阶段 migrations 0017～0023）

@@ -16,6 +16,7 @@ import { activityRoutes } from './modules/work/activity.route';
 import { taskRoutes } from './modules/work/task.route';
 import { timelineRoutes } from './modules/work/timeline.route';
 import { contractRoutes } from './modules/contract/contract.route';
+import { monthlyProfitRoutes } from './modules/contract/monthly-profit.route';
 import { paymentRoutes } from './modules/contract/payment.route';
 import { assetRoutes } from './modules/asset/asset.route';
 import { serviceCaseRoutes } from './modules/service/service-case.route';
@@ -51,6 +52,7 @@ export function createApp() {
   v1.route('/', taskRoutes);
   v1.route('/', timelineRoutes);
   v1.route('/', contractRoutes);
+  v1.route('/', monthlyProfitRoutes);
   v1.route('/', paymentRoutes);
   v1.route('/', assetRoutes);
   v1.route('/', serviceCaseRoutes);

@@ -1,4 +1,5 @@
 import type {
+  ContractMargin,
   ContractListItem,
   ContractPublic,
   ContractCompletionCheck,
@@ -9,6 +10,10 @@ import type {
   ReceiptPublic,
 } from '@ruiding/shared';
 import { apiRequest, buildQuery } from './client';
+
+export function getContractMargin(id: number) {
+  return apiRequest<ContractMargin>(`/api/v1/contracts/${id}/margin`);
+}
 
 export interface ContractDetail extends ContractPublic {
   opportunityIds: number[];

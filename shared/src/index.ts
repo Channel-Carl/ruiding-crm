@@ -16,6 +16,8 @@ export * from './schemas/foundation';
 export * from './schemas/opportunity';
 export * from './schemas/work';
 export * from './schemas/contract';
+export * from './schemas/contract-margin';
+export * from './schemas/monthly-profit';
 export * from './schemas/payment';
 export * from './schemas/asset';
 export * from './schemas/service-case';

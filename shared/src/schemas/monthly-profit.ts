@@ -1,0 +1,62 @@
+import { z } from 'zod';
+import { nonNegativeCentsSchema } from './common';
+import type { ContractMargin } from './contract-margin';
+
+export const profitMonthSchema = z
+  .string()
+  .regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/, '请选择有效月份');
+export const monthlyProfitQuerySchema = z.object({
+  month: profitMonthSchema,
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+export const monthlyExpenseInputSchema = z
+  .object({
+    outboundFreightCents: nonNegativeCentsSchema.nullable(),
+    laborCents: nonNegativeCentsSchema.nullable(),
+    rentCents: nonNegativeCentsSchema.nullable(),
+    otherCents: nonNegativeCentsSchema.nullable(),
+    remark: z.string().trim().max(2000).nullable(),
+    status: z.enum(['draft', 'confirmed']),
+    rowVersion: z.number().int().min(0).refine(Number.isSafeInteger),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.status !== 'confirmed') return;
+    for (const key of ['outboundFreightCents', 'laborCents', 'rentCents', 'otherCents'] as const) {
+      if (value[key] === null)
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: '确认前请补齐费用，无此项费用请填 0',
+        });
+    }
+  });
+export type MonthlyExpenseInput = z.infer<typeof monthlyExpenseInputSchema>;
+export interface MonthlyExpense extends MonthlyExpenseInput {
+  expenseMonth: string;
+  updatedAt: string;
+}
+export interface MonthlyProfitContract extends ContractMargin {
+  id: number;
+  contractNo: string;
+  title: string;
+  lastShippedDate: string;
+}
+export interface MonthlyProfit {
+  month: string;
+  expense: MonthlyExpense | null;
+  summary: {
+    contractCount: number;
+    pendingCostCount: number;
+    actualAmountCents: number;
+    knownMarginCents: number;
+    marginCents: number | null;
+    expenseCents: number | null;
+    profitCents: number | null;
+  };
+  items: MonthlyProfitContract[];
+  total: number;
+  page: number;
+  pageSize: number;
+}

@@ -10,6 +10,7 @@ import {
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
+import { fulfillmentMode } from '../../lib/fulfillment-mode';
 import { shanghaiToday } from '../../lib/payment-status';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { isGuardedAuditFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
@@ -152,8 +153,7 @@ export function toPublicItem(row: ContractItemRow) {
     warrantyStartRule: row.warranty_start_rule,
     specifiedWarrantyStartDate: row.specified_warranty_start_date,
     createsCustomerAsset:
-      row.inventory_mode === 'serial' ||
-      (row.inventory_mode === null && row.creates_customer_asset === 1),
+      fulfillmentMode(row.inventory_mode, row.creates_customer_asset) === 'serial',
     shippedQuantity,
     remainingQuantity,
     lockedQuantity: Number(row.locked_quantity ?? 0),
