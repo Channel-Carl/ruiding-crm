@@ -149,7 +149,7 @@ function addItemRow() {
     productId: undefined,
     orderedQuantity: 1,
     receivedQuantity: 0,
-    unitPriceText: '0',
+    unitPriceText: '',
     rmbUnitPriceText: '',
     remark: '',
   });
@@ -240,6 +240,10 @@ async function submitSave() {
       ElMessage.warning('请完整填写明细产品和数量');
       return;
     }
+    if (!it.unitPriceText.trim() || Number(it.unitPriceText.trim()) <= 0) {
+      ElMessage.warning('每项采购单价必填且必须大于 0');
+      return;
+    }
     if (it.receivedQuantity > 0 && it.orderedQuantity < it.receivedQuantity) {
       ElMessage.warning(`采购数量不能小于已到货数量 ${it.receivedQuantity}`);
       return;
@@ -249,7 +253,7 @@ async function submitSave() {
   submitting.value = true;
   try {
     const payloadItems = form.value.items.map((it) => {
-      const unitCents = parseCurrencyAmount(it.unitPriceText || '0', form.value.currency);
+      const unitCents = parseCurrencyAmount(it.unitPriceText, form.value.currency);
       let itemFxRate = 100_000_000;
 
       if (form.value.currency !== 'CNY' && it.rmbUnitPriceText.trim()) {
@@ -449,7 +453,7 @@ async function submitSave() {
 
             <div class="input-cell">
               <label class="cell-label">
-                {{ form.currency }} 采购单价
+                {{ form.currency }} 采购单价（必填）
               </label>
               <el-input
                 v-model="it.unitPriceText"

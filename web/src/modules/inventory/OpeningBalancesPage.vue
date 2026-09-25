@@ -63,7 +63,7 @@ const quickCreateOpen = ref(false);
 const createForm = ref({
   productId: undefined as number | undefined,
   quantity: 1,
-  purchaseCostText: '0',
+  purchaseCostText: '',
   otherCostText: '0',
   inboundDate: beijingToday(),
   notes: '',
@@ -85,7 +85,7 @@ async function openCreate() {
   createForm.value = {
     productId: undefined,
     quantity: 1,
-    purchaseCostText: '0',
+    purchaseCostText: '',
     otherCostText: '0',
     inboundDate: beijingToday(),
     notes: '',
@@ -116,14 +116,30 @@ async function submitCreate() {
     createError.value = '请选择入库时间';
     return;
   }
+  if (!createForm.value.purchaseCostText.trim()) {
+    createError.value = '采购单价必填';
+    return;
+  }
   creating.value = true;
   createError.value = '';
   try {
+    const purchaseCostCents = parseCurrencyAmount(createForm.value.purchaseCostText, 'CNY');
+    if (purchaseCostCents === 0) {
+      createError.value = '采购单价必须大于 0';
+      return;
+    }
+    const otherCostCents = createForm.value.otherCostText.trim()
+      ? parseCurrencyAmount(createForm.value.otherCostText, 'CNY')
+      : 0;
+    const unitCostCents = purchaseCostCents + otherCostCents;
+    if (!Number.isSafeInteger(unitCostCents)) {
+      throw new Error('进货成本超出系统可安全处理范围');
+    }
     await createOpeningBalance({
       productId: product.id,
       inventoryMode: product.inventoryMode,
       quantity: createForm.value.quantity,
-      unitCostCents: parseCurrencyAmount(calculatedUnitCost.value.toFixed(2), 'CNY'),
+      unitCostCents,
       currency: 'CNY',
       inboundDate: beijingToday(),
       notes: createForm.value.notes.trim() || undefined,

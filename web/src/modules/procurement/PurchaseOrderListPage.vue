@@ -86,7 +86,7 @@ const createForm = ref({
     {
       productId: undefined as number | undefined,
       orderedQuantity: 1,
-      unitPriceText: '0',
+      unitPriceText: '',
       remark: '',
     },
   ],
@@ -178,7 +178,7 @@ function addItemRow() {
   createForm.value.items.push({
     productId: undefined,
     orderedQuantity: 1,
-    unitPriceText: '0',
+    unitPriceText: '',
     remark: '',
   });
 }
@@ -224,6 +224,10 @@ async function submitCreate() {
   for (const it of createForm.value.items) {
     if (!it.productId || !it.orderedQuantity) {
       ElMessage.warning('请完整填写明细产品和数量');
+      return;
+    }
+    if (!it.unitPriceText.trim() || Number(it.unitPriceText.trim()) <= 0) {
+      ElMessage.warning('每项采购单价必填且必须大于 0');
       return;
     }
   }
@@ -516,7 +520,7 @@ onMounted(() => {
           />
           <el-input
             v-model="it.unitPriceText"
-            :placeholder="`${createForm.currency} 单价`"
+            :placeholder="`${createForm.currency} 单价（必填）`"
             style="width: 130px"
           />
           <el-button

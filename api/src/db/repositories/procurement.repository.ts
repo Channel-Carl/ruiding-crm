@@ -1340,7 +1340,10 @@ export class ProcurementRepository {
 
     for (const item of receiptItems) {
       const config = configByReceiptItemId.get(item.id);
-      const itemCost = landedCostMap.get(item.purchase_order_item_id) ?? 0;
+      const itemCost = landedCostMap.get(item.purchase_order_item_id);
+      if (itemCost === undefined || itemCost <= 0) {
+        throw new AppError('VALIDATION_ERROR', `采购明细 ${item.purchase_order_item_id} 的进货成本必须大于 0，请先补录采购单价`);
+      }
       if (item.inventory_mode === 'serial') {
         const serials = (config?.serialNos ?? []).map((serialNo) => ({
           raw: serialNo.trim(),

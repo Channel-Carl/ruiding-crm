@@ -106,6 +106,51 @@ describe('SC-03 整改：采购成本隔离、收货守卫与关键动作', () =
     expect(adminDetail.data.order).toMatchObject({ currency: 'USD', fx_rate: 712345678, total_amount_cents: 24690 });
   });
 
+  it('采购单拒绝缺失或为零的单价，历史零成本采购单不能确认入库', async () => {
+    const baseItem = { productId: PRODUCT_ID, orderedQuantity: 1 };
+    for (const item of [baseItem, { ...baseItem, unitPriceCents: 0 }]) {
+      const response = await call('/api/v1/purchase-orders', adminToken, {
+        method: 'POST',
+        body: JSON.stringify({ supplierId: SUPPLIER_ID, items: [item] }),
+      });
+      expect(response.status).toBe(422);
+    }
+
+    const legacyOrder = await env.DB.prepare(
+      `INSERT INTO purchase_order (
+        order_no, supplier_id, currency, fx_rate, status, total_amount_cents,
+        owner_account_id, order_date, row_version, created_at, updated_at
+      ) VALUES ('PO-SC03-ZERO-COST', ?, 'CNY', 100000000, 'ordered', 0, ?, '2026-09-13', 1, ?, ?)
+      RETURNING id`,
+    ).bind(SUPPLIER_ID, ADMIN_ID, NOW, NOW).first<{ id: number }>();
+    const legacyItem = await env.DB.prepare(
+      `INSERT INTO purchase_order_item (
+        purchase_order_id, product_id, ordered_quantity, cancelled_quantity,
+        unit_price_cents, total_price_cents, currency, fx_rate, created_at, updated_at
+      ) VALUES (?, ?, 1, 0, 0, 0, 'CNY', 100000000, ?, ?) RETURNING id`,
+    ).bind(legacyOrder!.id, PRODUCT_ID, NOW, NOW).first<{ id: number }>();
+    const receiptResponse = await call('/api/v1/goods-receipts', adminToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        purchaseOrderId: legacyOrder!.id,
+        receiptDate: '2026-09-13',
+        idempotencyKey: 'sc03-zero-cost-receipt',
+        items: [{ purchaseOrderItemId: legacyItem!.id, quantity: 1, inventoryMode: 'serial' }],
+      }),
+    });
+    expect(receiptResponse.status).toBe(201);
+    const receiptId = ((await receiptResponse.json()) as { data: { id: number } }).data.id;
+    const confirmResponse = await call(`/api/v1/goods-receipts/${receiptId}/confirm`, adminToken, {
+      method: 'POST',
+      body: JSON.stringify({ items: [{ purchaseOrderItemId: legacyItem!.id, serialNos: ['SC03-ZERO-COST'] }] }),
+    });
+    expect(confirmResponse.status).toBe(422);
+    const inventory = await env.DB.prepare(
+      `SELECT id FROM inventory_item WHERE serial_no = 'SC03-ZERO-COST'`,
+    ).first<{ id: number }>();
+    expect(inventory).toBeNull();
+  });
+
   it('创建收货校验采购明细归属、数量上限，并按幂等键复用同一收货单', async () => {
     const otherPo = await env.DB.prepare(
       `INSERT INTO purchase_order (

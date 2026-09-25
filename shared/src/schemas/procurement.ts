@@ -10,7 +10,7 @@ export const purchaseOrderItemInputSchema = z.object({
   id: z.number().int().positive().optional(),
   productId: z.number().int().positive(),
   orderedQuantity: z.number().int().positive(),
-  unitPriceCents: z.number().int().min(0),
+  unitPriceCents: z.number().int().positive('采购单价必填且必须大于 0'),
   currency: z.enum(SUPPORTED_CURRENCIES).optional(),
   fxRate: z.number().int().positive().optional(),
   expectedDate: z.string().trim().optional(),

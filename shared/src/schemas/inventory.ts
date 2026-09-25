@@ -194,7 +194,7 @@ export const createOpeningBalanceSchema = z.object({
   productId: z.number().int().positive(),
   inventoryMode: z.enum(['serial', 'batch']),
   quantity: z.number().int().positive(),
-  unitCostCents: z.number().int().nonnegative(),
+  unitCostCents: z.number().int().positive('进货成本必填且必须大于 0'),
   currency: currencyCodeSchema.default('CNY'),
   inboundDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '入库日期格式必须为 YYYY-MM-DD'),
   notes: z.string().trim().max(500).optional(),

@@ -126,6 +126,33 @@ describe('SC-02: 稳定实物身份、批次余额与不可变库存流水集成
       }),
     });
     expect(create.status).toBe(201);
+
+    const missingCost = await call('/api/v1/inventory/opening-balances', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${token}` },
+      body: JSON.stringify({
+        productId: product!.id,
+        inventoryMode: 'batch',
+        quantity: 1,
+        currency: 'CNY',
+        inboundDate: '2026-01-12',
+      }),
+    });
+    expect(missingCost.status).toBe(422);
+
+    const zeroCost = await call('/api/v1/inventory/opening-balances', {
+      method: 'POST',
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${token}` },
+      body: JSON.stringify({
+        productId: product!.id,
+        inventoryMode: 'batch',
+        quantity: 1,
+        unitCostCents: 0,
+        currency: 'CNY',
+        inboundDate: '2026-01-12',
+      }),
+    });
+    expect(zeroCost.status).toBe(422);
   });
 
   it('序列号期初必须逐台登记真实序列号：数量不符/重复/复用既有身份被拒，确认后生成实物与不可变流水', async () => {
