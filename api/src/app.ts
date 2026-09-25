@@ -24,6 +24,7 @@ import { dashboardRoutes } from './modules/dashboard/dashboard.route';
 import { notificationRoutes } from './modules/notification/notification.route';
 import { searchRoutes } from './modules/search/search.route';
 import { pricingAnalysisRoutes } from './modules/catalog/pricing-analysis.route';
+import { procurementPricingAnalysisRoutes } from './modules/catalog/procurement-pricing-analysis.route';
 import { supplierRoutes } from './modules/procurement/supplier.route';
 import { inventoryRoutes } from './modules/inventory/inventory.route';
 import { procurementRoutes } from './modules/procurement/procurement.route';
@@ -44,6 +45,7 @@ export function createApp() {
   v1.route('/', systemRoutes);
   v1.route('/', catalogRoutes);
   v1.route('/', pricingAnalysisRoutes);
+  v1.route('/', procurementPricingAnalysisRoutes);
   v1.route('/', organizationRoutes);
   v1.route('/', contactRoutes);
   v1.route('/', foundationRoutes);

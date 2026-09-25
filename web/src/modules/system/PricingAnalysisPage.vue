@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router';
 import {
   Box,
   Document,
-  InfoFilled,
   Refresh,
   Search,
 } from '@element-plus/icons-vue';
@@ -26,10 +25,22 @@ import { useAuthStore } from '../../stores/auth';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { yuan } from '../../utils/format';
 import MotionReveal from '../../components/MotionReveal.vue';
+import ProcurementCostAnalysisTab from './pricing/ProcurementCostAnalysisTab.vue';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+
+const activeTab = computed<'sales' | 'procurement'>({
+  get: () => (route.query.tab === 'procurement' ? 'procurement' : 'sales'),
+  set: (val) => {
+    setQuery({ tab: val === 'sales' ? undefined : 'procurement', page: '1' });
+  },
+});
+
+function switchTab(tab: 'sales' | 'procurement') {
+  activeTab.value = tab;
+}
 
 const canViewContractAmount = computed(
   () => auth.canView('contract') && auth.canViewContractField('canViewAmount'),
@@ -61,8 +72,6 @@ const hoveredScatter = ref<{
   unitPriceCents: number;
   quantity: number;
 } | null>(null);
-
-const infoDialogVisible = ref(false);
 
 const { setQuery } = useListRouteQuery();
 
@@ -175,6 +184,7 @@ async function loadData() {
 
 function onSearch() {
   const navigated = setQuery({
+    tab: activeTab.value === 'procurement' ? 'procurement' : undefined,
     productId: selectedProductId.value ? String(selectedProductId.value) : undefined,
     customerRole: selectedCustomerRole.value,
     customerType: selectedCustomerType.value || undefined,
@@ -184,7 +194,7 @@ function onSearch() {
     endDate: dateRange.value?.[1] || undefined,
     page: '1',
   });
-  if (!navigated) void loadData();
+  if (!navigated && activeTab.value === 'sales') void loadData();
 }
 
 function onReset() {
@@ -196,6 +206,7 @@ function onReset() {
   activeQuickDate.value = 'all';
   dateRange.value = null;
   const navigated = setQuery({
+    tab: activeTab.value === 'procurement' ? 'procurement' : undefined,
     productId: undefined,
     customerRole: 'end_user',
     customerType: undefined,
@@ -205,7 +216,7 @@ function onReset() {
     endDate: undefined,
     page: '1',
   });
-  if (!navigated) void loadData();
+  if (!navigated && activeTab.value === 'sales') void loadData();
 }
 
 function handlePageChange(newPage: number) {
@@ -523,12 +534,15 @@ function syncFiltersFromRoute() {
 
 onMounted(() => {
   void loadProducts();
-  syncFiltersFromRoute();
-  void loadData();
+  if (activeTab.value === 'sales') {
+    syncFiltersFromRoute();
+    void loadData();
+  }
 });
 
 watch(
   () => [
+    route.query.tab,
     route.query.productId,
     route.query.customerRole,
     route.query.customerType,
@@ -540,8 +554,10 @@ watch(
     route.query.pageSize,
   ],
   () => {
-    syncFiltersFromRoute();
-    void loadData();
+    if (activeTab.value === 'sales') {
+      syncFiltersFromRoute();
+      void loadData();
+    }
   },
 );
 </script>
@@ -552,17 +568,19 @@ watch(
     <header class="page-header">
       <div class="header-left">
         <h1 class="page-title">仪器价格分析</h1>
-        <p class="page-desc">基于历史成交数据，提供价格趋势、参考区间与市场分析，辅助科学报价</p>
+        <p class="page-desc">基于历史销售与采购事实，提供价格趋势、成本参考与结构分析，辅助科学报价与采购决策</p>
       </div>
       <div class="header-actions">
-        <el-button class="subtle-btn" @click="infoDialogVisible = true">
-          <el-icon><InfoFilled /></el-icon>数据说明
-        </el-button>
+        <el-radio-group :model-value="activeTab" class="view-tabs" @update:model-value="switchTab">
+          <el-radio-button value="sales">销售成交分析</el-radio-button>
+          <el-radio-button value="procurement">采购成本分析</el-radio-button>
+        </el-radio-group>
       </div>
     </header>
 
-    <!-- Filter Card -->
-    <section class="filter-card">
+    <template v-if="activeTab === 'sales'">
+      <!-- Filter Card -->
+      <section class="filter-card">
       <div class="filter-row top-row">
         <div class="filter-item">
           <label class="filter-label">仪器型号</label>
@@ -1228,34 +1246,11 @@ watch(
         </section>
       </div>
     </MotionReveal>
+    </template>
 
-    <!-- Data Explanation Dialog -->
-    <el-dialog
-      v-model="infoDialogVisible"
-      title="仪器价格分析数据说明"
-      width="540px"
-      destroy-on-close
-    >
-      <div class="info-dialog-content">
-        <h4>1. 统计数据源</h4>
-        <p>仅统计状态为「已签署」、「执行中」及「已完成」的有效正式合同，已取消或草稿合同不纳入计算；自动剔除单价为 0 元的赠机、耗材或赠送配件。</p>
-
-        <h4>2. 加权平均成交价</h4>
-        <p>按【总成交金额 ÷ 总成交台数】加权计算，相比简单算术平均更能反映批量优惠及单件实际成交水准。</p>
-
-        <h4>3. 中位价</h4>
-        <p>所有成交单价按升序排列后的正中值（50%分位），不易受个别极端特价或超豪华配置大单的影响。</p>
-
-        <h4>4. 建议报价区间</h4>
-        <p>根据历史四分位密集区间（55%~75%分位）测算，为销售在发起新商机报价谈判时提供兼具利润空间与客户接受度的参考基准。</p>
-
-        <h4>5. 统计口径切换</h4>
-        <p>【实际使用单位】：优先匹配合同最终用户（课题组/实验室），无最终用户时回退至买方；【签约买方】：严格匹配签约甲方（如招投标代理公司、外贸公司）。</p>
-      </div>
-      <template #footer>
-        <el-button type="primary" @click="infoDialogVisible = false">了解并关闭</el-button>
-      </template>
-    </el-dialog>
+    <template v-else-if="activeTab === 'procurement'">
+      <ProcurementCostAnalysisTab />
+    </template>
   </div>
 </template>
 
@@ -1289,11 +1284,15 @@ watch(
   margin: 0;
 }
 
-.subtle-btn {
-  background-color: #ffffff;
-  border: 1px solid #e2e8f0;
-  color: #475569;
-  border-radius: 6px;
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.view-tabs :deep(.el-radio-button__inner) {
+  font-weight: 500;
+  padding: 8px 16px;
 }
 
 /* Filter Card */
@@ -1867,12 +1866,15 @@ watch(
 
 .scatter-dot {
   cursor: pointer;
-  transition: transform 0.1s ease;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.12s ease, stroke-width 0.12s ease;
 }
 
 .scatter-dot:hover,
 .scatter-dot:focus {
-  transform: scale(1.4);
+  transform: scale(1.6);
+  stroke-width: 2.2;
   outline: none;
 }
 
@@ -2070,25 +2072,6 @@ watch(
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
-}
-
-/* Dialog content */
-.info-dialog-content h4 {
-  font-size: 14px;
-  font-weight: 600;
-  color: #1e293b;
-  margin: 14px 0 4px;
-}
-
-.info-dialog-content h4:first-child {
-  margin-top: 0;
-}
-
-.info-dialog-content p {
-  font-size: 13px;
-  color: #64748b;
-  line-height: 1.6;
-  margin: 0;
 }
 
 @media (max-width: 1024px) {

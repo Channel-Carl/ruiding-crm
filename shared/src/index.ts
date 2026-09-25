@@ -42,4 +42,5 @@ export * from './enums/procurement';
 export * from './enums/delivery';
 export * from './schemas/procurement';
 export * from './schemas/delivery';
+export * from './schemas/procurement-pricing-analysis';
 export * from './lib/landed-cost';
