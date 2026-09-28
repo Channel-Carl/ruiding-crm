@@ -464,12 +464,9 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
 
   it('库存分配超过未发需求时只按未发数量计成本，并给出核对提示', async () => {
     const { contractId, itemId, productId } = await seedContract(3, 60000);
-    await ship(
-      contractId,
-      itemId,
-      '2026-09-20',
-      [{ batchId: await batch(productId, 10000), quantity: 2 }],
-    );
+    await ship(contractId, itemId, '2026-09-20', [
+      { batchId: await batch(productId, 10000), quantity: 2 },
+    ]);
     await allocate(itemId, await batch(productId, 12000), 3);
     const result = await new ContractMarginService(env.DB).get(contractId);
     expect(result.knownCostCents).toBe(32000);
@@ -508,12 +505,9 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
       NOW,
       NOW,
     );
-    await ship(
-      contractId,
-      itemId,
-      '2026-09-25',
-      [{ batchId: await batch(productId, 10000), quantity: 1 }],
-    );
+    await ship(contractId, itemId, '2026-09-25', [
+      { batchId: await batch(productId, 10000), quantity: 1 },
+    ]);
     await ship(contractId, serviceItemId, '2026-09-25', [], 1);
     expect(await new ContractMarginService(env.DB).get(contractId)).toMatchObject({
       procurementCostCents: 10000,
@@ -682,6 +676,20 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
       profitCents: 24000,
     });
     expect(data.items[0]?.id).toBe(contractId);
+    expect(
+      data.summary.procurementCostCents! + data.summary.expenseCents! + data.summary.profitCents!,
+    ).toBe(data.summary.actualAmountCents);
+    expect(data.trend.map((point) => point.month)).toEqual([
+      '2040-09',
+      '2040-10',
+      '2040-11',
+      '2040-12',
+      '2041-01',
+      '2041-02',
+    ]);
+    expect(data.trend.at(-1)?.summary).toEqual(data.summary);
+    expect(data.trend.at(-2)?.summary.contractCount).toBe(0);
+    expect(data.trend.at(-2)?.summary.profitCents).toBeNull();
     const audit = await env.DB.prepare(
       `SELECT COUNT(*) AS count FROM audit_log
       WHERE entity_type='monthly_operating_expense' AND entity_id=204102`,
@@ -716,7 +724,58 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
       pageSize: 1,
     });
     expect(next.summary).toEqual(report.summary);
+    expect(next.trend).toEqual(report.trend);
+    expect(report.summary.procurementCostCents).toBeNull();
     expect(next.items[0]?.id).not.toBe(report.items[0]?.id);
+  });
+
+  it('搜索覆盖分页外的合同及买方名称，但不改变全月汇总和趋势', async () => {
+    const rows = [];
+    for (let index = 0; index < 3; index += 1) {
+      const row = await seedContract(1, 20000);
+      await ship(row.contractId, row.itemId, '2042-06-10', [
+        { batchId: await batch(row.productId, 10000), quantity: 1 },
+      ]);
+      rows.push(row);
+    }
+    const firstId = rows[0]!.contractId;
+    const orgId = await insert(
+      `INSERT INTO organization_unit
+      (name,normalized_name,type,row_version,created_at,updated_at) VALUES ('趋势测试研究所','趋势测试研究所','research_institute',1,?,?)`,
+      NOW,
+      NOW,
+    );
+    await insert(
+      `INSERT INTO contract_party
+      (contract_id,organization_unit_id,role,name_snapshot,created_at,updated_at)
+      VALUES (?,?,'buyer','趋势测试研究所',?,?)`,
+      firstId,
+      orgId,
+      NOW,
+      NOW,
+    );
+    const monthly = new MonthlyProfitService(env.DB);
+    const all = await monthly.get({ month: '2042-06', page: 1, pageSize: 1 });
+    expect(all.items[0]?.id).not.toBe(firstId);
+    const result = await monthly.get({
+      month: '2042-06',
+      page: 1,
+      pageSize: 1,
+      q: '  趋势测试研究所 ',
+    });
+    expect(result.total).toBe(1);
+    expect(result.items[0]).toMatchObject({ id: firstId, buyerName: '趋势测试研究所' });
+    expect(result.summary).toEqual(all.summary);
+    expect(result.trend).toEqual(all.trend);
+    for (const q of [result.items[0]!.contractNo.toLowerCase(), '毛利测试合同']) {
+      expect((await monthly.get({ month: '2042-06', page: 1, pageSize: 20, q })).total).toBe(
+        q === '毛利测试合同' ? 3 : 1,
+      );
+    }
+    const response = await monthlyApi('?month=2042-06&q=' + encodeURIComponent('趋势测试研究所'));
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { data: MonthlyProfit }).data.items[0]?.id).toBe(firstId);
+    expect((await monthlyApi('?month=2042-06&q=' + 'a'.repeat(201))).status).toBe(422);
   });
 
   it('费用校验拒绝漏填确认、负数、非法月份及非管理员访问', async () => {

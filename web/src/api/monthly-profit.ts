@@ -1,9 +1,9 @@
 import type { MonthlyExpense, MonthlyExpenseInput, MonthlyProfit } from '@ruiding/shared';
 import { apiRequest, buildQuery } from './client';
 
-export function getMonthlyProfit(month: string, page = 1) {
+export function getMonthlyProfit(month: string, page = 1, q = '') {
   return apiRequest<MonthlyProfit>(
-    `/api/v1/monthly-profit${buildQuery({ month, page, pageSize: 20 })}`,
+    `/api/v1/monthly-profit${buildQuery({ month, page, pageSize: 20, q })}`,
   );
 }
 

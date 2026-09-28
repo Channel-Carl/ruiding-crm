@@ -29,7 +29,15 @@ export class MonthlyProfitRepository {
       .first<MonthlyExpenseRow>();
   }
 
-  async contracts(month: string) {
+  async expenses(startMonth: string, endMonth: string) {
+    const rows = await this.db
+      .prepare('SELECT * FROM monthly_operating_expense WHERE expense_month BETWEEN ? AND ?')
+      .bind(startMonth, endMonth)
+      .all<MonthlyExpenseRow>();
+    return rows.results;
+  }
+
+  async contracts(startMonth: string, endMonth: string) {
     const rows = await this.db
       .prepare(
         `
@@ -43,11 +51,11 @@ export class MonthlyProfitRepository {
           WHERE ci.contract_id = c.id AND ci.quantity <> ${CONTRACT_ITEM_SHIPPED_QTY_SQL}
         )
       GROUP BY c.id
-      HAVING substr(MAX(do.shipped_date), 1, 7) = ?
+      HAVING substr(MAX(do.shipped_date), 1, 7) BETWEEN ? AND ?
       ORDER BY last_shipped_date DESC, c.id DESC
     `,
       )
-      .bind(month)
+      .bind(startMonth, endMonth)
       .all<{ id: number; contract_no: string; title: string; last_shipped_date: string }>();
     return rows.results;
   }

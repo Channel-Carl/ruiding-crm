@@ -9,6 +9,7 @@ export const monthlyProfitQuerySchema = z.object({
   month: profitMonthSchema,
   page: z.coerce.number().int().min(1).max(100000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  q: z.string().trim().max(200).optional(),
 });
 export const monthlyExpenseInputSchema = z
   .object({
@@ -41,20 +42,30 @@ export interface MonthlyProfitContract extends ContractMargin {
   id: number;
   contractNo: string;
   title: string;
+  buyerName: string | null;
   lastShippedDate: string;
+}
+export interface MonthlyProfitSummary {
+  contractCount: number;
+  pendingCostCount: number;
+  actualAmountCents: number;
+  procurementCostCents: number | null;
+  knownMarginCents: number;
+  marginCents: number | null;
+  expenseCents: number | null;
+  profitCents: number | null;
+}
+export interface MonthlyProfitTrendPoint {
+  month: string;
+  expenseStatus: MonthlyExpense['status'] | null;
+  summary: MonthlyProfitSummary;
 }
 export interface MonthlyProfit {
   month: string;
   expense: MonthlyExpense | null;
-  summary: {
-    contractCount: number;
-    pendingCostCount: number;
-    actualAmountCents: number;
-    knownMarginCents: number;
-    marginCents: number | null;
-    expenseCents: number | null;
-    profitCents: number | null;
-  };
+  summary: MonthlyProfitSummary;
+  /** 所选月及之前五个自然月，沿用同一毛利及费用确认口径。 */
+  trend: MonthlyProfitTrendPoint[];
   items: MonthlyProfitContract[];
   total: number;
   page: number;
