@@ -481,23 +481,16 @@ function onCreated(created: ServiceCasePublic) {
   border-right: 0;
 }
 
-.stat-card:first-child {
-  box-shadow: inset 3px 0 0 var(--rd-accent);
-}
-
-.stat-card:first-child .stat-card__value {
-  color: var(--rd-accent-strong);
-}
-
 .stat-card__icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: 8px;
-  background: var(--rd-accent-soft) !important;
-  color: var(--rd-accent) !important;
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
+  color: var(--rd-ink-soft);
+  transition: background-color 160ms ease, color 160ms ease;
 }
 
 .stat-card__body {
@@ -514,10 +507,11 @@ function onCreated(created: ServiceCasePublic) {
 
 .stat-card__value {
   font-size: 24px;
-  font-weight: 700;
-  font-family: var(--rd-mono);
+  font-weight: 650;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.025em;
   color: var(--rd-ink);
 }
 

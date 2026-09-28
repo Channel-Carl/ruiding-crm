@@ -380,7 +380,6 @@ async function confirmTransfer() {
       <template v-else-if="detail">
         <header class="asset-hero">
           <div class="asset-hero__identity">
-            <span class="eyebrow">设备详情</span>
             <div class="asset-hero__title-row">
               <h1>{{ detail.brand }} {{ detail.model }}</h1>
               <el-tag
@@ -657,14 +656,6 @@ async function confirmTransfer() {
   gap: 6px;
 }
 
-.eyebrow {
-  color: var(--rd-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
 .asset-hero__title-row {
   display: flex;
   align-items: center;
@@ -714,10 +705,6 @@ async function confirmTransfer() {
 
 .summary-card:last-child {
   border-right: 0;
-}
-
-.summary-card:first-child {
-  box-shadow: inset 3px 0 0 var(--rd-accent);
 }
 
 .summary-card__label {

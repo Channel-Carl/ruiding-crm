@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
-import { formatCount, formatMoney } from '../modules/foundation/home/home-utils';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { formatCount } from '../modules/foundation/home/home-utils';
 import { gsap, motionDuration } from '../lib/motion';
 
 const props = defineProps<{
@@ -8,24 +8,20 @@ const props = defineProps<{
   format: 'money' | 'count';
 }>();
 
-const display = ref(props.format === 'money' ? formatMoney(props.value) : formatCount(props.value));
 const proxy = { val: props.value ?? 0 };
+const currentVal = ref<number | null | undefined>(props.value);
 let tween: ReturnType<typeof gsap.to> | undefined;
-
-function render(next: number) {
-  display.value = props.format === 'money' ? formatMoney(Math.round(next)) : formatCount(Math.round(next));
-}
 
 function animateTo(next: number | null | undefined) {
   tween?.kill();
   if (next === null || next === undefined) {
-    display.value = props.format === 'money' ? formatMoney(next) : formatCount(next);
+    currentVal.value = next;
     return;
   }
   const duration = motionDuration(0.55);
   if (!duration) {
     proxy.val = next;
-    render(next);
+    currentVal.value = next;
     return;
   }
   tween = gsap.to(proxy, {
@@ -33,16 +29,63 @@ function animateTo(next: number | null | undefined) {
     duration,
     ease: 'power2.out',
     onUpdate() {
-      render(proxy.val);
+      currentVal.value = Math.round(proxy.val);
     },
   });
 }
 
+const displayCount = computed(() => formatCount(currentVal.value));
+
+const moneyParts = computed(() => {
+  if (currentVal.value === null || currentVal.value === undefined) {
+    return { symbol: '', integer: '暂无' };
+  }
+  const yuan = Math.round(currentVal.value / 100);
+  return {
+    symbol: '¥',
+    integer: yuan.toLocaleString('zh-CN'),
+  };
+});
+
 onMounted(() => animateTo(props.value));
-watch(() => props.value, (next) => animateTo(next));
+watch(
+  () => props.value,
+  (next) => animateTo(next),
+);
 onUnmounted(() => tween?.kill());
 </script>
 
 <template>
-  <span>{{ display }}</span>
+  <span v-if="format === 'money'" class="rd-money">
+    <span v-if="moneyParts.symbol" class="rd-money__symbol" aria-hidden="true">{{ moneyParts.symbol }}</span>
+    <span class="rd-money__integer">{{ moneyParts.integer }}</span>
+  </span>
+  <span v-else class="rd-count">{{ displayCount }}</span>
 </template>
+
+<style scoped>
+.rd-money {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.02em;
+}
+
+.rd-money__symbol {
+  font-size: 0.72em;
+  font-weight: 500;
+  color: var(--rd-ink-soft);
+  margin-right: 2px;
+}
+
+.rd-money__integer {
+  font-weight: inherit;
+  color: inherit;
+}
+
+.rd-count {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+</style>

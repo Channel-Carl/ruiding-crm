@@ -926,7 +926,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
     <template v-else-if="detail">
       <header class="contract-hero">
         <div class="contract-hero__identity">
-          <span class="eyebrow">合同详情</span>
           <div class="contract-hero__title-row">
             <h1>合同 {{ detail.contractNo }}</h1>
             <el-tag :type="statusTagType" effect="light">
@@ -1381,15 +1380,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
 
 .contract-hero__identity {
   min-width: 0;
-}
-
-.eyebrow {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--rd-muted);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
 }
 
 .contract-hero__title-row {

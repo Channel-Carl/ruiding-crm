@@ -746,18 +746,6 @@ async function onCreate() {
   background: transparent;
 }
 
-.kpi-card:last-child {
-  border-right: 0;
-}
-
-.kpi-card:first-child {
-  box-shadow: inset 3px 0 0 var(--rd-accent);
-}
-
-.kpi-card:first-child .kpi-value {
-  color: var(--rd-accent-strong);
-}
-
 .kpi-card.has-toggle {
   padding-right: 88px;
 }
@@ -770,11 +758,12 @@ async function onCreate() {
 .kpi-value {
   margin-top: 8px;
   font-size: 24px;
-  font-weight: 700;
-  font-family: var(--rd-mono);
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.025em;
   line-height: 1.1;
+  color: var(--rd-ink);
 }
 
 .kpi-foot {

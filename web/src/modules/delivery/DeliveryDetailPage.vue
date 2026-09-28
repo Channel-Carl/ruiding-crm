@@ -546,10 +546,11 @@ onMounted(() => {
 }
 .reversal-box {
   margin-top: 14px;
-  padding: 12px;
-  background: #fef2f2;
-  border-left: 4px solid #ef4444;
-  border-radius: 4px;
+  padding: 12px 14px;
+  background: #fff5f5;
+  border: 1px solid #fecaca;
+  border-radius: var(--rd-radius);
+  color: var(--rd-danger-ink);
 }
 .receipt-item {
   padding: 12px;

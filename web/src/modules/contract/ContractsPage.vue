@@ -628,9 +628,9 @@ const statCards = computed<StatCardView[]>(() => {
   const count = (value: number) => String(value);
   const money = (value: number) => `¥${yuan(value)}`;
   return [
-    build('total', '合同总数', s?.total, count, Document, '#165dff', '#e8f0ff'),
-    build('performing', '执行中合同', s?.performing, count, VideoPlay, '#00b42a', '#e8ffea'),
-    build('monthSigned', '本月签约金额', s?.monthSignedCents, money, Money, '#ff7d00', '#fff3e8'),
+    build('total', '合同总数', s?.total, count, Document, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
+    build('performing', '执行中合同', s?.performing, count, VideoPlay, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
+    build('monthSigned', '本月签约金额', s?.monthSignedCents, money, Money, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
     {
       key: 'yearSigned',
       label: '本年已签实际合同额',
@@ -640,11 +640,19 @@ const statCards = computed<StatCardView[]>(() => {
       arrow: '',
       tone: 'flat' as const,
       icon: Money,
-      color: '#0f8f6c',
-      bg: '#e8f7f1',
+      color: 'var(--rd-ink-soft)',
+      bg: 'var(--rd-surface-subtle)',
       showDelta: false,
     },
-    build('warranty', '即将到期质保', undefined, count, Timer, '#722ed1', '#f1eaff'),
+    build(
+      'warranty',
+      '即将到期质保',
+      undefined,
+      count,
+      Timer,
+      s?.warrantyExpiringCount ? 'var(--rd-watch)' : 'var(--rd-ink-soft)',
+      s?.warrantyExpiringCount ? '#fff3e8' : 'var(--rd-surface-subtle)',
+    ),
   ]
     .filter((card) => {
       if (card.key === 'yearSigned') return canViewActualAmount.value;
@@ -878,16 +886,15 @@ function openDetail(row: ContractPublic) {
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right">
+            <el-table-column label="操作" width="70" fixed="right" align="center">
               <template #default="{ row }">
-                <el-button link :icon="View" title="查看" @click.stop="openDetail(row)" />
-                <el-button
-                  v-if="canEdit"
-                  link
-                  :icon="Edit"
-                  title="编辑"
+                <el-link
+                  type="primary"
+                  :underline="false"
                   @click.stop="openDetail(row)"
-                />
+                >
+                  查看
+                </el-link>
               </template>
             </el-table-column>
           </el-table>
@@ -1165,14 +1172,6 @@ function openDetail(row: ContractPublic) {
   border-right: 0;
 }
 
-.stat-card:first-child {
-  box-shadow: inset 3px 0 0 var(--rd-accent);
-}
-
-.stat-card:first-child .stat-card__value {
-  color: var(--rd-accent-strong);
-}
-
 .stat-card__icon {
   display: inline-flex;
   align-items: center;
@@ -1180,9 +1179,8 @@ function openDetail(row: ContractPublic) {
   flex: 0 0 auto;
   width: 36px;
   height: 36px;
-  border-radius: 8px;
-  background: var(--rd-accent-soft) !important;
-  color: var(--rd-accent) !important;
+  border-radius: var(--rd-radius);
+  transition: background-color 160ms ease, color 160ms ease;
 }
 
 .stat-card__body {
@@ -1198,11 +1196,13 @@ function openDetail(row: ContractPublic) {
 }
 
 .stat-card__value {
-  font-size: 23px;
-  font-weight: 700;
-  font-family: var(--rd-mono);
+  font-size: 24px;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.025em;
   line-height: 1.2;
+  color: var(--rd-ink);
 }
 
 .stat-card__delta {

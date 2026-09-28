@@ -15,7 +15,7 @@ const router = useRouter();
 type Tone = { soft: string; ink: string };
 type MetricCardWithTone = MetricCard & { tone: Tone; icon: Component };
 
-const METRIC_TONE: Tone = { soft: '#eaf2ff', ink: '#1769e0' };
+const METRIC_TONE: Tone = { soft: 'var(--rd-surface-subtle)', ink: 'var(--rd-ink-soft)' };
 
 const cards = computed<MetricCardWithTone[]>(() =>
   [
@@ -73,7 +73,7 @@ function open(path: string | null) {
       :key="card.key"
       type="button"
       class="metric-card"
-      :class="{ clickable: !!card.path, 'metric-card--lead': card.key === 'homeActiveAmount' }"
+      :class="{ clickable: !!card.path }"
       @click="open(card.path)"
     >
       <span
@@ -138,18 +138,6 @@ function open(path: string | null) {
   background: #f7f9fc;
 }
 
-.metric-card--lead {
-  box-shadow: inset 3px 0 0 var(--rd-accent);
-}
-
-.metric-card--lead.clickable:hover {
-  background: var(--rd-surface-subtle);
-}
-
-.metric-card--lead .metric-value {
-  color: var(--rd-accent-strong);
-}
-
 .metric-icon {
   position: absolute;
   top: 16px;
@@ -176,11 +164,12 @@ function open(path: string | null) {
 
 .metric-value {
   font-size: clamp(22px, 2vw, 27px);
-  font-weight: 700;
-  font-family: var(--rd-mono);
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.025em;
   line-height: 1.1;
+  color: var(--rd-ink);
 }
 
 .metric-delta {

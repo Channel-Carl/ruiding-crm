@@ -421,9 +421,9 @@ async function onReopenFollowUp() {
       <template v-else-if="detail">
         <header class="opp-hero">
           <div class="opp-hero__main">
-            <span class="opp-hero__eyebrow">销售机会 · #{{ detail.id }}</span>
             <div class="opp-hero__title-row">
               <h1>{{ detail.title }}</h1>
+              <span class="opp-id">#{{ detail.id }}</span>
               <el-tag
                 :type="
                   detail.status === 'won'
@@ -844,11 +844,11 @@ async function onReopenFollowUp() {
   gap: 6px;
 }
 
-.opp-hero__eyebrow {
-  font-size: 12px;
-  font-weight: 600;
+.opp-id {
+  font-size: 13px;
+  font-weight: 500;
   color: var(--rd-muted);
-  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
 }
 
 .opp-hero__title-row {
@@ -909,10 +909,6 @@ async function onReopenFollowUp() {
 
 .summary-card:last-child {
   border-right: 0;
-}
-
-.summary-card:first-child {
-  box-shadow: inset 3px 0 0 var(--rd-accent);
 }
 
 .summary-card__label {

@@ -833,6 +833,152 @@ a:hover {
   padding: 0 0 28px;
 }
 
+/* --- Universal Metric Strip & Stat Cards (Operate Surface Standard) --- */
+.stat-cards,
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0;
+  margin-bottom: 14px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  overflow: hidden;
+}
+
+.stat-card,
+.kpi-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  border-radius: 0;
+  background: transparent;
+  min-height: 64px;
+  box-shadow: none;
+  transition: background-color 160ms ease;
+}
+
+.stat-card:last-child,
+.kpi-card:last-child {
+  border-right: 0;
+}
+
+.stat-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
+  color: var(--rd-ink-soft);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.stat-card__icon .el-icon {
+  font-size: 20px;
+}
+
+.stat-card__body,
+.kpi-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stat-card__label,
+.kpi-label {
+  color: var(--rd-muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.stat-card__value,
+.kpi-value {
+  font-size: 24px;
+  font-weight: 650;
+  color: var(--rd-ink);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.025em;
+}
+
+.stat-card__delta,
+.kpi-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  color: var(--rd-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-card__delta em {
+  font-style: normal;
+}
+
+.stat-card__delta em.up,
+.kpi-delta.up {
+  color: var(--rd-success-ink);
+  font-weight: 600;
+}
+
+.stat-card__delta em.down,
+.kpi-delta.down {
+  color: var(--rd-danger-ink);
+  font-weight: 600;
+}
+
+.stat-card__delta em.flat,
+.kpi-delta.flat {
+  color: var(--rd-muted);
+}
+
+/* Financial amount typography */
+.rd-money {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+
+.rd-money__symbol {
+  font-size: 0.78em;
+  font-weight: 500;
+  color: var(--rd-ink-soft);
+  margin-right: 2px;
+}
+
+.rd-money__integer {
+  font-weight: 650;
+  color: inherit;
+}
+
+.rd-money__decimal {
+  font-size: 0.85em;
+  font-weight: 500;
+  color: inherit;
+  opacity: 0.9;
+}
+
+.rd-money__unit {
+  font-size: 0.78em;
+  font-weight: 400;
+  color: var(--rd-muted);
+  margin-left: 2px;
+}
+
 @media (max-width: 900px) {
   .page-split {
     flex-direction: column;

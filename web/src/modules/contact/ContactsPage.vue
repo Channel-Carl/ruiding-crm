@@ -436,9 +436,9 @@ const statCards = computed<StatCardView[]>(() => {
     };
   };
   return [
-    build('total', '联系人总数', s?.total, User, '#165dff', '#e8f0ff'),
-    build('active', '活跃联系人', s?.active, UserFilled, '#00b42a', '#e8ffea'),
-    build('archived', '已归档联系人', s?.archived, Box, '#ff7d00', '#fff3e8'),
+    build('total', '联系人总数', s?.total, User, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
+    build('active', '活跃联系人', s?.active, UserFilled, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
+    build('archived', '已归档联系人', s?.archived, Box, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
   ];
 });
 
@@ -945,14 +945,6 @@ function resetFilters() {
   border-right: 0;
 }
 
-.stat-card:first-child {
-  box-shadow: inset 3px 0 0 var(--rd-accent);
-}
-
-.stat-card:first-child .stat-card__value {
-  color: var(--rd-accent-strong);
-}
-
 .stat-card__icon {
   display: inline-flex;
   align-items: center;
@@ -960,9 +952,8 @@ function resetFilters() {
   flex: 0 0 auto;
   width: 36px;
   height: 36px;
-  border-radius: 8px;
-  background: var(--rd-accent-soft) !important;
-  color: var(--rd-accent) !important;
+  border-radius: var(--rd-radius);
+  transition: background-color 160ms ease, color 160ms ease;
 }
 
 .stat-card__body {
@@ -979,10 +970,12 @@ function resetFilters() {
 
 .stat-card__value {
   font-size: 24px;
-  font-weight: 700;
-  font-family: var(--rd-mono);
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: -0.025em;
   line-height: 1.2;
+  color: var(--rd-ink);
 }
 
 .stat-card__delta {

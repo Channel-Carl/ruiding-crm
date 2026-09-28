@@ -114,8 +114,8 @@ function compactYuan(cents: number): string {
 function monthLabel(month: string): string {
   return `${Number(month.slice(5))}月`;
 }
-function barHeight(cents: number): string {
-  return `${Math.max(0, Math.min(100, (cents / trendMaxCents.value) * 100))}%`;
+function barScaleY(cents: number): number {
+  return trendMaxCents.value ? Math.max(0, Math.min(1, cents / trendMaxCents.value)) : 0;
 }
 function lineY(cents: number): number {
   return Math.max(3, 73 - (cents / trendMaxCents.value) * 70);
@@ -167,7 +167,6 @@ function exportCurrentRows() {
   <section class="receivables-page">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">CONTRACT COLLECTION</p>
         <h1>应收货款</h1>
         <p>管理合同回款，集中查看待收金额与回款进度。</p>
       </div>
@@ -185,7 +184,6 @@ function exportCurrentRows() {
         <section class="analytics-card trend-card">
           <div class="card-heading">
             <div>
-              <p class="card-kicker">12 MONTHS</p>
               <h2>合同回款进度与到账趋势</h2>
             </div>
             <div class="trend-key">
@@ -228,11 +226,11 @@ function exportCurrentRows() {
                 <span
                   v-if="canViewAmount"
                   class="signed-bar"
-                  :style="{ height: barHeight(point.signedCents) }"
+                  :style="{ transform: `scaleY(${barScaleY(point.signedCents)})` }"
                 /><span
                   v-if="canViewPaymentStatus"
                   class="received-bar"
-                  :style="{ height: barHeight(point.receivedCents) }"
+                  :style="{ transform: `scaleY(${barScaleY(point.receivedCents)})` }"
                 />
               </div>
               <span>{{ monthLabel(point.month) }}</span>
@@ -268,7 +266,6 @@ function exportCurrentRows() {
         <section v-if="canViewReceivable" class="analytics-card progress-card">
           <div class="card-heading compact-heading">
             <div>
-              <p class="card-kicker">COLLECTION RATE</p>
               <h2>回款进度</h2>
             </div>
             <div class="period-switch" aria-label="回款进度口径">
@@ -458,20 +455,12 @@ function exportCurrentRows() {
   gap: 18px;
   margin: 2px 4px 20px;
 }
-.eyebrow,
-.card-kicker {
-  margin: 0 0 4px;
-  color: #6d86a7;
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
 .page-heading h1 {
   margin: 0;
   font-size: 26px;
   letter-spacing: -0.04em;
 }
-.page-heading p:not(.eyebrow) {
+.page-heading p {
   margin: 6px 0 0;
   color: var(--rd-muted);
   font-size: 13px;
@@ -579,8 +568,10 @@ function exportCurrentRows() {
   right: 12%;
   bottom: 0;
   left: 12%;
+  height: 100%;
   border-radius: 4px 4px 0 0;
-  transition: height 0.25s ease;
+  transform-origin: bottom;
+  transition: transform 0.25s ease;
 }
 .signed-bar {
   background: var(--collection-pale);

@@ -115,7 +115,7 @@ defineExpose({
       <span>已回 {{ yuan(receivedTotalCents) }} 元</span>
       <span>未收 {{ yuan(outstandingCents) }} 元</span>
     </div>
-    <div class="payment-progress"><i :style="{ width: `${paymentProgress}%` }" /></div>
+    <div class="payment-progress"><i :style="{ transform: `scaleX(${Math.min(100, Math.max(0, paymentProgress)) / 100})` }" /></div>
     <el-table v-if="receipts.length" :data="receipts" size="small" class="detail-table">
       <el-table-column prop="receivedDate" label="日期" width="110" />
       <el-table-column label="金额（元）" min-width="110">
@@ -224,10 +224,12 @@ defineExpose({
 
 .payment-progress i {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, var(--rd-accent), #418cf2);
-  transition: width 360ms ease;
+  transform-origin: left;
+  transition: transform 360ms ease;
 }
 
 .receipt-error {
