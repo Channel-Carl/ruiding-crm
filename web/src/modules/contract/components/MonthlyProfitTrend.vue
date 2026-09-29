@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { MonthlyProfitTrendPoint } from '@ruiding/shared';
 import { yuan } from '@/utils/format';
 import { trendLinePath } from '../monthly-profit-presentation';
 
 const props = defineProps<{ points: MonthlyProfitTrendPoint[] }>();
 const activeIndex = ref<number | null>(null);
+const tooltip = ref<HTMLElement | null>(null);
+const tooltipPosition = ref({ left: '0px', top: '0px' });
 const selected = computed(() =>
   activeIndex.value === null ? null : props.points[activeIndex.value],
 );
@@ -67,6 +69,38 @@ function display(value: number | null) {
 function describe(point: MonthlyProfitTrendPoint) {
   return `${point.month}，实际合同额 ${display(point.summary.actualAmountCents)}，合同毛利 ${display(point.summary.marginCents)}，经营利润 ${display(point.summary.profitCents)}`;
 }
+
+async function showTooltip(index: number, event: MouseEvent | FocusEvent) {
+  const column = (event.currentTarget as SVGRectElement).getBoundingClientRect();
+  const pointerX = 'clientX' in event ? event.clientX : column.left + column.width / 2;
+  activeIndex.value = index;
+  await nextTick();
+  if (!tooltip.value || activeIndex.value !== index) return;
+
+  const { width, height } = tooltip.value.getBoundingClientRect();
+  const gap = 12;
+  const padding = 8;
+  // Follow the cursor horizontally while keeping the tooltip above the entire plot.
+  const tooltipX = Math.max(
+    padding,
+    Math.min(pointerX - width / 2, window.innerWidth - width - padding),
+  );
+  const tooltipY = column.top - height - gap;
+  tooltipPosition.value = { left: `${tooltipX}px`, top: `${tooltipY}px` };
+}
+
+function hideTooltip() {
+  activeIndex.value = null;
+}
+
+onMounted(() => {
+  window.addEventListener('scroll', hideTooltip, true);
+  window.addEventListener('resize', hideTooltip);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', hideTooltip, true);
+  window.removeEventListener('resize', hideTooltip);
+});
 </script>
 
 <template>
@@ -149,19 +183,28 @@ function describe(point: MonthlyProfitTrendPoint) {
             class="month-hit"
             tabindex="0"
             :aria-label="describe(point)"
-            @mouseenter="activeIndex = index"
-            @mouseleave="activeIndex = null"
-            @focus="activeIndex = index"
-            @blur="activeIndex = null"
+            @mouseenter="showTooltip(index, $event)"
+            @mousemove="showTooltip(index, $event)"
+            @mouseleave="hideTooltip"
+            @focus="showTooltip(index, $event)"
+            @blur="hideTooltip"
           />
         </g>
       </svg>
-      <div v-if="selected" class="chart-tooltip" role="status">
-        <strong>{{ selected.month }}</strong>
-        <span v-for="item in series" :key="item.key"
-          >{{ item.label }}<b>{{ display(selected.summary[item.key]) }}</b></span
+      <Teleport to="body">
+        <div
+          v-if="selected"
+          ref="tooltip"
+          class="chart-tooltip"
+          :style="tooltipPosition"
+          role="status"
         >
-      </div>
+          <strong>{{ selected.month }}</strong>
+          <span v-for="item in series" :key="item.key"
+            >{{ item.label }}<b>{{ display(selected.summary[item.key]) }}</b></span
+          >
+        </div>
+      </Teleport>
     </div>
     <p class="chart-note">按整单发完月份统计；成本待核对或费用未确认时，对应曲线断开。</p>
   </section>
@@ -242,9 +285,8 @@ svg {
   stroke-width: 1;
 }
 .chart-tooltip {
-  position: absolute;
-  right: 14px;
-  top: 8px;
+  position: fixed;
+  z-index: 2000;
   display: grid;
   gap: 7px;
   min-width: 220px;

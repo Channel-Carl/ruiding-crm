@@ -12,7 +12,7 @@ import {
   Search,
   Timer,
 } from '@element-plus/icons-vue';
-import type { ActivityPublic, TaskListItem, TaskPublic } from '@ruiding/shared';
+import type { ActivityListItem, ActivityPublic, TaskListItem, TaskPublic } from '@ruiding/shared';
 import {
   ACTIVITY_TYPE_LABELS,
   TASK_PRIORITY_LABELS,
@@ -148,7 +148,7 @@ const { stableTotal: total } = useStablePageMeta(() => taskListResult.value?.tot
 const { stableTotal: activityTotal } = useStablePageMeta(() => activityListResult.value?.total);
 
 const tasks = computed(() => (taskListResult.value?.items ?? []) as TaskListItem[]);
-const activities = computed(() => activityListResult.value?.items ?? []);
+const activities = computed(() => (activityListResult.value?.items ?? []) as ActivityListItem[]);
 const loading = computed(() =>
   tab.value === 'tasks' ? tasksPending.value : activitiesPending.value,
 );
@@ -548,6 +548,48 @@ async function onQuickFeed() {
   }
 }
 
+const expandedActivityIds = ref<Set<number>>(new Set());
+
+function toggleExpandActivity(id: number) {
+  const next = new Set(expandedActivityIds.value);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  expandedActivityIds.value = next;
+}
+
+function isActivityExpanded(id: number): boolean {
+  return expandedActivityIds.value.has(id);
+}
+
+function isLongContent(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return text.length > 120 || text.split('\n').length > 3;
+}
+
+function activityPrimaryLabel(item: ActivityListItem): string {
+  const labels = [item.organizationName, item.opportunityTitle].filter((value): value is string =>
+    Boolean(value?.trim()),
+  );
+  return labels.join(' · ') || item.contactName || item.subject || '跟进记录';
+}
+
+function activityTarget(item: ActivityListItem): string | null {
+  if (item.opportunityId) return `/opportunities/${item.opportunityId}`;
+  if (item.organizationUnitId) return `/customer-map?id=${item.organizationUnitId}`;
+  if (item.contactId) return `/contacts?contactId=${item.contactId}`;
+  return null;
+}
+
+function openActivityTarget(item: ActivityListItem) {
+  const target = activityTarget(item);
+  if (target) {
+    void router.push(target);
+  }
+}
+
 function taskTarget(task: TaskPublic): string | null {
   if (task.opportunityId) return `/opportunities/${task.opportunityId}`;
   if (task.serviceCaseId) return `/service-cases/${task.serviceCaseId}`;
@@ -909,7 +951,7 @@ watch(
           </el-tab-pane>
 
           <el-tab-pane label="公司跟进记录" name="activities">
-            <div class="filters">
+            <div class="toolbar activities-toolbar">
               <el-checkbox
                 :model-value="includeArchived"
                 @update:model-value="
@@ -918,39 +960,48 @@ watch(
               >
                 含已归档
               </el-checkbox>
-              <el-button :icon="Refresh" @click="reload">刷新</el-button>
+              <div class="toolbar__spacer"></div>
+              <el-button circle :icon="Refresh" title="刷新" @click="reload" />
             </div>
-            <div v-if="canEdit" class="filters quick-feed">
-              <el-autocomplete
-                v-model="quickFeed.opportunityLabel"
-                :fetch-suggestions="searchOpportunity"
-                placeholder="搜索销售机会（可空）"
-                style="width: 220px"
-                @select="onPickQuickOpportunity"
-              />
-              <el-input
-                v-model="quickFeed.subject"
-                placeholder="主题"
-                style="width: 160px"
-                data-testid="feed-subject"
-              />
-              <el-input
-                v-model="quickFeed.content"
-                placeholder="原始记录"
-                style="width: 200px"
-                data-testid="feed-content"
-              />
-              <el-checkbox v-model="quickFeed.meaningful">有效推进</el-checkbox>
-              <el-input
-                v-model="quickFeed.taskTitle"
-                placeholder="下一步待办（可空）"
-                style="width: 170px"
-                data-testid="feed-task"
-              />
-              <el-button type="primary" data-testid="feed-save" @click="onQuickFeed"
-                >记录</el-button
-              >
+
+            <div v-if="canEdit" class="quick-feed-card">
+              <div class="quick-feed-fields">
+                <el-autocomplete
+                  v-model="quickFeed.opportunityLabel"
+                  :fetch-suggestions="searchOpportunity"
+                  placeholder="搜索销售机会（可空）"
+                  class="quick-feed-item quick-feed-item--opp"
+                  clearable
+                  @select="onPickQuickOpportunity"
+                />
+                <el-input
+                  v-model="quickFeed.subject"
+                  placeholder="主题"
+                  class="quick-feed-item quick-feed-item--subject"
+                  data-testid="feed-subject"
+                  clearable
+                />
+                <el-input
+                  v-model="quickFeed.content"
+                  placeholder="原始记录"
+                  class="quick-feed-item quick-feed-item--content"
+                  data-testid="feed-content"
+                  clearable
+                />
+                <el-checkbox v-model="quickFeed.meaningful" class="quick-feed-item--check">有效推进</el-checkbox>
+                <el-input
+                  v-model="quickFeed.taskTitle"
+                  placeholder="下一步待办（可空）"
+                  class="quick-feed-item quick-feed-item--task"
+                  data-testid="feed-task"
+                  clearable
+                />
+                <el-button type="primary" data-testid="feed-save" @click="onQuickFeed"
+                  >记录</el-button
+                >
+              </div>
             </div>
+
             <MotionReveal
               :content-key="`${tab}-acts-${loading ? 'loading' : `${page}-${activityTotal}`}`"
             >
@@ -960,40 +1011,96 @@ watch(
                 :description="contentEmptyDescription(forbiddenEmpty, '没有跟进记录')"
               />
               <template v-else>
-                <el-timeline v-loading="activitiesFetching" class="feed">
-                  <el-timeline-item
+                <ul v-loading="activitiesFetching" class="feed-list feed">
+                  <li
                     v-for="item in activities"
                     :key="item.id"
-                    :timestamp="formatBeijingDateTime(item.occurredAt, 'minute')"
-                    :type="item.isMeaningfulProgress ? 'primary' : undefined"
+                    class="feed-item"
                     :class="{ 'row-highlight': highlightActivityId === item.id }"
                   >
-                    <div class="feed__head">
-                      <div>
-                        <strong>{{ item.subject }}</strong>
-                        <span class="muted"
-                          >（{{ labelOf(ACTIVITY_TYPE_LABELS, item.type)
-                          }}{{ item.isMeaningfulProgress ? '·有效推进' : '' }}）</span
-                        >
-                        <el-tag v-if="item.archivedAt" size="small" type="info">已归档</el-tag>
-                      </div>
-                      <span v-if="canArchive" class="feed__actions">
-                        <el-button
-                          v-if="!item.archivedAt"
-                          size="small"
-                          type="danger"
-                          link
-                          @click="onArchiveActivity(item)"
-                          >归档</el-button
-                        >
-                        <el-button v-else size="small" link @click="onRestoreActivity(item)"
-                          >恢复</el-button
-                        >
-                      </span>
+                    <div class="marker" aria-hidden="true">
+                      <span class="dot" :class="{ 'dot--meaningful': item.isMeaningfulProgress }" />
                     </div>
-                    <p class="muted">{{ item.content }}</p>
-                  </el-timeline-item>
-                </el-timeline>
+                    <div class="feed-content">
+                      <div class="feed-main">
+                        <div class="feed-title-wrap">
+                          <button
+                            type="button"
+                            class="feed-title"
+                            :class="{ 'feed-title--link': Boolean(activityTarget(item)) }"
+                            @click="openActivityTarget(item)"
+                          >
+                            {{ activityPrimaryLabel(item) }}
+                          </button>
+                          <span
+                            v-if="item.subject && item.subject !== activityPrimaryLabel(item)"
+                            class="feed-subject-tag"
+                          >
+                            {{ item.subject }}
+                          </span>
+                          <el-tag size="small" effect="plain" round class="feed-type-tag">
+                            {{ labelOf(ACTIVITY_TYPE_LABELS, item.type) }}
+                          </el-tag>
+                          <el-tag
+                            v-if="item.isMeaningfulProgress"
+                            size="small"
+                            type="primary"
+                            effect="light"
+                            round
+                          >
+                            有效推进
+                          </el-tag>
+                          <el-tag v-if="item.archivedAt" size="small" type="info" round>已归档</el-tag>
+                        </div>
+                        <div v-if="canArchive" class="feed-actions">
+                          <el-button
+                            v-if="!item.archivedAt"
+                            size="small"
+                            type="danger"
+                            link
+                            @click.stop="onArchiveActivity(item)"
+                          >
+                            归档
+                          </el-button>
+                          <el-button
+                            v-else
+                            size="small"
+                            link
+                            @click.stop="onRestoreActivity(item)"
+                          >
+                            恢复
+                          </el-button>
+                        </div>
+                      </div>
+                      <div class="feed-meta">
+                        <span v-if="item.contactName">联系人：{{ item.contactName }}</span>
+                        <span>跟进人：{{ item.createdByName }}</span>
+                        <time>{{ formatBeijingDateTime(item.occurredAt, 'minute') }}</time>
+                      </div>
+                      <div v-if="item.content || item.outcome" class="feed-body-card">
+                        <div
+                          class="feed-card-text"
+                          :class="{
+                            'is-clamped': isLongContent(item.content) && !isActivityExpanded(item.id),
+                          }"
+                        >
+                          <p v-if="item.content" class="feed-content-p">{{ item.content }}</p>
+                          <p v-if="item.outcome" class="feed-outcome-p">
+                            <span class="outcome-label">跟进结果：</span>{{ item.outcome }}
+                          </p>
+                        </div>
+                        <button
+                          v-if="isLongContent(item.content)"
+                          type="button"
+                          class="feed-expand-btn"
+                          @click.stop="toggleExpandActivity(item.id)"
+                        >
+                          {{ isActivityExpanded(item.id) ? '收起全文' : '展开全文' }}
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                </ul>
                 <div class="table-card__foot">
                   <span class="table-card__total">共 {{ activityTotal }} 条记录</span>
                   <el-pagination
@@ -1346,39 +1453,268 @@ watch(
   font-size: 13px;
 }
 
-.filters {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 10px;
-  flex-wrap: wrap;
+.activities-toolbar {
+  margin-bottom: 12px;
 }
 
-.muted {
+.quick-feed-card {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
+}
+
+.quick-feed-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.quick-feed-item--opp {
+  width: 220px;
+}
+
+.quick-feed-item--subject {
+  width: 160px;
+}
+
+.quick-feed-item--content {
+  flex: 1;
+  min-width: 200px;
+}
+
+.quick-feed-item--check {
+  margin-right: 2px;
+}
+
+.quick-feed-item--task {
+  width: 170px;
+}
+
+.feed-list {
+  margin: 0;
+  padding: 4px 0 0;
+  list-style: none;
+}
+
+.feed-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 0 12px;
+  align-items: stretch;
+  padding: 10px 8px;
+  border-radius: var(--rd-radius);
+  transition: background-color 160ms ease;
+}
+
+.feed-item:hover {
+  background: var(--rd-surface-subtle);
+}
+
+.feed-item.row-highlight {
+  background: rgba(22, 93, 255, 0.08) !important;
+}
+
+.marker {
+  position: relative;
+  align-self: stretch;
+}
+
+.marker::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--rd-line);
+}
+
+.feed-list li:first-child .marker::before {
+  top: 13px;
+}
+
+.feed-list li:last-child .marker::before {
+  bottom: calc(100% - 13px);
+}
+
+.marker .dot {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: var(--rd-ink-soft);
+  box-shadow: 0 0 0 3px var(--rd-paper-raised);
+  transition: background-color 160ms ease;
+}
+
+.marker .dot--meaningful {
+  background: var(--rd-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rd-accent) 25%, var(--rd-paper-raised));
+}
+
+.feed-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.feed-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+}
+
+.feed-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.feed-title {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rd-ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+.feed-title--link {
+  cursor: pointer;
+}
+
+.feed-title--link:hover {
+  color: var(--rd-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.feed-subject-tag {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
+  color: var(--rd-ink-soft);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.feed-type-tag {
+  color: var(--rd-ink-soft);
+}
+
+.feed-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.feed-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   color: var(--rd-muted);
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.feed-meta > span + span::before {
+  content: '·';
+  margin: 0 7px;
+  color: var(--rd-line-strong);
+}
+
+.feed-meta time {
+  margin-left: auto;
+  padding-left: 8px;
+  font-family: var(--rd-mono);
+  color: var(--rd-muted);
+}
+
+.feed-body-card {
+  margin-top: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  background: var(--rd-paper);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--rd-ink-soft);
+}
+
+.feed-card-text {
+  margin: 0;
+}
+
+.feed-card-text.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.feed-content-p {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--rd-ink);
+}
+
+.feed-outcome-p {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+
+.outcome-label {
+  color: var(--rd-accent);
+  font-weight: 500;
+}
+
+.feed-expand-btn {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rd-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.feed-expand-btn:hover {
+  text-decoration: underline;
 }
 
 .hint {
   color: var(--rd-muted);
   font-size: 13px;
   margin: 0 0 10px;
-}
-
-.feed {
-  padding-left: 4px;
-}
-
-.feed__head,
-.feed__head > div,
-.feed__actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.feed__head {
-  justify-content: space-between;
 }
 
 .create-panel-slot {
@@ -1541,11 +1877,6 @@ watch(
   background: rgba(22, 93, 255, 0.08) !important;
 }
 
-:deep(.row-highlight.el-timeline-item) {
-  background: rgba(22, 93, 255, 0.06);
-  border-radius: var(--rd-radius-md);
-  padding: 4px 8px;
-}
 
 @media (max-width: 1100px) {
   .work-body {
@@ -1595,9 +1926,4 @@ watch(
   background-color: var(--el-color-primary-light-9) !important;
 }
 
-.feed :deep(.el-timeline-item.row-highlight) {
-  background-color: var(--el-color-primary-light-9);
-  border-radius: 6px;
-  padding: 8px 12px;
-}
 </style>

@@ -2,7 +2,7 @@
 
 ## 开始工作前
 
-1. 完整阅读根目录 `对话精华.md`。
+1. 先阅读根目录 `memory/INDEX.md`，再按当前任务读取相关主题；写入前阅读 `memory/MEMORY_PROTOCOL.md`。原 `对话精华.md` 已迁移，保留为来源和备份，停止自动更新且默认不再读取；索引或模块无法读取时报告具体问题，不回退掩盖错误。
 2. 阅读与任务相关的业务设计、技术架构、物理数据模型和切片任务包。
 3. 检查工作区状态，保护用户和其他代理已有改动。
 
@@ -15,7 +15,7 @@
 3. `docs/architecture/2026-08-24-physical-data-model.md`。
 4. `docs/architecture/2026-08-24-system-architecture.md`。
 5. `docs/superpowers/specs/2026-08-24-crm-design.md`。
-6. `对话精华.md` 背景信息。
+6. `memory/` 相关主题模块的背景信息（历史来源按索引需要检索）。
 
 ## 编码代理权限边界
 
