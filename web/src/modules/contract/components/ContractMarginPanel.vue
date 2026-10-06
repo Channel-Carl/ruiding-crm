@@ -1,45 +1,26 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue';
-import type { ContractMargin } from '@ruiding/shared';
+import { computed } from 'vue';
+import { useQuery } from '@tanstack/vue-query';
 import { getContractMargin } from '@/api/contract';
 import { yuan } from '@/utils/format';
 
-const props = defineProps<{ contract: { id: number } }>();
-const margin = ref<ContractMargin | null>(null);
-const loading = ref(false);
-const error = ref('');
-let request = 0;
-
-async function load() {
-  const current = ++request;
-  loading.value = true;
-  error.value = '';
-  margin.value = null;
-  try {
-    const result = await getContractMargin(props.contract.id);
-    if (current === request) margin.value = result;
-  } catch (cause) {
-    if (current === request)
-      error.value = cause instanceof Error ? cause.message : '毛利加载失败，请重试';
-  } finally {
-    if (current === request) loading.value = false;
-  }
-}
-
-watch(() => props.contract, load, { immediate: true });
-onBeforeUnmount(() => {
-  request += 1;
+const props = defineProps<{ contractId: number }>();
+// Save actions invalidate the contracts cache once after all writes settle.
+// Refetching the same contract retains its figures; a different ID has its own cache.
+const { data: margin, isPending, isFetching, error, refetch } = useQuery({
+  queryKey: computed(() => ['contracts', 'margin', props.contractId]),
+  queryFn: ({ signal }) => getContractMargin(props.contractId, signal),
 });
 </script>
 
 <template>
-  <section class="margin-panel" aria-label="合同毛利" :aria-busy="loading">
+  <section class="margin-panel" aria-label="合同毛利" :aria-busy="isFetching">
     <div class="margin-heading">
       <strong>合同毛利</strong>
-      <el-button link type="primary" :loading="loading" @click="load">重新核算</el-button>
+      <el-button link type="primary" :loading="isFetching" @click="refetch()">重新核算</el-button>
     </div>
-    <el-skeleton v-if="loading" :rows="1" animated />
-    <el-alert v-else-if="error" :title="error" type="error" :closable="false" show-icon />
+    <el-skeleton v-if="isPending" :rows="1" animated />
+    <el-alert v-else-if="error" :title="error.message" type="error" :closable="false" show-icon />
     <template v-else-if="margin">
       <div class="margin-values">
         <div>

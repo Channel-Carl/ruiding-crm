@@ -6,6 +6,7 @@ import {
   type CorrectSerialRequest,
   type CreateInventoryAdjustmentInput,
   type CreateOpeningBalanceInput,
+  type InventoryBatchDetailPublic,
   type InventoryBatchListQuery,
   type InventoryBatchPublic,
   type InventoryItemListQuery,
@@ -248,13 +249,22 @@ export class InventoryService {
     };
   }
 
-  async getBatchDetail(id: number): Promise<InventoryBatchPublic> {
+  async getBatchDetail(id: number): Promise<InventoryBatchDetailPublic> {
     const repo = new InventoryRepository(this.db);
     const batch = await repo.findBatchById(id);
     if (!batch) {
       throw new AppError('NOT_FOUND', '数量批次不存在');
     }
-    return toPublicBatch(batch);
+    const allocations = await repo.listBatchContractAllocations(id);
+    return {
+      ...toPublicBatch(batch),
+      contractAllocations: allocations.map((allocation) => ({
+        contractId: allocation.contract_id,
+        contractNo: allocation.contract_no,
+        contractTitle: allocation.contract_title,
+        allocatedQuantity: allocation.allocated_quantity,
+      })),
+    };
   }
 
   async verifyBatchBalance(id: number): Promise<{

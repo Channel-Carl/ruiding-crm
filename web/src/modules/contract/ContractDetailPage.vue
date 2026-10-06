@@ -60,6 +60,7 @@ import ContractProductSection from './components/ContractProductSection.vue';
 import ContractPaymentSection from './components/ContractPaymentSection.vue';
 import { yuan } from '@/utils/format';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
+import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 
 const route = useRoute();
 const router = useRouter();
@@ -187,6 +188,7 @@ function todayInShanghai(): string {
 
 function syncFromDetail() {
   if (!detail.value) return;
+  endUserSelection.invalidate();
   editTitle.value = detail.value.title;
   editAmountYuan.value = detail.value.amountCents ? String(detail.value.amountCents / 100) : '';
   editActualAmountYuan.value = String(detail.value.actualAmountCents / 100);
@@ -334,8 +336,12 @@ async function onItemLinked() {
 
 async function run(action: () => Promise<unknown>, successText: string) {
   try {
-    await action();
-    await invalidateContractViews();
+    try {
+      await action();
+    } finally {
+      // Multi-step saves can persist earlier writes even if a later write fails.
+      await invalidateContractViews();
+    }
     ElMessage.success(successText);
     await load();
   } catch (error) {
@@ -379,6 +385,16 @@ async function searchEndUserContact(
 
 const quickBuyerOrgOpen = ref(false);
 const quickEndUserOpen = ref(false);
+const buyerSelection = createAutocompleteSelection(() => {
+  buyerOrgId.value = 0;
+});
+const endUserSelection = createAutocompleteSelection(() => {
+  endUserContactId.value = 0;
+  endUserOrgId.value = 0;
+});
+const opportunitySelection = createAutocompleteSelection(() => {
+  linkedOpportunityId.value = null;
+});
 
 function onBuyerOrgCreated(org: OrganizationUnitPublic) {
   buyerOrgId.value = org.id;
@@ -386,6 +402,7 @@ function onBuyerOrgCreated(org: OrganizationUnitPublic) {
 }
 
 function onEndUserContactCreated(contact: ContactDetail) {
+  endUserSelection.invalidate();
   const orgId = primaryOrgIdFromContact(contact) ?? buyerOrgId.value ?? 0;
   endUserContactId.value = contact.id;
   endUserOrgId.value = orgId;
@@ -399,18 +416,17 @@ function onPickBuyer(item: { id: number; value: string }) {
 
 async function onPickEndUser(item: { contactId: number; value: string }) {
   try {
-    const contact = await getContact(item.contactId);
-    const orgId = primaryOrgIdFromContact(contact);
-    if (!orgId) {
-      ElMessage.warning('该联系人没有任职机构，无法设为实际使用者');
-      endUserContactId.value = 0;
-      endUserOrgId.value = 0;
-      endUserOrgLabel.value = '';
-      return;
-    }
-    endUserContactId.value = contact.id;
-    endUserOrgId.value = orgId;
-    endUserOrgLabel.value = item.value;
+    await endUserSelection.resolve(() => getContact(item.contactId), (contact) => {
+      const orgId = primaryOrgIdFromContact(contact);
+      if (!orgId) {
+        ElMessage.warning('该联系人没有任职机构，无法设为实际使用者');
+        endUserOrgLabel.value = '';
+        return;
+      }
+      endUserContactId.value = contact.id;
+      endUserOrgId.value = orgId;
+      endUserOrgLabel.value = item.value;
+    });
   } catch (error) {
     ElMessage.error(formatApiError(error, '读取联系人失败'));
   }
@@ -1002,7 +1018,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
 
       <ContractMarginPanel
         v-if="canViewActualAmount && auth.canView('procurement')"
-        :contract="detail"
+        :contract-id="detail.id"
       />
 
       <nav class="section-nav" aria-label="合同详情分区">
@@ -1073,12 +1089,12 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                     <el-autocomplete
                       v-if="isEditable"
                       v-model="linkedOpportunityLabel"
+                      v-bind="opportunitySelection.events"
                       :fetch-suggestions="searchOpportunity"
                       placeholder="搜索销售机会主题（可空）"
                       :disabled="!isEditable"
                       clearable
                       @select="onPickOpportunity"
-                      @clear="linkedOpportunityId = null"
                     />
                     <div v-else class="static-field static-field--read-only">
                       {{ linkedOpportunityLabel || '未关联' }}
@@ -1093,13 +1109,13 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                     <div v-if="isEditable" style="display: flex; gap: 8px; width: 100%">
                       <el-autocomplete
                         v-model="buyerOrgLabel"
+                        v-bind="buyerSelection.events"
                         :fetch-suggestions="fetchOrganizationSuggestions"
                         placeholder="搜索机构名称"
                         :disabled="!isEditable"
                         clearable
                         style="flex: 1"
                         @select="onPickBuyer"
-                        @clear="buyerOrgId = 0"
                       />
                       <el-button link type="primary" @click="quickBuyerOrgOpen = true"
                         >新建机构</el-button
@@ -1113,16 +1129,13 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                     <div v-if="isEditable" style="display: flex; gap: 8px; width: 100%">
                       <el-autocomplete
                         v-model="endUserOrgLabel"
+                        v-bind="endUserSelection.events"
                         :fetch-suggestions="searchEndUserContact"
                         placeholder="搜索联系人姓名（可空）"
                         :disabled="!isEditable"
                         clearable
                         style="flex: 1"
                         @select="onPickEndUser"
-                        @clear="
-                          endUserContactId = 0;
-                          endUserOrgId = 0;
-                        "
                       />
                       <el-button link type="primary" @click="quickEndUserOpen = true"
                         >新建联系人</el-button

@@ -36,6 +36,7 @@ import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
+import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 
 const route = useRoute();
 const router = useRouter();
@@ -144,6 +145,13 @@ async function resolveOrgLabel(orgId: number): Promise<string> {
     return `机构 #${orgId}`;
   }
 }
+
+const organizationSelection = createAutocompleteSelection(() => {
+  form.value.organizationUnitId = 0;
+});
+const orgFilterSelection = createAutocompleteSelection(() => {
+  setQuery({ organizationUnitId: undefined, page: undefined });
+});
 
 function onPickOrganization(item: { id: number; value: string }) {
   form.value.organizationUnitId = item.id;
@@ -560,6 +568,7 @@ function resetFilters() {
         <span class="filter-bar__label">所属机构</span>
         <el-autocomplete
           v-model="orgFilterLabel"
+          v-bind="orgFilterSelection.events"
           class="filter-bar__org-select"
           :fetch-suggestions="fetchOrganizationSuggestions"
           placeholder="全部机构"
@@ -568,7 +577,6 @@ function resetFilters() {
             (item: { id: number; value: string }) =>
               setQuery({ organizationUnitId: String(item.id), page: undefined })
           "
-          @clear="setQuery({ organizationUnitId: undefined, page: undefined })"
         />
       </div>
       <el-checkbox
@@ -856,12 +864,12 @@ function resetFilters() {
           <div style="display: flex; gap: 8px; width: 100%">
             <el-autocomplete
               v-model="form.organizationLabel"
+              v-bind="organizationSelection.events"
               :fetch-suggestions="fetchOrganizationSuggestions"
               placeholder="搜索机构名称"
               clearable
               style="flex: 1"
               @select="onPickOrganization"
-              @clear="form.organizationUnitId = 0"
             />
             <el-button link type="primary" @click="quickOrgOpen = true">新建机构</el-button>
           </div>

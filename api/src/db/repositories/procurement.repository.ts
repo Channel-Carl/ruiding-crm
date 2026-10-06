@@ -7,6 +7,7 @@ import type {
   UpdatePurchaseOrderInput,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
+import { escapeLike } from '../../lib/query';
 import { autoLockBatchForPendingContracts } from '../../lib/allocation-sql';
 import {
   isGuardedAuditFailure,
@@ -779,8 +780,9 @@ export class ProcurementRepository {
       params.push(filters.status);
     }
     if (filters.q) {
-      conditions.push('(po.order_no LIKE ? OR s.name LIKE ?)');
-      params.push(`%${filters.q}%`, `%${filters.q}%`);
+      conditions.push(`(po.order_no LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\')`);
+      const term = `%${escapeLike(filters.q)}%`;
+      params.push(term, term);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';

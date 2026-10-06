@@ -45,6 +45,8 @@ import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
 import ContactQuickCreateDialog from '../../components/ContactQuickCreateDialog.vue';
 import ProductQuickCreateDialog from '../../components/ProductQuickCreateDialog.vue';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
+import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
+import { yuan as formatYuan } from '../../utils/format';
 
 const route = useRoute();
 const router = useRouter();
@@ -93,6 +95,16 @@ const form = ref({
   warrantyEnd: '',
 });
 const equipmentRows = ref<EquipmentRow[]>([]);
+const buyerSelection = createAutocompleteSelection(() => {
+  form.value.buyerOrgId = 0;
+});
+const endUserSelection = createAutocompleteSelection(() => {
+  form.value.endUserContactId = 0;
+  form.value.endUserOrgId = 0;
+});
+const opportunitySelection = createAutocompleteSelection(() => {
+  form.value.opportunityId = 0;
+});
 const productPickerOpen = ref(false);
 const productPickerRow = ref(-1);
 const pickerAddsRow = ref(false);
@@ -231,7 +243,7 @@ onMounted(async () => {
   }
 });
 function yuan(cents: number): string {
-  return (cents / 100).toLocaleString();
+  return formatYuan(cents, { minimumFractionDigits: 0 });
 }
 
 function equipmentLineTotalYuan(row: EquipmentRow): string {
@@ -256,6 +268,10 @@ const STATUS_TAG_TYPES: Record<string, string> = {
   completed: 'primary',
   cancelled: 'danger',
 };
+
+const orgFilterSelection = createAutocompleteSelection(() => {
+  setQuery({ organizationUnitId: undefined, page: undefined });
+});
 
 function onPickOrgFilter(item: { id: number; value: string }) {
   orgFilterLabel.value = item.value;
@@ -305,6 +321,7 @@ function onBuyerOrgCreated(org: OrganizationUnitPublic) {
 }
 
 function onEndUserContactCreated(contact: ContactDetail) {
+  endUserSelection.invalidate();
   const orgId = primaryOrgIdFromContact(contact) ?? form.value.buyerOrgId ?? 0;
   form.value.endUserContactId = contact.id;
   form.value.endUserOrgId = orgId;
@@ -318,18 +335,17 @@ function onPickBuyer(item: { id: number; value: string }) {
 
 async function onPickEndUser(item: { contactId: number; value: string }) {
   try {
-    const contact = await getContact(item.contactId);
-    const orgId = primaryOrgIdFromContact(contact);
-    if (!orgId) {
-      ElMessage.warning('该联系人没有任职机构，无法设为实际使用者');
-      form.value.endUserContactId = 0;
-      form.value.endUserOrgId = 0;
-      form.value.endUserOrgLabel = '';
-      return;
-    }
-    form.value.endUserContactId = contact.id;
-    form.value.endUserOrgId = orgId;
-    form.value.endUserOrgLabel = item.value;
+    await endUserSelection.resolve(() => getContact(item.contactId), (contact) => {
+      const orgId = primaryOrgIdFromContact(contact);
+      if (!orgId) {
+        ElMessage.warning('该联系人没有任职机构，无法设为实际使用者');
+        form.value.endUserOrgLabel = '';
+        return;
+      }
+      form.value.endUserContactId = contact.id;
+      form.value.endUserOrgId = orgId;
+      form.value.endUserOrgLabel = item.value;
+    });
   } catch (error) {
     ElMessage.error(formatApiError(error, '读取联系人失败'));
   }
@@ -551,6 +567,7 @@ async function onCreate() {
 }
 
 function openCreate() {
+  endUserSelection.invalidate();
   form.value = {
     title: '',
     amountCentsYuan: '',
@@ -736,12 +753,12 @@ function openDetail(row: ContractPublic) {
       </el-select>
       <el-autocomplete
         v-model="orgFilterLabel"
+        v-bind="orgFilterSelection.events"
         class="filter-bar__org"
         :fetch-suggestions="fetchOrganizationSuggestions"
         placeholder="所属机构"
         clearable
         @select="onPickOrgFilter"
-        @clear="setQuery({ organizationUnitId: undefined, page: undefined })"
       />
       <el-select
         :model-value="ownerAccountId"
@@ -932,12 +949,12 @@ function openDetail(row: ContractPublic) {
             </div>
             <el-autocomplete
               v-model="form.buyerOrgLabel"
+              v-bind="buyerSelection.events"
               :fetch-suggestions="fetchOrganizationSuggestions"
               placeholder="搜索机构（可空）"
               style="width: 100%"
               clearable
               @select="onPickBuyer"
-              @clear="form.buyerOrgId = 0"
             />
           </div>
           <div class="form-item">
@@ -949,15 +966,12 @@ function openDetail(row: ContractPublic) {
             </div>
             <el-autocomplete
               v-model="form.endUserOrgLabel"
+              v-bind="endUserSelection.events"
               :fetch-suggestions="searchEndUserContact"
               placeholder="搜索联系人姓名（可空）"
               style="width: 100%"
               clearable
               @select="onPickEndUser"
-              @clear="
-                form.endUserContactId = 0;
-                form.endUserOrgId = 0;
-              "
             />
             <el-button
               v-if="form.endUserContactId && canViewContacts"
@@ -972,8 +986,10 @@ function openDetail(row: ContractPublic) {
             <label>关联销售机会</label>
             <el-autocomplete
               v-model="form.opportunityLabel"
+              v-bind="opportunitySelection.events"
               :fetch-suggestions="searchOpportunity"
               placeholder="搜索销售机会（可空）"
+              clearable
               style="width: 100%"
               @select="onPickOpportunity"
             />

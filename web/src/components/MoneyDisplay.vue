@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { formatAmount } from '../utils/format';
 
 const props = withDefaults(
   defineProps<{
@@ -33,12 +34,7 @@ const formatted = computed(() => {
   const isNegative = yuanValue < 0;
   const absValue = Math.abs(yuanValue);
 
-  const parts = absValue
-    .toLocaleString('zh-CN', {
-      minimumFractionDigits: props.precision,
-      maximumFractionDigits: props.precision,
-    })
-    .split('.');
+  const parts = formatAmount(absValue, { precision: props.precision }).split('.');
 
   return {
     isNegative,

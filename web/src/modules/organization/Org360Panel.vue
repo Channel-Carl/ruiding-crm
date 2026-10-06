@@ -20,6 +20,7 @@ import type {
 import { ORGANIZATION_TYPE_LABELS, ORGANIZATION_IMPORTANCE_LABELS, labelOf } from '@ruiding/shared';
 import OrgActivityPanel from './OrgActivityPanel.vue';
 import OrgTasksPanel from './OrgTasksPanel.vue';
+import { formatBeijingDateTime } from '../../lib/beijing-time';
 
 type OrgDetail = OrganizationUnitPublic & {
   aliases: Array<{ id: number; alias: string }>;
@@ -67,17 +68,7 @@ const regionLabel = computed(() => {
   return region || '未填写';
 });
 
-const updatedLabel = computed(() => {
-  const raw = props.detail.updatedAt;
-  if (!raw) return '';
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return raw.slice(0, 16).replace('T', ' ');
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  const hm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-  return `${y}-${m}-${d} ${hm}`;
-});
+const updatedLabel = computed(() => formatBeijingDateTime(props.detail.updatedAt, 'minute'));
 
 const parentNameLabel = computed(() => {
   const path = props.detail.path ?? [];

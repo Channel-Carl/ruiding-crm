@@ -92,6 +92,21 @@ export const inventoryBatchPublicSchema = z.object({
 });
 export type InventoryBatchPublic = z.infer<typeof inventoryBatchPublicSchema>;
 
+export const inventoryBatchContractAllocationPublicSchema = z.object({
+  contractId: z.number().int().positive(),
+  contractNo: z.string(),
+  contractTitle: z.string(),
+  allocatedQuantity: z.number().int().positive(),
+});
+export type InventoryBatchContractAllocationPublic = z.infer<
+  typeof inventoryBatchContractAllocationPublicSchema
+>;
+
+export const inventoryBatchDetailPublicSchema = inventoryBatchPublicSchema.extend({
+  contractAllocations: z.array(inventoryBatchContractAllocationPublicSchema),
+});
+export type InventoryBatchDetailPublic = z.infer<typeof inventoryBatchDetailPublicSchema>;
+
 export const inventoryMovementPublicSchema = z.object({
   id: z.number().int().positive(),
   movementType: inventoryMovementTypeSchema,

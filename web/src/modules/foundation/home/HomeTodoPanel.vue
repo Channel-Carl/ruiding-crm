@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/vue-query';
 import type { TaskListItem } from '@ruiding/shared';
 import { TASK_PRIORITY_LABELS, labelOf } from '@ruiding/shared';
 import { listTasks } from '../../../api/work';
+import { formatBeijingDateTime } from '../../../lib/beijing-time';
 import MotionReveal from '../../../components/MotionReveal.vue';
 
 const router = useRouter();
@@ -49,7 +50,7 @@ const PRIORITY_TAG: Record<string, 'danger' | 'warning' | 'primary' | 'info'> = 
 };
 
 function formatDue(value: string): string {
-  const compact = value.replace('T', ' ');
+  const compact = formatBeijingDateTime(value, 'minute');
   if (tab.value === 'today') {
     return compact.slice(11, 16);
   }

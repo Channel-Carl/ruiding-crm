@@ -1,3 +1,4 @@
+import { escapeLike } from '../../lib/query';
 import type {
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
@@ -200,8 +201,8 @@ export class DeliveryRepository {
     if (query.contractId) { whereClause += ' AND do.contract_id = ?'; binds.push(query.contractId); }
     if (query.status) { whereClause += ' AND do.status = ?'; binds.push(query.status); }
     if (query.q) {
-      whereClause += ' AND (do.delivery_no LIKE ? OR do.tracking_no LIKE ? OR do.recipient_name LIKE ?)';
-      const term = `%${query.q}%`;
+      whereClause += ` AND (do.delivery_no LIKE ? ESCAPE '\\' OR do.tracking_no LIKE ? ESCAPE '\\' OR do.recipient_name LIKE ? ESCAPE '\\')`;
+      const term = `%${escapeLike(query.q)}%`;
       binds.push(term, term, term);
     }
     const totalRow = await this.db

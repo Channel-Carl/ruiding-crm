@@ -21,6 +21,7 @@ import {
 } from '../../api/inventory';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import BatchAllocationDetails from './components/BatchAllocationDetails.vue';
 
 const authStore = useAuthStore();
 const canViewCost = computed(() => authStore.isAdmin || authStore.canView('procurement'));
@@ -422,11 +423,20 @@ async function onVerifyBatch(id: number) {
         <!-- Batch Items Table -->
         <el-table
           v-else
+          class="batch-table"
           v-loading="loading"
           :data="batchItems"
+          row-key="id"
           style="width: 100%"
           empty-text="暂无数量批次库存"
         >
+          <el-table-column type="expand">
+            <template #default="{ row }">
+              <div class="batch-expand">
+                <BatchAllocationDetails :batch-id="row.id" />
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column prop="batchNo" label="批次编号" min-width="150">
             <template #default="{ row }">
               <strong>{{ row.batchNo }}</strong>
@@ -573,9 +583,26 @@ async function onVerifyBatch(id: number) {
   padding: 16px;
 }
 
-.serial-expand {
+.serial-expand,
+.batch-expand {
   padding: 4px 16px 12px 48px;
   background: #fafafa;
+}
+
+.batch-table {
+  container-type: inline-size;
+}
+
+.batch-expand {
+  width: 100cqw;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+@media (max-width: 640px) {
+  .batch-expand {
+    padding-inline: 12px;
+  }
 }
 
 .pagination-row {

@@ -11,8 +11,8 @@ import type {
 } from '@ruiding/shared';
 import { apiRequest, buildQuery } from './client';
 
-export function getContractMargin(id: number) {
-  return apiRequest<ContractMargin>(`/api/v1/contracts/${id}/margin`);
+export function getContractMargin(id: number, signal?: AbortSignal) {
+  return apiRequest<ContractMargin>(`/api/v1/contracts/${id}/margin`, { signal });
 }
 
 export interface ContractDetail extends ContractPublic {

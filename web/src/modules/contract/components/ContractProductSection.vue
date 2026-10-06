@@ -295,10 +295,7 @@ const mergedProductItems = computed<MergedProductItem[]>(() => {
 });
 
 function formatMoneyClean(cents: number): string {
-  const val = cents / 100;
-  return Number.isInteger(val)
-    ? val.toLocaleString('zh-CN')
-    : val.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return yuan(cents, { minimumFractionDigits: cents % 100 === 0 ? 0 : 2 });
 }
 
 function hasAnyChangedSerials(item: MergedProductItem): boolean {

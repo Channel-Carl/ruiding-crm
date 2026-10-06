@@ -46,6 +46,7 @@ import {
   type TreeNode,
 } from './organization-tree';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
+import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 
 const route = useRoute();
 const router = useRouter();
@@ -95,6 +96,9 @@ const moveParentLabel = ref('');
 const mergeOpen = ref(false);
 const mergeTargetId = ref(0);
 const mergeTargetLabel = ref('');
+const mergeTargetSelection = createAutocompleteSelection(() => {
+  mergeTargetId.value = 0;
+});
 const selectedId = computed(() => Number(route.query.id || 0) || null);
 const q = computed(() => String(route.query.q ?? ''));
 const searchHits = ref<OrganizationUnitPublic[]>([]);
@@ -1012,6 +1016,7 @@ function onCreateOpportunity() {
         <el-form-item label="并入目标机构">
           <el-autocomplete
             v-model="mergeTargetLabel"
+            v-bind="mergeTargetSelection.events"
             :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索要并入的机构"
             style="width: 100%"

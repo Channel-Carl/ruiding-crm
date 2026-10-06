@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
+import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -277,6 +278,10 @@ async function searchOpportunity(
   }
 }
 
+const opportunitySelection = createAutocompleteSelection(() => {
+  createForm.value.opportunityId = 0;
+});
+
 function onPickOpportunity(item: { id: number; value: string }) {
   createForm.value.opportunityId = item.id;
   createForm.value.opportunityLabel = item.value;
@@ -507,6 +512,10 @@ const quickFeed = ref({
   meaningful: false,
   taskTitle: '',
   taskDueAt: '',
+});
+
+const quickOpportunitySelection = createAutocompleteSelection(() => {
+  quickFeed.value.opportunityId = 0;
 });
 
 function onPickQuickOpportunity(item: { id: number; value: string }) {
@@ -968,6 +977,7 @@ watch(
               <div class="quick-feed-fields">
                 <el-autocomplete
                   v-model="quickFeed.opportunityLabel"
+                  v-bind="quickOpportunitySelection.events"
                   :fetch-suggestions="searchOpportunity"
                   placeholder="搜索销售机会（可空）"
                   class="quick-feed-item quick-feed-item--opp"
@@ -1152,8 +1162,10 @@ watch(
             <label>关联销售机会</label>
             <el-autocomplete
               v-model="createForm.opportunityLabel"
+              v-bind="opportunitySelection.events"
               :fetch-suggestions="searchOpportunity"
               placeholder="搜索销售机会或机构"
+              clearable
               style="width: 100%"
               @select="onPickOpportunity"
             />

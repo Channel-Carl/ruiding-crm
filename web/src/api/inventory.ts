@@ -2,6 +2,7 @@ import { apiRequest, buildQuery } from './client';
 import type {
   CorrectSerialRequest,
   CreateOpeningBalanceInput,
+  InventoryBatchDetailPublic,
   InventoryBatchListQuery,
   InventoryBatchPublic,
   InventoryItemListQuery,
@@ -73,8 +74,8 @@ export async function listInventoryBatches(
   return apiRequest(`/api/v1/inventory/batches${qs}`);
 }
 
-export async function getInventoryBatch(id: number): Promise<InventoryBatchPublic> {
-  return apiRequest(`/api/v1/inventory/batches/${id}`);
+export async function getInventoryBatch(id: number, signal?: AbortSignal): Promise<InventoryBatchDetailPublic> {
+  return apiRequest(`/api/v1/inventory/batches/${id}`, { signal });
 }
 
 export async function verifyBatchBalance(id: number): Promise<{

@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useQuery } from '@tanstack/vue-query';
 import { listActivities } from '../../../api/work';
+import { formatBeijingDateTime } from '../../../lib/beijing-time';
 
 const router = useRouter();
 
@@ -14,7 +15,7 @@ const { data, isPending, isError } = useQuery({
 const items = computed(() => data.value?.items ?? []);
 
 function formatWhen(value: string): string {
-  return value.replace('T', ' ').slice(5, 16);
+  return formatBeijingDateTime(value, 'minute').slice(5);
 }
 
 function primaryLabel(item: (typeof items.value)[number]): string {

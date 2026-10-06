@@ -11,6 +11,7 @@ import { getContact } from '../../api/contact';
 import { getOrg, searchOrgs } from '../../api/organization';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { beijingToday } from '../../lib/beijing-time';
+import { yuan as formatYuan } from '../../utils/format';
 import { useAuthStore } from '../../stores/auth';
 import { deltaTone, formatDelta, formatMoney } from '../foundation/home/home-utils';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -253,7 +254,7 @@ function onBucketClick(label: string, kind: string) {
 }
 
 function yuan(cents: number): string {
-  return (cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+  return formatYuan(cents, { precision: 0 });
 }
 
 function money(cents: number): string {

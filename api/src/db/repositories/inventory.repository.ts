@@ -137,6 +137,13 @@ export type InventoryBatchRow = {
   updated_at: string;
 };
 
+export type InventoryBatchContractAllocationRow = {
+  contract_id: number;
+  contract_no: string;
+  contract_title: string;
+  allocated_quantity: number;
+};
+
 export type InventoryMovementRow = {
   id: number;
   movement_type: string;
@@ -268,7 +275,7 @@ export class InventoryRepository {
     }
     if (filters.q?.trim()) {
       const escaped = escapeLike(filters.q.trim());
-      conditions.push('(i.serial_no LIKE ? OR i.model LIKE ? OR i.brand LIKE ? OR p.name LIKE ?)');
+      conditions.push(`(i.serial_no LIKE ? ESCAPE '\\' OR i.model LIKE ? ESCAPE '\\' OR i.brand LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\')`);
       params.push(`%${escaped}%`, `%${escaped}%`, `%${escaped}%`, `%${escaped}%`);
     }
 
@@ -431,6 +438,25 @@ export class InventoryRepository {
       .first<InventoryBatchRow>();
   }
 
+  async listBatchContractAllocations(batchId: number): Promise<InventoryBatchContractAllocationRow[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT c.id AS contract_id, c.contract_no, c.title AS contract_title,
+                SUM(sa.allocated_quantity) AS allocated_quantity
+         FROM supply_allocation sa
+         JOIN contract_item ci ON ci.id = sa.contract_item_id
+         JOIN contract c ON c.id = ci.contract_id
+         WHERE sa.inventory_batch_id = ?
+           AND sa.allocation_source_type = 'on_hand_batch'
+           AND sa.status = 'active'
+         GROUP BY c.id, c.contract_no, c.title
+         ORDER BY c.contract_no ASC, c.id ASC`,
+      )
+      .bind(batchId)
+      .all<InventoryBatchContractAllocationRow>();
+    return result.results;
+  }
+
   async findBatchByNo(batchNo: string): Promise<InventoryBatchRow | null> {
     return this.db
       .prepare(
@@ -492,7 +518,7 @@ export class InventoryRepository {
     }
     if (filters.q?.trim()) {
       const escaped = escapeLike(filters.q.trim());
-      conditions.push('(b.batch_no LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.model LIKE ?)');
+      conditions.push(`(b.batch_no LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\' OR p.model LIKE ? ESCAPE '\\')`);
       params.push(`%${escaped}%`, `%${escaped}%`, `%${escaped}%`, `%${escaped}%`);
     }
 

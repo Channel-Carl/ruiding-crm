@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { formatBeijingRelativeTime } from '../lib/beijing-time';
 import { useRouter } from 'vue-router';
 import type { TimelineEvent, TimelineRootType } from '@ruiding/shared';
 import { timelineEventTitleLabel } from '@ruiding/shared';
@@ -92,22 +93,6 @@ function displayTitle(value: string): string {
   return timelineEventTitleLabel(value);
 }
 
-function formatWhen(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value.slice(5, 16).replace('T', ' ');
-  const now = new Date();
-  const hm = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (sameDay(date, now)) return `今天 ${hm}`;
-  if (sameDay(date, yesterday)) return `昨天 ${hm}`;
-  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${hm}`;
-}
-
 function openEvent(item: TimelineEvent) {
   void router.push(resolveTimelineEventLink(item));
 }
@@ -145,7 +130,7 @@ defineExpose({ reload: () => load() });
             <span class="feed-tag" :class="categoryTag(item.category).className">
               {{ categoryTag(item.category).label }}
             </span>
-            <small>{{ formatWhen(item.occurredAt) }}</small>
+            <small>{{ formatBeijingRelativeTime(item.occurredAt) }}</small>
           </div>
           <p v-if="item.summary" class="feed-summary">{{ item.summary }}</p>
         </div>

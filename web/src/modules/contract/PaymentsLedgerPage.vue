@@ -8,6 +8,7 @@ import { getContractReceivableSummary, listContractReceivables } from '../../api
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useAuthStore } from '../../stores/auth';
+import { yuan as formatYuan } from '../../utils/format';
 
 const route = useRoute();
 const router = useRouter();
@@ -103,7 +104,7 @@ async function load() {
 onMounted(load);
 watch([outstandingOnly, q, page], load);
 function yuan(cents: number): string {
-  return (cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  return formatYuan(cents, { minimumFractionDigits: 0 });
 }
 function compactYuan(cents: number): string {
   const value = cents / 100;

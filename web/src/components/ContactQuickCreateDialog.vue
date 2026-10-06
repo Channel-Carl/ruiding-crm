@@ -5,6 +5,7 @@ import { createContact, type ContactDetail } from '../api/contact';
 import { ApiClientError } from '../api/client';
 import { formatApiError } from '../lib/api-error';
 import { fetchOrganizationSuggestions } from '../lib/org-search';
+import { createAutocompleteSelection } from '../lib/autocomplete-selection';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -34,6 +35,10 @@ const form = ref({
   organizationUnitId: null as number | null,
   organizationLabel: '',
   remark: '',
+});
+
+const organizationSelection = createAutocompleteSelection(() => {
+  form.value.organizationUnitId = null;
 });
 
 function reset() {
@@ -149,12 +154,12 @@ async function onSubmit() {
       <el-form-item label="所属机构（选填）">
         <el-autocomplete
           v-model="form.organizationLabel"
+          v-bind="organizationSelection.events"
           :fetch-suggestions="fetchOrganizationSuggestions"
           placeholder="搜索机构名称"
           clearable
           style="width: 100%"
           @select="onPickOrganization"
-          @clear="form.organizationUnitId = null"
         />
       </el-form-item>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">

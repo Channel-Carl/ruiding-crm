@@ -13,6 +13,7 @@ import {
 } from '../../api/asset';
 import { getOrg } from '../../api/organization';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
+import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
@@ -42,6 +43,12 @@ const form = ref({
 });
 
 const q = computed(() => String(route.query.q ?? ''));
+const ownerOrganizationSelection = createAutocompleteSelection(() => {
+  form.value.ownerOrganizationUnitId = 0;
+});
+const installedOrganizationSelection = createAutocompleteSelection(() => {
+  form.value.installedOrganizationUnitId = 0;
+});
 const statusFilter = computed(() => String(route.query.lifecycleStatus ?? ''));
 const warrantyExpiring = computed(() => route.query.warrantyExpiring === 'true');
 const sortKey = computed(() => String(route.query.sort ?? 'warrantyUntil'));
@@ -517,6 +524,7 @@ async function onCreate() {
         <el-form-item label="产权单位">
           <el-autocomplete
             v-model="form.ownerOrganizationLabel"
+            v-bind="ownerOrganizationSelection.events"
             :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="搜索机构"
             style="width: 100%"
@@ -531,6 +539,7 @@ async function onCreate() {
         <el-form-item label="安装单位">
           <el-autocomplete
             v-model="form.installedOrganizationLabel"
+            v-bind="installedOrganizationSelection.events"
             :fetch-suggestions="fetchOrganizationSuggestions"
             placeholder="可空，默认与产权单位相同"
             style="width: 100%"
