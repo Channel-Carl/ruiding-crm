@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import type { InventoryMode, ProductPublic } from '@ruiding/shared';
+import ProductReviewPanel from './ProductReviewPanel.vue';
+import { useProductReview } from '../composables/useProductReview';
 import { createProduct } from '../api/catalog';
 import { formatApiError } from '../lib/api-error';
 
@@ -10,6 +12,7 @@ const props = defineProps<{
   /** 弹窗标题里的业务上下文，例如"采购""期初建账"。 */
   context?: string;
   supplierId?: number;
+  stockable?: boolean;
   supplierName?: string;
 }>();
 
@@ -23,11 +26,13 @@ const open = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 });
 
+const review=useProductReview();
 const saving = ref(false);
 const errorMessage = ref('');
 const form = ref({
   brand: '',
   model: '',
+  specification: '',
   name: '',
   unit: '',
   inventoryMode: '' as '' | InventoryMode,
@@ -50,12 +55,14 @@ function reset() {
   form.value = {
     brand: '',
     model: '',
+  specification: '',
     name: '',
     unit: '',
     inventoryMode: '',
     createsCustomerAsset: true,
   };
   errorMessage.value = '';
+  review.reset();
 }
 
 watch(open, (value) => {
@@ -71,6 +78,13 @@ watch(
   },
 );
 
+watch(() => [form.value.brand,form.value.model,form.value.name,form.value.specification],()=>review.reset());
+function useExisting(product: ProductPublic) {
+  if (!product.isActive || !product.inventoryMode || (props.stockable && !['serial','batch'].includes(product.inventoryMode))) {
+    errorMessage.value='该档案已停用或库存模式不适用，请先在产品管理中配置。';return;
+  }
+  emit('created',product);open.value=false;ElMessage.success('已选择已有产品');
+}
 async function onSubmit() {
   const brand = form.value.brand.trim();
   const model = form.value.model.trim();
@@ -89,6 +103,8 @@ async function onSubmit() {
     const created = await createProduct({
       brand,
       model,
+      specification: form.value.specification,
+      ...review.payload(),
       name: form.value.name.trim() || `${brand} ${model}`,
       category: form.value.inventoryMode === 'none' ? 'service' : 'instrument',
       inventoryMode: form.value.inventoryMode,
@@ -100,6 +116,7 @@ async function onSubmit() {
     open.value = false;
     ElMessage.success('产品已加入产品库');
   } catch (error) {
+    review.handle(error);
     errorMessage.value = formatApiError(error, '新建产品失败');
   } finally {
     saving.value = false;
@@ -112,7 +129,7 @@ async function onSubmit() {
     v-model="open"
     :title="context ? `${context} - 新建产品` : '新建产品'"
     append-to-body
-    width="480px"
+    width="min(720px, 95vw)"
   >
     <el-alert
       v-if="errorMessage"
@@ -135,6 +152,7 @@ async function onSubmit() {
       <el-form-item :label="modelLabel" required>
         <el-input v-model="form.model" maxlength="100" :placeholder="modelPlaceholder" />
       </el-form-item>
+      <el-form-item label="规格/配置"><el-input v-model="form.specification" maxlength="500" placeholder="例如量程、附件组合；同品牌型号的不同产品须注明" /></el-form-item>
       <el-form-item label="名称">
         <el-input v-model="form.name" maxlength="200" placeholder="可空，默认名称 + 型号/服务名" />
       </el-form-item>
@@ -166,6 +184,7 @@ async function onSubmit() {
       </el-form-item>
     </el-form>
 
+    <ProductReviewPanel v-model:reason="review.reason.value" :candidates="review.candidates.value" @select="useExisting" />
     <template #footer>
       <el-button @click="open = false">取消</el-button>
       <el-button type="primary" :loading="saving" @click="onSubmit">保存</el-button>

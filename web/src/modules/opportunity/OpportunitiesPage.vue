@@ -62,6 +62,7 @@ const SOURCE_LABELS: Record<string, string> = {
 };
 
 const SORT_OPTIONS = [
+  { label: '状态顺序（同状态最近更新优先）', value: 'trackingStatus' },
   { label: '预计成交（近→远）', value: 'expectedCloseAsc' },
   { label: '预计成交（远→近）', value: 'expectedCloseDate' },
   { label: '最近更新', value: 'updatedAt' },
@@ -90,7 +91,7 @@ const sourceFilter = computed(() => String(route.query.source ?? ''));
 const ownerFilter = computed(() => String(route.query.owner ?? ''));
 const fromFilter = computed(() => String(route.query.from ?? ''));
 const toFilter = computed(() => String(route.query.to ?? ''));
-const sort = computed(() => String(route.query.sort ?? 'expectedCloseAsc'));
+const sort = computed(() => String(route.query.sort ?? 'trackingStatus'));
 const missingNextFilter = computed(() => String(route.query.missingNextAction ?? ''));
 const organizationUnitId = computed(() => String(route.query.organizationUnitId ?? ''));
 const page = computed(() => Math.max(1, Number(route.query.page) || 1));

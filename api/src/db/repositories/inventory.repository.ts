@@ -14,7 +14,62 @@ import type {
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { autoLockBatchForPendingContracts } from '../../lib/allocation-sql';
+import { BATCH_FIFO_ORDER_SQL } from '../../lib/batch-fifo';
 import { isGuardedAuditFailure, isUniqueConstraintFailure } from '../transaction/guarded-batch';
+
+function buildBatchFilter(filters: InventoryBatchListQuery) {
+  const conditions: string[] = ['1=1'];
+  const params: unknown[] = [];
+
+  if (filters.sellableOnly) {
+    conditions.push(
+      "b.ownership = 'company' AND b.custody_status = 'company' AND b.intended_use = 'sale' AND b.quality_status = 'qualified' AND (b.on_hand_quantity - b.allocated_quantity) > 0",
+    );
+  }
+  if (filters.productId) {
+    conditions.push('b.product_id = ?');
+    params.push(filters.productId);
+  }
+  if (filters.supplierId) {
+    conditions.push('b.supplier_id = ?');
+    params.push(filters.supplierId);
+  }
+  if (filters.ownership) {
+    conditions.push('b.ownership = ?');
+    params.push(filters.ownership);
+  }
+  if (filters.custodyStatus) {
+    if (filters.custodyStatus !== 'all') {
+      conditions.push('b.custody_status = ?');
+      params.push(filters.custodyStatus);
+    }
+  }
+  if (filters.qualityStatus) {
+    conditions.push('b.quality_status = ?');
+    params.push(filters.qualityStatus);
+  }
+  if (filters.q?.trim()) {
+    const escaped = escapeLike(filters.q.trim());
+    conditions.push(`(b.batch_no LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\' OR p.model LIKE ? ESCAPE '\\')`);
+    params.push(`%${escaped}%`, `%${escaped}%`, `%${escaped}%`, `%${escaped}%`);
+  }
+
+  const whereClause = conditions.join(' AND ');
+  return { whereClause, params };
+}
+
+const BATCH_LIST_SELECT_SQL = `
+  SELECT
+    b.*,
+    p.name AS product_name, p.specification AS product_specification,
+    p.brand AS product_brand,
+    p.model AS product_model,
+    p.category AS product_category,
+    p.unit AS product_unit,
+    s.name AS supplier_name
+  FROM inventory_batch b
+  JOIN product p ON p.id = b.product_id
+  LEFT JOIN supplier s ON s.id = b.supplier_id`;
 
 const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
   SELECT 1 FROM supply_allocation active_allocation
@@ -79,6 +134,7 @@ export type OpeningBalanceRow = {
   updated_at: string;
   brand: string;
   model: string;
+  product_specification?: string;
   product_name: string;
 };
 
@@ -89,6 +145,7 @@ export type InventoryItemRow = {
   serial_no: string;
   normalized_serial_no: string;
   product_id: number;
+  product_specification?: string;
   product_name?: string;
   product_category?: string;
   supplier_id: number | null;
@@ -117,6 +174,7 @@ export type InventoryBatchRow = {
   id: number;
   batch_no: string;
   product_id: number;
+  product_specification?: string;
   product_name?: string;
   product_brand?: string;
   product_model?: string;
@@ -125,6 +183,7 @@ export type InventoryBatchRow = {
   supplier_id: number | null;
   supplier_name?: string | null;
   receipt_item_id: number | null;
+  inbound_date: string;
   on_hand_quantity: number;
   allocated_quantity: number;
   inbound_cost_cents?: number;
@@ -183,7 +242,7 @@ export class InventoryRepository {
       .prepare(
         `SELECT 
           i.*, 
-          p.name AS product_name, 
+          p.name AS product_name, p.specification AS product_specification, 
           p.category AS product_category,
           s.name AS supplier_name,
           ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated,
@@ -207,7 +266,7 @@ export class InventoryRepository {
   ): Promise<InventoryItemRow | null> {
     return this.db
       .prepare(
-        `SELECT i.*, p.name AS product_name,
+        `SELECT i.*, p.name AS product_name, p.specification AS product_specification,
           ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated
         FROM inventory_item i
         JOIN product p ON p.id = i.product_id
@@ -290,7 +349,7 @@ export class InventoryRepository {
     const selectSql = `
       SELECT
         i.*,
-        p.name AS product_name,
+        p.name AS product_name, p.specification AS product_specification,
         p.category AS product_category,
         s.name AS supplier_name,
         ${ACTIVE_ITEM_ALLOCATION_SQL} AS is_allocated,
@@ -423,7 +482,7 @@ export class InventoryRepository {
       .prepare(
         `SELECT 
           b.*, 
-          p.name AS product_name, 
+          p.name AS product_name, p.specification AS product_specification, 
           p.brand AS product_brand,
           p.model AS product_model,
           p.category AS product_category,
@@ -462,7 +521,7 @@ export class InventoryRepository {
       .prepare(
         `SELECT 
           b.*, 
-          p.name AS product_name, 
+          p.name AS product_name, p.specification AS product_specification, 
           p.brand AS product_brand,
           p.model AS product_model,
           p.category AS product_category, 
@@ -475,73 +534,16 @@ export class InventoryRepository {
       .first<InventoryBatchRow>();
   }
 
-  async listBatches(filters: {
-    page: number;
-    pageSize: number;
-    q?: string;
-    productId?: number;
-    supplierId?: number;
-    ownership?: string;
-    custodyStatus?: string;
-    qualityStatus?: string;
-    sellableOnly?: boolean;
-  }): Promise<{ items: InventoryBatchRow[]; total: number }> {
-    const conditions: string[] = ['1=1'];
-    const params: unknown[] = [];
-
-    if (filters.sellableOnly) {
-      conditions.push(
-        "b.ownership = 'company' AND b.custody_status = 'company' AND b.intended_use = 'sale' AND b.quality_status = 'qualified' AND (b.on_hand_quantity - b.allocated_quantity) > 0",
-      );
-    }
-    if (filters.productId) {
-      conditions.push('b.product_id = ?');
-      params.push(filters.productId);
-    }
-    if (filters.supplierId) {
-      conditions.push('b.supplier_id = ?');
-      params.push(filters.supplierId);
-    }
-    if (filters.ownership) {
-      conditions.push('b.ownership = ?');
-      params.push(filters.ownership);
-    }
-    if (filters.custodyStatus) {
-      if (filters.custodyStatus !== 'all') {
-        conditions.push('b.custody_status = ?');
-        params.push(filters.custodyStatus);
-      }
-    }
-    if (filters.qualityStatus) {
-      conditions.push('b.quality_status = ?');
-      params.push(filters.qualityStatus);
-    }
-    if (filters.q?.trim()) {
-      const escaped = escapeLike(filters.q.trim());
-      conditions.push(`(b.batch_no LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\' OR p.model LIKE ? ESCAPE '\\')`);
-      params.push(`%${escaped}%`, `%${escaped}%`, `%${escaped}%`, `%${escaped}%`);
-    }
-
-    const whereClause = conditions.join(' AND ');
+  async listBatches(filters: InventoryBatchListQuery): Promise<{ items: InventoryBatchRow[]; total: number }> {
+    const { whereClause, params } = buildBatchFilter(filters);
     const countSql = `SELECT COUNT(*) AS total FROM inventory_batch b JOIN product p ON p.id = b.product_id WHERE ${whereClause}`;
     const countRes = await this.db.prepare(countSql).bind(...params).first<{ total: number }>();
     const total = countRes?.total ?? 0;
 
     const offset = (filters.page - 1) * filters.pageSize;
-    const selectSql = `
-      SELECT 
-        b.*, 
-        p.name AS product_name, 
-        p.brand AS product_brand,
-        p.model AS product_model,
-        p.category AS product_category,
-        p.unit AS product_unit,
-        s.name AS supplier_name
-      FROM inventory_batch b
-      JOIN product p ON p.id = b.product_id
-      LEFT JOIN supplier s ON s.id = b.supplier_id
+    const selectSql = `${BATCH_LIST_SELECT_SQL}
       WHERE ${whereClause}
-      ORDER BY b.id DESC
+      ORDER BY ${BATCH_FIFO_ORDER_SQL}
       LIMIT ? OFFSET ?`;
 
     const itemsRes = await this.db
@@ -555,11 +557,39 @@ export class InventoryRepository {
     };
   }
 
+  async listBatchGroupRows(filters: InventoryBatchListQuery): Promise<{ items: InventoryBatchRow[]; total: number }> {
+    const { whereClause, params } = buildBatchFilter(filters);
+    // Page product identities before selecting their batches; a product cannot straddle pages.
+    const [countResult, itemsResult] = await this.db.batch([
+      this.db.prepare(`
+        SELECT COUNT(DISTINCT b.product_id) AS total
+        FROM inventory_batch b JOIN product p ON p.id = b.product_id
+        WHERE ${whereClause}
+      `).bind(...params),
+      this.db.prepare(`${BATCH_LIST_SELECT_SQL}
+        WHERE ${whereClause} AND b.product_id IN (
+          SELECT b.product_id
+          FROM inventory_batch b JOIN product p ON p.id = b.product_id
+          WHERE ${whereClause}
+          GROUP BY b.product_id
+          ORDER BY MAX(b.id) DESC
+          LIMIT ? OFFSET ?
+        )
+        ORDER BY MAX(b.id) OVER (PARTITION BY b.product_id) DESC, ${BATCH_FIFO_ORDER_SQL}
+      `).bind(...params, ...params, filters.pageSize, (filters.page - 1) * filters.pageSize),
+    ]);
+    return {
+      items: itemsResult!.results as InventoryBatchRow[],
+      total: (countResult!.results[0] as { total: number }).total,
+    };
+  }
+
   async insertBatch(batch: {
     batchNo: string;
     productId: number;
     supplierId?: number | null;
     receiptItemId?: number | null;
+    inboundDate: string;
     onHandQuantity: number;
     allocatedQuantity?: number;
     ownership: string;
@@ -572,16 +602,17 @@ export class InventoryRepository {
     const res = await this.db
       .prepare(
         `INSERT INTO inventory_batch (
-          batch_no, product_id, supplier_id, receipt_item_id, on_hand_quantity,
+          batch_no, product_id, supplier_id, receipt_item_id, inbound_date, on_hand_quantity,
           allocated_quantity, ownership, custody_status, intended_use, quality_status,
           row_version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .bind(
         batch.batchNo,
         batch.productId,
         batch.supplierId ?? null,
         batch.receiptItemId ?? null,
+        batch.inboundDate,
         batch.onHandQuantity,
         batch.allocatedQuantity ?? 0,
         batch.ownership,
@@ -1060,7 +1091,7 @@ export class InventoryRepository {
           iob.*,
           p.brand,
           p.model,
-          p.name AS product_name,
+          p.name AS product_name, p.specification AS product_specification,
           a.display_name AS confirmed_by_account_name
         FROM inventory_opening_balance iob
         JOIN product p ON p.id = iob.product_id
@@ -1153,9 +1184,9 @@ export class InventoryRepository {
       }),
       this.db.prepare(
         `INSERT INTO inventory_batch (
-          id, product_id, batch_no, on_hand_quantity, quality_status, inbound_cost_cents, row_version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'qualified', ?, 1, ?, ?)`,
-      ).bind(batchId, row.product_id, batchNo, row.quantity, row.unit_cost_cents ?? 0, now, now),
+          id, product_id, batch_no, on_hand_quantity, quality_status, inbound_date, inbound_cost_cents, row_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'qualified', ?, ?, 1, ?, ?)`,
+      ).bind(batchId, row.product_id, batchNo, row.quantity, row.inbound_date, row.unit_cost_cents ?? 0, now, now),
       this.db.prepare(
         `INSERT INTO inventory_movement (
           movement_type, inventory_batch_id, quantity, from_custody_status,
@@ -1306,4 +1337,3 @@ export class InventoryRepository {
     return true;
   }
 }
-

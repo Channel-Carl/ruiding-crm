@@ -1,4 +1,6 @@
 import { CONTRACT_ITEM_REMAINING_QTY_SQL } from './delivery-sql';
+import { batchFifoGuards, loadBatchFifoStock } from './batch-fifo';
+import { runGuardedBatch } from '../db/transaction/guarded-batch';
 
 export interface LockResult {
   lockedItemsCount: number;
@@ -8,7 +10,7 @@ export interface LockResult {
 /**
  * 针对指定合同，按照先进先出（FIFO）原则自动锁定在库合格现货。
  * - 序列号实物（serial）：严禁系统自动锁库，严格由人工在合同产品明细中选定具体序列号保存后锁定；
- * - 数量批次（batch）：按批次 ID 升序（id ASC）自动锁定 inventory_batch 可用余额并累加 allocated_quantity。
+ * - 数量批次（batch）：按实际入库日期升序，同日按批次 ID 稳定排序，锁定可用余额。
  * 现货不足时不抛错，最大限度锁定当前已有现货。
  */
 export async function autoLockStockForContract(
@@ -46,39 +48,29 @@ export async function autoLockStockForContract(
       active_locked_quantity: number;
     }>();
 
-  let lockedItemsCount = 0;
+  const lockedItemsCount = 0;
   let lockedBatchesCount = 0;
 
   for (const item of itemRows.results ?? []) {
     const needed = Math.max(0, item.remaining_quantity - item.active_locked_quantity);
     if (needed <= 0) continue;
 
-    // 数量批次产品：查询有可用余额的合格在库批次，按 FIFO（id ASC）锁定
-    const availableBatches = await db
-      .prepare(
-        `SELECT id, batch_no, (on_hand_quantity - allocated_quantity) AS available_quantity
-         FROM inventory_batch
-         WHERE product_id = ?
-           AND custody_status = 'company'
-           AND ownership = 'company'
-           AND quality_status = 'qualified'
-           AND (on_hand_quantity - allocated_quantity) > 0
-         ORDER BY id ASC`,
-      )
-      .bind(item.product_id)
-      .all<{ id: number; batch_no: string; available_quantity: number }>();
+    const stock = await loadBatchFifoStock(db, item.product_id);
 
     let remainingToLock = needed;
     const statements: D1PreparedStatement[] = [];
+    const locks: Array<{ batchId: number; quantity: number }> = [];
 
-    for (const batch of availableBatches.results ?? []) {
+    for (const batch of stock.batches) {
       if (remainingToLock <= 0) break;
-      const allocQty = Math.min(remainingToLock, batch.available_quantity);
+      const allocQty = Math.min(remainingToLock, batch.on_hand_quantity - batch.allocated_quantity);
+      if (allocQty === 0) continue;
+      locks.push({ batchId: batch.id, quantity: allocQty });
       statements.push(
         db
           .prepare(
             `UPDATE inventory_batch
-             SET allocated_quantity = allocated_quantity + ?, updated_at = ?
+             SET allocated_quantity = allocated_quantity + ?, row_version = row_version + 1, updated_at = ?
              WHERE id = ?`,
           )
           .bind(allocQty, now, batch.id),
@@ -96,7 +88,19 @@ export async function autoLockStockForContract(
     }
 
     if (statements.length > 0) {
-      await db.batch(statements);
+      const guard = batchFifoGuards(stock);
+      guard.conditions.push(`(SELECT (${CONTRACT_ITEM_REMAINING_QTY_SQL}) FROM contract_item ci WHERE ci.id = ?) >= ?`);
+      guard.params.push(item.contract_item_id, item.active_locked_quantity + needed - remainingToLock);
+      guard.conditions.push(`(SELECT COALESCE(SUM(allocated_quantity), 0) FROM supply_allocation
+        WHERE contract_item_id = ? AND status = 'active') = ?`);
+      guard.params.push(item.contract_item_id, item.active_locked_quantity);
+      statements.unshift(db.prepare(`INSERT INTO audit_log
+        (account_id, action, entity_type, entity_id, after_json, request_id, created_at)
+        SELECT NULL, CASE WHEN ${guard.conditions.join(' AND ')} THEN 'inventory.batch_auto_allocated' ELSE NULL END,
+          'contract', ?, ?, ?, ?`).bind(...guard.params, contractId,
+          JSON.stringify({ contractItemId: item.contract_item_id, order: 'inbound_date', locks }),
+          `fifo-lock-${crypto.randomUUID()}`, now));
+      await runGuardedBatch(db, statements, 'FIFO 锁库条件已变化，请刷新后重试');
     }
   }
 

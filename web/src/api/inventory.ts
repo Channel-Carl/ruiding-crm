@@ -3,6 +3,7 @@ import type {
   CorrectSerialRequest,
   CreateOpeningBalanceInput,
   InventoryBatchDetailPublic,
+  InventoryBatchGroupListResponse,
   InventoryBatchListQuery,
   InventoryBatchPublic,
   InventoryItemListQuery,
@@ -57,10 +58,8 @@ export async function correctItemSerial(
   });
 }
 
-export async function listInventoryBatches(
-  query: InventoryBatchListQuery,
-): Promise<{ items: InventoryBatchPublic[]; total: number }> {
-  const qs = buildQuery({
+function batchListQueryString(query: InventoryBatchListQuery): string {
+  return buildQuery({
     page: query.page,
     pageSize: query.pageSize,
     q: query.q,
@@ -71,7 +70,18 @@ export async function listInventoryBatches(
     qualityStatus: query.qualityStatus,
     sellableOnly: query.sellableOnly,
   });
-  return apiRequest(`/api/v1/inventory/batches${qs}`);
+}
+
+export async function listInventoryBatches(
+  query: InventoryBatchListQuery,
+): Promise<{ items: InventoryBatchPublic[]; total: number }> {
+  return apiRequest(`/api/v1/inventory/batches${batchListQueryString(query)}`);
+}
+
+export async function listInventoryBatchGroups(
+  query: InventoryBatchListQuery,
+): Promise<InventoryBatchGroupListResponse> {
+  return apiRequest(`/api/v1/inventory/batch-groups${batchListQueryString(query)}`);
 }
 
 export async function getInventoryBatch(id: number, signal?: AbortSignal): Promise<InventoryBatchDetailPublic> {

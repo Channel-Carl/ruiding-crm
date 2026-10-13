@@ -18,6 +18,7 @@ export const productPublicSchema = z.object({
   id: z.number().int().positive(),
   brand: z.string(),
   model: z.string(),
+  specification: z.string().optional(),
   name: z.string(),
   category: z.string(),
   description: z.string().nullable(),
@@ -34,6 +35,7 @@ export const productPublicSchema = z.object({
 });
 
 export type ProductPublic = z.infer<typeof productPublicSchema>;
+export const productReviewCandidatesSchema = z.array(productPublicSchema);
 
 export const productSupplierInputSchema = z.object({
   supplierId: z.number().int().positive(),
@@ -53,6 +55,9 @@ const productUnitSchema = z
 export const createProductRequestSchema = z.object({
   brand: z.string().max(100).optional(),
   model: z.string().max(100).optional(),
+  specification: z.string().trim().max(500).optional(),
+  reviewFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  reviewReason: z.string().trim().min(1).max(1000).optional(),
   name: z.string().max(200).optional(),
   category: z.string().max(100).optional(),
   description: z.string().max(2000).nullable().optional(),
@@ -66,6 +71,9 @@ export const createProductRequestSchema = z.object({
 export const patchProductRequestSchema = z.object({
   brand: z.string().min(1).max(100).optional(),
   model: z.string().min(1).max(100).optional(),
+  specification: z.string().trim().max(500).optional(),
+  reviewFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  reviewReason: z.string().trim().min(1).max(1000).optional(),
   name: z.string().min(1).max(200).optional(),
   category: z.string().min(1).max(100).optional(),
   description: z.string().max(2000).nullable().optional(),

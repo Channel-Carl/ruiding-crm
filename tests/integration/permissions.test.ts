@@ -72,7 +72,7 @@ async function limitedUser(
   });
   expect(created.status).toBe(201);
   const createdBody = (await created.json()) as { data: { id: number; rowVersion: number } };
-  await call(`/api/v1/system/accounts/${createdBody.data.id}/permissions`, {
+  const saved = await call(`/api/v1/system/accounts/${createdBody.data.id}/permissions`, {
     method: 'PUT',
     headers: { Cookie: cookie },
     body: JSON.stringify({
@@ -89,6 +89,7 @@ async function limitedUser(
       ...(contractFieldPermissions ? { contractFieldPermissions } : {}),
     }),
   });
+  expect(saved.status).toBe(200);
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username, password: 'TempPassword12' }),
@@ -103,6 +104,95 @@ async function limitedUser(
 }
 
 describe('slice 1 permission matrix', () => {
+  it('月度利润独立授权、拒绝越权写入和归档，撤销后已有会话立即失去访问', async () => {
+    const admin = await adminCookie();
+    expect((await call('/api/v1/monthly-profit?month=2044-01')).status).toBe(401);
+    expect(
+      (
+        await call('/api/v1/monthly-profit/2044-01/expenses', {
+          method: 'PUT',
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(401);
+    const user = await limitedUser(admin, 'profit.view.only', [
+      { module: 'monthly_profit', canView: true, canEdit: false, canArchive: false },
+    ]);
+    const meResponse = await call('/api/v1/auth/me', { headers: { Cookie: user } });
+    const me = (await meResponse.json()) as {
+      data: {
+        id: number;
+        rowVersion: number;
+        permissions: Array<{
+          module: string;
+          canView: boolean;
+          canEdit: boolean;
+          canArchive: boolean;
+        }>;
+      };
+    };
+    expect(me.data.permissions.find((item) => item.module === 'monthly_profit')).toMatchObject({
+      canView: true,
+      canEdit: false,
+    });
+    expect(
+      (await call('/api/v1/monthly-profit?month=2044-01', { headers: { Cookie: user } })).status,
+    ).toBe(200);
+    expect(
+      (
+        await call('/api/v1/monthly-profit/2044-01/expenses', {
+          method: 'PUT',
+          headers: { Cookie: user },
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await call(`/api/v1/system/accounts/${me.data.id}/permissions`, {
+          method: 'PUT',
+          headers: { Cookie: user },
+          body: JSON.stringify({
+            rowVersion: me.data.rowVersion,
+            permissions: me.data.permissions,
+          }),
+        })
+      ).status,
+    ).toBe(403);
+    const illegal = me.data.permissions.map((item) =>
+      item.module === 'monthly_profit' ? { ...item, canArchive: true } : item,
+    );
+    expect(
+      (
+        await call(`/api/v1/system/accounts/${me.data.id}/permissions`, {
+          method: 'PUT',
+          headers: { Cookie: admin },
+          body: JSON.stringify({ rowVersion: me.data.rowVersion, permissions: illegal }),
+        })
+      ).status,
+    ).toBe(422);
+    const revoked = me.data.permissions.map((item) => ({
+      ...item,
+      canView: false,
+      canEdit: false,
+      canArchive: false,
+    }));
+    expect(
+      (
+        await call(`/api/v1/system/accounts/${me.data.id}/permissions`, {
+          method: 'PUT',
+          headers: { Cookie: admin },
+          body: JSON.stringify({ rowVersion: me.data.rowVersion, permissions: revoked }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await call('/api/v1/monthly-profit?month=2044-01', { headers: { Cookie: user } })).status,
+    ).toBe(403);
+    expect(
+      (await call('/api/v1/monthly-profit?month=2044-01', { headers: { Cookie: admin } })).status,
+    ).toBe(200);
+  });
   it('F02: unauthenticated foundation and audit APIs are 401', async () => {
     expect((await call('/api/v1/dashboard/foundation')).status).toBe(401);
     // 2026-09-07 待补资料模块永久删除（U-05）：端点不再注册，未认证请求落入 404。

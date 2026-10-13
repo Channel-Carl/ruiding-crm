@@ -25,12 +25,15 @@ import {
 } from '@ruiding/shared';
 import { getMonthlyProfit, saveMonthlyExpense } from '@/api/monthly-profit';
 import { yuan } from '@/utils/format';
+import { useAuthStore } from '@/stores/auth';
 import MonthlyProfitTrend from './components/MonthlyProfitTrend.vue';
 import MonthlyProfitComposition from './components/MonthlyProfitComposition.vue';
 import { compareMonthlyAmount } from './monthly-profit-presentation';
 
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
+const canEditExpenses = computed(() => auth.canEdit('monthly_profit'));
 const month = computed(() => String(route.query.month ?? beijingToday().slice(0, 7)));
 const page = computed(() => Number(route.query.page ?? 1));
 const query = computed(() => String(route.query.q ?? ''));
@@ -333,9 +336,14 @@ async function save(status: MonthlyExpenseInput['status']) {
               <span class="expense-remark" tabindex="0">费用备注</span>
             </el-tooltip>
           </div>
-          <el-button type="primary" plain size="small" @click="openExpenses">{{
-            report.expense ? '修改月度费用' : '录入月度费用'
-          }}</el-button>
+          <el-button
+            v-if="canEditExpenses"
+            type="primary"
+            plain
+            size="small"
+            @click="openExpenses"
+            >{{ report.expense ? '修改月度费用' : '录入月度费用' }}</el-button
+          >
         </div>
         <div class="expense-values">
           <div v-for="field in expenseFields" :key="field.key" class="expense-item">
@@ -408,9 +416,12 @@ async function save(status: MonthlyExpenseInput['status']) {
         >
           <el-table-column label="合同编号" width="145">
             <template #default="{ row }"
-              ><router-link class="contract-link" :to="`/contracts/${row.id}`">{{
-                row.contractNo
-              }}</router-link></template
+              ><router-link
+                v-if="auth.canView('contract')"
+                class="contract-link"
+                :to="`/contracts/${row.id}`"
+                >{{ row.contractNo }}</router-link
+              ><span v-else>{{ row.contractNo }}</span></template
             >
           </el-table-column>
           <el-table-column prop="title" label="合同名称" min-width="170" show-overflow-tooltip />
@@ -444,15 +455,16 @@ async function save(status: MonthlyExpenseInput['status']) {
               <el-tag v-if="row.marginCents !== null" type="success" size="small">已核算</el-tag>
               <el-tooltip v-else :content="row.problems.join('；') || '成本待核对'" placement="top"
                 ><router-link
+                  v-if="auth.canView('contract')"
                   :to="`/contracts/${row.id}`"
                   class="pending-cost"
                   :aria-label="`${row.contractNo} 成本待核对，查看合同详情`"
                   ><el-tag type="warning" size="small">待核对</el-tag></router-link
-                ></el-tooltip
+                ><el-tag v-else type="warning" size="small">待核对</el-tag></el-tooltip
               >
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="95" fixed="right"
+          <el-table-column v-if="auth.canView('contract')" label="操作" width="95" fixed="right"
             ><template #default="{ row }"
               ><router-link class="detail-link" :to="`/contracts/${row.id}`"
                 >查看详情<span aria-hidden="true"> ›</span></router-link
@@ -481,6 +493,7 @@ async function save(status: MonthlyExpenseInput['status']) {
       </p>
     </template>
     <el-dialog
+      v-if="canEditExpenses"
       v-model="dialog"
       :title="`${editMonth} 月度费用`"
       width="min(520px, calc(100vw - 24px))"

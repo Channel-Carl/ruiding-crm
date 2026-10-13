@@ -1284,13 +1284,28 @@ export class ProcurementRepository {
       }
     }
 
+    type ReceiptBatch = {
+      id: number;
+      batch_no: string;
+      product_id: number;
+      supplier_id: number | null;
+      receipt_item_id: number | null;
+      ownership: string;
+      custody_status: string;
+      intended_use: string;
+      quality_status: string;
+      inbound_date: string;
+      inbound_cost_cents: number;
+      row_version: number;
+      source_purchase_order_item_id: number | null;
+    };
     const existingBatches = requestedBatchNos.size === 0
       ? []
       : (await this.db
-        .prepare(`SELECT * FROM inventory_batch WHERE batch_no IN (${[...requestedBatchNos].map(() => '?').join(', ')})`)
+        .prepare(`SELECT b.*, gri.purchase_order_item_id AS source_purchase_order_item_id FROM inventory_batch b LEFT JOIN goods_receipt_item gri ON gri.id = b.receipt_item_id WHERE b.batch_no IN (${[...requestedBatchNos].map(() => '?').join(', ')})`)
         .bind(...requestedBatchNos)
-        .all<any>()).results ?? [];
-    const batchByNo = new Map(existingBatches.map((batch: any) => [batch.batch_no as string, batch]));
+        .all<ReceiptBatch>()).results ?? [];
+    const batchByNo = new Map(existingBatches.map((batch) => [batch.batch_no, batch]));
     for (const item of receiptItems.filter((row) => row.inventory_mode === 'batch')) {
       const batchNo = configByReceiptItemId.get(item.id)?.batchNo?.trim() || `BATCH-PO-${gr.purchase_order_id}-${item.id}`;
       const batch = batchByNo.get(batchNo);
@@ -1301,8 +1316,11 @@ export class ProcurementRepository {
         || batch.custody_status !== 'company'
         || batch.intended_use !== 'sale'
         || batch.quality_status !== item.quality_status
+        || batch.inbound_date !== gr.receipt_date
+        || batch.source_purchase_order_item_id !== item.purchase_order_item_id
+        || batch.inbound_cost_cents !== landedCostMap.get(item.purchase_order_item_id)
       )) {
-        throw new AppError('VALIDATION_ERROR', `批次号 ${batchNo} 已用于不同产品或库存状态`);
+        throw new AppError('VALIDATION_ERROR', `批次号 ${batchNo} 已用于不同产品、库存状态、采购来源、入库日期或成本，请使用独立批次号`);
       }
     }
 
@@ -1324,6 +1342,11 @@ export class ProcurementRepository {
         WHERE poi.id = ? AND poi.purchase_order_id = ?
       )`);
       guardParams.push(item.quantity, item.purchase_order_item_id, gr.purchase_order_id);
+    }
+
+    for (const batch of existingBatches) {
+      guardParts.push(`EXISTS (SELECT 1 FROM inventory_batch WHERE id = ? AND row_version = ? AND inbound_date = ?)`);
+      guardParams.push(batch.id, batch.row_version, batch.inbound_date);
     }
 
     const statements: D1PreparedStatement[] = [
@@ -1376,18 +1399,17 @@ export class ProcurementRepository {
           statements.push(this.db.prepare(
             `UPDATE inventory_batch
              SET on_hand_quantity = on_hand_quantity + ?,
-                 inbound_cost_cents = CASE WHEN inbound_cost_cents = 0 THEN ? ELSE inbound_cost_cents END,
                  row_version = row_version + 1, updated_at = ?
              WHERE id = ?`,
-          ).bind(item.quantity, itemCost, now, existingBatch.id));
+          ).bind(item.quantity, now, existingBatch.id));
         } else {
           statements.push(this.db.prepare(
             `INSERT INTO inventory_batch (
               batch_no, product_id, supplier_id, receipt_item_id, on_hand_quantity,
-              allocated_quantity, inbound_cost_cents, ownership, custody_status, intended_use, quality_status,
+              allocated_quantity, inbound_date, inbound_cost_cents, ownership, custody_status, intended_use, quality_status,
               row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 0, ?, 'company', 'company', 'sale', ?, 1, ?, ?)`,
-          ).bind(batchNo, item.product_id, gr.supplier_id, item.id, item.quantity, itemCost, item.quality_status, now, now));
+            ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'company', 'company', 'sale', ?, 1, ?, ?)`,
+          ).bind(batchNo, item.product_id, gr.supplier_id, item.id, item.quantity, gr.receipt_date, itemCost, item.quality_status, now, now));
         }
         statements.push(this.db.prepare(
           `INSERT INTO inventory_movement (

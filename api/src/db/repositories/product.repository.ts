@@ -1,3 +1,4 @@
+import { normalizeProductPart } from '@ruiding/shared';
 import { escapeLike } from '../../lib/query';
 
 export type ProductRow = {
@@ -6,6 +7,8 @@ export type ProductRow = {
   brand_normalized: string;
   model: string;
   model_normalized: string;
+  specification: string;
+  specification_normalized: string;
   name: string;
   category: string;
   description: string | null;
@@ -91,16 +94,16 @@ export class ProductRepository {
     return row;
   }
 
-  async findByNormalized(brandNormalized: string, modelNormalized: string): Promise<ProductRow | null> {
+  async findByNormalized(brandNormalized: string, modelNormalized: string, specificationNormalized = ''): Promise<ProductRow | null> {
     const row = await this.db
       .prepare(
         `SELECT p.*, s.id AS supplier_id, s.name AS supplier_name
          FROM product p
          LEFT JOIN product_supplier ps ON ps.product_id = p.id AND ps.is_default = 1
          LEFT JOIN supplier s ON s.id = ps.supplier_id
-         WHERE p.brand_normalized = ? AND p.model_normalized = ?`,
+         WHERE p.brand_normalized = ? AND p.model_normalized = ? AND p.specification_normalized = ?`,
       )
-      .bind(brandNormalized, modelNormalized)
+      .bind(brandNormalized, modelNormalized, specificationNormalized)
       .first<ProductRow>();
     if (row) {
       await this.attachSuppliers([row]);
@@ -135,6 +138,8 @@ export class ProductRepository {
     }
     if (input.inventoryMode === 'unconfigured') {
       where.push('p.inventory_mode IS NULL');
+    } else if (input.inventoryMode === 'stockable') {
+      where.push("p.inventory_mode IN ('serial','batch')");
     } else if (input.inventoryMode) {
       where.push('p.inventory_mode = ?');
       params.push(input.inventoryMode);
@@ -144,9 +149,12 @@ export class ProductRepository {
       params.push(input.supplierId);
     }
     if (input.q) {
-      where.push(`(p.brand LIKE ? ESCAPE '\\' OR p.model LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\')`);
-      const like = `%${escapeLike(input.q)}%`;
-      params.push(like, like, like, like);
+      for (const token of input.q.trim().split(/\s+/u)) {
+        where.push(`(p.brand LIKE ? ESCAPE '\\' OR p.model LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\' OR p.specification LIKE ? ESCAPE '\\' OR p.brand_normalized LIKE ? ESCAPE '\\' OR p.model_normalized LIKE ? ESCAPE '\\')`);
+        const like = `%${escapeLike(token)}%`;
+        const normalized = `%${escapeLike(normalizeProductPart(token) || token)}%`;
+        params.push(like, like, like, like, like, normalized, normalized);
+      }
     }
     const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const totalRow = await this.db

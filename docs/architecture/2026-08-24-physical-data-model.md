@@ -1,6 +1,12 @@
 # 瑞顶科研仪器 CRM：物理数据库设计
 
+## 2026-10-09 增补：数量批次按实际入库日期 FIFO（用户明确要求）
+
+`inventory_batch.inbound_date` 为必填业务日期：采购采用 `goods_receipt.receipt_date`，期初采用 `inventory_opening_balance.inbound_date`。旧批次由相应来源回填，缺失、日期无效或同批次存在不同入库日期时迁移拒绝执行，禁止以建档时间兜底。migration `0031_inventory_batch_inbound_date.sql` 保留原字段、余额、成本、占用、外键及自增序列，新增日期校验和 `(product_id, inbound_date, id)` 索引。新收货只允许同采购明细、同日、同成本的批次合并。实现和验收见 `docs/implementation/2026-10-09-inventory-fifo.md`。
+
 ## 2026-09-25 增补：合同毛利与月度经营费用（用户已批准）
+
+2026-10-09 权限增补（用户明确要求）：migration `0030_monthly_profit_permissions.sql` 重建 `account_permission` 的模块 CHECK，增加 `monthly_profit`，保留所有旧权限和外键；新模块 `can_archive` 必须为 0，编辑仍要求查看。普通账号不回填授权，管理员默认全权。月报与月费用不再仅管理员使用，分别要求该模块查看/编辑；详见 `docs/implementation/2026-10-09-monthly-profit-permissions.md`。
 
 本增补优先于下文旧成本模块描述。设计变更请求及验收范围见 `docs/implementation/2026-09-25-contract-margin-and-monthly-profit-design.md`。
 
@@ -432,7 +438,9 @@ archived_by_account_id  INTEGER NULL REFERENCES account(id) ON DELETE RESTRICT
 | is_active | INTEGER NOT NULL DEFAULT 1 CHECK 0/1 |
 | row_version、created_at、updated_at | 通用列 |
 
-唯一：`UNIQUE(brand_normalized, model_normalized)`。
+2026-10-13 用户明确采纳并授权：产品增加 `specification TEXT NOT NULL DEFAULT ''`（规格/配置）及 `specification_normalized TEXT NOT NULL DEFAULT ''`，沿用 normalizeProductPart 标准化。旧产品规格为空，ID、关联及其他字段不变。
+
+唯一：`UNIQUE(brand_normalized, model_normalized, specification_normalized)`，由新增 migration `0032_product_specification.sql` 替换旧独立索引。相同/相似产品先暂停保存核对；使用人可选择已有或填写说明及不同规格坚持创建，后台重新核查候选与版本并记录审计。三项完全一致时必须选择已有或填写不同规格，不建立无法区分的重复身份。用户授权及验收见 `docs/implementation/2026-10-13-product-duplicate-prevention-research.md`。
 
 索引：`idx_product_active_category(is_active, category, brand, model)`。
 
@@ -1121,6 +1129,7 @@ D1 免费计划单库上限为 500MB、账号总存储 5GB。生产库达到 350
 | `0023_supply_cost.sql` | `cost_component`, `cost_allocation_version`, `cost_allocation_entry`, `cost_confirmation_event` | 成本费用组件、多版本分摊、分摊明细与成本确认事件 |
 | `0026_inventory_item_inbound_date.sql` | `inventory_item` (列扩展) | 序列号实物新增入库日期，供先进先出（FIFO）选货与台账展示 |
 | `0027_opening_balance_inbound_date.sql` | `inventory_opening_balance` (列扩展) | 期初库存登记新增入库日期，用于确认建账写入实物入库日期 |
+| `0031_inventory_batch_inbound_date.sql` | `inventory_batch` (列扩展及索引) | 数量批次实际入库日期与一致的 FIFO 排序，按来源回填并保留历史余额与引用 |
 
 ---
 
@@ -1241,12 +1250,15 @@ CREATE TABLE inventory_batch (
   custody_status TEXT NOT NULL DEFAULT 'company' CHECK(custody_status IN ('company', 'supplier', 'in_transit', 'customer', 'repair_facility', 'unknown')),
   intended_use TEXT NOT NULL DEFAULT 'sale' CHECK(intended_use IN ('sale', 'demo', 'internal')),
   quality_status TEXT NOT NULL DEFAULT 'qualified' CHECK(quality_status IN ('pending_inspection', 'qualified', 'repair', 'unqualified', 'scrapped')),
+  inbound_date TEXT NOT NULL CHECK(length(inbound_date) = 10 AND date(inbound_date, '+0 days') IS NOT NULL AND date(inbound_date, '+0 days') = inbound_date),
+  inbound_cost_cents INTEGER NOT NULL DEFAULT 0,
   row_version INTEGER NOT NULL DEFAULT 1 CHECK(row_version >= 1),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX uq_inventory_batch_no ON inventory_batch(batch_no);
 CREATE INDEX idx_inventory_batch_product ON inventory_batch(product_id);
+CREATE INDEX idx_inventory_batch_fifo ON inventory_batch(product_id, inbound_date, id);
 ```
 
 #### 16.3.4 `asset_inventory_item_link`（客户设备占位与稳定实物绑定历史）

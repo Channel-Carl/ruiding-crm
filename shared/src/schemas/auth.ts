@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PERMISSION_MODULES } from '../enums/modules';
+import { supportsModuleArchive } from '../permissions/modules';
 
 export const usernameSchema = z.string().min(1, '请填写用户名').max(64, '用户名太长，请缩短后再试');
 export const displayNameSchema = z.string().min(1, '请填写姓名').max(100, '姓名太长，请缩短后再试');
@@ -55,12 +56,17 @@ export const changePasswordRequestSchema = z.object({
   newPassword: passwordSchema,
 });
 
-export const modulePermissionSchema = z.object({
-  module: z.enum(PERMISSION_MODULES),
-  canView: z.boolean(),
-  canEdit: z.boolean(),
-  canArchive: z.boolean(),
-});
+export const modulePermissionSchema = z
+  .object({
+    module: z.enum(PERMISSION_MODULES),
+    canView: z.boolean(),
+    canEdit: z.boolean(),
+    canArchive: z.boolean(),
+  })
+  .refine((item) => supportsModuleArchive(item.module) || !item.canArchive, {
+    message: '月度利润不支持归档权限',
+    path: ['canArchive'],
+  });
 
 export const contractFieldPermissionsSchema = z.object({
   canViewAmount: z.boolean(),

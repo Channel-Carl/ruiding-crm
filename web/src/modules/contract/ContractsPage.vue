@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProductPicker from '../../components/ProductPicker.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
@@ -108,8 +109,6 @@ const opportunitySelection = createAutocompleteSelection(() => {
 const productPickerOpen = ref(false);
 const productPickerRow = ref(-1);
 const pickerAddsRow = ref(false);
-const productSearchQ = ref('');
-const productHits = ref<ProductPublic[]>([]);
 const quickProductOpen = ref(false);
 
 const q = computed(() => String(route.query.q ?? ''));
@@ -410,8 +409,6 @@ function removeEquipmentRow(index: number) {
 function openProductPicker(index: number, addsRow = false) {
   pickerAddsRow.value = addsRow;
   productPickerRow.value = index;
-  productSearchQ.value = '';
-  productHits.value = [];
   productPickerOpen.value = true;
 }
 
@@ -430,14 +427,6 @@ function onProductPickerClosed() {
   }
 }
 
-async function searchProducts() {
-  if (!productSearchQ.value.trim()) {
-    productHits.value = [];
-    return;
-  }
-  const data = await listProducts({ q: productSearchQ.value, pageSize: 10 });
-  productHits.value = data.items;
-}
 
 function pickProduct(product: ProductPublic) {
   const row = equipmentRows.value[productPickerRow.value];
@@ -445,7 +434,7 @@ function pickProduct(product: ProductPublic) {
   row.productId = product.id;
   row.brandSnapshot = product.brand;
   row.modelSnapshot = product.model;
-  row.description = product.name;
+  row.description = [product.name,product.specification].filter(Boolean).join(' · ');
   productPickerOpen.value = false;
 }
 
@@ -1090,18 +1079,7 @@ function openDetail(row: ContractPublic) {
       append-to-body
       @close="onProductPickerClosed"
     >
-      <el-input v-model="productSearchQ" placeholder="搜索品牌/型号/名称" @input="searchProducts" />
-      <el-table
-        :data="productHits"
-        size="small"
-        class="mt"
-        max-height="240"
-        @row-click="pickProduct"
-      >
-        <el-table-column prop="brand" label="品牌" width="90" />
-        <el-table-column prop="model" label="型号" width="90" />
-        <el-table-column prop="name" label="名称" />
-      </el-table>
+      <ProductPicker @selected="pickProduct" />
       <el-button class="mt" link type="primary" @click="quickProductOpen = true"
         >找不到？新建产品</el-button
       >

@@ -12,7 +12,7 @@ import {
 } from '../../api/procurement';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { listSuppliers } from '../../api/supplier';
-import { listProducts } from '../../api/catalog';
+import ProductPicker from '../../components/ProductPicker.vue';
 import ProductQuickCreateDialog from '../../components/ProductQuickCreateDialog.vue';
 import SupplierQuickCreateDialog from '../../components/SupplierQuickCreateDialog.vue';
 import PurchaseOrderEditDialog from './PurchaseOrderEditDialog.vue';
@@ -44,36 +44,12 @@ const includeArchived = ref(false);
 const showCreateDialog = ref(false);
 const submitting = ref(false);
 const suppliersList = ref<Array<{ id: number; name: string }>>([]);
-const productsList = ref<Array<ProductPublic>>([]);
 
 const currentSupplierName = computed(() => {
   if (!createForm.value.supplierId) return '';
   return suppliersList.value.find((s) => s.id === createForm.value.supplierId)?.name || '';
 });
 
-function getProductSupplierRelation(p: ProductPublic, sid: number | undefined): string | null {
-  if (!sid) return null;
-  const match = p.suppliers?.find((s) => s.supplierId === sid);
-  if (match) {
-    return match.remark || (match.isDefault ? '直采原厂' : '国内总代');
-  }
-  if (p.supplierId === sid) {
-    return '直采原厂';
-  }
-  return null;
-}
-
-const sortedProductsList = computed(() => {
-  const sid = createForm.value.supplierId;
-  if (!sid) return productsList.value;
-  return [...productsList.value].sort((a, b) => {
-    const aRel = getProductSupplierRelation(a, sid);
-    const bRel = getProductSupplierRelation(b, sid);
-    const aScore = aRel ? (aRel.includes('原厂') ? 2 : 1) : 0;
-    const bScore = bRel ? (bRel.includes('原厂') ? 2 : 1) : 0;
-    return bScore - aScore;
-  });
-});
 
 const createForm = ref({
   supplierId: undefined as number | undefined,
@@ -164,13 +140,13 @@ async function handleRestore(row: PurchaseOrderListItem) {
 
 async function openCreate() {
   showCreateDialog.value = true;
-  if (suppliersList.value.length === 0) {
-    const sRes = await listSuppliers({ page: 1, pageSize: 100, isActive: true });
-    suppliersList.value = sRes.items;
-  }
-  if (productsList.value.length === 0) {
-    const pRes = await listProducts({ page: 1, pageSize: 200, includeInactive: false });
-    productsList.value = pRes.items;
+  try {
+    if (suppliersList.value.length === 0) {
+      const sRes = await listSuppliers({ page: 1, pageSize: 100, isActive: true });
+      suppliersList.value = sRes.items;
+    }
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载采购选项失败');
   }
 }
 
@@ -203,7 +179,6 @@ function openQuickCreate(index: number) {
 }
 
 function onProductCreated(product: ProductPublic) {
-  productsList.value.push(product);
   const row = createForm.value.items[quickCreateRow.value];
   if (row) {
     row.productId = product.id;
@@ -498,19 +473,7 @@ onMounted(() => {
         </div>
 
         <div v-for="(it, idx) in createForm.items" :key="idx" class="item-row">
-          <el-select
-            v-model="it.productId"
-            placeholder="选择产品型号（本厂商产品优先）"
-            filterable
-            style="flex: 2"
-          >
-            <el-option
-              v-for="p in sortedProductsList"
-              :key="p.id"
-              :label="`${getProductSupplierRelation(p, createForm.supplierId) ? `★ [${getProductSupplierRelation(p, createForm.supplierId)}] ` : ''}${p.brand} ${p.model} - ${p.name}${p.inventoryMode ? '' : ' (待配置模式)'}`"
-              :value="p.id"
-            />
-          </el-select>
+          <ProductPicker v-model="it.productId" :supplier-id="createForm.supplierId" style="flex:2" />
           <el-button link type="primary" @click="openQuickCreate(idx)">新建</el-button>
           <el-input-number
             v-model="it.orderedQuantity"

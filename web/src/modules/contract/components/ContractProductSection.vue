@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProductPicker from '../../../components/ProductPicker.vue';
 import { computed, ref, watch } from 'vue';
 import { Refresh, Tickets } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
@@ -6,7 +7,6 @@ import { useQueryClient } from '@tanstack/vue-query';
 import type { AssetPublic, DeliveryContractOption, ProductPublic } from '@ruiding/shared';
 import type { ContractDetail } from '../../../api/contract';
 import { linkContractItemProduct } from '../../../api/contract';
-import { listProducts } from '../../../api/catalog';
 import { listAssets, patchAsset } from '../../../api/asset';
 import { getDeliveryOptions } from '../../../api/delivery';
 import ProductQuickCreateDialog from '../../../components/ProductQuickCreateDialog.vue';
@@ -69,8 +69,6 @@ const queryClient = useQueryClient();
 const productPickerOpen = ref(false);
 const productPickerRow = ref(0);
 const pickerAddsRow = ref(false);
-const productSearchQ = ref('');
-const productHits = ref<ProductPublic[]>([]);
 const quickProductOpen = ref(false);
 
 function productLineTotalYuan(row: ProductRow): string {
@@ -114,20 +112,10 @@ function onProductPickerClosed() {
   }
 }
 
-async function searchProducts() {
-  if (!productSearchQ.value.trim()) {
-    productHits.value = [];
-    return;
-  }
-  const data = await listProducts({ q: productSearchQ.value, pageSize: 10 });
-  productHits.value = data.items;
-}
 
 function openProductPicker(index: number) {
   pickerAddsRow.value = false;
   productPickerRow.value = index;
-  productSearchQ.value = '';
-  productHits.value = [];
   productPickerOpen.value = true;
 }
 
@@ -137,7 +125,7 @@ function pickProduct(product: ProductPublic) {
   row.productId = product.id;
   row.brandSnapshot = product.brand;
   row.modelSnapshot = product.model;
-  row.description = product.name;
+  row.description = [product.name,product.specification].filter(Boolean).join(' · ');
   productPickerOpen.value = false;
 }
 
@@ -148,8 +136,6 @@ function onProductCreated(product: ProductPublic) {
 // ==================== 已签合同：补挂产品 ====================
 const linkOpen = ref(false);
 const linkTarget = ref<MergedProductItem | null>(null);
-const linkSearchQ = ref('');
-const linkHits = ref<ProductPublic[]>([]);
 const linkQuickOpen = ref(false);
 const linking = ref(false);
 
@@ -162,19 +148,9 @@ const canLinkProduct = computed(
 
 function openLinkProduct(item: MergedProductItem) {
   linkTarget.value = item;
-  linkSearchQ.value = '';
-  linkHits.value = [];
   linkOpen.value = true;
 }
 
-async function searchLinkProducts() {
-  if (!linkSearchQ.value.trim()) {
-    linkHits.value = [];
-    return;
-  }
-  const data = await listProducts({ q: linkSearchQ.value, pageSize: 10 });
-  linkHits.value = data.items;
-}
 
 async function confirmLinkProduct(product: ProductPublic) {
   const contract = props.contract;
@@ -751,18 +727,7 @@ defineExpose({
       append-to-body
       @close="onProductPickerClosed"
     >
-      <el-input v-model="productSearchQ" placeholder="搜索品牌/型号/名称" @input="searchProducts" />
-      <el-table
-        :data="productHits"
-        size="small"
-        class="mt"
-        max-height="240"
-        @row-click="pickProduct"
-      >
-        <el-table-column prop="brand" label="品牌" width="90" />
-        <el-table-column prop="model" label="型号" width="90" />
-        <el-table-column prop="name" label="名称" />
-      </el-table>
+      <ProductPicker @selected="pickProduct" />
       <el-button class="mt" link type="primary" @click="quickProductOpen = true">
         找不到？新建产品
       </el-button>
@@ -779,16 +744,7 @@ defineExpose({
       <p class="link-hint">
         补挂只建立产品关联，不会改动这一行的数量、单价与金额。所选产品需要已配置库存管理方式。
       </p>
-      <el-input
-        v-model="linkSearchQ"
-        placeholder="搜索品牌/型号/名称"
-        @input="searchLinkProducts"
-      />
-      <el-table :data="linkHits" size="small" class="mt" max-height="240" @row-click="onLinkPick">
-        <el-table-column prop="brand" label="品牌" width="90" />
-        <el-table-column prop="model" label="型号" width="90" />
-        <el-table-column prop="name" label="名称" />
-      </el-table>
+      <ProductPicker @selected="onLinkPick" />
       <el-button class="mt" link type="primary" @click="linkQuickOpen = true">
         找不到？新建产品
       </el-button>

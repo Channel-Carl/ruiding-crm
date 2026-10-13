@@ -235,6 +235,7 @@ async function onRestore() {
           <el-table v-loading="productsLoading" :data="products" style="width: 100%">
             <el-table-column prop="brand" label="品牌" width="140" />
             <el-table-column prop="model" label="型号" width="160" />
+            <el-table-column prop="specification" label="规格/配置" min-width="140" />
             <el-table-column prop="name" label="产品名称" min-width="200" />
             <el-table-column label="供货身份 / 渠道" width="160">
               <template #default="{ row }">

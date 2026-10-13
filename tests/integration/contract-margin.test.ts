@@ -11,6 +11,7 @@ import { sha256Hex } from '../../api/src/lib/crypto';
 const NOW = '2026-09-25T00:00:00.000Z';
 const ADMIN = 8950;
 const VIEWER = 8951;
+const PROFIT_READER = 8952;
 let sequence = 0;
 
 async function insert(sql: string, ...values: (number | string | null)[]) {
@@ -69,8 +70,8 @@ async function batch(
 ) {
   return insert(
     `INSERT INTO inventory_batch
-    (batch_no,product_id,on_hand_quantity,allocated_quantity,inbound_cost_cents,receipt_item_id,created_at,updated_at)
-    VALUES (?,?,?,0,?,?,?,?)`,
+    (batch_no,product_id,on_hand_quantity,allocated_quantity,inbound_cost_cents,receipt_item_id,inbound_date,created_at,updated_at)
+    VALUES (?,?,?,0,?,?,'2026-09-25',?,?)`,
     `MARGIN-BATCH-${++sequence}`,
     productId,
     quantity,
@@ -312,6 +313,7 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
     for (const [id, admin] of [
       [ADMIN, 1],
       [VIEWER, 0],
+      [PROFIT_READER, 0],
     ]) {
       await env.DB.prepare(
         `INSERT INTO account
@@ -819,5 +821,63 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
     ).summary;
     expect(summary.contractCount).toBe(0);
     expect(summary.profitCents).toBeLessThan(0);
+  });
+
+  it('月报独立权限可读完整报表，仅查看不能保存；编辑保留确认、审计和乐观锁', async () => {
+    const { contractId, itemId, productId } = await seedContract(1, 60000);
+    const batchId = await batch(productId, 10000);
+    await ship(contractId, itemId, '2043-07-20', [{ batchId, quantity: 1 }]);
+    await env.DB.prepare(
+      `INSERT INTO account_permission
+       (account_id,module,can_view,can_edit,updated_at,updated_by_account_id)
+       VALUES (?,'monthly_profit',1,0,?,?)`,
+    )
+      .bind(PROFIT_READER, NOW, ADMIN)
+      .run();
+    const response = await monthlyApi('?month=2043-07', undefined, PROFIT_READER);
+    expect(response.status).toBe(200);
+    const result = (await response.json()) as { data: MonthlyProfit };
+    expect(result.data.items.find((item) => item.id === contractId)).toMatchObject({
+      actualAmountCents: 60000,
+      procurementCostCents: 10000,
+      marginCents: 50000,
+    });
+    expect((await api(contractId, `margin-token-${PROFIT_READER}`)).status).toBe(403);
+    expect((await monthlyApi('/2043-07/expenses', expenseValues(), PROFIT_READER)).status).toBe(
+      403,
+    );
+    expect(
+      await env.DB.prepare(
+        `SELECT * FROM monthly_operating_expense WHERE expense_month='2043-07'`,
+      ).first(),
+    ).toBeNull();
+
+    await env.DB.prepare(
+      `UPDATE account_permission SET can_edit=1 WHERE account_id=? AND module='monthly_profit'`,
+    )
+      .bind(PROFIT_READER)
+      .run();
+    expect(
+      (await monthlyApi('/2043-07/expenses', expenseValues({ status: 'draft' }), PROFIT_READER))
+        .status,
+    ).toBe(200);
+    expect(
+      (await monthlyApi('/2043-07/expenses', expenseValues({ rowVersion: 1 }), PROFIT_READER))
+        .status,
+    ).toBe(200);
+    expect(
+      (await monthlyApi('/2043-07/expenses', expenseValues({ rowVersion: 1 }), PROFIT_READER))
+        .status,
+    ).toBe(409);
+    const audit = await env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM audit_log WHERE entity_type='monthly_operating_expense' AND entity_id=204307 AND account_id=?`,
+    )
+      .bind(PROFIT_READER)
+      .first<{ count: number }>();
+    expect(audit?.count).toBe(2);
+    const summary = await monthlyApi('?month=2043-07', undefined, PROFIT_READER);
+    expect(((await summary.json()) as { data: MonthlyProfit }).data.summary.profitCents).toBe(
+      44000,
+    );
   });
 });

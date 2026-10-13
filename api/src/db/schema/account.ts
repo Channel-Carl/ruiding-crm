@@ -64,13 +64,20 @@ export const accountPermission = sqliteTable(
     primaryKey({ columns: [table.accountId, table.module] }),
     check(
       'account_permission_module',
-      sql`${table.module} IN ('customer_map','research','opportunity','work','contract','payment','asset','service','dashboard','system','procurement','inventory','delivery')`,
+      sql`${table.module} IN ('customer_map','research','opportunity','work','contract','payment','monthly_profit','asset','service','dashboard','system','procurement','inventory','delivery')`,
     ),
     check('account_permission_can_view', sql`${table.canView} IN (0, 1)`),
     check('account_permission_can_edit', sql`${table.canEdit} IN (0, 1)`),
     check('account_permission_can_archive', sql`${table.canArchive} IN (0, 1)`),
+    check(
+      'account_permission_monthly_profit_no_archive',
+      sql`${table.module} != 'monthly_profit' OR ${table.canArchive} = 0`,
+    ),
     check('account_permission_contract_amount', sql`${table.canViewContractAmount} IN (0, 1)`),
-    check('account_permission_actual_contract_amount', sql`${table.canViewActualContractAmount} IN (0, 1)`),
+    check(
+      'account_permission_actual_contract_amount',
+      sql`${table.canViewActualContractAmount} IN (0, 1)`,
+    ),
     check('account_permission_contract_buyer', sql`${table.canViewContractBuyer} IN (0, 1)`),
     check('account_permission_payment_status', sql`${table.canViewPaymentStatus} IN (0, 1)`),
     check(

@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import type {
-  InventoryBatchPublic,
+  InventoryBatchGroupPublic,
+  InventoryBatchListQuery,
   InventoryItemListQuery,
   InventoryItemPublic,
 } from '@ruiding/shared';
@@ -15,13 +16,13 @@ import {
   labelOf,
 } from '@ruiding/shared';
 import {
-  listInventoryBatches,
+  listInventoryBatchGroups,
   listInventoryItems,
   verifyBatchBalance,
 } from '../../api/inventory';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
-import BatchAllocationDetails from './components/BatchAllocationDetails.vue';
+import BatchGroupDetails from './components/BatchGroupDetails.vue';
 
 const authStore = useAuthStore();
 const canViewCost = computed(() => authStore.isAdmin || authStore.canView('procurement'));
@@ -33,7 +34,7 @@ const totalSerialValueCents = computed(() => {
 });
 
 const totalBatchValueCents = computed(() => {
-  return batchItems.value
+  return batchGroups.value.flatMap((group) => group.batches)
     .filter((b) => b.custodyStatus === 'company')
     .reduce((sum, b) => sum + (b.inboundCostCents || 0) * (b.onHandQuantity || 0), 0);
 });
@@ -51,7 +52,8 @@ const sellableOnly = computed(() => route.query.sellableOnly === 'true');
 
 const serialItems = ref<InventoryItemPublic[]>([]);
 const serialTotal = ref(0);
-const batchItems = ref<InventoryBatchPublic[]>([]);
+const batchGroups = ref<InventoryBatchGroupPublic[]>([]);
+const expandedBatchProducts = ref<number[]>([]);
 const batchTotal = ref(0);
 
 const loading = ref(false);
@@ -62,6 +64,7 @@ interface SerialItemGroup {
   brand: string;
   model: string;
   productName: string;
+  specification?: string;
   items: InventoryItemPublic[];
   onHandCount: number;
   sellableCount: number;
@@ -72,7 +75,7 @@ interface SerialItemGroup {
 const serialGroups = computed<SerialItemGroup[]>(() => {
   const groups = new Map<string, SerialItemGroup>();
   for (const item of serialItems.value) {
-    const key = JSON.stringify([item.brand, item.model]);
+    const key = String(item.productId);
     let group = groups.get(key);
     if (!group) {
       group = {
@@ -80,6 +83,7 @@ const serialGroups = computed<SerialItemGroup[]>(() => {
         brand: item.brand,
         model: item.model,
         productName: item.productName ?? '',
+        specification: item.specification,
         items: [],
         onHandCount: 0,
         sellableCount: 0,
@@ -133,7 +137,11 @@ function setQuery(params: Record<string, string | number | undefined | boolean>)
   void router.push({ query: next });
 }
 
+let loadRequest = 0;
+
 async function loadData() {
+  const request = ++loadRequest;
+  expandedBatchProducts.value = [];
   loading.value = true;
   errorMessage.value = '';
   try {
@@ -148,24 +156,27 @@ async function loadData() {
           : undefined,
         sellableOnly: sellableOnly.value,
       });
+      if (request !== loadRequest) return;
       serialItems.value = res.items;
       serialTotal.value = res.total;
     } else {
-      const res = await listInventoryBatches({
+      const res = await listInventoryBatchGroups({
         page: page.value,
         pageSize: pageSize.value,
         q: q.value || undefined,
-        qualityStatus: qualityStatus.value ? (qualityStatus.value as any) : undefined,
-        custodyStatus: custodyStatus.value ? (custodyStatus.value as any) : undefined,
+        qualityStatus: qualityStatus.value ? (qualityStatus.value as InventoryBatchListQuery['qualityStatus']) : undefined,
+        custodyStatus: custodyStatus.value ? (custodyStatus.value as InventoryBatchListQuery['custodyStatus']) : undefined,
         sellableOnly: sellableOnly.value,
       });
-      batchItems.value = res.items;
+      if (request !== loadRequest) return;
+      batchGroups.value = res.items;
       batchTotal.value = res.total;
     }
   } catch (err: any) {
+    if (request !== loadRequest) return;
     errorMessage.value = err.message || '加载库存数据失败';
   } finally {
-    loading.value = false;
+    if (request === loadRequest) loading.value = false;
   }
 }
 
@@ -182,6 +193,10 @@ function switchTab(tab: string | number) {
   setQuery({ tab: activeTab.value, page: 1 });
 }
 
+
+function onBatchExpand(_group: InventoryBatchGroupPublic, expanded: InventoryBatchGroupPublic[]) {
+  expandedBatchProducts.value = expanded.map((group) => group.productId);
+}
 
 async function onVerifyBatch(id: number) {
   try {
@@ -206,7 +221,7 @@ async function onVerifyBatch(id: number) {
           <p class="hint">按稳定实物（序列号一台一档）与数量批次双轨管理仪器库存，全生命周期不可变流水追溯。</p>
         </div>
         <div v-if="canViewCost" class="cost-summary-badge">
-          <span>{{ activeTab === 'serial' ? '在库实物总货值' : '批次在库总货值' }}：</span>
+          <span>{{ activeTab === 'serial' ? '在库实物总货值' : '本页在库货值' }}：</span>
           <strong class="cost-summary-amount">
             ¥{{ ((activeTab === 'serial' ? totalSerialValueCents : totalBatchValueCents) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
           </strong>
@@ -394,7 +409,7 @@ async function onVerifyBatch(id: number) {
           <el-table-column label="品牌 / 型号" min-width="180">
             <template #default="{ row }">
               <div><strong>{{ row.brand }}</strong></div>
-              <small style="color: #909399">{{ row.model }}</small>
+              <small style="color: #909399">{{ row.model }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
             </template>
           </el-table-column>
           <el-table-column prop="productName" label="产品名称" min-width="160" />
@@ -420,81 +435,46 @@ async function onVerifyBatch(id: number) {
           </el-table-column>
         </el-table>
 
-        <!-- Batch Items Table -->
+        <!-- Products expand to batch rows; each batch expands to its contract allocations. -->
         <el-table
           v-else
-          class="batch-table"
           v-loading="loading"
-          :data="batchItems"
-          row-key="id"
+          class="batch-table"
+          :data="batchGroups"
+          row-key="productId"
+          :expand-row-keys="expandedBatchProducts"
           style="width: 100%"
           empty-text="暂无数量批次库存"
+          @expand-change="onBatchExpand"
         >
           <el-table-column type="expand">
             <template #default="{ row }">
-              <div class="batch-expand">
-                <BatchAllocationDetails :batch-id="row.id" />
+              <div v-if="expandedBatchProducts.includes(row.productId)" class="batch-expand">
+                <BatchGroupDetails :batches="row.batches" :can-view-cost="canViewCost" @verify="onVerifyBatch" />
               </div>
             </template>
           </el-table-column>
-          <el-table-column prop="batchNo" label="批次编号" min-width="150">
+          <el-table-column label="品牌 / 型号" min-width="180">
             <template #default="{ row }">
-              <strong>{{ row.batchNo }}</strong>
-            </template>
-          </el-table-column>
-          <el-table-column prop="brand" label="品牌" min-width="120">
-            <template #default="{ row }">
-              {{ row.brand || '-' }}
-            </template>
-          </el-table-column>
-          <el-table-column prop="model" label="产品型号" min-width="140">
-            <template #default="{ row }">
-              {{ row.model || '-' }}
+              <div><strong>{{ row.brand || '-' }}</strong></div>
+              <small style="color: #909399">{{ row.model || '-' }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
             </template>
           </el-table-column>
           <el-table-column prop="productName" label="产品名称" min-width="160" />
-          <el-table-column label="在库数量" width="110" align="right">
-            <template #default="{ row }">
-              {{ row.onHandQuantity }} {{ row.productUnit || '件' }}
-            </template>
+          <el-table-column label="批次数" width="90" align="right">
+            <template #default="{ row }">{{ row.batches.length }}</template>
           </el-table-column>
-          <el-table-column label="占用数量" width="110" align="right">
-            <template #default="{ row }">
-              {{ row.allocatedQuantity }} {{ row.productUnit || '件' }}
-            </template>
+          <el-table-column label="在库总数" width="110" align="right">
+            <template #default="{ row }">{{ row.onHandQuantity }} {{ row.productUnit || '件' }}</template>
           </el-table-column>
-          <el-table-column label="可用数量" width="110" align="right">
+          <el-table-column label="占用总数" width="110" align="right">
+            <template #default="{ row }">{{ row.allocatedQuantity }} {{ row.productUnit || '件' }}</template>
+          </el-table-column>
+          <el-table-column label="可用总数" width="110" align="right">
             <template #default="{ row }">
               <strong :style="{ color: row.availableQuantity > 0 ? '#67C23A' : '#909399' }">
                 {{ row.availableQuantity }} {{ row.productUnit || '件' }}
               </strong>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="canViewCost" label="进货成本(单件)" width="130" align="right">
-            <template #default="{ row }">
-              <span v-if="row.inboundCostCents !== undefined" class="mono" style="color: #0284c7; font-weight: 600">
-                ¥{{ (row.inboundCostCents / 100).toFixed(2) }}
-              </span>
-              <span v-else class="mono" style="color: #909399">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="保管位置" min-width="110">
-            <template #default="{ row }">
-              {{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.custodyStatus) }}
-            </template>
-          </el-table-column>
-          <el-table-column label="品质" width="100">
-            <template #default="{ row }">
-              <el-tag :type="row.qualityStatus === 'qualified' ? 'success' : 'info'" size="small">
-                {{ labelOf(INVENTORY_QUALITY_STATUS_LABELS, row.qualityStatus) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="110" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="onVerifyBatch(row.id)">
-                核对流水
-              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -611,4 +591,3 @@ async function onVerifyBatch(id: number) {
   margin-top: 16px;
 }
 </style>
-

@@ -9,6 +9,8 @@ export const product = sqliteTable(
     brandNormalized: text('brand_normalized').notNull(),
     model: text('model').notNull(),
     modelNormalized: text('model_normalized').notNull(),
+    specification: text('specification').notNull().default(''),
+    specificationNormalized: text('specification_normalized').notNull().default(''),
     name: text('name').notNull(),
     category: text('category').notNull(),
     description: text('description'),
@@ -21,7 +23,7 @@ export const product = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('uq_product_brand_model').on(table.brandNormalized, table.modelNormalized),
+    uniqueIndex('uq_product_brand_model_specification').on(table.brandNormalized, table.modelNormalized, table.specificationNormalized),
     index('idx_product_active_category').on(table.isActive, table.category, table.brand, table.model),
     check(
       'product_inventory_mode',

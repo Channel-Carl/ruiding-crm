@@ -16,7 +16,7 @@ import {
   createOpeningBalance,
   listOpeningBalances,
 } from '../../api/inventory';
-import { listProducts } from '../../api/catalog';
+import ProductPicker from '../../components/ProductPicker.vue';
 import { formatApiError } from '../../lib/api-error';
 import { yuan } from '../../utils/format';
 import { useAuthStore } from '../../stores/auth';
@@ -90,18 +90,11 @@ async function openCreate() {
     inboundDate: beijingToday(),
     notes: '',
   };
-  if (productOptions.value.length === 0) {
-    const res = await listProducts({ page: 1, pageSize: 200 });
-    productOptions.value = res.items.filter(
-      (product): product is StockableProduct =>
-        product.inventoryMode === 'serial' || product.inventoryMode === 'batch',
-    );
-  }
 }
 
 function onProductCreated(product: ProductPublic) {
   if (product.inventoryMode === 'serial' || product.inventoryMode === 'batch') {
-    productOptions.value.push(product as StockableProduct);
+    if (!productOptions.value.some(p=>p.id===product.id)) productOptions.value.push(product as StockableProduct);
   }
   createForm.value.productId = product.id;
 }
@@ -141,7 +134,7 @@ async function submitCreate() {
       quantity: createForm.value.quantity,
       unitCostCents,
       currency: 'CNY',
-      inboundDate: beijingToday(),
+      inboundDate: createForm.value.inboundDate,
       notes: createForm.value.notes.trim() || undefined,
     });
     ElMessage.success('期初记录已保存为草稿，请在列表中确认建账');
@@ -322,20 +315,7 @@ onMounted(() => {
       <el-form label-position="top">
         <el-form-item label="产品" required>
           <div style="display: flex; gap: 8px; width: 100%">
-            <el-select
-              v-model="createForm.productId"
-              placeholder="选择已配置库存模式的产品"
-              no-data-text="暂无可建期初的产品，请先在产品型号中配置库存模式"
-              filterable
-              style="flex: 1"
-            >
-              <el-option
-                v-for="product in productOptions"
-                :key="product.id"
-                :label="`${product.brand} ${product.model} - ${product.name}`"
-                :value="product.id"
-              />
-            </el-select>
+            <ProductPicker v-model="createForm.productId" stockable @selected="onProductCreated" style="flex:1" />
             <el-button link type="primary" @click="quickCreateOpen = true">新建</el-button>
           </div>
         </el-form-item>
@@ -410,6 +390,7 @@ onMounted(() => {
 
     <ProductQuickCreateDialog
       v-model="quickCreateOpen"
+      stockable
       context="期初建账"
       @created="onProductCreated"
     />

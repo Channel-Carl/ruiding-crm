@@ -401,7 +401,7 @@ describe('setup and auth', () => {
             module: moduleName,
             canView: true,
             canEdit: true,
-            canArchive: true,
+            canArchive: moduleName !== 'monthly_profit',
           })),
         }),
       },

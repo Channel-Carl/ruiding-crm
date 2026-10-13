@@ -11,8 +11,12 @@ import {
   resetAccountPassword,
   type AccountPublic,
 } from '../../api/auth';
-import { PERMISSION_MODULE_LABELS, labelOf } from '@ruiding/shared';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import { PERMISSION_MODULE_LABELS, labelOf, supportsModuleArchive } from '@ruiding/shared';
+import {
+  contentEmptyDescription,
+  formatApiError,
+  parseContentLoadFailure,
+} from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useAuthStore } from '../../stores/auth';
 
@@ -153,15 +157,11 @@ function openPermissions(row: AccountPublic) {
   permissionTarget.value = cloned;
 }
 
-function onContractViewChange(enabled: boolean) {
+function onModuleViewChange(permission: AccountPublic['permissions'][number], enabled: boolean) {
   if (!permissionTarget.value || enabled) return;
-  const contractPermission = permissionTarget.value.permissions.find(
-    (item) => item.module === 'contract',
-  );
-  if (contractPermission) {
-    contractPermission.canEdit = false;
-    contractPermission.canArchive = false;
-  }
+  permission.canEdit = false;
+  permission.canArchive = false;
+  if (permission.module !== 'contract') return;
   permissionTarget.value.contractFieldPermissions = {
     canViewAmount: false,
     canViewActualAmount: false,
@@ -202,7 +202,13 @@ async function savePermissions() {
     </header>
 
     <el-card class="list-card">
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+      <el-alert
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
+      />
 
       <MotionReveal :content-key="loading ? 'loading' : String(accounts.length)">
         <el-skeleton v-if="loading" :rows="4" animated />
@@ -296,7 +302,7 @@ async function savePermissions() {
             ><el-switch
               v-model="row.canView"
               :data-testid="`perm-${row.module}-view`"
-              @change="row.module === 'contract' && onContractViewChange(Boolean($event))"
+              @change="onModuleViewChange(row, Boolean($event))"
           /></template>
         </el-table-column>
         <el-table-column label="编辑">
@@ -311,11 +317,14 @@ async function savePermissions() {
           <template #default="{ row }"
             ><el-switch
               v-model="row.canArchive"
-              :disabled="!row.canEdit || !row.canView"
+              :disabled="!supportsModuleArchive(row.module) || !row.canEdit || !row.canView"
               :data-testid="`perm-${row.module}-archive`"
           /></template>
         </el-table-column>
       </el-table>
+      <p class="permission-note">
+        月度利润：查看可读取完整报表；编辑可录入和确认月费用，无归档操作。
+      </p>
 
       <section
         v-if="permissionTarget?.contractFieldPermissions"

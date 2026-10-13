@@ -133,7 +133,7 @@ function prefetchPath(path: string) {
         <template #title><span class="aside-label">应收货款</span></template>
       </el-menu-item>
     </el-menu-item-group>
-    <el-menu-item-group v-if="auth.isAdmin" title="经营分析">
+    <el-menu-item-group v-if="auth.canView('monthly_profit')" title="经营分析">
       <el-menu-item index="/monthly-profit" title="月度利润" @mouseenter="prefetchPath('/monthly-profit')">
         <el-icon><TrendCharts /></el-icon>
         <template #title><span class="aside-label">月度利润</span></template>

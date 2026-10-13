@@ -583,7 +583,7 @@ watch(
               v-for="p in productsList"
               :key="p.id"
               :value="p.id"
-              :label="`${p.brand} ${p.model} (${p.name})${p.isActive ? '' : ' · 已停用'}`"
+              :label="`${p.brand} ${p.model}${p.specification ? ` · ${p.specification}` : ''} (${p.name})${p.isActive ? '' : ' · 已停用'}`"
             />
           </el-select>
         </div>

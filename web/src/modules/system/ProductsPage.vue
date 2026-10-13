@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ProductReviewPanel from '../../components/ProductReviewPanel.vue';
+import { useProductReview } from '../../composables/useProductReview';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
@@ -39,6 +41,7 @@ const total = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
+const review=useProductReview();
 const editorOpen = ref(false);
 const editing = ref<ProductPublic | null>(null);
 const suppliersList = ref<Array<{ id: number; name: string }>>([]);
@@ -52,6 +55,7 @@ interface FormSupplierRow {
 const form = ref({
   brand: '',
   model: '',
+  specification: '',
   name: '',
   category: '',
   description: '',
@@ -175,6 +179,7 @@ function openCreate() {
   form.value = {
     brand: '',
     model: '',
+  specification: '',
     name: '',
     category: '',
     description: '',
@@ -218,6 +223,7 @@ function openEdit(row: ProductPublic) {
   form.value = {
     brand: row.brand,
     model: row.model,
+    specification: row.specification || '',
     name: row.name,
     category: row.category,
     description: row.description ?? '',
@@ -243,6 +249,10 @@ function conflictText(error: unknown): string {
   return formatApiError(error, '保存失败');
 }
 
+watch(()=>[form.value.brand,form.value.model,form.value.name,form.value.specification],()=>review.reset());
+async function useExistingProduct(product: ProductPublic) {
+  detail.value=await getProduct(product.id);editorOpen.value=false;
+}
 async function onSave() {
   try {
     const validSuppliers = form.value.suppliers
@@ -255,6 +265,8 @@ async function onSave() {
     const payload = {
       brand: form.value.brand,
       model: form.value.model,
+      specification: form.value.specification,
+      ...review.payload(),
       name: form.value.name,
       category: form.value.category,
       description: form.value.description,
@@ -274,6 +286,7 @@ async function onSave() {
     editorOpen.value = false;
     await load();
   } catch (error) {
+    review.handle(error);
     errorMessage.value = conflictText(error);
   }
 }
@@ -362,7 +375,8 @@ async function openDetail(row: ProductPublic) {
         />
         <el-table v-else :data="items" class="product-table">
           <el-table-column prop="brand" label="品牌" min-width="120" />
-          <el-table-column prop="model" label="型号" min-width="140" />
+          <el-table-column prop="specification" label="规格/配置" min-width="140" />
+      <el-table-column prop="model" label="型号" min-width="140" />
           <el-table-column prop="name" label="名称" min-width="200" />
           <el-table-column label="厂商/供应商" min-width="190">
             <template #default="{ row }">
@@ -465,9 +479,11 @@ async function openDetail(row: ProductPublic) {
     </el-card>
 
     <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body width="640px">
+      <el-alert v-if="errorMessage" type="error" :title="errorMessage" :closable="false" style="margin-bottom:12px" />
       <el-form label-position="top">
         <el-form-item label="品牌" required><el-input v-model="form.brand" /></el-form-item>
         <el-form-item label="型号" required><el-input v-model="form.model" /></el-form-item>
+        <el-form-item label="规格/配置"><el-input v-model="form.specification" maxlength="500" placeholder="同品牌型号的不同产品须注明配置差异" /></el-form-item>
         <el-form-item label="名称" required><el-input v-model="form.name" /></el-form-item>
         <el-form-item label="供货渠道 (厂商与总代)">
           <div class="supplier-editor-block">
@@ -499,7 +515,8 @@ async function openDetail(row: ProductPublic) {
                       :label="sup.name"
                       :value="sup.id"
                     />
-                    <template #footer>
+                    <ProductReviewPanel :candidates="review.candidates.value" v-model:reason="review.reason.value" @select="useExistingProduct" />
+      <template #footer>
                       <div class="select-dropdown-footer">
                         <el-button link type="primary" size="small" @click="openQuickSupplier(idx)">
                           <el-icon><Plus /></el-icon> 没找到？就地新建供应商
@@ -589,6 +606,7 @@ async function openDetail(row: ProductPublic) {
       <el-descriptions v-if="detail" :column="1" border>
         <el-descriptions-item label="品牌">{{ detail.brand }}</el-descriptions-item>
         <el-descriptions-item label="型号">{{ detail.model }}</el-descriptions-item>
+        <el-descriptions-item label="规格/配置">{{ detail.specification || '未注明' }}</el-descriptions-item>
         <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
         <el-descriptions-item label="主供货厂商">{{ detail.supplierName || '未指定' }}</el-descriptions-item>
         <el-descriptions-item label="类别">{{ detail.category }}</el-descriptions-item>

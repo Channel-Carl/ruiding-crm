@@ -1,4 +1,4 @@
-import { PERMISSION_MODULES, normalizeUsername } from '@ruiding/shared';
+import { PERMISSION_MODULES, normalizeUsername, supportsModuleArchive } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { hashPassword, sha256Hex, timingSafeEqual } from '../../lib/crypto';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
@@ -37,7 +37,9 @@ export class SetupService {
 
     const usernameNormalized = normalizeUsername(input.username);
     if (!usernameNormalized) {
-      throw new AppError('VALIDATION_ERROR', '请填写有效的用户名（不要只填空格或符号）', { username: '请填写有效用户名' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的用户名（不要只填空格或符号）', {
+        username: '请填写有效用户名',
+      });
     }
 
     const hashed = await hashPassword(input.password);
@@ -73,7 +75,7 @@ export class SetupService {
             `INSERT INTO account_permission (
               account_id, module, can_view, can_edit, can_archive, updated_at, updated_by_account_id
             )
-            SELECT a.id, ?, 1, 1, 1, ?, a.id
+              SELECT a.id, ?, 1, 1, ?, ?, a.id
             FROM account a
             WHERE a.username_normalized = ?
               AND a.created_at = ?
@@ -81,7 +83,14 @@ export class SetupService {
                 SELECT 1 FROM account_permission p WHERE p.account_id = a.id AND p.module = ?
               )`,
           )
-          .bind(moduleName, input.now, usernameNormalized, input.now, moduleName),
+          .bind(
+            moduleName,
+            supportsModuleArchive(moduleName) ? 1 : 0,
+            input.now,
+            usernameNormalized,
+            input.now,
+            moduleName,
+          ),
       );
     }
 
@@ -150,7 +159,10 @@ export class SetupService {
       await this.db.batch(statements);
     } catch (error) {
       if (isUniqueConstraintFailure(error, 'account.username_normalized')) {
-        throw new AppError('ALREADY_INITIALIZED', '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。');
+        throw new AppError(
+          'ALREADY_INITIALIZED',
+          '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。',
+        );
       }
       throw error;
     }
@@ -159,7 +171,10 @@ export class SetupService {
       usernameNormalized,
     );
     if (!created || created.created_at !== input.now) {
-      throw new AppError('ALREADY_INITIALIZED', '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。');
+      throw new AppError(
+        'ALREADY_INITIALIZED',
+        '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。',
+      );
     }
     return { id: created.id };
   }

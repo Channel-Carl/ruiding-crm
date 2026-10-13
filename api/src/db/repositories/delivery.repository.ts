@@ -3,7 +3,6 @@ import type {
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
   DeliveryContractOption,
-  DeliveryItemInput,
   DeliveryOrderQuery,
   ReceiveDeliveryOrderInput,
   ReverseDeliveryOrderInput,
@@ -12,6 +11,7 @@ import type {
 import { beijingToday } from '@ruiding/shared';
 import { normalizeSerial } from '../../lib/asset-normalize';
 import { autoLockStockForContract } from '../../lib/allocation-sql';
+import { BatchFifoPool, batchFifoGuards, loadBatchFifoStock, type BatchFifoPlan } from '../../lib/batch-fifo';
 import { AppError } from '../../lib/errors';
 import { fulfillmentMode } from '../../lib/fulfillment-mode';
 import {
@@ -77,14 +77,6 @@ type ContractItemRow = {
   inventory_mode: string | null;
 };
 type ActionReplay = { entityId: number; payload: unknown };
-
-/** 数量批次出库计划：单个批次要扣减的在手量与锁定占用，以及需要按量核销的分配行。 */
-interface BatchDeduction {
-  batchId: number;
-  quantity: number;
-  lockedQuantity: number;
-  allocations: Array<{ id: number; quantity: number }>;
-}
 
 export class DeliveryRepository {
   constructor(private readonly db: D1Database) {}
@@ -509,71 +501,6 @@ export class DeliveryRepository {
     return options;
   }
 
-  /**
-   * 数量批次出库计划：先按 FIFO 核销本合同明细的有效锁定，不足部分按 FIFO 用合格在库余额补足。
-   * 现货仍不足时只扣减已存在的部分，不阻断发货。
-   */
-  private async planBatchDeduction(
-    productId: number,
-    contractItemId: number,
-    quantity: number,
-  ): Promise<BatchDeduction[]> {
-    const allocations = await this.db
-      .prepare(
-        `SELECT id, inventory_batch_id, allocated_quantity
-         FROM supply_allocation
-         WHERE contract_item_id = ? AND status = 'active'
-           AND allocation_source_type = 'on_hand_batch' AND inventory_batch_id IS NOT NULL
-         ORDER BY id ASC`,
-      )
-      .bind(contractItemId)
-      .all<{ id: number; inventory_batch_id: number; allocated_quantity: number }>();
-
-    const availableBatches = await this.db
-      .prepare(
-        `SELECT id, (on_hand_quantity - allocated_quantity) AS available_quantity
-         FROM inventory_batch
-         WHERE product_id = ?
-           AND custody_status = 'company'
-           AND ownership = 'company'
-           AND quality_status = 'qualified'
-           AND (on_hand_quantity - allocated_quantity) > 0
-         ORDER BY id ASC`,
-      )
-      .bind(productId)
-      .all<{ id: number; available_quantity: number }>();
-
-    const plan = new Map<number, BatchDeduction>();
-    const pick = (batchId: number): BatchDeduction => {
-      let entry = plan.get(batchId);
-      if (!entry) {
-        entry = { batchId, quantity: 0, lockedQuantity: 0, allocations: [] };
-        plan.set(batchId, entry);
-      }
-      return entry;
-    };
-
-    let remaining = quantity;
-    for (const allocation of allocations.results ?? []) {
-      if (remaining <= 0) break;
-      const take = Math.min(remaining, allocation.allocated_quantity);
-      if (take <= 0) continue;
-      const entry = pick(allocation.inventory_batch_id);
-      entry.quantity += take;
-      entry.lockedQuantity += take;
-      entry.allocations.push({ id: allocation.id, quantity: take });
-      remaining -= take;
-    }
-    for (const batch of availableBatches.results ?? []) {
-      if (remaining <= 0) break;
-      const take = Math.min(remaining, batch.available_quantity);
-      if (take <= 0) continue;
-      pick(batch.id).quantity += take;
-      remaining -= take;
-    }
-    return [...plan.values()];
-  }
-
   async createDeliveryOrder(
     input: CreateDeliveryOrderInput,
     creatorAccountId: number,
@@ -609,10 +536,11 @@ export class DeliveryRepository {
       targetAssetId?: number;
       inventoryItemId?: number;
       inventoryBatchId?: number;
-      batchPlan?: BatchDeduction[];
+      batchPlan?: BatchFifoPlan;
       serialNo?: string;
     };
     const resolvedItems: ResolvedItem[] = [];
+    const batchPools = new Map<number, BatchFifoPool>();
 
     for (const item of input.items) {
       if (!contractItemMap.has(item.contractItemId)) {
@@ -809,14 +737,19 @@ export class DeliveryRepository {
         });
       } else {
         // 数量批次产品：按 FIFO 生成出库扣减计划（可跨批次分摊）
-        const batchPlan =
-          fulfillmentMode(ci.inventory_mode, ci.creates_customer_asset) === 'batch' && ci.product_id
-            ? await this.planBatchDeduction(ci.product_id, item.contractItemId, item.quantity)
-            : [];
+        let batchPlan: BatchFifoPlan | undefined;
+        if (fulfillmentMode(ci.inventory_mode, ci.creates_customer_asset) === 'batch' && ci.product_id) {
+          let pool = batchPools.get(ci.product_id);
+          if (!pool) {
+            pool = new BatchFifoPool(await loadBatchFifoStock(this.db, ci.product_id));
+            batchPools.set(ci.product_id, pool);
+          }
+          batchPlan = pool.take(item.contractItemId, item.quantity);
+        }
         resolvedItems.push({
           contractItemId: item.contractItemId,
           quantity: item.quantity,
-          inventoryBatchId: batchPlan[0]?.batchId,
+          inventoryBatchId: batchPlan?.deductions[0]?.batchId,
           batchPlan,
         });
       }
@@ -890,27 +823,10 @@ export class DeliveryRepository {
         conditionParams.push(invId);
       }
 
-      const batchTakes = new Map<number, number>();
-      const allocationTakes = new Map<number, number>();
-      for (const item of resolvedItems) {
-        for (const deduction of item.batchPlan ?? []) {
-          batchTakes.set(deduction.batchId, (batchTakes.get(deduction.batchId) ?? 0) + deduction.quantity);
-          for (const allocation of deduction.allocations) {
-            allocationTakes.set(allocation.id, allocation.quantity);
-          }
-        }
-      }
-      for (const [batchId, take] of batchTakes) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM inventory_batch WHERE id = ? AND custody_status = 'company' AND ownership = 'company' AND quality_status = 'qualified' AND on_hand_quantity >= ?)`,
-        );
-        conditionParams.push(batchId, take);
-      }
-      for (const [allocationId, take] of allocationTakes) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM supply_allocation WHERE id = ? AND status = 'active' AND allocated_quantity >= ?)`,
-        );
-        conditionParams.push(allocationId, take);
+      for (const pool of batchPools.values()) {
+        const guard = batchFifoGuards(pool.stock);
+        conditions.push(...guard.conditions);
+        conditionParams.push(...guard.params);
       }
 
       statements.push(
@@ -922,7 +838,12 @@ export class DeliveryRepository {
           conditions,
           conditionParams,
           requestId: input.idempotencyKey,
-          after: { signature, deliveryNo, status: 'shipped', shippedDate: input.shippedDate },
+          after: { signature, deliveryNo, status: 'shipped', shippedDate: input.shippedDate,
+            batchFifo: resolvedItems.filter((item) => item.batchPlan).map((item) => ({
+              contractItemId: item.contractItemId,
+              deductions: item.batchPlan!.deductions,
+              releasedAllocations: item.batchPlan!.releases,
+            })) },
           now,
         }),
       );
@@ -935,7 +856,7 @@ export class DeliveryRepository {
             ) SELECT id, ?, ?, ?, ?, ?,
               CASE
                 WHEN ? IS NOT NULL THEN COALESCE((SELECT inbound_cost_cents FROM inventory_item WHERE id = ?), 0)
-                WHEN ? IS NOT NULL THEN COALESCE((SELECT inbound_cost_cents * ? FROM inventory_batch WHERE id = ?), 0)
+                WHEN ? IS NOT NULL THEN ?
                 ELSE 0
               END,
               ?, ? FROM delivery_order WHERE delivery_no = ?`,
@@ -948,8 +869,7 @@ export class DeliveryRepository {
             item.inventoryItemId ?? null,
             item.inventoryItemId ?? null,
             item.inventoryBatchId ?? null,
-            item.quantity,
-            item.inventoryBatchId ?? null,
+            item.batchPlan?.costCents ?? null,
             now,
             now,
             deliveryNo,
@@ -1018,12 +938,12 @@ export class DeliveryRepository {
           }
         } else {
           // 数量批次：按 FIFO 扣减批次在手量、按量核销锁定分配并记录出库流水
-          for (const deduction of item.batchPlan ?? []) {
+          for (const deduction of item.batchPlan?.deductions ?? []) {
             statements.push(
               this.db.prepare(
                 `UPDATE inventory_batch
                  SET on_hand_quantity = on_hand_quantity - ?,
-                     allocated_quantity = MAX(0, allocated_quantity - ?),
+                     allocated_quantity = allocated_quantity - ?,
                      row_version = row_version + 1, updated_at = ?
                  WHERE id = ? AND on_hand_quantity >= ?`,
               ).bind(deduction.quantity, deduction.lockedQuantity, now, deduction.batchId, deduction.quantity),
@@ -1060,6 +980,18 @@ export class DeliveryRepository {
                 ),
               );
             }
+          }
+          for (const release of item.batchPlan?.releases ?? []) {
+            statements.push(
+              this.db.prepare(`UPDATE inventory_batch SET allocated_quantity = allocated_quantity - ?,
+                row_version = row_version + 1, updated_at = ? WHERE id = ?`)
+                .bind(release.quantity, now, release.batchId),
+              this.db.prepare(`UPDATE supply_allocation
+                SET allocated_quantity = CASE WHEN allocated_quantity > ? THEN allocated_quantity - ? ELSE allocated_quantity END,
+                  status = CASE WHEN allocated_quantity > ? THEN status ELSE 'released' END, updated_at = ?
+                WHERE id = ? AND status = 'active' AND allocated_quantity >= ?`)
+                .bind(release.quantity, release.quantity, release.quantity, now, release.allocationId, release.quantity),
+            );
           }
         }
       }

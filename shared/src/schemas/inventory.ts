@@ -10,6 +10,7 @@ import {
   OPENING_BALANCE_STATUSES,
 } from '../enums/inventory';
 import { currencyCodeSchema } from '../lib/currency';
+import { businessDateSchema } from './common';
 
 export const inventoryOwnershipSchema = z.enum(INVENTORY_OWNERSHIP);
 export const inventoryCustodyStatusSchema = z.enum(INVENTORY_CUSTODY_STATUS);
@@ -26,6 +27,7 @@ export const inventoryItemPublicSchema = z.object({
   normalizedSerialNo: z.string(),
   productId: z.number().int().positive(),
   productName: z.string().optional(),
+  specification: z.string().optional(),
   productCategory: z.string().optional(),
   supplierId: z.number().int().positive().nullable(),
   supplierName: z.string().nullable().optional(),
@@ -72,11 +74,13 @@ export const inventoryBatchPublicSchema = z.object({
   productBrand: z.string().optional(),
   productModel: z.string().optional(),
   productName: z.string().optional(),
+  specification: z.string().optional(),
   productCategory: z.string().optional(),
   productUnit: z.string().nullable().optional(),
   supplierId: z.number().int().positive().nullable(),
   supplierName: z.string().nullable().optional(),
   receiptItemId: z.number().int().positive().nullable(),
+  inboundDate: z.string(),
   onHandQuantity: z.number().int().nonnegative(),
   allocatedQuantity: z.number().int().nonnegative(),
   availableQuantity: z.number().int().nonnegative(),
@@ -91,6 +95,27 @@ export const inventoryBatchPublicSchema = z.object({
   isSellable: z.boolean(),
 });
 export type InventoryBatchPublic = z.infer<typeof inventoryBatchPublicSchema>;
+
+export const inventoryBatchGroupPublicSchema = inventoryBatchPublicSchema.pick({
+  productId: true,
+  brand: true,
+  model: true,
+  productName: true,
+  specification: true,
+  productUnit: true,
+  onHandQuantity: true,
+  allocatedQuantity: true,
+  availableQuantity: true,
+}).extend({
+  batches: z.array(inventoryBatchPublicSchema),
+});
+export type InventoryBatchGroupPublic = z.infer<typeof inventoryBatchGroupPublicSchema>;
+
+export const inventoryBatchGroupListResponseSchema = z.object({
+  items: z.array(inventoryBatchGroupPublicSchema),
+  total: z.number().int().nonnegative(),
+});
+export type InventoryBatchGroupListResponse = z.infer<typeof inventoryBatchGroupListResponseSchema>;
 
 export const inventoryBatchContractAllocationPublicSchema = z.object({
   contractId: z.number().int().positive(),
@@ -211,10 +236,10 @@ export const createOpeningBalanceSchema = z.object({
   quantity: z.number().int().positive(),
   unitCostCents: z.number().int().positive('进货成本必填且必须大于 0'),
   currency: currencyCodeSchema.default('CNY'),
-  inboundDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '入库日期格式必须为 YYYY-MM-DD'),
+  inboundDate: businessDateSchema,
   notes: z.string().trim().max(500).optional(),
 });
-export type CreateOpeningBalanceInput = z.infer<typeof createOpeningBalanceSchema>;
+export type CreateOpeningBalanceInput = z.input<typeof createOpeningBalanceSchema>;
 
 export const queryOpeningBalanceSchema = paginationQuerySchema.extend({
   productId: z.coerce.number().int().positive().optional(),
@@ -233,6 +258,7 @@ export const openingBalancePublicSchema = z.object({
   productBrand: z.string(),
   productModel: z.string(),
   productName: z.string(),
+  specification: z.string().optional(),
   inventoryMode: z.enum(['serial', 'batch']),
   quantity: z.number().int().positive(),
   unitCostCents: z.number().int().nonnegative(),

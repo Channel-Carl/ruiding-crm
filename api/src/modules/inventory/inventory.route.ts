@@ -60,6 +60,12 @@ inventoryRoutes.post('/inventory/items/:id/correct-serial', requireModule('inven
 });
 
 // --- Batches ---
+inventoryRoutes.get('/inventory/batch-groups', requireModule('inventory', 'view'), async (c) => {
+  const query = parseQuery(inventoryBatchListQuerySchema, c.req.query());
+  const data = await new InventoryService(c.env.DB).listBatchGroups(query);
+  return c.json(success(data, c.get('requestId')));
+});
+
 inventoryRoutes.get('/inventory/batches', requireModule('inventory', 'view'), async (c) => {
   const query = parseQuery(inventoryBatchListQuerySchema, {
     page: c.req.query('page'),

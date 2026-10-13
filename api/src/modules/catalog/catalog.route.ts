@@ -14,6 +14,7 @@ import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { queryFlag, queryInt } from '../../lib/query';
 import { requireAuth, requireModule } from '../../middleware/session';
+import { AppError } from '../../lib/errors';
 import { ProductService } from './product.service';
 import { ResearchTopicService } from './topic.service';
 
@@ -23,6 +24,7 @@ const systemEdit = requireModule('system', 'edit');
 const PRODUCT_SORT = new Set(['brand', 'model', 'category', 'updated_at', 'id']);
 
 catalogRoutes.get('/products', requireAuth, async (c) => {
+  if ((c.req.query('q')?.length ?? 0) > 200) throw new AppError('VALIDATION_ERROR', '搜索词不能超过 200 个字符');
   const sort = c.req.query('sort') ?? 'brand';
   const supplierIdStr = c.req.query('supplierId');
   const supplierId = supplierIdStr ? queryInt(supplierIdStr, 0, 1, 100000000) : undefined;

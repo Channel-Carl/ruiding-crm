@@ -1,6 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+import { PERMISSION_MODULES } from '@ruiding/shared';
 import worker from '../../api/src/index';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
 
@@ -31,18 +32,6 @@ interface AccountSpec {
   permissions: Array<{ module: string; canView?: number; canEdit?: number; canArchive?: number }>;
 }
 
-const ALL_MODULES = [
-  'customer_map',
-  'research',
-  'opportunity',
-  'work',
-  'contract',
-  'asset',
-  'service',
-  'dashboard',
-  'system',
-] as const;
-
 async function createAccount(spec: AccountSpec): Promise<string> {
   const created = await call('/api/v1/system/accounts', {
     method: 'POST',
@@ -55,12 +44,12 @@ async function createAccount(spec: AccountSpec): Promise<string> {
   });
   expect(created.status).toBe(201);
   const accountId = ((await created.json()) as { data: { id: number } }).data.id;
-  await call(`/api/v1/system/accounts/${accountId}/permissions`, {
+  const permissionsResponse = await call(`/api/v1/system/accounts/${accountId}/permissions`, {
     method: 'PUT',
     headers: { Cookie: adminCookieValue },
     body: JSON.stringify({
       rowVersion: 1,
-      permissions: ALL_MODULES.map((moduleName) => {
+      permissions: PERMISSION_MODULES.map((moduleName) => {
         const override = spec.permissions.find((item) => item.module === moduleName);
         return {
           module: moduleName,
@@ -71,6 +60,7 @@ async function createAccount(spec: AccountSpec): Promise<string> {
       }),
     }),
   });
+  expect(permissionsResponse.status).toBe(200);
   const forced = await call('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username: spec.username, password: 'LocalDevPassw0rd!' }),

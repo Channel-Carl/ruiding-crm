@@ -7,6 +7,8 @@ import {
   type CreateInventoryAdjustmentInput,
   type CreateOpeningBalanceInput,
   type InventoryBatchDetailPublic,
+  type InventoryBatchGroupPublic,
+  type InventoryBatchGroupListResponse,
   type InventoryBatchListQuery,
   type InventoryBatchPublic,
   type InventoryItemListQuery,
@@ -36,6 +38,7 @@ function toPublicItem(row: InventoryItemRow): InventoryItemPublic {
     normalizedSerialNo: row.normalized_serial_no,
     productId: row.product_id,
     productName: row.product_name,
+    specification: row.product_specification,
     productCategory: row.product_category,
     supplierId: row.supplier_id,
     supplierName: row.supplier_name,
@@ -86,11 +89,13 @@ function toPublicBatch(row: InventoryBatchRow): InventoryBatchPublic {
     productBrand: row.product_brand,
     productModel: row.product_model,
     productName: row.product_name,
+    specification: row.product_specification,
     productCategory: row.product_category,
     productUnit: row.product_unit,
     supplierId: row.supplier_id,
     supplierName: row.supplier_name,
     receiptItemId: row.receipt_item_id,
+    inboundDate: row.inbound_date,
     onHandQuantity: row.on_hand_quantity,
     allocatedQuantity: row.allocated_quantity,
     availableQuantity,
@@ -249,6 +254,35 @@ export class InventoryService {
     };
   }
 
+  async listBatchGroups(query: InventoryBatchListQuery): Promise<InventoryBatchGroupListResponse> {
+    const { items, total } = await new InventoryRepository(this.db).listBatchGroupRows(query);
+    const groups = new Map<number, InventoryBatchGroupPublic>();
+    for (const row of items) {
+      const batch = toPublicBatch(row);
+      let group = groups.get(batch.productId);
+      if (!group) {
+        group = {
+          productId: batch.productId,
+          brand: batch.brand,
+          model: batch.model,
+          productName: batch.productName,
+          specification: batch.specification,
+          productUnit: batch.productUnit,
+          onHandQuantity: 0,
+          allocatedQuantity: 0,
+          availableQuantity: 0,
+          batches: [],
+        };
+        groups.set(batch.productId, group);
+      }
+      group.batches.push(batch);
+      group.onHandQuantity += batch.onHandQuantity;
+      group.allocatedQuantity += batch.allocatedQuantity;
+      group.availableQuantity += batch.availableQuantity;
+    }
+    return { items: [...groups.values()], total };
+  }
+
   async getBatchDetail(id: number): Promise<InventoryBatchDetailPublic> {
     const repo = new InventoryRepository(this.db);
     const batch = await repo.findBatchById(id);
@@ -345,4 +379,3 @@ export class InventoryService {
     return new InventoryRepository(this.db).confirmOpeningBalance(id, actorId, serialNos);
   }
 }
-

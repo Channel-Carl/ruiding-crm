@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SUPPORTED_CURRENCIES } from '../lib/currency';
+import { businessDateSchema } from './common';
 import {
   GOODS_RECEIPT_QUALITY_STATUSES,
   GOODS_RECEIPT_STATUSES,
@@ -121,12 +122,12 @@ export type GoodsReceiptItemInput = z.infer<typeof goodsReceiptItemInputSchema>;
 
 export const createGoodsReceiptSchema = z.object({
   purchaseOrderId: z.number().int().positive(),
-  receiptDate: z.string().trim().min(1, '请输入收货日期'),
+  receiptDate: businessDateSchema,
   remark: z.string().trim().max(500).optional(),
   items: z.array(goodsReceiptItemInputSchema).min(1, '至少包含一项收货明细'),
   idempotencyKey: z.string().trim().min(1, '需要幂等键'),
 });
-export type CreateGoodsReceiptInput = z.infer<typeof createGoodsReceiptSchema>;
+export type CreateGoodsReceiptInput = z.input<typeof createGoodsReceiptSchema>;
 
 export const reverseGoodsReceiptSchema = z.object({
   reason: z.string().trim().min(1, '请输入冲销原因').max(500),

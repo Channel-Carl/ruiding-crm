@@ -146,6 +146,9 @@ describe('foundation dashboard and data quality', () => {
     expect(body.data.items.every((item) => item.action === 'organization.create')).toBe(true);
     expect(body.data.items.some((item) => item.diffs.some((diff) => diff.field.includes('name')))).toBe(true);
     expect(JSON.stringify(body.data.items[0])).not.toMatch(/"before_json"|"after_json"/);
+    const orgCreateItem = body.data.items.find((item) => item.entityTitle === '审计筛选大学');
+    expect(orgCreateItem).toBeDefined();
+    expect(orgCreateItem?.accountUsername || orgCreateItem?.accountDisplayName).toBeTruthy();
   });
 
   it('dashboard recent lists are bounded', async () => {

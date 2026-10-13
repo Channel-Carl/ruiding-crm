@@ -56,7 +56,7 @@ beforeAll(async () => {
   for (const id of [BATCH_ID, BATCH_ID + 1, BATCH_ID + 2]) {
     await env.DB.prepare(
       `INSERT INTO inventory_batch (id, batch_no, product_id, on_hand_quantity,
-        allocated_quantity, created_at, updated_at) VALUES (?, ?, 97601, 20, ?, ?, ?)`,
+        allocated_quantity, inbound_date, created_at, updated_at) VALUES (?, ?, 97601, 20, ?, '2026-09-30', ?, ?)`,
     ).bind(id, `FAKE-BATCH-${id}`, id === BATCH_ID ? 9 : id === BATCH_ID + 1 ? 7 : 0, NOW, NOW).run();
   }
   for (const id of [97601, 97602]) {

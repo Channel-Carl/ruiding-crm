@@ -24,6 +24,20 @@ export async function listProducts(params: {
   return apiRequest(`/api/v1/products${query ? `?${query}` : ''}`);
 }
 
+export async function listAllProducts(
+  params: Omit<Parameters<typeof listProducts>[0], 'page' | 'pageSize'> = {},
+): Promise<ProductPublic[]> {
+  const products: ProductPublic[] = [];
+  let page = 1;
+  let response: ProductListResponse;
+  do {
+    response = await listProducts({ ...params, page, pageSize: 100 });
+    products.push(...response.items);
+    page++;
+  } while (response.page * response.pageSize < response.total);
+  return products;
+}
+
 export async function getProduct(id: number): Promise<ProductPublic> {
   return apiRequest(`/api/v1/products/${id}`);
 }
@@ -31,6 +45,9 @@ export async function getProduct(id: number): Promise<ProductPublic> {
 export async function createProduct(input: {
   brand: string;
   model: string;
+  specification?: string;
+  reviewFingerprint?: string;
+  reviewReason?: string;
   name: string;
   category: string;
   description?: string | null;
@@ -48,6 +65,9 @@ export async function patchProduct(
   input: {
     brand?: string;
     model?: string;
+    specification?: string;
+    reviewFingerprint?: string;
+    reviewReason?: string;
     name?: string;
     category?: string;
     description?: string | null;

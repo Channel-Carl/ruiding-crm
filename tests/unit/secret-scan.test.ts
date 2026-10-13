@@ -6,6 +6,7 @@ const ROOT = process.cwd();
 const SKIP_DIRS = new Set([
   '.git',
   'node_modules',
+  '.pnpm-store',
   '.wrangler',
   'dist',
   'coverage',

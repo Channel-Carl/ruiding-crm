@@ -148,7 +148,7 @@ async function fixture(): Promise<Fixture> {
 }
 
 describe('slice-06 opportunity stats and list enrichment', () => {
-  it('aggregates KPI cards with prev-month snapshot and five-bucket tracking strip', async () => {
+  it('aggregates KPI cards with prev-month snapshot and ordered tracking presets', async () => {
     await fixture();
     const response = await call('/api/v1/opportunities/stats', {
       headers: { Cookie: await adminCookie() },
@@ -170,12 +170,16 @@ describe('slice-06 opportunity stats and list enrichment', () => {
     expect(stats.monthExpectedCentsPrev).toBe(0);
 
     const byLabel = new Map(stats.tracking.map((bucket) => [bucket.label, bucket]));
+    expect(stats.tracking.map((bucket) => bucket.label)).toEqual([
+      '已报价', '跟进中', '等结果', '已成交', '丢单', '关闭', '其他',
+    ]);
     expect(byLabel.get('跟进中')).toMatchObject({ count: 1, amountCents: 10000, kind: 'tracking' });
     expect(byLabel.get('已报价')).toMatchObject({ count: 1, amountCents: 20000, kind: 'tracking' });
     expect(byLabel.get('等结果')).toMatchObject({ count: 0, amountCents: 0, kind: 'tracking' });
     expect(byLabel.get('其他')).toMatchObject({ count: 1, amountCents: 5000, kind: 'other' });
     expect(byLabel.get('已成交')).toMatchObject({ count: 1, amountCents: 30000, kind: 'won' });
     expect(byLabel.get('丢单')).toMatchObject({ count: 0, amountCents: 0, kind: 'lost' });
+    expect(byLabel.get('关闭')).toMatchObject({ count: 0, amountCents: 0, kind: 'tracking' });
   });
 
   it('filters by source, sorts by expected close asc with nulls last, and returns display names', async () => {
@@ -217,5 +221,62 @@ describe('slice-06 opportunity stats and list enrichment', () => {
       expect(item.ownerName).toBe('统计管理员');
       expect(item.primaryContactName).toBeNull();
     }
+  });
+
+  it('saves and filters closed tracking status and sorts all pages by status then update time', async () => {
+    const cookie = await adminCookie();
+    const orgResponse = await call('/api/v1/organization-units', {
+      method: 'POST', headers: { Cookie: cookie },
+      body: JSON.stringify({ type: 'university', name: '状态排序大学' }),
+    });
+    expect(orgResponse.status).toBe(201);
+    const orgId = ((await orgResponse.json()) as { data: { id: number } }).data.id;
+    const ids: number[] = [];
+    // Insert out of order, with newer times on lower-priority statuses.
+    const labels = ['关闭', '丢单', '已成交', '等结果', '跟进中', '已报价', '已报价', '已报价', '自定义', null];
+    for (const [index, label] of labels.entries()) {
+      const created = await call('/api/v1/opportunities', {
+        method: 'POST', headers: { Cookie: cookie },
+        body: JSON.stringify({ organizationUnitId: orgId, title: `排序-${index}`, currentBlocker: label }),
+      });
+      expect(created.status).toBe(201);
+      const id = ((await created.json()) as { data: { id: number } }).data.id;
+      ids.push(id);
+      await env.DB.prepare('UPDATE opportunity SET updated_at = ?, created_at = ? WHERE id = ?')
+        .bind(index < 6 ? '2026-10-12T00:00:00Z' : '2026-10-11T00:00:00Z',
+          `2026-10-${String(index + 1).padStart(2, '0')}T00:00:00Z`, id).run();
+    }
+    // Historical outcome takes priority over stale tracking text, as in the list tag.
+    await env.DB.prepare("UPDATE opportunity SET current_blocker = '已报价' WHERE id = ?")
+      .bind(ids[2]).run();
+    const query = `organizationUnitId=${orgId}&pageSize=3`;
+    const actual: number[] = [];
+    for (let page = 1; page <= 4; page++) {
+      const response = await call(`/api/v1/opportunities?${query}&page=${page}`, { headers: { Cookie: cookie } });
+      expect(response.status).toBe(200);
+      const data = ((await response.json()) as { data: { total: number; items: Array<{ id: number }> } }).data;
+      expect(data.total).toBe(10);
+      actual.push(...data.items.map((item) => item.id));
+    }
+    expect(actual).toEqual([ids[5], ids[7], ids[6], ids[4], ids[3], ids[2], ids[1], ids[0], ids[9], ids[8]]);
+
+    const detailResponse = await call(`/api/v1/opportunities/${ids[4]}`, { headers: { Cookie: cookie } });
+    const detail = ((await detailResponse.json()) as { data: { rowVersion: number } }).data;
+    const closed = await call(`/api/v1/opportunities/${ids[4]}`, {
+      method: 'PATCH', headers: { Cookie: cookie },
+      body: JSON.stringify({ rowVersion: detail.rowVersion, currentBlocker: '关闭' }),
+    });
+    expect(closed.status).toBe(200);
+    expect(((await closed.json()) as { data: unknown }).data).toMatchObject({ currentBlocker: '关闭', status: 'open' });
+    const filtered = await call(`/api/v1/opportunities?organizationUnitId=${orgId}&trackingStatus=${encodeURIComponent('关闭')}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(filtered.status).toBe(200);
+    const filteredData = ((await filtered.json()) as { data: { total: number; items: Array<{ id: number }> } }).data;
+    expect(filteredData.total).toBe(2);
+    expect(filteredData.items.map((item) => item.id)).toEqual([ids[4], ids[0]]);
+    const statsResponse = await call('/api/v1/opportunities/stats', { headers: { Cookie: cookie } });
+    const stats = ((await statsResponse.json()) as { data: { tracking: Array<{ label: string; count: number; kind: string }> } }).data;
+    expect(stats.tracking.find((bucket) => bucket.label === '关闭')).toMatchObject({ count: 2, kind: 'tracking' });
   });
 });

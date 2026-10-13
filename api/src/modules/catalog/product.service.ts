@@ -1,8 +1,9 @@
-import { normalizeProductPart } from '@ruiding/shared';
+import { normalizeProductPart, type ProductPublic } from '@ruiding/shared';
+import { reviewProduct } from './product-review';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
-import { isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import { ProductRepository, type ProductRow } from '../../db/repositories/product.repository';
 import type { AccountRow } from '../../db/repositories/account.repository';
 
@@ -11,10 +12,11 @@ export function toPublicProduct(row: ProductRow) {
     id: row.id,
     brand: row.brand,
     model: row.model,
+    specification: row.specification,
     name: row.name,
     category: row.category,
     description: row.description,
-    inventoryMode: row.inventory_mode as any,
+    inventoryMode: row.inventory_mode as ProductPublic['inventoryMode'],
     unit: row.unit,
     createsCustomerAsset: row.creates_customer_asset === 1,
     supplierId: row.supplier_id ?? null,
@@ -80,6 +82,9 @@ export class ProductService {
     actor: AccountRow;
     brand?: string;
     model?: string;
+    specification?: string;
+    reviewFingerprint?: string;
+    reviewReason?: string;
     name?: string;
     category?: string;
     description?: string | null;
@@ -105,93 +110,40 @@ export class ProductService {
       throw new AppError('VALIDATION_ERROR', '请填写有效的品牌和型号');
     }
     const repo = new ProductRepository(this.db);
-    const existing = await repo.findByNormalized(brandNormalized, modelNormalized);
-    if (existing) {
-      throw new AppError('DUPLICATE_PRODUCT', `已有相同品牌和型号「${existing.brand} ${existing.model}」，请换一个或直接打开已有产品`, {
-        existingId: String(existing.id),
-        existingName: existing.name,
-        brand: existing.brand,
-        model: existing.model,
-      });
-    }
+    const specification = input.specification?.trim() || '';
+    const specificationNormalized = normalizeProductPart(specification);
+    const review = await reviewProduct(this.db, { ...input, brand, model, name, specification });
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id, action: 'product.create', entityType: 'product', entityId: null,
+      after: { brand, model, name, specification, category, reviewedCandidates: review.candidates },
+      reason: input.reviewReason, requestId: input.requestId, ipHash: input.ipHash,
+      createdAt: input.now, guards: [], requireCondition: review.condition,
+    });
     try {
-      await this.db.batch([
-        this.db
-          .prepare(
-            `INSERT INTO product (
-              brand, brand_normalized, model, model_normalized, name, category, description,
-              inventory_mode, unit, creates_customer_asset,
-              is_active, row_version, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
-          )
-          .bind(
-            brand,
-            brandNormalized,
-            model,
-            modelNormalized,
-            name,
-            category,
-            input.description?.trim() || null,
-            inventoryMode,
-            unit,
-            createsCustomerAsset,
-            input.now,
-            input.now,
-          ),
-        this.db
-          .prepare(
-            auditStatement({
-              accountId: input.actor.id,
-              action: 'product.create',
-              entityType: 'product',
-              entityId: null,
-              after: {
-                brand,
-                model,
-                name,
-                category,
-              },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).sql,
-          )
-          .bind(
-            ...auditStatement({
-              accountId: input.actor.id,
-              action: 'product.create',
-              entityType: 'product',
-              entityId: null,
-              after: {
-                brand,
-                model,
-                name,
-                category,
-              },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).params,
-          ),
-      ]);
+      await runGuardedBatch(this.db, [
+        this.db.prepare(audit.sql).bind(...audit.params),
+        this.db.prepare(`INSERT INTO product (
+          brand,brand_normalized,model,model_normalized,specification,specification_normalized,
+          name,category,description,inventory_mode,unit,creates_customer_asset,
+          is_active,row_version,created_at,updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,1,?,?)`).bind(
+          brand,brandNormalized,model,modelNormalized,specification,specificationNormalized,
+          name,category,input.description?.trim() || null,inventoryMode,unit,createsCustomerAsset,input.now,input.now,
+        ),
+        this.db.prepare(`UPDATE audit_log SET entity_id=(SELECT id FROM product
+          WHERE brand_normalized=? AND model_normalized=? AND specification_normalized=?)
+          WHERE request_id=? AND action='product.create' AND entity_id IS NULL`).bind(
+          brandNormalized,modelNormalized,specificationNormalized,input.requestId,
+        ),
+      ], '产品候选已变化，请重新保存并核对。');
     } catch (error) {
-      if (isUniqueConstraintFailure(error, 'product.brand_normalized')) {
-        const dup = await repo.findByNormalized(brandNormalized, modelNormalized);
-        throw new AppError('DUPLICATE_PRODUCT', `已有相同品牌和型号「${dup?.brand ?? input.brand} ${dup?.model ?? input.model}」，请换一个或直接打开已有产品`, {
-          existingId: dup ? String(dup.id) : '',
-          existingName: dup?.name ?? '',
-        });
+      if (isUniqueConstraintFailure(error,'product.brand_normalized')) {
+        await reviewProduct(this.db, { ...input, brand,model,name,specification,reviewFingerprint:undefined });
       }
       throw error;
     }
-    const created = await repo.findByNormalized(brandNormalized, modelNormalized);
-    if (!created) {
-      throw new AppError('INTERNAL_ERROR', '产品没有创建成功，请稍后重试');
-    }
-    await this.db
-      .prepare('UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL')
-      .bind(created.id, input.requestId, 'product.create')
-      .run();
+    const created = await repo.findByNormalized(brandNormalized,modelNormalized,specificationNormalized);
+    if (!created) throw new AppError('INTERNAL_ERROR','产品没有创建成功，请稍后重试');
     if (input.suppliers && input.suppliers.length > 0) {
       for (const s of input.suppliers) {
         await this.db
@@ -222,6 +174,9 @@ export class ProductService {
     id: number;
     brand?: string;
     model?: string;
+    specification?: string;
+    reviewFingerprint?: string;
+    reviewReason?: string;
     name?: string;
     category?: string;
     description?: string | null;
@@ -250,15 +205,8 @@ export class ProductService {
     if (!brandNormalized || !modelNormalized) {
       throw new AppError('VALIDATION_ERROR', '请填写有效的品牌和型号');
     }
-    const clash = await repo.findByNormalized(brandNormalized, modelNormalized);
-    if (clash && clash.id !== current.id) {
-      throw new AppError('DUPLICATE_PRODUCT', `已有相同品牌和型号「${clash.brand} ${clash.model}」，请换一个或直接打开已有产品`, {
-        existingId: String(clash.id),
-        existingName: clash.name,
-        brand: clash.brand,
-        model: clash.model,
-      });
-    }
+    const specification = input.specification?.trim() ?? current.specification;
+    const specificationNormalized = normalizeProductPart(specification);
     const name = input.name?.trim() ?? current.name;
     const category = input.category?.trim() ?? current.category;
     const description = input.description === undefined ? current.description : input.description?.trim() || null;
@@ -270,62 +218,33 @@ export class ProductService {
         : input.createsCustomerAsset
           ? 1
           : 0;
-    const result = await this.db
-      .prepare(
-        `UPDATE product SET
-           brand = ?, brand_normalized = ?, model = ?, model_normalized = ?,
-           name = ?, category = ?, description = ?,
-           inventory_mode = ?, unit = ?, creates_customer_asset = ?,
-           updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ?`,
-      )
-      .bind(
-        brand,
-        brandNormalized,
-        model,
-        modelNormalized,
-        name,
-        category,
-        description,
-        inventoryMode,
-        unit,
-        createsCustomerAsset,
-        input.now,
-        input.id,
-        input.rowVersion,
-      )
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
+    const identityChanged = brand !== current.brand || model !== current.model || specification !== current.specification || name !== current.name;
+    const review = identityChanged ? await reviewProduct(this.db, { ...input, brand,model,name,specification,excludeId:current.id }) : null;
+    const audit = guardedAuditStatement({
+      accountId:input.actor.id,action:'product.update',entityType:'product',entityId:current.id,
+      before:{ brand:current.brand,model:current.model,specification:current.specification,name:current.name,category:current.category },
+      after:{ brand,model,specification,name,category,reviewedCandidates:review?.candidates },
+      reason:input.reviewReason,requestId:input.requestId,ipHash:input.ipHash,createdAt:input.now,
+      guards:[{ table:'product',id:current.id,expectedRowVersion:input.rowVersion }],
+      requireCondition:review?.condition,
+    });
+    try {
+      await runGuardedBatch(this.db,[
+        this.db.prepare(audit.sql).bind(...audit.params),
+        this.db.prepare(`UPDATE product SET
+          brand=?,brand_normalized=?,model=?,model_normalized=?,specification=?,specification_normalized=?,
+          name=?,category=?,description=?,inventory_mode=?,unit=?,creates_customer_asset=?,
+          updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?`).bind(
+          brand,brandNormalized,model,modelNormalized,specification,specificationNormalized,
+          name,category,description,inventoryMode,unit,createsCustomerAsset,input.now,input.id,input.rowVersion,
+        ),
+      ],'产品或核对候选已变化，请刷新后重新核对。');
+    } catch (error) {
+      if (isUniqueConstraintFailure(error,'product.brand_normalized')) {
+        await reviewProduct(this.db,{ ...input,brand,model,name,specification,excludeId:current.id,reviewFingerprint:undefined });
+      }
+      throw error;
     }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'product.update',
-          entityType: 'product',
-          entityId: current.id,
-          before: { brand: current.brand, model: current.model, name: current.name, category: current.category },
-          after: { brand, model, name, category },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'product.update',
-          entityType: 'product',
-          entityId: current.id,
-          before: { brand: current.brand, model: current.model, name: current.name, category: current.category },
-          after: { brand, model, name, category },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
     if (input.suppliers !== undefined) {
       const supplierIds = input.suppliers.map((s) => s.supplierId);
       if (supplierIds.length === 0) {

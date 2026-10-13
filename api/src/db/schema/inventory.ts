@@ -80,6 +80,7 @@ export const inventoryBatch = sqliteTable(
     receiptItemId: integer('receipt_item_id'),
     onHandQuantity: integer('on_hand_quantity').notNull().default(0),
     allocatedQuantity: integer('allocated_quantity').notNull().default(0),
+    inboundDate: text('inbound_date').notNull(),
     ownership: text('ownership').notNull().default('company'),
     custodyStatus: text('custody_status').notNull().default('company'),
     intendedUse: text('intended_use').notNull().default('sale'),
@@ -92,6 +93,7 @@ export const inventoryBatch = sqliteTable(
   (table) => [
     uniqueIndex('uq_inventory_batch_no').on(table.batchNo),
     index('idx_inventory_batch_product').on(table.productId),
+    index('idx_inventory_batch_fifo').on(table.productId, table.inboundDate, table.id),
     check('inventory_batch_on_hand', sql`${table.onHandQuantity} >= 0`),
     check('inventory_batch_allocated', sql`${table.allocatedQuantity} >= 0`),
     check('inventory_batch_ownership', sql`${table.ownership} IN ('company', 'customer', 'supplier')`),
@@ -105,6 +107,7 @@ export const inventoryBatch = sqliteTable(
       sql`${table.qualityStatus} IN ('pending_inspection', 'qualified', 'repair', 'unqualified', 'scrapped')`,
     ),
     check('inventory_batch_row_version', sql`${table.rowVersion} >= 1`),
+    check('inventory_batch_inbound_date', sql`length(${table.inboundDate}) = 10 AND date(${table.inboundDate}, '+0 days') IS NOT NULL AND date(${table.inboundDate}, '+0 days') = ${table.inboundDate}`),
   ],
 );
 

@@ -44,7 +44,7 @@ export const SLICE01_INDEXES = [
   'idx_topic_parent_active',
   'idx_organization_topic_topic',
   'idx_contact_topic_topic',
-  'uq_product_brand_model',
+  'uq_product_brand_model_specification',
   'idx_product_active_category',
   'idx_audit_entity',
   'idx_audit_account',
@@ -124,6 +124,7 @@ export const SLICE03_TABLES = [
   'contract_party',
   'contract_item',
   'contract_shipment',
+  'monthly_operating_expense',
   'payment_installment',
   'payment_receipt',
 ] as const;

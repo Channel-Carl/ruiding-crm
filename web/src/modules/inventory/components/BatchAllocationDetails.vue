@@ -4,7 +4,12 @@ import { useQuery } from '@tanstack/vue-query';
 import { getInventoryBatch } from '../../../api/inventory';
 
 const props = defineProps<{ batchId: number }>();
-const { data: detail, isFetching: loading, error, refetch } = useQuery({
+const {
+  data: detail,
+  isFetching: loading,
+  error,
+  refetch,
+} = useQuery({
   queryKey: computed(() => ['inventory-batch-detail', props.batchId]),
   queryFn: ({ signal }) => getInventoryBatch(props.batchId, signal),
   staleTime: 0,
@@ -12,18 +17,17 @@ const { data: detail, isFetching: loading, error, refetch } = useQuery({
 </script>
 
 <template>
-  <section v-loading="loading" class="batch-allocation-details" aria-label="合同占用明细" :aria-busy="loading">
-    <h2>合同占用明细</h2>
+  <section
+    v-loading="loading"
+    class="batch-allocation-details"
+    aria-label="合同占用明细"
+    :aria-busy="loading"
+  >
     <div v-if="error" class="load-error">
       <el-alert type="error" :title="error.message" show-icon :closable="false" />
       <el-button size="small" :loading="loading" @click="refetch()">重试</el-button>
     </div>
     <template v-else-if="detail">
-      <p class="allocation-summary">
-        在库 {{ detail.onHandQuantity }} {{ detail.productUnit || '件' }}，
-        当前占用 <strong>{{ detail.allocatedQuantity }} {{ detail.productUnit || '件' }}</strong>，
-        可用 {{ detail.availableQuantity }} {{ detail.productUnit || '件' }}
-      </p>
       <el-table
         :data="detail.contractAllocations"
         row-key="contractId"
@@ -44,6 +48,13 @@ const { data: detail, isFetching: loading, error, refetch } = useQuery({
           </template>
         </el-table-column>
         <el-table-column prop="contractTitle" label="合同名称" min-width="220" />
+        <el-table-column label="操作" width="110">
+          <template #default="{ row }">
+            <router-link class="contract-link" :to="`/contracts/${row.contractId}`"
+              >查看合同</router-link
+            >
+          </template>
+        </el-table-column>
       </el-table>
     </template>
     <p v-else class="loading-text" role="status">正在加载合同占用明细…</p>
@@ -53,19 +64,14 @@ const { data: detail, isFetching: loading, error, refetch } = useQuery({
 <style scoped>
 .batch-allocation-details {
   min-height: 100px;
-  padding-top: 12px;
+  overflow: hidden;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
 }
 
-h2 {
-  margin: 0 0 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.allocation-summary,
 .loading-text {
-  margin: 0 0 12px;
+  margin: 12px;
   color: var(--el-text-color-regular);
   font-size: 13px;
 }
@@ -74,6 +80,7 @@ h2 {
   display: flex;
   align-items: center;
   gap: 12px;
+  padding: 12px;
   margin-bottom: 12px;
 }
 

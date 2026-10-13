@@ -57,9 +57,12 @@ export const auditFieldDiffSchema = z.object({
 export const auditLogPublicSchema = z.object({
   id: z.number().int().positive(),
   accountId: z.number().int().positive().nullable(),
+  accountDisplayName: z.string().nullable().optional(),
+  accountUsername: z.string().nullable().optional(),
   action: z.string(),
   entityType: z.string(),
   entityId: z.number().int().positive().nullable(),
+  entityTitle: z.string().nullable().optional(),
   reason: z.string().nullable(),
   requestId: z.string(),
   createdAt: z.string(),

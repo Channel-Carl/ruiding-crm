@@ -1,4 +1,5 @@
 import type { OpportunityParameterInfluence, OpportunityStage, OpportunityOutcome } from '@ruiding/shared';
+import { TRACKING_STATUS_PRESETS } from '@ruiding/shared';
 
 export type OpportunityRow = {
   id: number;
@@ -69,6 +70,11 @@ export type CompetitorRow = {
 
 /** Whitelisted ORDER BY fragments keyed by sort param (identifiers cannot be bound). */
 const ORDER_FRAGMENTS: Record<string, string> = {
+  trackingStatus: `CASE CASE o.status
+    WHEN 'won' THEN '已成交' WHEN 'lost' THEN '丢单' WHEN 'on_hold' THEN '已暂停'
+    ELSE TRIM(o.current_blocker) END
+    ${TRACKING_STATUS_PRESETS.map((label, rank) => `WHEN '${label}' THEN ${rank}`).join(' ')}
+    ELSE ${TRACKING_STATUS_PRESETS.length} END ASC, o.updated_at DESC`,
   updatedAt: 'o.updated_at DESC',
   createdAt: 'o.created_at DESC',
   expectedCloseDate: 'o.expected_close_date DESC',
@@ -78,7 +84,7 @@ const ORDER_FRAGMENTS: Record<string, string> = {
 };
 
 export function opportunityOrderBy(sortKey: string | undefined): string {
-  return ORDER_FRAGMENTS[sortKey ?? ''] ?? ORDER_FRAGMENTS.updatedAt ?? 'o.updated_at DESC';
+  return ORDER_FRAGMENTS[sortKey ?? ''] ?? ORDER_FRAGMENTS.trackingStatus!;
 }
 
 export class OpportunityRepository {

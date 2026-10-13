@@ -62,6 +62,7 @@ export function auditStatement(input: {
 
 const GUARDABLE_TABLES: ReadonlySet<string> = new Set([
   'account',
+  'product',
   'contact',
   'organization_unit',
   'opportunity',
@@ -94,8 +95,8 @@ export function guardedAuditStatement(input: {
   guards: AuditVersionGuard[];
   requireCondition?: { sql: string; params: unknown[] };
 }): { sql: string; params: unknown[] } {
-  if (input.guards.length === 0) {
-    throw new Error('guardedAuditStatement requires at least one version guard');
+  if (input.guards.length === 0 && !input.requireCondition) {
+    throw new Error('guardedAuditStatement requires a version guard or condition');
   }
   for (const guard of input.guards) {
     if (!GUARDABLE_TABLES.has(guard.table)) {

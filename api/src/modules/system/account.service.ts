@@ -457,17 +457,23 @@ export class AccountService {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     const suppliedModules = new Set(input.permissions.map((item) => item.module));
-    const supplyChainModules = new Set(['procurement', 'inventory', 'delivery', 'supply_cost']);
+    const optionalModules = new Set([
+      'procurement',
+      'inventory',
+      'delivery',
+      'supply_cost',
+      'monthly_profit',
+    ]);
     const missingModules = PERMISSION_MODULES.filter((module) => !suppliedModules.has(module));
     if (
       suppliedModules.size !== input.permissions.length ||
-      missingModules.some((module) => module !== 'payment' && !supplyChainModules.has(module))
+      missingModules.some((module) => module !== 'payment' && !optionalModules.has(module))
     ) {
       throw new AppError('VALIDATION_ERROR', '请一次保存全部功能的权限，不要漏掉某个模块');
     }
     const legacyContractPermission = input.permissions.find((item) => item.module === 'contract');
-    const autoFilledSupplyChain = missingModules
-      .filter((m) => supplyChainModules.has(m))
+    const autoFilledOptional = missingModules
+      .filter((m) => optionalModules.has(m))
       .map((m) => ({ module: m, canView: false, canEdit: false, canArchive: false }));
     const permissions = [
       ...input.permissions,
@@ -481,7 +487,7 @@ export class AccountService {
             },
           ]
         : []),
-      ...autoFilledSupplyChain,
+      ...autoFilledOptional,
     ];
     for (const item of permissions) {
       if ((item.canEdit || item.canArchive) && !item.canView) {

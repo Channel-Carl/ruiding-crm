@@ -41,7 +41,9 @@ interface ServiceBase {
 /** Daily tracking presets that drive status transitions (slice 06). */
 const TRACKING_WON = TRACKING_STATUS_PRESETS[3];
 const TRACKING_LOST = TRACKING_STATUS_PRESETS[4];
-const TRACKING_STRIP_PRESETS = TRACKING_STATUS_PRESETS.slice(0, 3);
+const TRACKING_STRIP_PRESETS = TRACKING_STATUS_PRESETS.filter(
+  (label) => label !== TRACKING_WON && label !== TRACKING_LOST,
+);
 const TRACKING_OTHER_LABEL = '其他';
 
 function pad2(value: number): string {
@@ -302,9 +304,11 @@ export class OpportunityService {
         otherAmountCents += row.amountCents;
       }
     }
-    buckets.push({ label: TRACKING_OTHER_LABEL, count: otherCount, amountCents: otherAmountCents, kind: 'other' });
     buckets.push({ label: TRACKING_WON, count: wonMonth.count, amountCents: wonMonth.amountCents, kind: 'won' });
     buckets.push({ label: TRACKING_LOST, count: lostMonth.count, amountCents: lostMonth.amountCents, kind: 'lost' });
+    const byPreset = new Map(buckets.map((bucket) => [bucket.label, bucket]));
+    const tracking = TRACKING_STATUS_PRESETS.map((label) => byPreset.get(label)!);
+    tracking.push({ label: TRACKING_OTHER_LABEL, count: otherCount, amountCents: otherAmountCents, kind: 'other' });
     return {
       activeCount: active.count,
       activeCountPrev: activePrev.count,
@@ -312,7 +316,7 @@ export class OpportunityService {
       activeAmountCentsPrev: activePrev.amountCents,
       monthExpectedCents: monthExpected,
       monthExpectedCentsPrev: monthExpectedPrev,
-      tracking: buckets,
+      tracking,
     };
   }
 

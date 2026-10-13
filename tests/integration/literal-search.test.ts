@@ -46,8 +46,8 @@ beforeAll(async () => {
       ) VALUES (?, ?, ?, ?, ?, ?, '2026-09-29', ?, ?)`,
       ).bind(id, value, value, value, value, id, NOW, NOW),
       env.DB.prepare(
-        `INSERT INTO inventory_batch (id, batch_no, product_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO inventory_batch (id, batch_no, product_id, inbound_date, created_at, updated_at)
+        VALUES (?, ?, ?, '2026-09-29', ?, ?)`,
       ).bind(id, value, id, NOW, NOW),
       env.DB.prepare(
         `INSERT INTO purchase_order (
@@ -66,25 +66,29 @@ beforeAll(async () => {
 const searches = [
   {
     name: '库存实物',
+    expectedPageIds: [97503, 97502],
     list: (q: string, page = 1, pageSize = 20) => inventory.listItems({ q, page, pageSize }),
   },
   {
     name: '库存批次',
+    expectedPageIds: [97503, 97504],
     list: (q: string, page = 1, pageSize = 20) => inventory.listBatches({ q, page, pageSize }),
   },
   {
     name: '采购单',
+    expectedPageIds: [97503, 97502],
     list: (q: string, page = 1, pageSize = 20) =>
       procurement.listPurchaseOrders({ q, page, pageSize, includeArchived: false }),
   },
   {
     name: '发货单',
+    expectedPageIds: [97503, 97502],
     list: (q: string, page = 1, pageSize = 20) =>
       delivery.listDeliveryOrders({ q, page, pageSize }),
   },
 ];
 
-describe.each(searches)('$name literal search', ({ list }) => {
+describe.each(searches)('$name literal search', ({ list, expectedPageIds }) => {
   it.each(values)('matches literal %s without expanding wildcards', async (q) => {
     const result = await list(q);
     expect(result.total).toBe(1);
@@ -94,7 +98,7 @@ describe.each(searches)('$name literal search', ({ list }) => {
   it('keeps normal substring search, total and pagination aligned', async () => {
     const result = await list('RD', 2, 2);
     expect(result.total).toBe(5);
-    expect(result.items.map((item) => item.id)).toEqual([97503, 97502]);
+    expect(result.items.map((item) => item.id)).toEqual(expectedPageIds);
   });
 
   it('does not interpret SQL syntax in the bound search text', async () => {
