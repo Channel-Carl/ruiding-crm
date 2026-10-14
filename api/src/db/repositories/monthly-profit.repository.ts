@@ -1,8 +1,5 @@
 import type { MonthlyExpenseInput } from '@ruiding/shared';
-import {
-  CONTRACT_ITEM_SHIPPED_QTY_SQL,
-  EFFECTIVE_DELIVERY_ORDER_WHERE,
-} from '../../lib/delivery-sql';
+import { CONTRACT_RECOGNITION_MONTH_SQL } from '../../lib/profit-math';
 import { AppError } from '../../lib/errors';
 import { toAuditJson } from '../../lib/audit-sanitize';
 import { runGuardedBatch } from '../transaction/guarded-batch';
@@ -41,22 +38,15 @@ export class MonthlyProfitRepository {
     const rows = await this.db
       .prepare(
         `
-      SELECT c.id, c.contract_no, c.title, MAX(do.shipped_date) AS last_shipped_date
+      SELECT c.id, c.contract_no, c.title
       FROM contract c
-      JOIN delivery_order do ON do.contract_id = c.id AND ${EFFECTIVE_DELIVERY_ORDER_WHERE}
       WHERE c.status IN ('signed', 'performing', 'completed')
-        AND EXISTS (SELECT 1 FROM contract_item ci WHERE ci.contract_id = c.id)
-        AND NOT EXISTS (
-          SELECT 1 FROM contract_item ci
-          WHERE ci.contract_id = c.id AND ci.quantity <> ${CONTRACT_ITEM_SHIPPED_QTY_SQL}
-        )
-      GROUP BY c.id
-      HAVING substr(MAX(do.shipped_date), 1, 7) BETWEEN ? AND ?
-      ORDER BY last_shipped_date DESC, c.id DESC
+        AND (${CONTRACT_RECOGNITION_MONTH_SQL}) BETWEEN ? AND ?
+      ORDER BY c.contract_no DESC, c.id DESC
     `,
       )
       .bind(startMonth, endMonth)
-      .all<{ id: number; contract_no: string; title: string; last_shipped_date: string }>();
+      .all<{ id: number; contract_no: string; title: string }>();
     return rows.results;
   }
 

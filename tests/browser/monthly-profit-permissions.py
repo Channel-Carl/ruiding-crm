@@ -16,9 +16,10 @@ async def run():
     report = dict(month="2026-10", expense=None, summary=summary,
                   trend=[dict(month="2026-10", expenseStatus=None, summary=summary)],
                   items=[dict(id=900001, contractNo="RD261009001", title="虚构权限测试合同",
-                              buyerName="虚构客户", lastShippedDate="2026-10-09",
+                              buyerName="虚构客户", recognitionMonth="2026-10",
                               actualAmountCents=60000, procurementCostCents=10000,
-                              marginCents=50000, problems=[])], total=1, page=1, pageSize=20)
+                              marginCents=50000, status="estimated", fullyShipped=False,
+                              problems=[])], total=1, page=1, pageSize=20)
     permission = dict(module="monthly_profit", canView=False, canEdit=False, canArchive=False)
     target = dict(id=2, username="fake-profit", displayName="虚构利润账号",
                   isAdmin=False, isActive=True, mustChangePassword=False, rowVersion=1,
@@ -72,6 +73,10 @@ async def run():
             await page.wait_for_load_state("networkidle")
             await expect(page.get_by_role("heading", name="月度利润", exact=True)).to_be_visible()
             await expect(page.get_by_text("虚构权限测试合同", exact=True)).to_be_visible()
+            await expect(page.get_by_role("columnheader", name="合同号月份")).to_be_visible()
+            await expect(page.get_by_text("预计毛利", exact=True)).to_be_visible()
+            await expect(page.get_by_text("按合同号中的年月归属，不要求发货完成", exact=True)).to_be_visible()
+            await expect(page.get_by_role("columnheader", name="整单发完日期")).to_have_count(0)
             await expect(page.get_by_role("button", name="录入月度费用")).to_have_count(0)
             await expect(page.locator('a[href="/contracts/900001"]')).to_have_count(0)
             assert state["reads"] == 1
@@ -107,7 +112,7 @@ async def run():
             saved = state["saves"][-1]["permissions"][0]
             assert not saved["canView"] and not saved["canEdit"] and not saved["canArchive"]
             assert not errors, errors
-            print("PASS: denied route; read-only report; edit draft; admin access; permission toggles and revoke")
+            print("PASS: contract-number month and estimated margin; denied route; read-only report; edit draft; admin access; permission toggles and revoke")
         finally:
             await browser.close()
 

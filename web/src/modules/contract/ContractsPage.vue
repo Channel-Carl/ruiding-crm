@@ -119,7 +119,7 @@ const ownerAccountId = computed(() => String(route.query.ownerAccountId ?? ''));
 const signDateFrom = computed(() => String(route.query.signDateFrom ?? ''));
 const signDateTo = computed(() => String(route.query.signDateTo ?? ''));
 const includeArchived = computed(() => route.query.includeArchived === '1');
-const progressSort = computed(() => route.query.sort === 'statusProgress');
+const progressSort = computed(() => (route.query.sort ?? 'statusProgress') === 'statusProgress');
 const page = computed(() => Math.max(1, Number(route.query.page) || 1));
 const pageSize = computed(() => Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
 
@@ -785,9 +785,9 @@ function openDetail(row: ContractPublic) {
       <el-button
         :type="progressSort ? 'primary' : 'default'"
         :plain="progressSort"
-        @click="setQuery({ sort: progressSort ? undefined : 'statusProgress', page: undefined })"
+        @click="setQuery({ sort: progressSort ? 'signDate' : undefined, page: undefined })"
       >
-        {{ progressSort ? '恢复默认排序' : '按进度排序' }}
+        {{ progressSort ? '按时间排序' : '按进度排序' }}
       </el-button>
       <el-button circle :icon="Refresh" title="刷新" @click="reload" />
       <el-button @click="resetFilters">重置筛选</el-button>

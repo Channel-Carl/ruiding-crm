@@ -22,7 +22,7 @@ async function insert(sql: string, ...values: (number | string | null)[]) {
   return row.id;
 }
 
-async function seedContract(quantity = 3, amount = 60000) {
+async function seedContract(quantity = 3, amount = 60000, numberMonth = '2026-09') {
   const key = `MARGIN-${++sequence}`;
   const productId = await insert(
     `INSERT INTO product
@@ -39,7 +39,7 @@ async function seedContract(quantity = 3, amount = 60000) {
     (contract_no,title,status,amount_cents,actual_amount_cents,owner_account_id,
      created_by_account_id,sign_date,row_version,created_at,updated_at)
     VALUES (?,'毛利测试合同','performing',999999,?,?,?,'2026-09-01',1,?,?)`,
-    `RD260925${String(sequence).padStart(3, '0')}`,
+    `RD${numberMonth.slice(2, 4)}${numberMonth.slice(5, 7)}25${String(sequence).padStart(3, '0')}`,
     amount,
     ADMIN,
     ADMIN,
@@ -347,7 +347,7 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
       .run();
   });
 
-  it('整单未发完时计入已发和剩余锁定商品，月度归属取最后一次有效发货', async () => {
+  it('整单未发完时计入已发和剩余锁定商品，跨月发货及冲销不改变合同号归属月', async () => {
     const { contractId, itemId, productId } = await seedContract();
     const first = await batch(productId, 10000);
     const second = await batch(productId, 12000);
@@ -360,7 +360,7 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
       marginCents: 28000,
       status: 'estimated',
       fullyShipped: false,
-      recognitionMonth: null,
+      recognitionMonth: '2026-09',
     });
     await env.DB.prepare(`UPDATE supply_allocation SET status = 'consumed' WHERE id = ?`)
       .bind(allocation)
@@ -368,7 +368,7 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
     const last = await ship(contractId, itemId, '2026-10-02', [{ batchId: second, quantity: 1 }]);
     expect(await service.get(contractId)).toMatchObject({
       status: 'calculated',
-      recognitionMonth: '2026-10',
+      recognitionMonth: '2026-09',
       marginCents: 28000,
     });
     await env.DB.prepare(`UPDATE delivery_order SET status = 'reversed' WHERE id = ?`)
@@ -377,7 +377,7 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
     expect(await service.get(contractId)).toMatchObject({
       status: 'pending',
       fullyShipped: false,
-      recognitionMonth: null,
+      recognitionMonth: '2026-09',
       marginCents: null,
     });
   });
@@ -641,14 +641,36 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
     });
   });
 
-  it('月报只在整单发完月计一次，待补费用不输出利润，确认后扣月费用', async () => {
-    const { contractId, itemId, productId } = await seedContract(3);
+  it('月报按合同号年月计一次，未发货与部分发货均纳入，确认费用后扣月费用', async () => {
+    const { contractId, itemId, productId } = await seedContract(3, 60000, '2041-02');
     const stock = await batch(productId, 10000);
-    await ship(contractId, itemId, '2041-01-10', [{ batchId: stock, quantity: 2 }]);
-    await ship(contractId, itemId, '2041-02-05', [{ batchId: stock, quantity: 1 }]);
     const monthly = new MonthlyProfitService(env.DB);
+    const allocation = await allocate(itemId, stock, 3);
+    const unshipped = await monthly.get({ month: '2041-02', page: 1, pageSize: 20 });
+    expect(unshipped.items[0]).toMatchObject({
+      id: contractId,
+      fullyShipped: false,
+      status: 'estimated',
+      recognitionMonth: '2041-02',
+    });
+    expect(unshipped.summary.marginCents).toBe(30000);
+    await env.DB.prepare("UPDATE supply_allocation SET status='consumed' WHERE id=?")
+      .bind(allocation)
+      .run();
+    await ship(contractId, itemId, '2041-01-10', [{ batchId: stock, quantity: 2 }]);
+    const remaining = await allocate(itemId, stock, 1);
+    expect((await monthly.get({ month: '2041-02', page: 1, pageSize: 20 })).summary).toEqual(
+      unshipped.summary,
+    );
+    await env.DB.prepare("UPDATE supply_allocation SET status='consumed' WHERE id=?")
+      .bind(remaining)
+      .run();
+    await ship(contractId, itemId, '2041-03-05', [{ batchId: stock, quantity: 1 }]);
     expect(
       (await monthly.get({ month: '2041-01', page: 1, pageSize: 20 })).summary.contractCount,
+    ).toBe(0);
+    expect(
+      (await monthly.get({ month: '2041-03', page: 1, pageSize: 20 })).summary.contractCount,
     ).toBe(0);
     expect((await monthly.get({ month: '2041-02', page: 1, pageSize: 20 })).summary).toMatchObject({
       contractCount: 1,
@@ -699,9 +721,42 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
     expect(audit?.count).toBe(2);
   });
 
+  it('无发货、无商品明细也列为待核对，草稿及取消合同排除；跨年趋势沿用编号月份', async () => {
+    const pending = await seedContract(1, 20000, '2045-01');
+    await env.DB.prepare('DELETE FROM contract_item WHERE id=?').bind(pending.itemId).run();
+    const draft = await seedContract(1, 20000, '2045-01');
+    await env.DB.prepare("UPDATE contract SET status='draft',sign_date=NULL WHERE id=?")
+      .bind(draft.contractId)
+      .run();
+    const cancelled = await seedContract(1, 20000, '2045-01');
+    await env.DB.prepare(
+      "UPDATE contract SET status='cancelled',cancelled_reason='测试' WHERE id=?",
+    )
+      .bind(cancelled.contractId)
+      .run();
+    const previous = await seedContract(1, 20000, '2044-12');
+    await allocate(previous.itemId, await batch(previous.productId, 10000), 1);
+    const report = await new MonthlyProfitService(env.DB).get({
+      month: '2045-01',
+      page: 1,
+      pageSize: 20,
+    });
+    expect(report.items.map((row) => row.id)).toEqual([pending.contractId]);
+    expect(report.summary).toMatchObject({
+      contractCount: 1,
+      actualAmountCents: 20000,
+      pendingCostCount: 1,
+      marginCents: null,
+    });
+    expect(report.trend.at(-2)).toMatchObject({
+      month: '2044-12',
+      summary: { contractCount: 1, marginCents: 10000 },
+    });
+  });
+
   it('月报列出成本缺失合同；分页不改变全月汇总', async () => {
     for (const cost of [10000, 0]) {
-      const { contractId, itemId, productId } = await seedContract(1, 20000);
+      const { contractId, itemId, productId } = await seedContract(1, 20000, '2041-03');
       await ship(contractId, itemId, '2041-03-01', [
         { batchId: await batch(productId, cost), quantity: 1 },
       ]);
@@ -734,7 +789,7 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
   it('搜索覆盖分页外的合同及买方名称，但不改变全月汇总和趋势', async () => {
     const rows = [];
     for (let index = 0; index < 3; index += 1) {
-      const row = await seedContract(1, 20000);
+      const row = await seedContract(1, 20000, '2042-06');
       await ship(row.contractId, row.itemId, '2042-06-10', [
         { batchId: await batch(row.productId, 10000), quantity: 1 },
       ]);
@@ -824,7 +879,7 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
   });
 
   it('月报独立权限可读完整报表，仅查看不能保存；编辑保留确认、审计和乐观锁', async () => {
-    const { contractId, itemId, productId } = await seedContract(1, 60000);
+    const { contractId, itemId, productId } = await seedContract(1, 60000, '2043-07');
     const batchId = await batch(productId, 10000);
     await ship(contractId, itemId, '2043-07-20', [{ batchId, quantity: 1 }]);
     await env.DB.prepare(

@@ -1,4 +1,5 @@
 import { EFFECTIVE_DELIVERY_ORDER_WHERE } from '../../lib/delivery-sql';
+import { CONTRACT_RECOGNITION_MONTH_SQL } from '../../lib/profit-math';
 
 export interface ContractCostSource {
   phase: 'shipped' | 'allocated';
@@ -83,24 +84,26 @@ export class ContractMarginRepository {
     return rows.results;
   }
 
-  async shipmentDates(contractId: number) {
+  async summary(contractId: number) {
     return this.db
       .prepare(
         `
-      SELECT MAX(do.shipped_date) AS last_shipped_date,
-             SUM(CASE WHEN do.shipped_date IS NULL THEN 1 ELSE 0 END) AS missing_dates,
-             SUM(CASE WHEN NOT EXISTS (
-               SELECT 1 FROM delivery_item di WHERE di.delivery_order_id = do.id
-             ) THEN 1 ELSE 0 END) AS missing_items
-      FROM delivery_order do
-      WHERE do.contract_id = ? AND ${EFFECTIVE_DELIVERY_ORDER_WHERE}
+      SELECT (${CONTRACT_RECOGNITION_MONTH_SQL}) AS recognition_month,
+             EXISTS (
+               SELECT 1 FROM delivery_order do
+               WHERE do.contract_id = c.id AND ${EFFECTIVE_DELIVERY_ORDER_WHERE}
+                 AND NOT EXISTS (
+                   SELECT 1 FROM delivery_item di WHERE di.delivery_order_id = do.id
+                 )
+             ) AS missing_items
+      FROM contract c
+      WHERE c.id = ?
     `,
       )
       .bind(contractId)
       .first<{
-        last_shipped_date: string | null;
-        missing_dates: number | null;
-        missing_items: number | null;
+        recognition_month: string;
+        missing_items: number;
       }>();
   }
 }

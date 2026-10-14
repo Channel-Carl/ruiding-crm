@@ -7,6 +7,7 @@ export interface ContractMargin {
   marginRatePct: number | null;
   status: 'pending' | 'estimated' | 'calculated' | 'cancelled';
   fullyShipped: boolean;
+  /** 合同号中的年月（20YY-MM），取消合同不计入。 */
   recognitionMonth: string | null;
   problems: string[];
 }

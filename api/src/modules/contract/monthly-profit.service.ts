@@ -100,23 +100,13 @@ export class MonthlyProfitService {
           contractNo: row.contract_no,
           title: row.title,
           buyerName: null,
-          lastShippedDate: row.last_shipped_date,
           ...(await marginService.get(row.id)),
         })),
       );
-      contracts.push(
-        ...group.filter(
-          (row) =>
-            row.fullyShipped &&
-            row.status !== 'cancelled' &&
-            (row.recognitionMonth === row.lastShippedDate.slice(0, 7) ||
-              row.recognitionMonth === null),
-        ),
-      );
+      contracts.push(...group.filter((row) => row.status !== 'cancelled'));
     }
     const byMonth = new Map(months.map((month) => [month, [] as MonthlyProfitContract[]]));
-    for (const contract of contracts)
-      byMonth.get(contract.lastShippedDate.slice(0, 7))!.push(contract);
+    for (const contract of contracts) byMonth.get(contract.recognitionMonth!)!.push(contract);
     const currentContracts = byMonth.get(input.month)!;
     const contractRepo = new ContractRepository(this.db);
     // 复用合同列表的买方快照口径，按批读取以遵守 D1 绑定参数数量限制。

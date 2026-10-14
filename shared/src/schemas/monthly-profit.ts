@@ -43,7 +43,6 @@ export interface MonthlyProfitContract extends ContractMargin {
   contractNo: string;
   title: string;
   buyerName: string | null;
-  lastShippedDate: string;
 }
 export interface MonthlyProfitSummary {
   contractCount: number;

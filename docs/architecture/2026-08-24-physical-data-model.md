@@ -14,7 +14,7 @@
 - 出库实际来源加剩余有效库存分配确定商品归属；采购商品使用最新采购核算价，期初库存使用录入进货成本；缺来源、零成本或混合来源不输出完整毛利。
 - 新增 `monthly_operating_expense`（migration 0029），`expense_month` TEXT 主键（`YYYY-MM`）；四个费用字段 `outbound_freight_cents/labor_cents/rent_cents/other_cents` 为可空非负安全整数分，NULL 待补、0 明确无费用；`remark` 可空；`status` 为 `draft/confirmed`，confirmed 必须四项金额齐全。
 - 审计字段 `created_by_account_id/updated_by_account_id` 引用 account（ON DELETE RESTRICT）；`created_at/updated_at` TEXT，`row_version` INTEGER >=1。月份唯一，写入与审计同事务并校验版本，禁止隐式覆盖并发更新。
-- 全合同商品有效发货数量等于合同数量时，以最后一次有效发货月归属整单毛利；每份合同只计一次。月费用确认不会冻结毛利，后补成本动态反映到归属月。
+- 2026-10-13 用户修订：以 `contract_no` 的 `RDYYMMDDNNN` 年月（`20YY-MM`）归属整单毛利，每份已签订、履行中或已完成合同只计一次，不要求整单发货完成；取代此前按最后有效发货月归属规则。无商品明细或缺成本也列为待核对，草稿及取消合同排除。无新持久化字段或 migration。月费用确认不会冻结毛利，后补成本动态反映到编号归属月。
 - 首版月报与月费用仅管理员可用；没有历史费用自动回填，没有生产迁移授权。
 
 - 日期：2026-08-24（2026-09-12 扩充修订）

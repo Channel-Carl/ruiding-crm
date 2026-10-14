@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
         </div>
       </Teleport>
     </div>
-    <p class="chart-note">按整单发完月份统计；成本待核对或费用未确认时，对应曲线断开。</p>
+    <p class="chart-note">按合同号中的年月统计；成本待核对或费用未确认时，对应曲线断开。</p>
   </section>
 </template>
 

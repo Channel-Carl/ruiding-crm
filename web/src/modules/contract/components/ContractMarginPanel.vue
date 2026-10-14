@@ -7,7 +7,13 @@ import { yuan } from '@/utils/format';
 const props = defineProps<{ contractId: number }>();
 // Save actions invalidate the contracts cache once after all writes settle.
 // Refetching the same contract retains its figures; a different ID has its own cache.
-const { data: margin, isPending, isFetching, error, refetch } = useQuery({
+const {
+  data: margin,
+  isPending,
+  isFetching,
+  error,
+  refetch,
+} = useQuery({
   queryKey: computed(() => ['contracts', 'margin', props.contractId]),
   queryFn: ({ signal }) => getContractMargin(props.contractId, signal),
 });
@@ -51,9 +57,9 @@ const { data: margin, isPending, isFetching, error, refetch } = useQuery({
           >采购费用待补齐或核对，暂不计算整单毛利。</template
         >
         <template v-else-if="margin.status === 'estimated'"
-          >尚未全部发货，当前为整单预计毛利。</template
+          >尚未全部发货，当前为整单预计毛利，按合同号归属 {{ margin.recognitionMonth }}。</template
         >
-        <template v-else>整单已发货，毛利归属 {{ margin.recognitionMonth }}。</template>
+        <template v-else>整单已发货，按合同号归属 {{ margin.recognitionMonth }}。</template>
         发给客户的运费、人工和房租等按月另计。
       </p>
       <ul v-if="margin.problems.length" class="margin-problems">

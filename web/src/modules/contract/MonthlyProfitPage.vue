@@ -103,7 +103,7 @@ const metrics = computed(() => {
       label: '实际合同额',
       icon: Wallet,
       tone: 'blue',
-      note: `${current.contractCount} 份合同整单发完`,
+      note: `${current.contractCount} 份合同按合同号归属`,
     },
     {
       key: 'marginCents',
@@ -248,7 +248,7 @@ async function save(status: MonthlyExpenseInput['status']) {
     <header class="profit-heading">
       <div>
         <h1>月度利润</h1>
-        <p>整单发完的合同毛利，扣除当月经营费用，直观反映当月经营成果。</p>
+        <p>按合同号年月汇总合同毛利，扣除当月经营费用，直观反映当月经营成果。</p>
       </div>
       <div class="profit-actions">
         <el-date-picker
@@ -386,7 +386,7 @@ async function save(status: MonthlyExpenseInput['status']) {
         <div class="section-heading contracts-heading">
           <div class="section-title">
             <h2>本月合同毛利</h2>
-            <span class="profit-note">按整单最后一次有效发货月份归属</span>
+            <span class="profit-note">按合同号中的年月归属，不要求发货完成</span>
           </div>
           <form
             class="contract-search"
@@ -411,7 +411,7 @@ async function save(status: MonthlyExpenseInput['status']) {
         </div>
         <el-table
           :data="report.items"
-          :empty-text="query ? '没有匹配的合同，请更换关键词' : '本月没有整单发货完成的合同'"
+          :empty-text="query ? '没有匹配的合同，请更换关键词' : '本月没有符合合同号月份的合同'"
           stripe
         >
           <el-table-column label="合同编号" width="145">
@@ -428,7 +428,7 @@ async function save(status: MonthlyExpenseInput['status']) {
           <el-table-column label="客户名称（买方）" min-width="170" show-overflow-tooltip
             ><template #default="{ row }">{{ row.buyerName ?? '—' }}</template></el-table-column
           >
-          <el-table-column prop="lastShippedDate" label="整单发完日期" width="125" />
+          <el-table-column prop="recognitionMonth" label="合同号月份" width="125" />
           <el-table-column label="实际合同额（元）" min-width="145" align="right"
             ><template #default="{ row }"
               ><span class="table-amount">{{ yuan(row.actualAmountCents) }}</span></template
@@ -452,7 +452,10 @@ async function save(status: MonthlyExpenseInput['status']) {
           >
           <el-table-column label="核算情况" min-width="105">
             <template #default="{ row }">
-              <el-tag v-if="row.marginCents !== null" type="success" size="small">已核算</el-tag>
+              <el-tag v-if="row.status === 'estimated'" type="info" size="small">预计毛利</el-tag>
+              <el-tag v-else-if="row.marginCents !== null" type="success" size="small"
+                >已核算</el-tag
+              >
               <el-tooltip v-else :content="row.problems.join('；') || '成本待核对'" placement="top"
                 ><router-link
                   v-if="auth.canView('contract')"
@@ -489,7 +492,7 @@ async function save(status: MonthlyExpenseInput['status']) {
         </div>
       </section>
       <p class="profit-note page-note">
-        未发完的合同暂不计入；历史发货明细缺失也会影响纳入范围。毛利按当前采购核算价计算，补录或改价会更新原归属月份；本页为经营统计，未做期间封账。
+        已签订、履行中和已完成合同按合同号年月计入，未发完也纳入统计；成本不完整的合同显示待核对。毛利按当前采购核算价计算，补录或改价会更新合同号归属月份；本页为经营统计，未做期间封账。
       </p>
     </template>
     <el-dialog

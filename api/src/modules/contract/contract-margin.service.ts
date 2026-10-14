@@ -29,14 +29,15 @@ export class ContractMarginService {
     const contract = await contracts.findById(contractId);
     if (!contract) throw new AppError('NOT_FOUND', '找不到这份合同');
     const repo = new ContractMarginRepository(this.db);
-    const [items, sources, dates] = await Promise.all([
+    const [items, sources, summary] = await Promise.all([
       contracts.items(contractId),
       repo.sources(contractId),
-      repo.shipmentDates(contractId),
+      repo.summary(contractId),
     ]);
+    if (!summary) throw new AppError('NOT_FOUND', '找不到这份合同');
     const problems = new Set<string>();
     if (items.length === 0) problems.add('尚无合同商品明细，无法核算采购费用');
-    if (dates?.missing_items) problems.add('部分历史发货缺少商品明细，需补齐成本来源');
+    if (summary.missing_items) problems.add('部分历史发货缺少商品明细，需补齐成本来源');
 
     // 发货、出库来源与未发需求都按合同明细对账：同一商品的多条明细不会互相掩盖错配，
     // 每条提示也能定位到具体行。
@@ -133,7 +134,9 @@ export class ContractMarginService {
         // 出现库存分配说明商品库存方式或数据有误，保留核对提示。
         const allocated = allocations.reduce((sum, source) => sum + source.quantity, 0);
         if (allocated > 0) {
-          problems.add(`${account.label}是非库存品，但存在 ${allocated} 件库存分配，需核对商品库存方式`);
+          problems.add(
+            `${account.label}是非库存品，但存在 ${allocated} 件库存分配，需核对商品库存方式`,
+          );
         }
         continue;
       }
@@ -152,16 +155,22 @@ export class ContractMarginService {
       }
       const usableQuantity = usable.reduce((sum, source) => sum + source.quantity, 0);
       if (usableQuantity > cap) {
-        problems.add(`${account.label}未发需求 ${cap} 件，但仍有 ${usableQuantity} 件有效库存分配，需核对`);
+        problems.add(
+          `${account.label}未发需求 ${cap} 件，但仍有 ${usableQuantity} 件有效库存分配，需核对`,
+        );
       } else if (usableQuantity < cap) {
-        problems.add(`${account.label}还有 ${cap - usableQuantity} 件未采购或未关联库存，采购费用尚不完整`);
+        problems.add(
+          `${account.label}还有 ${cap - usableQuantity} 件未采购或未关联库存，采购费用尚不完整`,
+        );
       }
       if (account.issued < account.shipped) {
         problems.add(
           `${account.label}已发 ${account.shipped} 件，其中 ${account.shipped - account.issued} 件缺少对应的出库来源，需补齐后核算`,
         );
       } else if (account.issued > account.shipped) {
-        problems.add(`${account.label}出库 ${account.issued} 件，多于已发 ${account.shipped} 件，需核对`);
+        problems.add(
+          `${account.label}出库 ${account.issued} 件，多于已发 ${account.shipped} 件，需核对`,
+        );
       }
     }
 
@@ -194,7 +203,8 @@ export class ContractMarginService {
 
     const costs: number[] = [];
     for (const source of sources) {
-      const owners = source.product_id === null ? undefined : accountsByProduct.get(source.product_id);
+      const owners =
+        source.product_id === null ? undefined : accountsByProduct.get(source.product_id);
       if (!owners) continue;
       const quantity =
         source.phase === 'shipped' ? source.quantity : (allocatedTake.get(source) ?? 0);
@@ -228,10 +238,7 @@ export class ContractMarginService {
     const fullyShipped =
       items.length > 0 &&
       items.every((item) => item.shipped_quantity === item.quantity) &&
-      !dates?.missing_items;
-    if (fullyShipped && (dates?.missing_dates || !dates?.last_shipped_date)) {
-      problems.add('发货日期未补齐，暂不能确定毛利归属月份');
-    }
+      !summary.missing_items;
     const knownCostCents = sumProfitAmounts(costs);
     const complete = problems.size === 0 && contract.status !== 'cancelled';
     const marginCents = complete
@@ -255,13 +262,7 @@ export class ContractMarginService {
               ? 'calculated'
               : 'estimated',
       fullyShipped,
-      recognitionMonth:
-        fullyShipped &&
-        !dates?.missing_dates &&
-        dates?.last_shipped_date &&
-        contract.status !== 'cancelled'
-          ? dates.last_shipped_date.slice(0, 7)
-          : null,
+      recognitionMonth: contract.status === 'cancelled' ? null : summary.recognition_month,
       problems: [...problems],
     };
   }
