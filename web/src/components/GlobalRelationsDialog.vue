@@ -140,6 +140,15 @@ const lanes: Partial<Record<RelationEntityType, number>> = {
   inventory_item_serial_history: 3,
   delivery_reversal: 5,
 };
+const hoveredEdgeKey = ref('');
+const CARD_WIDTH = 224;
+const CARD_HEIGHT = 80;
+const LANE_STEP = 360;
+const V_GAP = 28;
+const V_STEP = CARD_HEIGHT + V_GAP;
+const PAD_X = 40;
+const PAD_Y = 70;
+
 interface DisplayNode {
   key: string;
   label: string;
@@ -148,7 +157,32 @@ interface DisplayNode {
   children: RelationNode[];
   x: number;
   y: number;
+  lane: number;
+  laneIndex: number;
 }
+
+interface DisplayEdge {
+  key: string;
+  source: string;
+  target: string;
+  label: string;
+  evidence: string;
+  history?: boolean;
+  from: DisplayNode;
+  to: DisplayNode;
+  d: string;
+  labelX: number;
+  labelY: number;
+  isSameLane: boolean;
+}
+
+interface DisplayLane {
+  index: number;
+  name: string;
+  count: number;
+  x: number;
+}
+
 const display = computed(() => {
   const buckets = new Map<RelationEntityType, RelationNode[]>();
   for (const node of graph.value?.nodes ?? []) {
@@ -161,44 +195,228 @@ const display = computed(() => {
     if (!buckets.has(node.type)) buckets.set(node.type, []);
     buckets.get(node.type)!.push(node);
   }
-  const result: DisplayNode[] = [];
+
   const activeLanes = [...new Set([...buckets.keys()].map((type) => lanes[type] ?? 1))].sort(
     (a, b) => a - b,
   );
-  const positions = activeLanes.map(() => 0);
+
+  const rootKey = graph.value?.root;
+  // 直接与 root 相连的节点集合
+  const directConnectedKeys = new Set(
+    (graph.value?.edges ?? [])
+      .filter((e) => e.source === rootKey || e.target === rootKey)
+      .flatMap((e) => [e.source, e.target]),
+  );
+
+  // 按泳道分桶归纳各卡片组
+  const laneCardGroups = new Map<number, { node?: RelationNode; children: RelationNode[]; type: RelationEntityType }[]>();
+  for (const lane of activeLanes) {
+    laneCardGroups.set(lane, []);
+  }
+
   for (const [type, values] of buckets) {
-    const center = values.filter((n) => n.key === graph.value?.root);
-    const rest = values.filter((n) => n.key !== graph.value?.root);
-    const groups: { node?: RelationNode; children: RelationNode[] }[] = center.map((node) => ({
+    const center = values.filter((n) => n.key === rootKey);
+    const rest = values.filter((n) => n.key !== rootKey);
+    const groups: { node?: RelationNode; children: RelationNode[]; type: RelationEntityType }[] = center.map((node) => ({
       node,
       children: [node],
+      type,
     }));
-    if (rest.length > 4 && !unfolded.value.has(type)) groups.push({ children: rest });
-    else groups.push(...rest.map((node) => ({ node, children: [node] })));
-    const lane = activeLanes.indexOf(lanes[type] ?? 1);
-    for (const item of groups)
-      result.push({
-        key: item.node?.key ?? `group:${type}`,
-        type,
-        label:
-          item.node?.label ?? `${RELATION_ENTITY_LABELS[type]} · 已加载 ${item.children.length} 条`,
-        ...item,
-        x: 24 + lane * 244,
-        y: 60 + positions[lane]!++ * 100,
-      });
+    if (rest.length > 4 && !unfolded.value.has(type)) {
+      groups.push({ children: rest, type });
+    } else {
+      groups.push(...rest.map((node) => ({ node, children: [node], type })));
+    }
+    const lane = lanes[type] ?? 1;
+    laneCardGroups.get(lane)?.push(...groups);
   }
+
+  // 泳道内排序优化：中心节点最先，直接相连一阶节点次之，普通节点和分组在后
+  for (const [lane, items] of laneCardGroups) {
+    items.sort((a, b) => {
+      const isRootA = a.node?.key === rootKey;
+      const isRootB = b.node?.key === rootKey;
+      if (isRootA) return -1;
+      if (isRootB) return 1;
+
+      const isConnA = a.children.some((c) => directConnectedKeys.has(c.key));
+      const isConnB = b.children.some((c) => directConnectedKeys.has(c.key));
+      if (isConnA && !isConnB) return -1;
+      if (!isConnA && isConnB) return 1;
+
+      // 组卡片排在单卡片后
+      const isGroupA = !a.node;
+      const isGroupB = !b.node;
+      if (isGroupA !== isGroupB) return isGroupA ? 1 : -1;
+
+      return 0;
+    });
+  }
+
+  const result: DisplayNode[] = [];
+  const laneMeta: DisplayLane[] = [];
+  const positions: number[] = [];
+
+  activeLanes.forEach((lane, laneIndex) => {
+    const items = laneCardGroups.get(lane) ?? [];
+    positions.push(items.length);
+    const laneX = PAD_X + laneIndex * LANE_STEP;
+    laneMeta.push({
+      index: lane,
+      name: laneNames[lane] ?? '业务',
+      count: items.reduce((sum, item) => sum + item.children.length, 0),
+      x: laneX,
+    });
+
+    items.forEach((item, itemIndex) => {
+      result.push({
+        ...item,
+        key: item.node?.key ?? `group:${item.type}`,
+        label:
+          item.node?.label ??
+          `${RELATION_ENTITY_LABELS[item.type]} · 已加载 ${item.children.length} 条`,
+        lane,
+        laneIndex,
+        x: laneX,
+        y: PAD_Y + itemIndex * V_STEP,
+      });
+    });
+  });
+
   const owners = new Map(result.flatMap((n) => n.children.map((child) => [child.key, n] as const)));
-  const edges = (graph.value?.edges ?? []).flatMap((edge) => {
-    const source = owners.get(edge.source),
-      target = owners.get(edge.target);
+  const validEdges = (graph.value?.edges ?? []).flatMap((edge) => {
+    const source = owners.get(edge.source);
+    const target = owners.get(edge.target);
     return source && target && source !== target ? [{ ...edge, from: source, to: target }] : [];
   });
+
+  // 跨泳道端口统计，用于无交叉多端点发散
+  const outRightMap = new Map<string, typeof validEdges>();
+  const outLeftMap = new Map<string, typeof validEdges>();
+  const inLeftMap = new Map<string, typeof validEdges>();
+  const inRightMap = new Map<string, typeof validEdges>();
+
+  for (const edge of validEdges) {
+    if (edge.from.x < edge.to.x) {
+      if (!outRightMap.has(edge.from.key)) outRightMap.set(edge.from.key, []);
+      outRightMap.get(edge.from.key)!.push(edge);
+
+      if (!inLeftMap.has(edge.to.key)) inLeftMap.set(edge.to.key, []);
+      inLeftMap.get(edge.to.key)!.push(edge);
+    } else if (edge.from.x > edge.to.x) {
+      if (!outLeftMap.has(edge.from.key)) outLeftMap.set(edge.from.key, []);
+      outLeftMap.get(edge.from.key)!.push(edge);
+
+      if (!inRightMap.has(edge.to.key)) inRightMap.set(edge.to.key, []);
+      inRightMap.get(edge.to.key)!.push(edge);
+    }
+  }
+
+  // 端口排序：对端 y 坐标越小的排在上方，彻底消除出入端口交叉
+  for (const list of outRightMap.values()) list.sort((a, b) => a.to.y - b.to.y);
+  for (const list of inLeftMap.values()) list.sort((a, b) => a.from.y - b.from.y);
+  for (const list of outLeftMap.values()) list.sort((a, b) => a.to.y - b.to.y);
+  for (const list of inRightMap.values()) list.sort((a, b) => a.from.y - b.from.y);
+
+  // 计算每条边的正交圆角折线路径与文字位置
+  const displayEdges: DisplayEdge[] = validEdges.map((edge, edgeIndex) => {
+    const isSameLane = edge.from.x === edge.to.x;
+    let d = '';
+    let labelX = 0;
+    let labelY = 0;
+
+    if (isSameLane) {
+      // 同泳道内垂直直连：上方卡片底部 -> 下方卡片顶部
+      const fromAbove = edge.from.y < edge.to.y;
+      const x1 = edge.from.x + CARD_WIDTH / 2;
+      const y1 = fromAbove ? edge.from.y + CARD_HEIGHT : edge.from.y;
+      const x2 = edge.to.x + CARD_WIDTH / 2;
+      const y2 = fromAbove ? edge.to.y : edge.to.y + CARD_HEIGHT;
+      d = `M ${x1} ${y1} L ${x2} ${y2}`;
+      labelX = x1 + 10;
+      labelY = (y1 + y2) / 2 + 4;
+    } else {
+      // 跨泳道连接：自适应多端口 + 正交圆角折线
+      const isL2R = edge.from.x < edge.to.x;
+      let x1 = 0;
+      let y1 = 0;
+      let x2 = 0;
+      let y2 = 0;
+
+      if (isL2R) {
+        const outList = outRightMap.get(edge.from.key)!;
+        const fromIdx = outList.indexOf(edge);
+        x1 = edge.from.x + CARD_WIDTH;
+        y1 = edge.from.y + (CARD_HEIGHT * (fromIdx + 1)) / (outList.length + 1);
+
+        const inList = inLeftMap.get(edge.to.key)!;
+        const toIdx = inList.indexOf(edge);
+        x2 = edge.to.x;
+        y2 = edge.to.y + (CARD_HEIGHT * (toIdx + 1)) / (inList.length + 1);
+      } else {
+        const outList = outLeftMap.get(edge.from.key)!;
+        const fromIdx = outList.indexOf(edge);
+        x1 = edge.from.x;
+        y1 = edge.from.y + (CARD_HEIGHT * (fromIdx + 1)) / (outList.length + 1);
+
+        const inList = inRightMap.get(edge.to.key)!;
+        const toIdx = inList.indexOf(edge);
+        x2 = edge.to.x + CARD_WIDTH;
+        y2 = edge.to.y + (CARD_HEIGHT * (toIdx + 1)) / (inList.length + 1);
+      }
+
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      // 在宽裕的泳道通道内分配多轨并排竖线，避免重叠
+      const laneGapMid = x1 + dx / 2;
+      const trackOffset = ((edgeIndex % 3) - 1) * 14;
+      const xMid = isL2R
+        ? Math.max(x1 + 16, Math.min(x2 - 16, laneGapMid + trackOffset))
+        : Math.min(x1 - 16, Math.max(x2 + 16, laneGapMid + trackOffset));
+
+      if (Math.abs(dy) <= 4) {
+        // 几乎水平时直接画水平直线
+        d = `M ${x1} ${y1} L ${x2} ${y2}`;
+        labelX = (x1 + x2) / 2;
+        labelY = y1 - 6;
+      } else {
+        const s = dy > 0 ? 1 : -1;
+        const r = Math.min(10, Math.abs(xMid - x1) - 4, Math.abs(x2 - xMid) - 4, Math.abs(dy) / 2);
+        if (isL2R) {
+          d = `M ${x1} ${y1} L ${xMid - r} ${y1} Q ${xMid} ${y1} ${xMid} ${y1 + s * r} L ${xMid} ${y2 - s * r} Q ${xMid} ${y2} ${xMid + r} ${y2} L ${x2} ${y2}`;
+          labelX = xMid + 8;
+          labelY = y2 - 6;
+        } else {
+          d = `M ${x1} ${y1} L ${xMid + r} ${y1} Q ${xMid} ${y1} ${xMid} ${y1 + s * r} L ${xMid} ${y2 - s * r} Q ${xMid} ${y2} ${xMid - r} ${y2} L ${x2} ${y2}`;
+          labelX = xMid - 8;
+          labelY = y2 - 6;
+        }
+      }
+    }
+
+    return {
+      key: edge.key,
+      source: edge.source,
+      target: edge.target,
+      label: edge.label,
+      evidence: edge.evidence,
+      history: edge.history,
+      from: edge.from,
+      to: edge.to,
+      d,
+      labelX,
+      labelY,
+      isSameLane,
+    };
+  });
+
+  const maxPositions = positions.length ? Math.max(...positions) : 0;
   return {
     nodes: result,
-    edges,
-    width: Math.max(480, activeLanes.length * 244 + 24),
-    laneNames: activeLanes.map((lane) => laneNames[lane]!),
-    height: Math.max(640, Math.max(...positions) * 100 + 70),
+    edges: displayEdges,
+    lanes: laneMeta,
+    width: Math.max(720, activeLanes.length * LANE_STEP + PAD_X * 2),
+    height: Math.max(680, (maxPositions + 1) * V_STEP + PAD_Y * 2),
   };
 });
 
@@ -310,16 +528,7 @@ function original(node: RelationNode) {
   if (node.href) void router.push(node.href);
 }
 function path(edge: (typeof display.value.edges)[number]) {
-  const a = edge.from,
-    b = edge.to;
-  const direction = a.x <= b.x ? 1 : -1;
-  const x1 = a.x + (direction === 1 ? 208 : 0),
-    y1 = a.y + 35;
-  const x2 = b.x + (direction === 1 ? 0 : 208),
-    y2 = b.y + 35;
-  if (a.x === b.x)
-    return `M${a.x + 208},${y1} C${a.x + 232},${y1} ${b.x + 232},${y2} ${b.x + 208},${y2}`;
-  return `M${x1},${y1} C${x1 + direction * 45},${y1} ${x2 - direction * 45},${y2} ${x2},${y2}`;
+  return edge.d;
 }
 let drag: { x: number; y: number; left: number; top: number } | null = null;
 function pointerDown(event: PointerEvent) {
@@ -444,12 +653,15 @@ onBeforeUnmount(() => {
                 }"
               >
                 <div
-                  v-for="(name, index) in display.laneNames"
-                  :key="name"
+                  v-for="lane in display.lanes"
+                  :key="lane.name"
                   class="relations-lane"
-                  :style="{ left: `${24 + index * 244}px` }"
+                  :style="{ left: `${lane.x}px`, width: `${CARD_WIDTH}px` }"
                 >
-                  {{ name }}
+                  <div class="relations-lane-header">
+                    <span class="relations-lane-title">{{ lane.name }}</span>
+                    <span class="relations-lane-badge">{{ lane.count }}</span>
+                  </div>
                 </div>
                 <svg
                   :width="display.width"
@@ -467,24 +679,53 @@ onBeforeUnmount(() => {
                       markerHeight="5"
                       orient="auto-start-reverse"
                     >
-                      <path d="M 0 0 L 10 5 L 0 10 z" />
+                      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8" />
+                    </marker>
+                    <marker
+                      id="relations-arrow-active"
+                      viewBox="0 0 10 10"
+                      refX="9"
+                      refY="5"
+                      markerWidth="5"
+                      markerHeight="5"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb" />
                     </marker>
                   </defs>
                   <g
                     v-for="edge in display.edges"
                     :key="edge.key"
+                    class="relation-edge-group"
                     :class="{
                       'is-related': edge.source === selectedKey || edge.target === selectedKey,
+                      'is-hovered': edge.key === hoveredEdgeKey,
                       'is-history': edge.history,
                     }"
+                    @mouseenter="hoveredEdgeKey = edge.key"
+                    @mouseleave="hoveredEdgeKey = ''"
                   >
-                    <path :d="path(edge)" marker-end="url(#relations-arrow)" />
+                    <!-- 隐形加粗响应区域 -->
+                    <path :d="edge.d" class="edge-hitbox" />
+                    <path
+                      :d="edge.d"
+                      class="edge-line"
+                      :marker-end="
+                        edge.key === hoveredEdgeKey || edge.source === selectedKey || edge.target === selectedKey
+                          ? 'url(#relations-arrow-active)'
+                          : 'url(#relations-arrow)'
+                      "
+                    />
                     <title>{{ edge.label }} · {{ evidenceLabel(edge.evidence) }}</title>
+                    <!-- 纯净清晰文字：不要胶囊底色，使用高对比度白色描边 -->
                     <text
-                      v-if="edge.source === selectedKey || edge.target === selectedKey"
-                      :x="(edge.from.x + edge.to.x) / 2 + 105"
-                      :y="(edge.from.y + edge.to.y) / 2 + 29"
-                      text-anchor="middle"
+                      v-if="
+                        edge.key === hoveredEdgeKey ||
+                        ((edge.source === selectedKey || edge.target === selectedKey) && selectedEdges.length <= 4)
+                      "
+                      :x="edge.labelX"
+                      :y="edge.labelY"
+                      class="edge-text"
                     >
                       {{ edge.label }}
                     </text>
@@ -500,17 +741,19 @@ onBeforeUnmount(() => {
                     'is-history': item.node?.history,
                     'is-group': !item.node,
                   }"
-                  :style="{ left: `${item.x}px`, top: `${item.y}px` }"
+                  :style="{ left: `${item.x}px`, top: `${item.y}px`, width: `${CARD_WIDTH}px`, height: `${CARD_HEIGHT}px` }"
                   @click="inspect(item)"
                 >
-                  <span class="relation-card-type"
-                    >{{ RELATION_ENTITY_LABELS[item.type] }}
-                    <span v-if="item.node?.key === graph.root">· 当前中心</span></span
-                  >
-                  <strong :title="item.label">{{ item.label }}</strong
-                  ><span class="relation-card-state">{{
-                    item.node ? status(item.node) : '点击展开这一组'
-                  }}</span>
+                  <div class="relation-card-top">
+                    <span class="relation-card-type">{{ RELATION_ENTITY_LABELS[item.type] }}</span>
+                    <span v-if="item.node?.key === graph.root" class="relation-card-badge-root">当前中心</span>
+                    <span v-else-if="item.node" class="relation-card-badge">{{ status(item.node) }}</span>
+                  </div>
+                  <strong class="relation-card-title" :title="item.label">{{ item.label }}</strong>
+                  <div class="relation-card-footer">
+                    <span v-if="!item.node" class="relation-card-group-hint">点击展开这一组</span>
+                    <span v-else class="relation-card-id">#{{ item.node.id }}</span>
+                  </div>
                 </button>
               </div>
             </div>
@@ -577,6 +820,9 @@ onBeforeUnmount(() => {
                 v-for="edge in selectedEdges"
                 :key="edge.key"
                 class="relation-detail-edge"
+                :class="{ 'is-active': edge.key === hoveredEdgeKey }"
+                @mouseenter="hoveredEdgeKey = edge.key"
+                @mouseleave="hoveredEdgeKey = ''"
                 @click="selectedKey = edge.source === selectedKey ? edge.target : edge.source"
               >
                 <span>{{ edge.label }} <small v-if="edge.history">历史</small></span
@@ -733,102 +979,178 @@ h2 span {
 }
 .relations-lane {
   position: absolute;
-  top: 18px;
-  width: 208px;
+  top: 16px;
+  box-sizing: border-box;
+}
+.relations-lane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   padding-bottom: 10px;
-  font-size: 12px;
-  color: #667085;
-  border-bottom: 1px solid #dde3ec;
+  border-bottom: 1px solid #e2e8f0;
+}
+.relations-lane-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+  letter-spacing: 0.02em;
+}
+.relations-lane-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: #e2e8f0;
+  color: #64748b;
 }
 .relations-lines {
   position: absolute;
   inset: 0;
   overflow: visible;
-  pointer-events: none;
+  pointer-events: auto;
 }
-.relations-lines path {
+.relation-edge-group {
+  cursor: pointer;
+}
+.relation-edge-group .edge-hitbox {
   fill: none;
-  stroke: #c8d4e3;
-  stroke-width: 1.4;
+  stroke: transparent;
+  stroke-width: 14;
 }
-.relations-lines marker path {
-  fill: #8fa6c4;
-  stroke: none;
+.relation-edge-group .edge-line {
+  fill: none;
+  stroke: #94a3b8;
+  stroke-width: 1.5;
+  transition: stroke 0.15s ease, stroke-width 0.15s ease;
 }
-.relations-lines text {
-  font-size: 11px;
-  fill: #1769e0;
-  paint-order: stroke;
-  stroke: #f8fafc;
-  stroke-width: 4px;
-}
-.relations-lines .is-related path {
-  stroke: #1769e0;
+.relation-edge-group.is-related .edge-line {
+  stroke: #2563eb;
   stroke-width: 2;
 }
-.relations-lines .is-history path {
+.relation-edge-group.is-hovered .edge-line {
+  stroke: #1d4ed8;
+  stroke-width: 2.5;
+}
+.relation-edge-group.is-history .edge-line {
   stroke-dasharray: 5 4;
+}
+.relation-edge-group .edge-text {
+  font-size: 11px;
+  font-weight: 500;
+  fill: #1e3a8a;
+  paint-order: stroke fill;
+  stroke: #f8fafc;
+  stroke-width: 3.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
 }
 .relation-card {
   position: absolute;
-  width: 208px;
-  height: 76px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  text-align: left;
-  padding: 9px 11px;
-  border: 1px solid #d4ddeb;
-  border-left: 3px solid #9eb2ce;
-  border-radius: 6px;
-  background: #fff;
-  color: #172033;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
   cursor: pointer;
   font-family: inherit;
-  box-shadow: 0 2px 5px #17203306;
+  text-align: left;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
 }
-.relation-card:hover,
-.relation-card:focus-visible {
-  border-color: #1769e0;
-  outline: 2px solid #1769e026;
+.relation-card:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  transform: translateY(-1px);
 }
-.relation-card strong {
-  font-size: 13px;
-  line-height: 17px;
+.relation-card.is-selected {
+  border-color: #2563eb;
+  border-left-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2), 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+.relation-card.is-root {
+  background: linear-gradient(180deg, #f0f7ff 0%, #ffffff 100%);
+  border-color: #3b82f6;
+  border-left: 4px solid #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25), 0 6px 16px rgba(37, 99, 235, 0.12);
+}
+.relation-card.is-group {
+  background: #f8fafc;
+  border-style: dashed;
+  border-left-style: solid;
+}
+.relation-card.is-history {
+  opacity: 0.85;
+  border-style: dashed;
+}
+.relation-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.relation-card-type {
+  font-size: 11px;
+  font-weight: 500;
+  color: #64748b;
+}
+.relation-card-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #475569;
+  max-width: 90px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 100%;
 }
-.relation-card-type {
+.relation-card-badge-root {
   font-size: 10px;
-  color: #667085;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-weight: 500;
 }
-.relation-card-state {
+.relation-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
+}
+.relation-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 10px;
-  color: #667085;
+  color: #94a3b8;
 }
-.relation-card.is-selected {
-  border-color: #1769e0;
-  box-shadow: 0 0 0 2px #1769e01a;
+.relation-card-group-hint {
+  color: #2563eb;
+  font-weight: 500;
 }
-.relation-card.is-root {
-  background: #eaf2ff;
-  border-left-color: #1769e0;
-}
-.relation-card.is-history {
-  border-style: dashed;
-}
-.relation-card.is-group {
-  background: #eef2f7;
+.relation-card-id {
+  color: #94a3b8;
+  font-family: inherit;
 }
 .relations-detail {
-  flex: 0 0 290px;
+  flex: 0 0 300px;
   background: #fff;
   border: 1px solid #dde3ec;
   border-radius: 8px;
   padding: 18px;
-  max-height: calc(100vh - 290px);
+  max-height: calc(100vh - 250px);
   overflow: auto;
 }
 .relations-detail h3 {
@@ -863,13 +1185,20 @@ h2 span {
   border: 0;
   border-top: 1px solid #edf0f5;
   background: #fff;
-  padding: 12px 0;
+  padding: 10px 8px;
+  border-radius: 6px;
   cursor: pointer;
   font-family: inherit;
+  transition: background-color 0.12s ease;
+}
+.relation-detail-edge:hover,
+.relation-detail-edge.is-active {
+  background-color: #f0f7ff;
 }
 .relation-detail-edge span {
   color: #1769e0;
   font-size: 12px;
+  font-weight: 500;
 }
 .relation-detail-edge strong {
   font-size: 12px;
