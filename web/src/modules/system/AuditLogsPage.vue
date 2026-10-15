@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import type { AuditLogPublic } from '@ruiding/shared';
@@ -296,6 +297,7 @@ watch([entityType, accountId, action, from, to], () => {
                 </el-button>
               </template>
             </el-table-column>
+          <RelatedQueryColumn entity-type="audit_log" />
           </el-table>
 
           <div v-if="nextCursor" class="table-more">

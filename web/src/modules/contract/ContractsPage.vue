@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ProductPicker from '../../components/ProductPicker.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -903,6 +904,7 @@ function openDetail(row: ContractPublic) {
                 </el-link>
               </template>
             </el-table-column>
+          <RelatedQueryColumn entity-type="contract" />
           </el-table>
           <div class="table-card__foot">
             <span class="table-card__total">共 {{ total }} 条</span>

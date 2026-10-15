@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../../components/RelatedQueryColumn.vue';
 import { computed } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
 import { getInventoryBatch } from '../../../api/inventory';
@@ -55,6 +56,7 @@ const {
             >
           </template>
         </el-table-column>
+      <RelatedQueryColumn entity-type="contract" id-field="contractId" />
       </el-table>
     </template>
     <p v-else class="loading-text" role="status">正在加载合同占用明细…</p>

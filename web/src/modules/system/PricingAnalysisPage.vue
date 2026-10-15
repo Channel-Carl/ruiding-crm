@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
@@ -1228,6 +1229,7 @@ watch(
                 </el-button>
               </template>
             </el-table-column>
+          <RelatedQueryColumn entity-type="contract" id-field="contractId" />
           </el-table>
 
           <!-- Table Pagination -->

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox, type TreeInstance } from 'element-plus';
@@ -829,6 +830,7 @@ function onCreateOpportunity() {
               <el-icon><OfficeBuilding /></el-icon>
             </span>
             <span class="tree-node-label">{{ data.name }}</span>
+<RelatedQueryButton entity-type="organization_unit" :entity-id="data.id" />
             <span v-if="treeNodeCount(data)" class="tree-node-count">{{
               treeNodeCount(data)
             }}</span>

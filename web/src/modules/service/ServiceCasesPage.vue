@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
@@ -403,6 +404,7 @@ function onCreated(created: ServiceCasePublic) {
               </div>
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="service_case" />
         </el-table>
 
         <div v-if="total > 0" class="table-foot">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { Download, RefreshRight } from '@element-plus/icons-vue';
 import type { ContractReceivablePublic, ContractReceivableSummary } from '@ruiding/shared';
@@ -423,6 +424,7 @@ function exportCurrentRows() {
                 ></template
               ></el-table-column
             >
+          <RelatedQueryColumn entity-type="contract" />
           </el-table>
           <footer class="ledger-footer">
             <span>共 {{ total }} 份合同</span

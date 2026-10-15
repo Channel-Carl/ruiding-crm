@@ -45,3 +45,4 @@ export * from './schemas/delivery';
 export * from './schemas/procurement-pricing-analysis';
 export * from './lib/landed-cost';
 export * from './lib/audit-format';
+export * from './schemas/relations';

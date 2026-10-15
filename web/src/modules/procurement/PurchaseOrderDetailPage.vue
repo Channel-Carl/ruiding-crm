@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { ref, onMounted, computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -615,6 +616,7 @@ onMounted(() => {
             {{ row.remark || '-' }}
           </template>
         </el-table-column>
+      <RelatedQueryColumn entity-type="purchase_order_item" />
       </el-table>
     </div>
 
@@ -680,6 +682,7 @@ onMounted(() => {
             <el-button v-if="row.status === 'confirmed'" link type="danger" @click="handleReverseReceipt(row)">冲销</el-button>
           </template>
         </el-table-column>
+      <RelatedQueryColumn entity-type="goods_receipt" />
       </el-table>
     </div>
 

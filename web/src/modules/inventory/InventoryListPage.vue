@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -402,6 +403,7 @@ async function onVerifyBatch(id: number) {
                       </el-button>
                     </template>
                   </el-table-column>
+                <RelatedQueryColumn entity-type="inventory_item" />
                 </el-table>
               </div>
             </template>
@@ -433,6 +435,7 @@ async function onVerifyBatch(id: number) {
               <span style="color: #909399">{{ row.otherCount }}</span>
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="product" id-field="productId" />
         </el-table>
 
         <!-- Products expand to batch rows; each batch expands to its contract allocations. -->
@@ -477,6 +480,7 @@ async function onVerifyBatch(id: number) {
               </strong>
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="product" id-field="productId" />
         </el-table>
 
         <div v-if="activeTab === 'batch'" class="pagination-row">

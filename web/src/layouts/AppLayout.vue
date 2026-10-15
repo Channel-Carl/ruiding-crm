@@ -9,6 +9,7 @@ import type { SearchHit } from '@ruiding/shared';
 import { ASIDE_COLLAPSED_PX, ASIDE_EXPANDED_PX, gsap, motionDuration } from '../lib/motion';
 import { useAuthStore } from '../stores/auth';
 import AppNavMenu from './AppNavMenu.vue';
+import GlobalRelationsDialog from '../components/GlobalRelationsDialog.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -397,6 +398,7 @@ function onUserCommand(command: string) {
       </el-header>
       <el-main class="stage-main">
         <RouterView />
+        <GlobalRelationsDialog />
       </el-main>
     </el-container>
   </div>

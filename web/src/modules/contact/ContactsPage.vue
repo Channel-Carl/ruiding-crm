@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
@@ -648,6 +649,7 @@ function resetFilters() {
             <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip>
               <template #default="{ row }">{{ row.remark || '未填写' }}</template>
             </el-table-column>
+          <RelatedQueryColumn entity-type="contact" />
           </el-table>
           <div class="table-card__foot">
             <span class="table-card__total">共 {{ total }} 条</span>

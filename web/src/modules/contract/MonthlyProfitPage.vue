@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -261,6 +263,7 @@ async function save(status: MonthlyExpenseInput['status']) {
           @update:model-value="selectMonth"
         />
         <el-button :loading="loading" :icon="Refresh" @click="load">刷新</el-button>
+        <RelatedQueryButton v-if="report && (report.summary.contractCount || report.expense)" entity-type="monthly_profit" :entity-id="month" />
       </div>
     </header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
@@ -474,6 +477,7 @@ async function save(status: MonthlyExpenseInput['status']) {
               ></template
             ></el-table-column
           >
+        <RelatedQueryColumn v-if="auth.canView('contract')" entity-type="contract" />
         </el-table>
         <div class="table-footer">
           <span class="profit-note">{{

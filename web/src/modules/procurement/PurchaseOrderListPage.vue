@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import {
@@ -391,6 +392,7 @@ onMounted(() => {
           </template>
         </template>
       </el-table-column>
+    <RelatedQueryColumn entity-type="purchase_order" />
     </el-table>
 
     <!-- 分页 -->

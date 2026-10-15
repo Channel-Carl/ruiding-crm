@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ProductReviewPanel from '../../components/ProductReviewPanel.vue';
 import { useProductReview } from '../../composables/useProductReview';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -466,6 +467,7 @@ async function openDetail(row: ProductPublic) {
               </el-button>
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="product" />
         </el-table>
         <el-pagination
           v-if="total > 20"

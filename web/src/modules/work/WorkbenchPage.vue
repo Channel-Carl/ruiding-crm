@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 import { useRoute, useRouter } from 'vue-router';
@@ -941,6 +943,7 @@ watch(
                       </el-button>
                     </template>
                   </el-table-column>
+                <RelatedQueryColumn entity-type="task" />
                 </el-table>
                 <div class="table-card__foot">
                   <span class="table-card__total">共 {{ total }} 条记录</span>
@@ -1061,6 +1064,7 @@ watch(
                             有效推进
                           </el-tag>
                           <el-tag v-if="item.archivedAt" size="small" type="info" round>已归档</el-tag>
+<RelatedQueryButton entity-type="activity" :entity-id="item.id" />
                         </div>
                         <div v-if="canArchive" class="feed-actions">
                           <el-button

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
@@ -353,6 +354,7 @@ function goToDetail(id: number) {
               </template>
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="supplier" />
         </el-table>
 
         <div v-if="total > 0" class="pagination-bar">

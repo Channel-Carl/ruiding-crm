@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { InventoryMovementPublic } from '@ruiding/shared';
@@ -183,6 +184,7 @@ watch(
               {{ formatBeijingDateTime(row.createdAt) }}
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="inventory_movement" />
         </el-table>
 
         <div class="pagination-row">

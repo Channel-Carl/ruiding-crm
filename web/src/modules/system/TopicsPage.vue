@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
@@ -180,6 +181,7 @@ async function onMove() {
             <template #default="{ data }">
               <span class="tree-row">
                 <span class="tree-name">{{ data.name }}</span>
+<RelatedQueryButton entity-type="research_topic" :entity-id="data.id" />
                 <el-tag v-if="!data.isActive" size="small" type="info" effect="light">已停用</el-tag>
                 <span v-if="canEdit" class="actions">
                   <el-button link type="primary" @click.stop="onRename(data)">重命名</el-button>
