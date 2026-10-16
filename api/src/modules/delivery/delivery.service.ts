@@ -1,3 +1,4 @@
+import type { RequestOperationContext } from '../../lib/actor';
 import { DeliveryRepository } from '../../db/repositories/delivery.repository';
 import type {
   CancelDeliveryOrderInput,
@@ -30,39 +31,39 @@ export class DeliveryService {
     return this.repo.getDeliveryOptions(contractId);
   }
 
-  async createDeliveryOrder(input: CreateDeliveryOrderInput, creatorAccountId: number) {
-    return this.repo.createDeliveryOrder(input, creatorAccountId);
+  async createDeliveryOrder(input: CreateDeliveryOrderInput, context: RequestOperationContext) {
+    return this.repo.createDeliveryOrder(input, context);
   }
 
   async updateDeliveryOrder(
     id: number,
     input: UpdateDeliveryOrderInput,
-    actorAccountId: number,
+    context: RequestOperationContext,
   ) {
-    return this.repo.updateDeliveryOrder(id, input, actorAccountId);
+    return this.repo.updateDeliveryOrder(id, input, context);
   }
 
   async receiveDeliveryOrder(
     id: number,
     input: ReceiveDeliveryOrderInput,
-    actorAccountId: number,
+    context: RequestOperationContext,
   ) {
-    return this.repo.receiveDeliveryOrder(id, input, actorAccountId);
+    return this.repo.receiveDeliveryOrder(id, input, context);
   }
 
   async cancelDeliveryOrder(
     id: number,
     input: CancelDeliveryOrderInput,
-    actorAccountId: number,
+    context: RequestOperationContext,
   ) {
-    return this.repo.cancelDeliveryOrder(id, input, actorAccountId);
+    return this.repo.cancelDeliveryOrder(id, input, context);
   }
 
   async reverseDeliveryOrder(
     id: number,
     input: ReverseDeliveryOrderInput,
-    actorAccountId: number,
+    context: RequestOperationContext,
   ) {
-    return this.repo.reverseDeliveryOrder(id, input, actorAccountId);
+    return this.repo.reverseDeliveryOrder(id, input, context);
   }
 }

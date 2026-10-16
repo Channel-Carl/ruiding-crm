@@ -2,9 +2,16 @@ import { PERMISSION_MODULES, normalizeUsername, supportsModuleArchive } from '@r
 import { AppError } from '../../lib/errors';
 import { hashPassword, sha256Hex, timingSafeEqual } from '../../lib/crypto';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
-import { auditStatement, DEFAULT_SYSTEM_SETTINGS } from '../../db/transaction/audit-and-settings';
-import { isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
+import {
+  guardedAuditStatement,
+  DEFAULT_SYSTEM_SETTINGS,
+} from '../../db/transaction/audit-and-settings';
+import {
+  isGuardedAuditFailure,
+  isUniqueConstraintFailure,
+} from '../../db/transaction/guarded-batch';
 import { AccountRepository } from '../../db/repositories/account.repository';
+import { contractUndoBoundaryStatements } from '../../db/transaction/contract-undo-boundary';
 
 export class SetupService {
   constructor(private readonly db: D1Database) {}
@@ -118,47 +125,52 @@ export class SetupService {
       );
     }
 
-    const audit = auditStatement({
-      accountId: null,
+    const audit = guardedAuditStatement({
+      accountId: {
+        sql: '(SELECT id FROM account WHERE username_normalized = ? AND created_at = ?)',
+        params: [usernameNormalized, input.now],
+      },
       action: 'setup.admin',
       entityType: 'account',
-      entityId: null,
+      entityId: {
+        sql: '(SELECT id FROM account WHERE username_normalized = ? AND created_at = ?)',
+        params: [usernameNormalized, input.now],
+      },
       after: {
         username: input.username.trim(),
         displayName: input.displayName.trim(),
         isAdmin: true,
+        isActive: true,
+        credentialChanged: true,
+        requiresCredentialChange: false,
+        rowVersion: 1,
+        permissions: PERMISSION_MODULES.map((module) => ({
+          module,
+          canView: true,
+          canEdit: true,
+          canArchive: supportsModuleArchive(module),
+        })),
+        initializedSettingKeys: DEFAULT_SYSTEM_SETTINGS.map((setting) => setting.key),
       },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
     });
-    statements.push(
-      this.db
-        .prepare(
-          `INSERT INTO audit_log (
-            account_id, action, entity_type, entity_id, before_json, after_json, reason, request_id, ip_hash, created_at
-          )
-          SELECT a.id, ?, 'account', a.id, ?, ?, ?, ?, ?, ?
-          FROM account a
-          WHERE a.username_normalized = ? AND a.created_at = ?`,
-        )
-        .bind(
-          audit.params[1],
-          audit.params[4],
-          audit.params[5],
-          audit.params[6],
-          audit.params[7],
-          audit.params[8],
-          audit.params[9],
-          usernameNormalized,
-          input.now,
-        ),
-    );
+    // The guard observes the account INSERT, before permissions/settings change changes().
+    statements.splice(1, 0, this.db.prepare(audit.sql).bind(...audit.params));
+
+    const boundarySource = { accountId: null, requestId: input.requestId, ipHash: input.ipHash, createdAt: input.now };
+    statements.push(...contractUndoBoundaryStatements(this.db, boundarySource));
 
     try {
       await this.db.batch(statements);
     } catch (error) {
-      if (isUniqueConstraintFailure(error, 'account.username_normalized')) {
+      if (
+        isGuardedAuditFailure(error) ||
+        isUniqueConstraintFailure(error, 'account.username_normalized')
+      ) {
         throw new AppError(
           'ALREADY_INITIALIZED',
           '系统已经开通过了，请直接登录。如需重新开通请联系系统负责人。',

@@ -1,3 +1,4 @@
+import { opportunityStoredSnapshot } from '../../db/transaction/opportunity-audit';
 import {
   isBackwardStageMove,
   isLargeStageJump,
@@ -13,15 +14,16 @@ import {
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText, firstOrganizationUnitId } from '../../lib/form-defaults';
-import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import {
+  auditStatement,
+  guardedAuditStatement,
+  auditObjectSql,
+} from '../../db/transaction/audit-and-settings';
 import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import { escapeLike } from '../../lib/query';
 import { shanghaiToday } from '../../lib/payment-status';
 import type { AccountRow } from '../../db/repositories/account.repository';
-import {
-  isMissingNextAction,
-  sumLineAmounts,
-} from '../../lib/opportunity-math';
+import { isMissingNextAction, sumLineAmounts } from '../../lib/opportunity-math';
 import {
   opportunityOrderBy,
   OpportunityRepository,
@@ -30,6 +32,62 @@ import {
   type OpportunityRow,
   type StakeholderRow,
 } from '../../db/repositories/opportunity.repository';
+
+const OPPORTUNITY_RELATION_COLUMNS = {
+  opportunity_product: {
+    id: 'id',
+    opportunityId: 'opportunity_id',
+    productId: 'product_id',
+    quantity: 'quantity',
+    estimatedUnitPriceCents: 'estimated_unit_price_cents',
+    solutionRole: 'solution_role',
+    remark: 'remark',
+    createdAt: 'created_at',
+    updatedAt: 'updated_at',
+  },
+  opportunity_stakeholder: {
+    opportunityId: 'opportunity_id',
+    contactId: 'contact_id',
+    role: 'role',
+    influenceLevel: 'influence_level',
+    attitude: 'attitude',
+    remark: 'remark',
+    createdAt: 'created_at',
+    updatedAt: 'updated_at',
+  },
+  opportunity_competitor: {
+    id: 'id',
+    opportunityId: 'opportunity_id',
+    competitorName: 'competitor_name',
+    productText: 'product_text',
+    status: 'status',
+    strengths: 'strengths',
+    weaknesses: 'weaknesses',
+    remark: 'remark',
+    createdAt: 'created_at',
+    updatedAt: 'updated_at',
+  },
+  opportunity_stage_history: {
+    id: 'id',
+    opportunityId: 'opportunity_id',
+    fromStage: 'from_stage',
+    toStage: 'to_stage',
+    reason: 'reason',
+    changedByAccountId: 'changed_by_account_id',
+    changedAt: 'changed_at',
+  },
+} as const;
+type OpportunityRelation = keyof typeof OPPORTUNITY_RELATION_COLUMNS;
+function opportunityRelationSnapshot(table: OpportunityRelation) {
+  return auditObjectSql(
+    Object.fromEntries(
+      Object.entries(OPPORTUNITY_RELATION_COLUMNS[table]).map(([key, column]) => [
+        key,
+        { sql: `r.${column}` },
+      ]),
+    ),
+  );
+}
 
 interface ServiceBase {
   actor: AccountRow;
@@ -62,7 +120,9 @@ function monthWindow(nowIso: string) {
   const prevMonth = month === 1 ? 12 : month - 1;
   const prevStart = `${prevYear}-${pad2(prevMonth)}-01`;
   const prevEnd = `${prevYear}-${pad2(prevMonth)}-${pad2(new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate())}`;
-  const monthStartUtcIso = new Date(Date.parse(`${monthStart}T00:00:00Z`) - 8 * 60 * 60 * 1000).toISOString();
+  const monthStartUtcIso = new Date(
+    Date.parse(`${monthStart}T00:00:00Z`) - 8 * 60 * 60 * 1000,
+  ).toISOString();
   return { monthStart, monthEnd, prevStart, prevEnd, monthStartUtcIso };
 }
 
@@ -236,7 +296,11 @@ export class OpportunityService {
   private async resolveListItems(rows: OpportunityRow[]) {
     const orgIds = [...new Set(rows.map((row) => row.organization_unit_id))];
     const contactIds = [
-      ...new Set(rows.map((row) => row.primary_contact_id).filter((id): id is number => typeof id === 'number')),
+      ...new Set(
+        rows
+          .map((row) => row.primary_contact_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
     ];
     const ownerIds = [...new Set(rows.map((row) => row.owner_account_id))];
     const [orgNames, contactNames, ownerNames] = await Promise.all([
@@ -248,7 +312,9 @@ export class OpportunityService {
       ...toPublic(row),
       ...this.derive(row),
       organizationName: orgNames.get(row.organization_unit_id) ?? '',
-      primaryContactName: row.primary_contact_id ? contactNames.get(row.primary_contact_id) ?? null : null,
+      primaryContactName: row.primary_contact_id
+        ? (contactNames.get(row.primary_contact_id) ?? null)
+        : null,
       ownerName: ownerNames.get(row.owner_account_id) ?? '',
     }));
   }
@@ -278,16 +344,23 @@ export class OpportunityService {
   async stats(nowIso: string) {
     const repo = this.repo();
     const window = monthWindow(nowIso);
-    const [active, activePrev, monthExpected, monthExpectedPrev, distribution, wonMonth, lostMonth] =
-      await Promise.all([
-        repo.activeSummary(),
-        repo.activeSummaryAsOf(window.monthStartUtcIso, window.monthStart),
-        repo.expectedCloseSummary(window.monthStart, window.monthEnd, false),
-        repo.expectedCloseSummary(window.prevStart, window.prevEnd, true),
-        repo.trackingDistribution(),
-        repo.outcomeSummary('won'),
-        repo.outcomeSummary('lost'),
-      ]);
+    const [
+      active,
+      activePrev,
+      monthExpected,
+      monthExpectedPrev,
+      distribution,
+      wonMonth,
+      lostMonth,
+    ] = await Promise.all([
+      repo.activeSummary(),
+      repo.activeSummaryAsOf(window.monthStartUtcIso, window.monthStart),
+      repo.expectedCloseSummary(window.monthStart, window.monthEnd, false),
+      repo.expectedCloseSummary(window.prevStart, window.prevEnd, true),
+      repo.trackingDistribution(),
+      repo.outcomeSummary('won'),
+      repo.outcomeSummary('lost'),
+    ]);
     const presets = [...TRACKING_STRIP_PRESETS];
     const byLabel = new Map(distribution.map((row) => [row.label, row]));
     const buckets: OpportunityTrackingBucket[] = presets.map((label) => ({
@@ -304,11 +377,26 @@ export class OpportunityService {
         otherAmountCents += row.amountCents;
       }
     }
-    buckets.push({ label: TRACKING_WON, count: wonMonth.count, amountCents: wonMonth.amountCents, kind: 'won' });
-    buckets.push({ label: TRACKING_LOST, count: lostMonth.count, amountCents: lostMonth.amountCents, kind: 'lost' });
+    buckets.push({
+      label: TRACKING_WON,
+      count: wonMonth.count,
+      amountCents: wonMonth.amountCents,
+      kind: 'won',
+    });
+    buckets.push({
+      label: TRACKING_LOST,
+      count: lostMonth.count,
+      amountCents: lostMonth.amountCents,
+      kind: 'lost',
+    });
     const byPreset = new Map(buckets.map((bucket) => [bucket.label, bucket]));
     const tracking = TRACKING_STATUS_PRESETS.map((label) => byPreset.get(label)!);
-    tracking.push({ label: TRACKING_OTHER_LABEL, count: otherCount, amountCents: otherAmountCents, kind: 'other' });
+    tracking.push({
+      label: TRACKING_OTHER_LABEL,
+      count: otherCount,
+      amountCents: otherAmountCents,
+      kind: 'other',
+    });
     return {
       activeCount: active.count,
       activeCountPrev: activePrev.count,
@@ -393,8 +481,7 @@ export class OpportunityService {
       remark?: string | null;
     },
   ) {
-    const organizationUnitId =
-      input.organizationUnitId ?? (await firstOrganizationUnitId(this.db));
+    const organizationUnitId = input.organizationUnitId ?? (await firstOrganizationUnitId(this.db));
     const title = defaultText(input.title, '未命名销售机会');
     const source = input.source ?? 'other';
     const stage = input.stage ?? 'lead';
@@ -434,7 +521,7 @@ export class OpportunityService {
       input.probabilityOverrideReason,
     );
 
-    const insertResult = await this.db
+    const insert = this.db
       .prepare(
         `INSERT INTO opportunity (
            previous_opportunity_id, organization_unit_id, primary_contact_id, title,
@@ -473,29 +560,40 @@ export class OpportunityService {
         lostReason,
         input.now,
         input.now,
-      )
-      .run();
-    const id = Number(insertResult.meta.last_row_id);
-    const historyInsert = this.db
-      .prepare(
-        `INSERT INTO opportunity_stage_history (opportunity_id, from_stage, to_stage, changed_by_account_id, changed_at)
-         VALUES (?, NULL, ?, ?, ?)`,
-      )
-      .bind(id, stage, input.actor.id, input.now);
+      );
+    const operationId = crypto.randomUUID();
     const createAudit = auditStatement({
       accountId: input.actor.id,
       action: 'opportunity.create',
       entityType: 'opportunity',
-      entityId: id,
-      after: { title, stage },
+      entityId: { sql: 'o.id', params: [] },
+      after: opportunityStoredSnapshot(),
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      metadata: { operationId },
+      rowSource: { sql: 'FROM opportunity o WHERE o.id = last_insert_rowid()', params: [] },
     });
-    await this.db.batch([
-      historyInsert,
+    const historyInsert = this.db
+      .prepare(
+        `INSERT INTO opportunity_stage_history (opportunity_id, from_stage, to_stage, changed_by_account_id, changed_at)
+      VALUES ((SELECT entity_id FROM audit_log WHERE id = last_insert_rowid() AND action = 'opportunity.create'), NULL, ?, ?, ?)`,
+      )
+      .bind(stage, input.actor.id, input.now);
+    const results = await this.db.batch([
+      insert,
       this.db.prepare(createAudit.sql).bind(...createAudit.params),
+      historyInsert,
+      this.relationAudit(
+        input,
+        'opportunity_stage_history',
+        'create',
+        operationId,
+        'r.id = last_insert_rowid() AND changes()=1',
+        [],
+      ),
     ]);
+    const id = Number(results[0]!.meta.last_row_id);
     return this.get(id, input.now);
   }
 
@@ -560,7 +658,9 @@ export class OpportunityService {
     // Tracking status ? outcome sync (slice-06 ??3.1): saving a preset label must
     // keep status/won/lost fields consistent without bypassing the DB CHECKs.
     const nextBlocker =
-      input.currentBlocker === undefined ? current.current_blocker : input.currentBlocker?.trim() || null;
+      input.currentBlocker === undefined
+        ? current.current_blocker
+        : input.currentBlocker?.trim() || null;
     let outcomeSql = '';
     const outcomeBinds: unknown[] = [];
     if (input.currentBlocker !== undefined) {
@@ -578,7 +678,8 @@ export class OpportunityService {
           );
         }
         if (current.status !== 'won') {
-          outcomeSql = ', status = ?, won_date = ?, lost_date = NULL, lost_reason = NULL, hold_reason = NULL, resume_date = NULL';
+          outcomeSql =
+            ', status = ?, won_date = ?, lost_date = NULL, lost_reason = NULL, hold_reason = NULL, resume_date = NULL';
           outcomeBinds.push('won', shanghaiToday(input.now));
         }
       } else if (nextBlocker === TRACKING_LOST) {
@@ -595,7 +696,8 @@ export class OpportunityService {
           );
         }
         if (current.status !== 'lost') {
-          outcomeSql = ', status = ?, lost_date = ?, lost_reason = ?, won_date = NULL, hold_reason = NULL, resume_date = NULL';
+          outcomeSql =
+            ', status = ?, lost_date = ?, lost_reason = ?, won_date = NULL, hold_reason = NULL, resume_date = NULL';
           outcomeBinds.push('lost', shanghaiToday(input.now), input.lostReason ?? 'other');
         } else if (input.lostReason !== undefined && input.lostReason !== current.lost_reason) {
           outcomeSql = ', lost_reason = ?';
@@ -610,7 +712,10 @@ export class OpportunityService {
     }
 
     const nextOrg = input.organizationUnitId ?? current.organization_unit_id;
-    if (input.organizationUnitId !== undefined && input.organizationUnitId !== current.organization_unit_id) {
+    if (
+      input.organizationUnitId !== undefined &&
+      input.organizationUnitId !== current.organization_unit_id
+    ) {
       const org = await this.db
         .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
         .bind(nextOrg)
@@ -639,7 +744,9 @@ export class OpportunityService {
     );
     let nextAmount = input.amountCents ?? current.amount_cents;
     let nextOverrideReason =
-      input.amountOverrideReason === undefined ? current.amount_override_reason : input.amountOverrideReason;
+      input.amountOverrideReason === undefined
+        ? current.amount_override_reason
+        : input.amountOverrideReason;
     if (products.length > 0 && input.amountOverrideReason === null) {
       // Explicitly clearing the override snaps the amount back to the product total.
       nextAmount = productSum;
@@ -665,7 +772,7 @@ export class OpportunityService {
       );
     }
 
-    const updateResult = await this.db
+    const update = this.db
       .prepare(
         `UPDATE opportunity SET
            title = ?, owner_account_id = ?, amount_cents = ?, amount_override_reason = ?,
@@ -682,7 +789,9 @@ export class OpportunityService {
         input.ownerAccountId ?? current.owner_account_id,
         nextAmount,
         nextOverrideReason,
-        input.expectedCloseDate === undefined ? current.expected_close_date : input.expectedCloseDate,
+        input.expectedCloseDate === undefined
+          ? current.expected_close_date
+          : input.expectedCloseDate,
         nextProbability,
         input.probabilityOverrideReason === undefined
           ? current.probability_override_reason
@@ -692,11 +801,15 @@ export class OpportunityService {
         input.nextActionSummary === undefined
           ? current.next_action_summary
           : input.nextActionSummary?.trim() || null,
-        input.nextActionDueDate === undefined ? current.next_action_due_date : input.nextActionDueDate,
+        input.nextActionDueDate === undefined
+          ? current.next_action_due_date
+          : input.nextActionDueDate,
         input.primaryContactId === undefined ? current.primary_contact_id : input.primaryContactId,
         input.projectName === undefined ? current.project_name : input.projectName?.trim() || null,
         input.projectCode === undefined ? current.project_code : input.projectCode?.trim() || null,
-        input.fundingSource === undefined ? current.funding_source : input.fundingSource?.trim() || null,
+        input.fundingSource === undefined
+          ? current.funding_source
+          : input.fundingSource?.trim() || null,
         input.sourceLabel === undefined ? current.source_label : input.sourceLabel?.trim() || null,
         input.source ?? current.source,
         input.remark === undefined ? current.remark : input.remark?.trim() || null,
@@ -705,53 +818,51 @@ export class OpportunityService {
         input.now,
         input.id,
         input.rowVersion,
-      )
-      .run();
-    if ((updateResult.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.writeAudit({
-      actor: input.actor,
-      action: 'opportunity.update',
-      entityId: current.id,
-      before: { title: current.title, amountCents: current.amount_cents },
-      after: {
-        title: input.title === undefined ? current.title : input.title.trim(),
-        amountCents: nextAmount,
-        currentBlocker: nextBlocker,
-      },
-      reason: null,
-      now: input.now,
-      requestId: input.requestId,
-      ipHash: input.ipHash,
-    });
-    return this.get(input.id, input.now);
-  }
-
-  private async writeAudit(input: {
-    actor: AccountRow;
-    action: string;
-    entityId: number;
-    before?: unknown;
-    after?: unknown;
-    reason: string | null;
-    now: string;
-    requestId: string;
-    ipHash: string | null;
-  }) {
-    const statement = auditStatement({
+      );
+    const audit = guardedAuditStatement({
       accountId: input.actor.id,
-      action: input.action,
+      action: 'opportunity.update',
       entityType: 'opportunity',
-      entityId: input.entityId,
-      before: input.before,
-      after: input.after,
-      reason: input.reason,
+      entityId: current.id,
+      before: toPublic(current),
+      after: opportunityStoredSnapshot(),
+      reason: null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity o ON o.id = ?',
+        params: [input.id],
+      },
     });
-    await this.db.prepare(statement.sql).bind(...statement.params).run();
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
+    return this.get(input.id, input.now);
+  }
+
+  private relationAudit(
+    input: ServiceBase,
+    table: OpportunityRelation,
+    action: 'create' | 'remove',
+    operationId: string,
+    where: string,
+    params: unknown[],
+  ) {
+    const statement = auditStatement({
+      accountId: input.actor.id,
+      action: `${table}.${action}`,
+      entityType: table,
+      entityId: table === 'opportunity_stakeholder' ? null : { sql: 'r.id', params: [] },
+      before: action === 'remove' ? opportunityRelationSnapshot(table) : undefined,
+      after: action === 'create' ? opportunityRelationSnapshot(table) : undefined,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { causedByOperationId: operationId },
+      rowSource: { sql: `FROM ${table} r WHERE ${where}`, params },
+    });
+    return this.db.prepare(statement.sql).bind(...statement.params);
   }
 
   private async loadOpen(id: number, rowVersion: number): Promise<OpportunityRow> {
@@ -790,10 +901,13 @@ export class OpportunityService {
       );
     }
     if (
-      (isBackwardStageMove(fromStage, input.toStage) || isLargeStageJump(fromStage, input.toStage)) &&
+      (isBackwardStageMove(fromStage, input.toStage) ||
+        isLargeStageJump(fromStage, input.toStage)) &&
       !input.reason?.trim()
     ) {
-      throw new AppError('VALIDATION_ERROR', '阶段回退或一次跳过多级时，请填写原因', { reason: '必填' });
+      throw new AppError('VALIDATION_ERROR', '阶段回退或一次跳过多级时，请填写原因', {
+        reason: '必填',
+      });
     }
     const nextProbability = this.validateProbability(
       input.toStage,
@@ -810,7 +924,10 @@ export class OpportunityService {
         .bind(
           input.toStage,
           nextProbability,
-          input.probabilityOverrideReason ?? (nextProbability === STAGE_DEFAULT_PROBABILITY[input.toStage] ? null : current.probability_override_reason),
+          input.probabilityOverrideReason ??
+            (nextProbability === STAGE_DEFAULT_PROBABILITY[input.toStage]
+              ? null
+              : current.probability_override_reason),
           input.now,
           input.now,
           input.id,
@@ -828,17 +945,32 @@ export class OpportunityService {
       action: 'opportunity.change_stage',
       entityType: 'opportunity',
       entityId: current.id,
-      before: { stage: fromStage, winProbability: current.win_probability },
-      after: { stage: input.toStage, winProbability: nextProbability },
+      before: toPublic(current),
+      after: opportunityStoredSnapshot(),
       reason: input.reason ?? null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
-      guards: [{ table: 'opportunity', id: current.id, expectedRowVersion: input.rowVersion }],
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity o ON o.id = ?',
+        params: [input.id],
+      },
     });
-    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    statements.splice(1, 0, this.db.prepare(audit.sql).bind(...audit.params));
+    statements.push(
+      this.relationAudit(
+        input,
+        'opportunity_stage_history',
+        'create',
+        audit.operationId,
+        'r.id=last_insert_rowid() AND changes()=1',
+        [],
+      ),
+    );
     const results = await runGuardedBatch(this.db, statements);
-    if ((results[1]?.meta.changes ?? 0) === 0) {
+    if ((results[0]?.meta.changes ?? 0) === 0) {
       throw new AppError('INTERNAL_ERROR', '阶段没有改成功，请刷新后再试');
     }
     return this.get(input.id, input.now);
@@ -857,7 +989,7 @@ export class OpportunityService {
       auditAfter: Record<string, unknown>;
     },
   ) {
-    void (await this.loadOpen(input.id, input.rowVersion));
+    const current = await this.loadOpen(input.id, input.rowVersion);
     const statements = [
       this.db
         .prepare(
@@ -868,17 +1000,23 @@ export class OpportunityService {
     ];
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
-      action: String(input.auditAfter.action),
+      action: `opportunity.${String(input.auditAfter.action)}`,
       entityType: 'opportunity',
-      entityId: input.id,
-      before: { statusBefore: true },
-      after: input.auditAfter,
+      entityId: current.id,
+      before: toPublic(current),
+      after: opportunityStoredSnapshot(),
+      reason: null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
-      guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity o ON o.id = ?',
+        params: [input.id],
+      },
     });
-    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    statements.splice(1, 0, this.db.prepare(audit.sql).bind(...audit.params));
     await runGuardedBatch(this.db, statements);
     return this.get(input.id, input.now);
   }
@@ -898,7 +1036,12 @@ export class OpportunityService {
       },
       fieldSql:
         'status = ?, won_date = ?, lost_date = ?, lost_reason = ?, hold_reason = ?, resume_date = ?, current_blocker = ?, last_meaningful_activity_at = ?',
-      auditAfter: { action: 'win', status: 'won', wonDate: input.wonDate, currentBlocker: TRACKING_WON },
+      auditAfter: {
+        action: 'win',
+        status: 'won',
+        wonDate: input.wonDate,
+        currentBlocker: TRACKING_WON,
+      },
     });
   }
 
@@ -929,7 +1072,12 @@ export class OpportunityService {
   }
 
   async hold(
-    input: ServiceBase & { id: number; rowVersion: number; holdReason: string; resumeDate?: string | null },
+    input: ServiceBase & {
+      id: number;
+      rowVersion: number;
+      holdReason: string;
+      resumeDate?: string | null;
+    },
   ) {
     return this.outcomeUpdate({
       ...input,
@@ -977,15 +1125,21 @@ export class OpportunityService {
       accountId: input.actor.id,
       action: 'opportunity.resume',
       entityType: 'opportunity',
-      entityId: input.id,
-      before: { status: current.status },
-      after: { status: 'open' },
+      entityId: current.id,
+      before: toPublic(current),
+      after: opportunityStoredSnapshot(),
+      reason: null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
-      guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity o ON o.id = ?',
+        params: [input.id],
+      },
     });
-    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    statements.splice(1, 0, this.db.prepare(audit.sql).bind(...audit.params));
     await runGuardedBatch(this.db, statements);
     return this.get(input.id, input.now);
   }
@@ -1030,37 +1184,52 @@ export class OpportunityService {
         input.now,
         input.now,
       );
-    await this.db.batch([insertNew]);
-    const newRow = await this.db
-      .prepare('SELECT * FROM opportunity WHERE previous_opportunity_id = ? ORDER BY id DESC LIMIT 1')
-      .bind(original.id)
-      .first<OpportunityRow>();
-    const newId = newRow?.id ?? 0;
-    const historyInsert = this.db
-      .prepare(
-        `INSERT INTO opportunity_stage_history (opportunity_id, from_stage, to_stage, reason, changed_by_account_id, changed_at)
-         VALUES (?, NULL, 'lead', ?, ?, ?)`,
-      )
-      .bind(newId, input.reason, input.actor.id, input.now);
-    const reopenAudit = auditStatement({
+    const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'opportunity.reopen',
       entityType: 'opportunity',
-      entityId: original.id,
-      after: { newOpportunityId: newId },
+      entityId: { sql: 'o.id', params: [] },
+      after: opportunityStoredSnapshot(),
       reason: input.reason,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [{ table: 'opportunity', id: original.id, expectedRowVersion: input.rowVersion }],
+      requireCondition: {
+        sql: "changes() = 1 AND EXISTS (SELECT 1 FROM opportunity WHERE id = ? AND status IN ('won','lost'))",
+        params: [original.id],
+      },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity o ON o.id = last_insert_rowid()',
+        params: [],
+      },
     });
-    await this.db.batch([
+    const historyInsert = this.db
+      .prepare(
+        `INSERT INTO opportunity_stage_history (opportunity_id, from_stage, to_stage, reason, changed_by_account_id, changed_at)
+      VALUES ((SELECT entity_id FROM audit_log WHERE id = last_insert_rowid() AND action = 'opportunity.reopen'), NULL, 'lead', ?, ?, ?)`,
+      )
+      .bind(input.reason, input.actor.id, input.now);
+    const results = await runGuardedBatch(this.db, [
+      insertNew,
+      this.db.prepare(audit.sql).bind(...audit.params),
       historyInsert,
-      this.db.prepare(reopenAudit.sql).bind(...reopenAudit.params),
+      this.relationAudit(
+        input,
+        'opportunity_stage_history',
+        'create',
+        audit.operationId,
+        'r.id=last_insert_rowid() AND changes()=1',
+        [],
+      ),
     ]);
+    const newId = Number(results[0]!.meta.last_row_id);
     return this.get(newId, input.now);
   }
 
-  async archive(input: ServiceBase & { id: number; rowVersion: number; restore: boolean; reason: string }) {
+  async archive(
+    input: ServiceBase & { id: number; rowVersion: number; restore: boolean; reason: string },
+  ) {
     const current = await this.repo().findById(input.id);
     if (!current) {
       throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
@@ -1068,7 +1237,7 @@ export class OpportunityService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE opportunity SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
@@ -1079,22 +1248,26 @@ export class OpportunityService {
         input.now,
         input.id,
         input.rowVersion,
-      )
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.writeAudit({
-      actor: input.actor,
+      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
       action: input.restore ? 'opportunity.restore' : 'opportunity.archive',
+      entityType: 'opportunity',
       entityId: current.id,
-      before: { archivedAt: current.archived_at },
-      after: { archivedAt: input.restore ? null : input.now },
+      before: toPublic(current),
+      after: opportunityStoredSnapshot(),
       reason: input.reason,
-      now: input.now,
       requestId: input.requestId,
       ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity o ON o.id = ?',
+        params: [input.id],
+      },
     });
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.get(input.id, input.now);
   }
 
@@ -1121,7 +1294,10 @@ export class OpportunityService {
     const seen = new Set<number>();
     for (const item of input.items) {
       if (seen.has(item.productId)) {
-        throw new AppError('OPPORTUNITY_PRODUCT_DUPLICATE', '产品方案里有重复产品，请去掉重复项后再保存');
+        throw new AppError(
+          'OPPORTUNITY_PRODUCT_DUPLICATE',
+          '产品方案里有重复产品，请去掉重复项后再保存',
+        );
       }
       seen.add(item.productId);
       const product = await this.db
@@ -1143,7 +1319,16 @@ export class OpportunityService {
     // Amount follows the replacement unless an explicit override stays in place.
     const keepManual = current.amount_override_reason !== null;
     const nextAmount = keepManual ? current.amount_cents : newTotal;
+    const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [
+      this.relationAudit(
+        input,
+        'opportunity_product',
+        'remove',
+        operationId,
+        'r.opportunity_id = ?',
+        [input.id],
+      ),
       this.db.prepare('DELETE FROM opportunity_product WHERE opportunity_id = ?').bind(input.id),
     ];
     for (const item of input.items) {
@@ -1164,6 +1349,16 @@ export class OpportunityService {
             input.now,
           ),
       );
+      statements.push(
+        this.relationAudit(
+          input,
+          'opportunity_product',
+          'create',
+          operationId,
+          'r.id = last_insert_rowid() AND changes() = 1',
+          [],
+        ),
+      );
     }
     statements.push(
       this.db
@@ -1178,11 +1373,16 @@ export class OpportunityService {
       action: 'opportunity.products',
       entityType: 'opportunity',
       entityId: input.id,
-      before: { amountCents: current.amount_cents },
-      after: { amountCents: nextAmount, productCount: input.items.length },
+      before: { amountCents: current.amount_cents, rowVersion: current.row_version },
+      after: { amountCents: nextAmount, rowVersion: current.row_version + 1 },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      metadata: { operationId },
+      requireCondition: {
+        sql: `EXISTS (SELECT 1 FROM opportunity WHERE id = ? AND archived_at IS NULL) AND NOT EXISTS (SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS (SELECT 1 FROM product WHERE id=requested.value AND is_active=1))`,
+        params: [input.id, JSON.stringify(input.items.map((item) => item.productId))],
+      },
       guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
@@ -1222,8 +1422,19 @@ export class OpportunityService {
         throw new AppError('NOT_FOUND', '所选联系人不存在，请重新选择相关人员');
       }
     }
+    const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [
-      this.db.prepare('DELETE FROM opportunity_stakeholder WHERE opportunity_id = ?').bind(input.id),
+      this.relationAudit(
+        input,
+        'opportunity_stakeholder',
+        'remove',
+        operationId,
+        'r.opportunity_id = ?',
+        [input.id],
+      ),
+      this.db
+        .prepare('DELETE FROM opportunity_stakeholder WHERE opportunity_id = ?')
+        .bind(input.id),
     ];
     for (const item of input.items) {
       for (const role of [...new Set(item.roles)]) {
@@ -1244,6 +1455,16 @@ export class OpportunityService {
               input.now,
             ),
         );
+        statements.push(
+          this.relationAudit(
+            input,
+            'opportunity_stakeholder',
+            'create',
+            operationId,
+            'r.opportunity_id = ? AND r.contact_id = ? AND r.role = ? AND changes() = 1',
+            [input.id, item.contactId, role],
+          ),
+        );
       }
     }
     statements.push(
@@ -1258,10 +1479,16 @@ export class OpportunityService {
       action: 'opportunity.stakeholders',
       entityType: 'opportunity',
       entityId: input.id,
-      after: { count: input.items.length },
+      before: { rowVersion: current.row_version },
+      after: { rowVersion: current.row_version + 1 },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      metadata: { operationId },
+      requireCondition: {
+        sql: `EXISTS (SELECT 1 FROM opportunity WHERE id = ? AND archived_at IS NULL) AND NOT EXISTS (SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS (SELECT 1 FROM contact WHERE id=requested.value AND archived_at IS NULL))`,
+        params: [input.id, JSON.stringify(input.items.map((item) => item.contactId))],
+      },
       guards: [{ table: 'opportunity', id: input.id, expectedRowVersion: input.rowVersion }],
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
@@ -1287,10 +1514,10 @@ export class OpportunityService {
     if (!current || current.archived_at) {
       throw new AppError('NOT_FOUND', '找不到这个销售机会。请返回列表刷新后再打开。');
     }
-    const result = await this.db
+    const insert = this.db
       .prepare(
         `INSERT INTO opportunity_competitor (opportunity_id, competitor_name, product_text, status, strengths, weaknesses, remark, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM opportunity WHERE id = ? AND archived_at IS NULL)`,
       )
       .bind(
         input.id,
@@ -1302,19 +1529,26 @@ export class OpportunityService {
         input.remark ?? null,
         input.now,
         input.now,
-      )
-      .run();
-    const competitorId = Number(result.meta.last_row_id);
-    await this.writeAudit({
-      actor: input.actor,
-      action: 'opportunity.competitor_add',
-      entityId: input.id,
-      after: { competitorId, name: input.competitorName.trim() },
-      reason: null,
-      now: input.now,
+        input.id,
+      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity_competitor.create',
+      entityType: 'opportunity_competitor',
+      entityId: { sql: 'r.id', params: [] },
+      after: opportunityRelationSnapshot('opportunity_competitor'),
       requestId: input.requestId,
       ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes()=1', params: [] },
+      metadata: { affectedEntities: [{ entityType: 'opportunity', entityId: input.id }] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity_competitor r ON r.id=last_insert_rowid()',
+        params: [],
+      },
     });
+    await runGuardedBatch(this.db, [insert, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.get(input.id, input.now);
   }
 
@@ -1337,11 +1571,11 @@ export class OpportunityService {
     if (!existing) {
       throw new AppError('NOT_FOUND', '找不到这条竞品记录。请刷新后再试。');
     }
-    await this.db
+    const update = this.db
       .prepare(
         `UPDATE opportunity_competitor SET competitor_name = ?, product_text = ?, status = ?,
            strengths = ?, weaknesses = ?, remark = ?, updated_at = ?
-         WHERE id = ? AND opportunity_id = ?`,
+         WHERE id = ? AND opportunity_id = ? AND competitor_name IS ? AND product_text IS ? AND status IS ? AND strengths IS ? AND weaknesses IS ? AND remark IS ? AND EXISTS(SELECT 1 FROM opportunity WHERE id = ? AND archived_at IS NULL)`,
       )
       .bind(
         input.competitorName ?? existing.competitor_name,
@@ -1353,19 +1587,33 @@ export class OpportunityService {
         input.now,
         input.competitorId,
         input.id,
-      )
-      .run();
-    await this.writeAudit({
-      actor: input.actor,
-      action: 'opportunity.competitor_update',
-      entityId: input.id,
-      before: { competitorId: existing.id, status: existing.status },
-      after: { competitorId: existing.id, status: input.status ?? existing.status },
-      reason: null,
-      now: input.now,
+        existing.competitor_name,
+        existing.product_text,
+        existing.status,
+        existing.strengths,
+        existing.weaknesses,
+        existing.remark,
+        input.id,
+      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'opportunity_competitor.update',
+      entityType: 'opportunity_competitor',
+      entityId: input.competitorId,
+      before: toPublicCompetitor(existing),
+      after: opportunityRelationSnapshot('opportunity_competitor'),
       requestId: input.requestId,
       ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes()=1', params: [] },
+      metadata: { affectedEntities: [{ entityType: 'opportunity', entityId: input.id }] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity_competitor r ON r.id=?',
+        params: [input.competitorId],
+      },
     });
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.get(input.id, input.now);
   }
 
@@ -1377,21 +1625,40 @@ export class OpportunityService {
     if (!existing) {
       throw new AppError('NOT_FOUND', '找不到这条竞品记录。请刷新后再试。');
     }
-    const deleteAudit = auditStatement({
+    const deleteAudit = guardedAuditStatement({
       accountId: input.actor.id,
-      action: 'opportunity.competitor_delete',
-      entityType: 'opportunity',
-      entityId: input.id,
-      before: { competitorId: existing.id, name: existing.competitor_name },
+      action: 'opportunity_competitor.remove',
+      entityType: 'opportunity_competitor',
+      entityId: input.competitorId,
+      before: opportunityRelationSnapshot('opportunity_competitor'),
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: {
+        sql: 'r.opportunity_id = ? AND r.competitor_name IS ? AND r.product_text IS ? AND r.status IS ? AND r.strengths IS ? AND r.weaknesses IS ? AND r.remark IS ? AND EXISTS(SELECT 1 FROM opportunity WHERE id = ? AND archived_at IS NULL)',
+        params: [
+          input.id,
+          existing.competitor_name,
+          existing.product_text,
+          existing.status,
+          existing.strengths,
+          existing.weaknesses,
+          existing.remark,
+          input.id,
+        ],
+      },
+      metadata: { affectedEntities: [{ entityType: 'opportunity', entityId: input.id }] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN opportunity_competitor r ON r.id=?',
+        params: [input.competitorId],
+      },
     });
-    await this.db.batch([
-      this.db
-        .prepare('DELETE FROM opportunity_competitor WHERE id = ? AND opportunity_id = ?')
-        .bind(input.competitorId, input.id),
+    await runGuardedBatch(this.db, [
       this.db.prepare(deleteAudit.sql).bind(...deleteAudit.params),
+      this.db
+        .prepare('DELETE FROM opportunity_competitor WHERE id=? AND opportunity_id=?')
+        .bind(input.competitorId, input.id),
     ]);
     return this.get(input.id, input.now);
   }

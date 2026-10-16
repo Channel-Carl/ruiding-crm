@@ -1,3 +1,8 @@
+import {
+  auditObjectSql,
+  auditStatement,
+  type AuditSource,
+} from '../db/transaction/audit-and-settings';
 import type { JobName, JobRunStatus } from '@ruiding/shared';
 import { JOB_NAMES } from '@ruiding/shared';
 import { JobRunRepository } from '../db/repositories/job-run.repository';
@@ -33,6 +38,7 @@ type JobStats = {
 
 type CronContext = {
   db: D1Database;
+  auditSource: AuditSource;
   nowIso: string;
   today: string;
   warrantyDays: number;
@@ -117,19 +123,24 @@ async function loadPaymentRecipients(db: D1Database): Promise<Set<number>> {
   return new Set(rows.results.map((row) => row.id));
 }
 
-async function buildContext(db: D1Database, nowIso: string): Promise<CronContext> {
+async function buildContext(
+  db: D1Database,
+  nowIso: string,
+  auditSource: AuditSource,
+): Promise<CronContext> {
   const [warrantyRaw, taskDueRaw] = await Promise.all([
     readSetting(db, 'notification.warranty_days'),
     readSetting(db, 'notification.task_due_days'),
   ]);
   return {
     db,
+    auditSource,
     nowIso,
     today: shanghaiToday(nowIso),
     warrantyDays: parsePositiveInt(warrantyRaw, 30),
     taskDueDays: parsePositiveInt(taskDueRaw, 0),
-    notifications: new NotificationService(db),
-    notificationRepo: new NotificationRepository(db),
+    notifications: new NotificationService(db, auditSource),
+    notificationRepo: new NotificationRepository(db, auditSource),
   };
 }
 
@@ -806,30 +817,49 @@ async function runMaintenanceCleanupJob(ctx: CronContext): Promise<JobStats> {
   const failedLoginCutoff = addUtcDays(ctx.nowIso, -30);
   const successLoginCutoff = addUtcDays(ctx.nowIso, -7);
 
+  const cleanup = async (
+    category: 'session' | 'login_attempt',
+    predicate: string,
+    params: string[],
+    cutoffs: Record<string, string>,
+  ) => {
+    const audit = auditStatement({
+      ...ctx.auditSource,
+      action: 'maintenance.cleanup',
+      entityType: 'job_run',
+      entityId: ctx.auditSource.metadata!.jobRunId!,
+      after: auditObjectSql({
+        category: { sql: '?', params: [category] },
+        affectedCount: { sql: 'COUNT(*)' },
+        ...Object.fromEntries(
+          Object.entries(cutoffs).map(([key, value]) => [key, { sql: '?', params: [value] }]),
+        ),
+      }),
+      rowSource: { sql: `FROM ${category} WHERE ${predicate}`, params },
+    });
+    const results = await ctx.db.batch([
+      ctx.db.prepare(audit.sql).bind(...audit.params),
+      ctx.db.prepare(`DELETE FROM ${category} WHERE ${predicate}`).bind(...params),
+    ]);
+    stats.processedCount += results[1]!.meta.changes;
+  };
   try {
-    const sessions = await ctx.db
-      .prepare(
-        `DELETE FROM session
-         WHERE expires_at < ?
-            OR (revoked_at IS NOT NULL AND revoked_at < ?)`,
-      )
-      .bind(sessionCutoff, sessionCutoff)
-      .run();
-    stats.processedCount += sessions.meta?.changes ?? 0;
+    await cleanup(
+      'session',
+      'expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)',
+      [sessionCutoff, sessionCutoff],
+      { expiredBefore: sessionCutoff, revokedBefore: sessionCutoff },
+    );
   } catch (error) {
     recordError(stats, 'session_cleanup', error);
   }
-
   try {
-    const attempts = await ctx.db
-      .prepare(
-        `DELETE FROM login_attempt
-         WHERE (succeeded = 0 AND attempted_at < ?)
-            OR (succeeded = 1 AND attempted_at < ?)`,
-      )
-      .bind(failedLoginCutoff, successLoginCutoff)
-      .run();
-    stats.processedCount += attempts.meta?.changes ?? 0;
+    await cleanup(
+      'login_attempt',
+      '(succeeded = 0 AND attempted_at < ?) OR (succeeded = 1 AND attempted_at < ?)',
+      [failedLoginCutoff, successLoginCutoff],
+      { failedBefore: failedLoginCutoff, successBefore: successLoginCutoff },
+    );
   } catch (error) {
     recordError(stats, 'login_attempt_cleanup', error);
   }
@@ -846,14 +876,39 @@ const JOB_RUNNERS: Record<JobName, (ctx: CronContext) => Promise<JobStats>> = {
   maintenance_cleanup: runMaintenanceCleanupJob,
 };
 
-export async function dispatchCronJobs(env: Env, scheduledTime: number): Promise<void> {
+export async function dispatchCronJobs(
+  env: Env,
+  scheduledTime: number,
+  triggerSource?: AuditSource,
+): Promise<void> {
   const nowIso = new Date(scheduledTime).toISOString();
   const scheduledFor = nowIso;
-  const ctx = await buildContext(env.DB, nowIso);
-  const jobRuns = new JobRunRepository(env.DB);
+  let triggerOperationId: string | undefined;
+  if (triggerSource) {
+    const trigger = auditStatement({
+      ...triggerSource,
+      action: 'cron.trigger',
+      entityType: 'system',
+      entityId: null,
+      after: { scheduledFor },
+    });
+    await env.DB.prepare(trigger.sql)
+      .bind(...trigger.params)
+      .run();
+    triggerOperationId = trigger.operationId;
+  }
 
   for (const jobName of JOB_NAMES) {
     const startedAt = new Date().toISOString();
+    const operationId = crypto.randomUUID();
+    const source: AuditSource = {
+      accountId: triggerSource?.accountId ?? null,
+      requestId: triggerSource?.requestId ?? `scheduled:${scheduledFor}`,
+      ipHash: triggerSource?.ipHash ?? null,
+      createdAt: startedAt,
+      metadata: { operationId, causedByOperationId: triggerOperationId },
+    };
+    const jobRuns = new JobRunRepository(env.DB, source);
     const jobId = await jobRuns.tryStart(jobName, scheduledFor, startedAt);
     if (jobId === null) {
       console.log(
@@ -870,6 +925,18 @@ export async function dispatchCronJobs(env: Env, scheduledTime: number): Promise
     let stats = emptyStats();
     let status: JobRunStatus = 'success';
     try {
+      const ctx = await buildContext(env.DB, nowIso, {
+        ...source,
+        createdAt: nowIso,
+        metadata: {
+          causedByOperationId: operationId,
+          jobRunId: jobId,
+          actor:
+            source.accountId === null
+              ? { kind: 'system', jobRunId: jobId }
+              : { kind: 'account', accountId: source.accountId },
+        },
+      });
       stats = await JOB_RUNNERS[jobName](ctx);
       status = finalizeStatus(stats);
     } catch (error) {

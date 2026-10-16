@@ -1,3 +1,4 @@
+import { auditStatement } from '../../api/src/db/transaction/audit-and-settings';
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
@@ -15,7 +16,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     headers.set('Content-Type', 'application/json');
   }
   const ctx = createExecutionContext();
-  const response = await worker.fetch(new Request(`https://localhost${path}`, { ...init, headers }), env, ctx);
+  const response = await worker.fetch(
+    new Request(`https://localhost${path}`, { ...init, headers }),
+    env,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -34,7 +39,11 @@ async function adminCookie(): Promise<string> {
   await call('/api/v1/setup/admin', {
     method: 'POST',
     headers: { 'X-Bootstrap-Token': env.BOOTSTRAP_TOKEN ?? 'test-bootstrap-token' },
-    body: JSON.stringify({ username: 'root', displayName: '系统管理员', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({
+      username: 'root',
+      displayName: '系统管理员',
+      password: 'LocalDevPassw0rd!',
+    }),
   });
   const login = await call('/api/v1/auth/login', {
     method: 'POST',
@@ -45,6 +54,122 @@ async function adminCookie(): Promise<string> {
 }
 
 describe('foundation dashboard and data quality', () => {
+  it('loads protected structured audit details and exact paginated causality without legacy credentials', async () => {
+    const cookie = await adminCookie();
+    const account = await env.DB.prepare(
+      "SELECT id FROM account WHERE username_normalized='root'",
+    ).first<{ id: number }>();
+    const requestId = crypto.randomUUID();
+    const operationId = crypto.randomUUID();
+    const now = '2026-10-16T06:00:00.000Z';
+    const root = auditStatement({
+      accountId: account!.id,
+      action: 'contract.test',
+      entityType: 'contract',
+      entityId: 998877,
+      after: { title: '详情测试', phone: '13800000000' },
+      requestId,
+      ipHash: 'private-ip',
+      createdAt: now,
+      metadata: { operationId },
+    });
+    const result = await env.DB.prepare(root.sql)
+      .bind(...root.params)
+      .run();
+    const rootId = Number(result.meta.last_row_id);
+    for (let index = 0; index < 23; index++) {
+      const child = auditStatement({
+        accountId: account!.id,
+        action: 'contract_item.test',
+        entityType: 'contract_item',
+        entityId: 800000 + index,
+        after: { contractId: 998877, quantity: index + 1 },
+        requestId,
+        ipHash: null,
+        createdAt: now,
+        metadata: { causedByOperationId: operationId },
+      });
+      await env.DB.prepare(child.sql)
+        .bind(...child.params)
+        .run();
+    }
+    const detail = await call(`/api/v1/system/audit-logs/${rootId}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(detail.status).toBe(200);
+    const body = (await detail.json()) as {
+      data: { trace: { operationId: string }; snapshots: { after: Record<string, unknown> } };
+    };
+    expect(body.data.trace.operationId).toBe(operationId);
+    expect(body.data.snapshots.after).toEqual({ title: '详情测试' });
+    expect(JSON.stringify(body)).not.toContain('private-ip');
+    const page = await call(`/api/v1/system/audit-logs/${rootId}/related?limit=20`, {
+      headers: { Cookie: cookie },
+    });
+    const first = (await page.json()) as {
+      data: { items: Array<{ id: number }>; page: { nextBeforeId: number } };
+    };
+    expect(first.data.items).toHaveLength(20);
+    expect(first.data.page.nextBeforeId).toBeGreaterThan(rootId);
+    const next = await call(
+      `/api/v1/system/audit-logs/${rootId}/related?limit=20&beforeId=${first.data.page.nextBeforeId}`,
+      { headers: { Cookie: cookie } },
+    );
+    const second = (await next.json()) as {
+      data: { items: Array<{ id: number }>; page: { nextBeforeId: number | null } };
+    };
+    expect(second.data.items).toHaveLength(3);
+    expect(second.data.page.nextBeforeId).toBeNull();
+    expect(new Set([...first.data.items, ...second.data.items].map((row) => row.id)).size).toBe(23);
+    const childRelated = await call(
+      `/api/v1/system/audit-logs/${second.data.items[0]!.id}/related?limit=100`,
+      { headers: { Cookie: cookie } },
+    );
+    expect(
+      ((await childRelated.json()) as { data: { items: Array<{ id: number }> } }).data.items.some(
+        (row) => row.id === rootId,
+      ),
+    ).toBe(true);
+    expect((await call(`/api/v1/system/audit-logs/${rootId}`)).status).toBe(401);
+    expect(
+      (
+        await call(`/api/v1/system/audit-logs/${rootId}/related?limit=101`, {
+          headers: { Cookie: cookie },
+        })
+      ).status,
+    ).toBe(422);
+    const legacy = await env.DB.prepare(
+      "INSERT INTO audit_log(account_id,action,entity_type,entity_id,after_json,request_id,created_at) VALUES(?,'legacy.test','contract',998877,?,?,?)",
+    )
+      .bind(
+        account!.id,
+        JSON.stringify({
+          title: '历史',
+          signature: '{\"phone\":\"13800000000\",\"password\":\"old-secret\"}',
+          inputFingerprint: 'legacy-input',
+          contactSnapshot: '13900000000',
+        }),
+        crypto.randomUUID(),
+        now,
+      )
+      .run();
+    const old = await call(`/api/v1/system/audit-logs/${Number(legacy.meta.last_row_id)}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(old.status).toBe(200);
+    const oldBody = (await old.json()) as {
+      data: { trace: unknown; snapshots: { after: Record<string, unknown> } };
+    };
+    expect(oldBody.data.trace).toBeNull();
+    expect(oldBody.data.snapshots.after).toEqual({ title: '历史' });
+    expect(
+      (await call('/api/v1/system/audit-logs/0', { headers: { Cookie: cookie } })).status,
+    ).toBe(422);
+    expect(
+      (await call('/api/v1/system/audit-logs/99999999', { headers: { Cookie: cookie } })).status,
+    ).toBe(404);
+  });
+
   it('F dashboard: reports entered-contact orgs not related-orgs, and lists quality issues', async () => {
     const cookie = await adminCookie();
     const keyOrg = await call('/api/v1/organization-units', {
@@ -80,12 +205,17 @@ describe('foundation dashboard and data quality', () => {
       }),
     });
     expect(contact.status).toBe(201);
-    const contactBody = (await json<{ data: { id: number; affiliations: Array<{ id: number }> } }>(contact)).data;
-    await call(`/api/v1/contacts/${contactBody.id}/affiliations/${contactBody.affiliations[0]?.id}/end`, {
-      method: 'POST',
-      headers: { Cookie: cookie },
-      body: JSON.stringify({ endDate: '2026-01-01' }),
-    });
+    const contactBody = (
+      await json<{ data: { id: number; affiliations: Array<{ id: number }> } }>(contact)
+    ).data;
+    await call(
+      `/api/v1/contacts/${contactBody.id}/affiliations/${contactBody.affiliations[0]?.id}/end`,
+      {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({ endDate: '2026-01-01' }),
+      },
+    );
     await call('/api/v1/contacts', {
       method: 'POST',
       headers: { Cookie: cookie },
@@ -108,14 +238,16 @@ describe('foundation dashboard and data quality', () => {
 
     const dashboard = await call('/api/v1/dashboard/foundation', { headers: { Cookie: cookie } });
     expect(dashboard.status).toBe(200);
-    const dash = (await json<{
-      data: {
-        keyOrganizationCount: number;
-        organizationsWithContactsEntered: number;
-        contactCount: number;
-        canViewCustomerMap: boolean;
-      };
-    }>(dashboard)).data;
+    const dash = (
+      await json<{
+        data: {
+          keyOrganizationCount: number;
+          organizationsWithContactsEntered: number;
+          contactCount: number;
+          canViewCustomerMap: boolean;
+        };
+      }>(dashboard)
+    ).data;
     expect(dash.canViewCustomerMap).toBe(true);
     expect(dash.keyOrganizationCount).toBeGreaterThanOrEqual(1);
     expect(dash.organizationsWithContactsEntered).toBeGreaterThanOrEqual(1);
@@ -123,9 +255,9 @@ describe('foundation dashboard and data quality', () => {
     expect(JSON.stringify(dash)).not.toContain('已建立关系');
 
     // 2026-09-07 待补资料模块永久删除（U-05）：/data-quality/foundation 端点不再注册。
-    expect((await call('/api/v1/data-quality/foundation', { headers: { Cookie: cookie } })).status).toBe(
-      404,
-    );
+    expect(
+      (await call('/api/v1/data-quality/foundation', { headers: { Cookie: cookie } })).status,
+    ).toBe(404);
   });
 
   it('F audit: filters by action and returns field-level diffs', async () => {
@@ -140,11 +272,16 @@ describe('foundation dashboard and data quality', () => {
     });
     expect(filtered.status).toBe(200);
     const body = await json<{
-      data: { items: Array<{ action: string; diffs: Array<{ field: string }> }>; page: { nextCursor: string | null } };
+      data: {
+        items: Array<{ action: string; diffs: Array<{ field: string }> }>;
+        page: { nextCursor: string | null };
+      };
     }>(filtered);
     expect(body.data.items.length).toBeGreaterThan(0);
     expect(body.data.items.every((item) => item.action === 'organization.create')).toBe(true);
-    expect(body.data.items.some((item) => item.diffs.some((diff) => diff.field.includes('name')))).toBe(true);
+    expect(
+      body.data.items.some((item) => item.diffs.some((diff) => diff.field.includes('name'))),
+    ).toBe(true);
     expect(JSON.stringify(body.data.items[0])).not.toMatch(/"before_json"|"after_json"/);
     const orgCreateItem = body.data.items.find((item) => item.entityTitle === '审计筛选大学');
     expect(orgCreateItem).toBeDefined();
@@ -155,9 +292,11 @@ describe('foundation dashboard and data quality', () => {
     const cookie = await adminCookie();
     const dashboard = await call('/api/v1/dashboard/foundation', { headers: { Cookie: cookie } });
     expect(dashboard.status).toBe(200);
-    const data = (await json<{
-      data: { recentOrganizations: unknown[]; recentContacts: unknown[] };
-    }>(dashboard)).data;
+    const data = (
+      await json<{
+        data: { recentOrganizations: unknown[]; recentContacts: unknown[] };
+      }>(dashboard)
+    ).data;
     expect(data.recentOrganizations.length).toBeLessThanOrEqual(8);
     expect(data.recentContacts.length).toBeLessThanOrEqual(8);
   });
@@ -166,7 +305,9 @@ describe('foundation dashboard and data quality', () => {
     const cookie = await adminCookie();
     const first = await call('/api/v1/system/audit-logs?limit=1', { headers: { Cookie: cookie } });
     expect(first.status).toBe(200);
-    const firstBody = await json<{ data: { items: Array<{ id: number }>; page: { nextCursor: string | null } } }>(first);
+    const firstBody = await json<{
+      data: { items: Array<{ id: number }>; page: { nextCursor: string | null } };
+    }>(first);
     expect(firstBody.data.items).toHaveLength(1);
     if (firstBody.data.page.nextCursor) {
       const second = await call(

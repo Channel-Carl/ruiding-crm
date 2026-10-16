@@ -11,6 +11,9 @@ import {
 } from '../labels/zh';
 
 export const NOISE_AUDIT_FIELDS = new Set([
+  '_audit',
+  'dedupKey',
+  'normalizedAlias',
   'updated_at',
   'updatedAt',
   'created_at',
@@ -28,6 +31,7 @@ export const NOISE_AUDIT_FIELDS = new Set([
   'id',
   'signature',
   'inputFingerprint',
+  'inputDigest',
   'input_fingerprint',
   'idempotencyKey',
   'idempotency_key',
@@ -45,6 +49,8 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   remark: '备注',
   notes: '备注说明',
   reason: '原因说明',
+  completionNote: '完成说明',
+  completion_note: '完成说明',
   phone: '联系电话',
   email: '电子邮箱',
   address: '地址',
@@ -60,6 +66,22 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   mode: '生成模式',
   source_type: '来源类型',
   sourceType: '来源类型',
+  credentialChanged: '登录凭据已变更（不记录原值）',
+  requiresCredentialChange: '下次登录需修改密码',
+  contactDetailsChanged: '联系方式已变更（不记录原值）',
+  revokedAt: '会话撤销时间',
+  revokeReason: '会话撤销原因',
+  expiresAt: '会话到期时间',
+  absoluteExpiresAt: '会话最迟到期时间',
+  lastSeenAt: '最近访问时间',
+  lastLoginAt: '最近登录时间',
+  permissions: '模块权限',
+  contractFieldPermissions: '合同字段权限',
+  canView: '允许查看',
+  canEdit: '允许编辑',
+  canArchive: '允许归档',
+  isDefault: '默认供应商',
+  supplierProductCode: '供应商产品编号',
 
   // 合同
   contract_code: '合同编号',
@@ -208,6 +230,20 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   resolution: '处理方案',
   resolved_at: '解决时间',
   resolvedAt: '解决时间',
+  recipientAccountId: '通知接收人',
+  readAt: '已读时间',
+  remindAt: '提醒时间',
+  jobName: '任务名称',
+  scheduledFor: '计划执行时间',
+  processedCount: '实际处理数',
+  createdCount: '实际新建数',
+  resolvedCount: '实际解除数',
+  failedCount: '失败数',
+  affectedCount: '实际清理数',
+  expiredBefore: '到期清理界限',
+  revokedBefore: '撤销清理界限',
+  failedBefore: '失败记录清理界限',
+  successBefore: '成功记录清理界限',
   closed_at: '关闭时间',
   closedAt: '关闭时间',
   action_type: '处理动作',
@@ -263,6 +299,127 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   seqNo: '序号',
   item_id: '明细项编号',
   itemId: '明细项编号',
+  actionAt: '处理时间',
+  actualFeeCents: '实际服务费用',
+  addressSnapshot: '地址快照',
+  alias: '别名',
+  allocatedQuantity: '占用数量',
+  allocationSourceType: '占用来源',
+  amountOverrideReason: '金额调整原因',
+  archivedAt: '归档时间',
+  archivedByAccountId: '归档人',
+  assetId: '关联设备',
+  brandSnapshot: '品牌快照',
+  cancelReason: '取消原因',
+  cancelledAt: '取消时间',
+  cancelledByAccountId: '取消人',
+  city: '城市',
+  conditionText: '到款条件',
+  confirmAffiliations: '确认任职影响',
+  confirmDuplicate: '确认相似记录',
+  confirmSimilar: '确认同名记录',
+  contactId: '联系人',
+  costCents: '成本金额',
+  createdAt: '创建时间',
+  createdByAccountId: '创建人',
+  currentBlocker: '当前跟进情况',
+  dedupKey: '通知去重标识',
+  deliveryItemId: '发货明细',
+  deliveryOrderId: '发货记录',
+  deliveryReceiptId: '签收记录',
+  endDate: '结束日期',
+  entityId: '对象编号',
+  entityType: '对象类型',
+  estimatedFeeCents: '预计服务费用',
+  eventDate: '事件日期',
+  eventType: '事件类型',
+  expectedDeliveryDate: '预计到货日',
+  fromCustodyStatus: '原保管状态',
+  fromOrganizationUnitId: '原机构',
+  fromStatus: '原状态',
+  fundingSource: '经费来源',
+  handlerAccountId: '处理人',
+  holdReason: '暂停原因',
+  id: '记录编号',
+  inboundCostCents: '单位进货成本',
+  inboundDate: '入库日期',
+  intendedUse: '库存用途',
+  isInternal: '本公司机构',
+  isOnline: '线上处理',
+  isPrimary: '主任职',
+  lastMeaningfulActivityAt: '最近有效跟进时间',
+  lastServiceDate: '最近售后日期',
+  linkedAt: '绑定时间',
+  lostDate: '丢单日期',
+  mergedAt: '合并时间',
+  mergedByAccountId: '合并操作人',
+  modelSnapshot: '型号快照',
+  movementType: '流水类型',
+  nameSnapshot: '名称快照',
+  nextAction: '后续处理',
+  nextActionDueDate: '下次跟进日期',
+  nextActionSummary: '下一步行动',
+  nextServiceDueDate: '下次服务日期',
+  normalizedAlias: '规范化别名',
+  officeAddress: '办公地址',
+  opportunityId: '关联商机',
+  orderDate: '下单日期',
+  ownerAccountId: '负责人',
+  ownership: '所有权',
+  parameterInfluence: '参数影响程度',
+  parentId: '上级机构',
+  partName: '配件名称',
+  position: '职务',
+  previousOpportunityId: '原商机',
+  primaryContactId: '主要联系人',
+  probabilityOverrideReason: '赢单概率调整原因',
+  problemDescription: '问题描述',
+  profileSummary: '背景简介',
+  projectCode: '项目编号',
+  projectName: '项目名称',
+  province: '省份',
+  receiptItemId: '来源收货明细',
+  receivedQuantity: '签收数量',
+  recipientSignName: '签收人',
+  referenceId: '来源单据',
+  referenceType: '来源类型',
+  relatedCaseId: '关联售后',
+  reportedAt: '报修时间',
+  reportedByContactId: '报修联系人',
+  researchTopicId: '研究方向',
+  result: '处理结果',
+  resumeDate: '恢复跟进日期',
+  reversedByAccountId: '冲销人',
+  rowVersion: '数据版本',
+  scheduledAt: '预约时间',
+  serviceCaseId: '售后工单',
+  shortName: '简称',
+  source: '来源',
+  sourceId: '来源对象',
+  sourceLabel: '来源说明',
+  specifiedWarrantyStartDate: '指定质保起算日',
+  startDate: '开始日期',
+  subject: '主题',
+  targetId: '目标对象',
+  toCustodyStatus: '新保管状态',
+  toOrganizationUnitId: '新机构',
+  toStatus: '新状态',
+  unlinkedAt: '解除绑定时间',
+  updatedAt: '更新时间',
+  voidReason: '作废原因',
+  voidedAt: '作废时间',
+  voidedByAccountId: '作废人',
+  warrantyStartRule: '质保起算规则',
+  wonDate: '赢单日期',
+  sourceAuditLogId: '来源操作记录',
+  sourceAction: '来源动作',
+  mergedIntoAliasId: '合并保留的别名',
+  mergedIntoAffiliationId: '合并保留的任职',
+  mergedIntoOrganizationUnitId: '合并保留的机构',
+  mergedIntoContactId: '合并保留的联系人',
+  removed: '已移除',
+  errorCode: '失败原因码',
+
 };
 
 export const AUDIT_VALUE_LABELS: Record<string, string> = {
@@ -376,20 +533,12 @@ export function formatAuditDiffValue(field: string, value: unknown): string {
   }
 
   // Cent amounts formatting: e.g. amountCents, total_amount_cents, itemTotalCents
-  const lowerField = field.toLowerCase();
-  if (
-    lowerField.endsWith('cents') ||
-    lowerField.includes('cents') ||
-    lowerField.includes('amount') ||
-    lowerField.includes('freight') ||
-    lowerField.includes('cost') ||
-    lowerField.includes('rent') ||
-    lowerField.includes('labor')
-  ) {
-    if (typeof value === 'number') {
-      return `¥${(value / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    }
+  const leafField=field.split('.').at(-1)!;
+  const lowerField=leafField.replaceAll('_','').toLowerCase();
+  if(typeof value==='number' && (/cents$/i.test(leafField)||new Set(['amount','total_amount','freight','rent','labor','cost']).has(leafField))){
+    return `¥${(value/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
   }
+  if(typeof value==='number'&&(value===0||value===1)&&(/^(is[A-Z]|can[A-Z])/.test(leafField)||new Set(['is_active','is_admin','is_primary','is_default','createsCustomerAsset']).has(leafField)))return value===1?'是':'否';
 
   // Boolean formatting
   if (typeof value === 'boolean') {
@@ -428,7 +577,10 @@ export function formatAuditDiffValue(field: string, value: unknown): string {
     if (!trimmed) return '无';
 
     // Try parsing if string looks like JSON object or array
-    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
       try {
         const parsed = JSON.parse(trimmed);
         return formatAuditDiffValue(field, parsed);
@@ -437,6 +589,8 @@ export function formatAuditDiffValue(field: string, value: unknown): string {
       }
     }
 
+    const enumFields=new Set(['status','stage','lifecyclestatus','inventorymode','allocationsourcetype','movementtype','referencetype','ownership','custodystatus','qualitystatus','intendeduse','actiontype','eventtype','chargetype','priority','importance','role','type','sourcetype','source','warrantystartrule','influencelevel','attitude','parameterinfluence','mode','kind','outcome','order','fromstatus','tostatus']);
+    if(enumFields.has(lowerField)){
     if (AUDIT_VALUE_LABELS[trimmed]) {
       return AUDIT_VALUE_LABELS[trimmed];
     }
@@ -445,14 +599,13 @@ export function formatAuditDiffValue(field: string, value: unknown): string {
     if (CONTRACT_STATUS_LABELS[trimmed]) return CONTRACT_STATUS_LABELS[trimmed];
     if (SERVICE_STATUS_LABELS[trimmed]) return SERVICE_STATUS_LABELS[trimmed];
     if (INSTALLMENT_STATUS_LABELS[trimmed]) return INSTALLMENT_STATUS_LABELS[trimmed];
+    }
   }
 
   return formatDisplayValue(value);
 }
 
-export function auditActionTagType(
-  action: string,
-): 'danger' | 'warning' | 'success' | 'info' {
+export function auditActionTagType(action: string): 'danger' | 'warning' | 'success' | 'info' {
   const norm = action.toLowerCase();
   if (
     norm.includes('cancel') ||
@@ -519,6 +672,9 @@ export function formatAuditSummary(item: AuditSummaryInput): string {
   if (action === 'contract.complete' || action === 'contract.complete_override') {
     return `完成合同 ${title} 履行`;
   }
+  if (action === 'contract.undo_complete') {
+    return `撤销合同 ${title} 的完成，恢复执行中`;
+  }
   if (action === 'contract.items') {
     return `更新合同 ${title} 产品明细`;
   }
@@ -581,7 +737,10 @@ export function formatAuditSummary(item: AuditSummaryInput): string {
   // Look for status / stage in diffs
   const statusDiff = diffs.find((d) => d.field === 'status' || d.field.endsWith('.status'));
   if (statusDiff && statusDiff.after !== undefined) {
-    const beforeStr = statusDiff.before !== undefined ? `由「${formatAuditDiffValue('status', statusDiff.before)}」` : '';
+    const beforeStr =
+      statusDiff.before !== undefined
+        ? `由「${formatAuditDiffValue('status', statusDiff.before)}」`
+        : '';
     const afterStr = `变更为「${formatAuditDiffValue('status', statusDiff.after)}」`;
     return `${auditActionLabel(action)} ${title}：状态${beforeStr}${afterStr}`;
   }

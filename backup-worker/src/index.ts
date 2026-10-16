@@ -21,6 +21,24 @@ type BackupResult = {
 
 export class D1BackupWorkflow extends WorkflowEntrypoint<BackupEnv> {
   override async run(event: WorkflowEvent<unknown>, step: WorkflowStep): Promise<BackupResult> {
+    try {
+      return await this.performBackup(event, step);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'd1_backup_failed',
+          workflowInstanceId: event.instanceId,
+          environment: this.env.ENVIRONMENT,
+        }),
+      );
+      throw error;
+    }
+  }
+
+  private async performBackup(
+    event: WorkflowEvent<unknown>,
+    step: WorkflowStep,
+  ): Promise<BackupResult> {
     const request = {
       accountId: this.env.ACCOUNT_ID,
       databaseId: this.env.DATABASE_ID,
@@ -58,7 +76,7 @@ export class D1BackupWorkflow extends WorkflowEntrypoint<BackupEnv> {
       },
     );
 
-    return step.do(
+    return await step.do(
       '保存完整 SQL 到私有 R2',
       {
         retries: { limit: 5, delay: '10 seconds', backoff: 'exponential' },
@@ -74,6 +92,14 @@ export class D1BackupWorkflow extends WorkflowEntrypoint<BackupEnv> {
 
         const existing = await this.env.BACKUP_BUCKET.head(key);
         if (existing) {
+          console.log(
+            JSON.stringify({
+              event: 'd1_backup_object_reused',
+              workflowInstanceId: event.instanceId,
+              key,
+              size: existing.size,
+            }),
+          );
           return { key, size: existing.size, etag: existing.etag, bookmark };
         }
 
@@ -97,7 +123,13 @@ export class D1BackupWorkflow extends WorkflowEntrypoint<BackupEnv> {
         if (!stored) throw new Error('R2 未返回已保存对象。');
 
         const result = { key, size: stored.size, etag: stored.etag, bookmark };
-        console.log(JSON.stringify({ event: 'd1_backup_complete', ...result }));
+        console.log(
+          JSON.stringify({
+            event: 'd1_backup_complete',
+            workflowInstanceId: event.instanceId,
+            ...result,
+          }),
+        );
         return result;
       },
     );
@@ -122,9 +154,22 @@ export default {
       });
       console.log(JSON.stringify({ event: 'd1_backup_scheduled', workflowInstanceId: id }));
     } catch (error) {
-      const existing = await env.BACKUP_WORKFLOW.get(id);
-      const status = await existing.status();
-      if (status.status === 'unknown') throw error;
+      let status;
+      try {
+        const existing = await env.BACKUP_WORKFLOW.get(id);
+        status = await existing.status();
+      } catch {
+        console.error(
+          JSON.stringify({ event: 'd1_backup_schedule_failed', workflowInstanceId: id }),
+        );
+        throw error;
+      }
+      if (status.status === 'unknown') {
+        console.error(
+          JSON.stringify({ event: 'd1_backup_schedule_failed', workflowInstanceId: id }),
+        );
+        throw error;
+      }
 
       console.log(
         JSON.stringify({

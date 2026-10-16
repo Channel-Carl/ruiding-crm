@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
 import {
+  auditRelationQuerySchema,
   createAccountRequestSchema,
   deleteAccountRequestSchema,
   archiveCenterListQuerySchema,
   patchAccountRequestSchema,
   putPermissionsRequestSchema,
   resetPasswordRequestSchema,
+  contractUndoRequestSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -19,6 +21,7 @@ import { requireIpPepper } from '../../lib/actor';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
 import { AccountService } from './account.service';
 import { AuditService } from './audit.service';
+import { ContractUndoService } from '../contract/contract-undo.service';
 import { queryInt } from '../../lib/query';
 import { JobRunRepository } from '../../db/repositories/job-run.repository';
 import { dispatchCronJobs, toPublicJobRun } from '../../jobs/cron-dispatcher';
@@ -137,8 +140,46 @@ systemRoutes.post('/system/trigger-cron', requireAdmin, async (c) => {
       '正式环境不能手动跑定时任务。请在 Preview 环境操作，或联系系统负责人。',
     );
   }
-  await dispatchCronJobs(c.env, Date.now());
+  await dispatchCronJobs(c.env, Date.now(), {
+    accountId: c.get('account')!.id,
+    requestId: c.get('requestId'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
+    createdAt: nowUtc(),
+  });
   return c.json(success({ triggered: true }, c.get('requestId')));
+});
+
+systemRoutes.get('/system/audit-logs/:id', requireAdmin, async (c) => {
+  const data = await new AuditService(c.env.DB).detail(Number(c.req.param('id')));
+  return c.json(success(data, c.get('requestId')));
+});
+systemRoutes.get('/system/audit-logs/:id/undo-preview', requireAdmin, async (c) => {
+  const data = await new ContractUndoService(c.env.DB).preview(
+    Number(c.req.param('id')),
+    c.get('account')!.id,
+  );
+  return c.json(success(data, c.get('requestId')));
+});
+systemRoutes.post('/system/audit-logs/:id/undo', requireAdmin, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, contractUndoRequestSchema);
+  const data = await new ContractUndoService(c.env.DB).execute(Number(c.req.param('id')), {
+    ...body,
+    actor,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+systemRoutes.get('/system/audit-logs/:id/related', requireAdmin, async (c) => {
+  const query = parseQuery(auditRelationQuerySchema, {
+    kind: c.req.query('kind'),
+    beforeId: c.req.query('beforeId'),
+    limit: c.req.query('limit'),
+  });
+  const data = await new AuditService(c.env.DB).related(Number(c.req.param('id')), query);
+  return c.json(success(data, c.get('requestId')));
 });
 
 systemRoutes.get('/system/audit-logs', requireAdmin, async (c) => {

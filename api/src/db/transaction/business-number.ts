@@ -5,6 +5,39 @@ export type NumberDocumentType = 'contract' | 'service_case';
 
 const MAX_SEQ = 999;
 
+export async function isBusinessNumberExhausted(
+  db: D1Database,
+  input: { type: NumberDocumentType; nowUtcIso: string },
+): Promise<boolean> {
+  const counter = await db
+    .prepare(
+      'SELECT last_seq FROM business_number_counter WHERE document_type = ? AND business_date = ?',
+    )
+    .bind(input.type, shanghaiBusinessDate(input.nowUtcIso))
+    .first<{ last_seq: number }>();
+  return counter?.last_seq === MAX_SEQ;
+}
+
+/** Embed this claim and its consuming INSERT in the caller's business batch. */
+export function businessNumberAllocation(
+  db: D1Database,
+  input: { type: NumberDocumentType; nowUtcIso: string },
+) {
+  const businessDate = shanghaiBusinessDate(input.nowUtcIso);
+  return {
+    claim: db
+      .prepare(
+        `INSERT INTO business_number_counter (document_type, business_date, last_seq, updated_at)
+      VALUES (?, ?, 1, ?) ON CONFLICT (document_type, business_date)
+      DO UPDATE SET last_seq = last_seq + 1, updated_at = excluded.updated_at WHERE last_seq < ${MAX_SEQ}`,
+      )
+      .bind(input.type, businessDate, input.nowUtcIso),
+    numberSql: `(SELECT printf('${input.type === 'contract' ? 'RD' : 'SV'}${businessDate.replaceAll('-', '').slice(2)}%03d', last_seq)
+      FROM business_number_counter WHERE document_type = ? AND business_date = ?)`,
+    numberParams: [input.type, businessDate],
+  };
+}
+
 /**
  * Atomically allocates the next document number for the Shanghai business date.
  *
@@ -19,23 +52,10 @@ export async function allocateBusinessNumber(
     nowUtcIso: string;
   },
 ): Promise<string> {
-  const businessDate = shanghaiBusinessDate(input.nowUtcIso);
+  const allocation = businessNumberAllocation(db, input);
   const results = await db.batch([
-    db
-      .prepare(
-        `INSERT INTO business_number_counter (document_type, business_date, last_seq, updated_at)
-         VALUES (?, ?, 1, ?)
-         ON CONFLICT (document_type, business_date)
-         DO UPDATE SET last_seq = last_seq + 1, updated_at = excluded.updated_at
-         WHERE last_seq < ${MAX_SEQ}`,
-      )
-      .bind(input.type, businessDate, input.nowUtcIso),
-    db
-      .prepare(
-        `SELECT printf('${input.type === 'contract' ? 'RD' : 'SV'}${businessDate.replaceAll('-', '').slice(2)}%03d', last_seq) AS doc_no
-         FROM business_number_counter WHERE document_type = ? AND business_date = ?`,
-      )
-      .bind(input.type, businessDate),
+    allocation.claim,
+    db.prepare(`SELECT ${allocation.numberSql} AS doc_no`).bind(...allocation.numberParams),
   ]);
   const changes = results[0]?.meta.changes ?? 0;
   if (changes === 0) {

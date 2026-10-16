@@ -9,6 +9,15 @@ import {
 import { resolveAuditEntityLink } from '../../web/src/lib/entity-link';
 
 describe('audit-format utilities', () => {
+  it('keeps identifiers and free text intact while labeling actual audit fields',()=>{
+    expect(formatAuditDiffValue('parentId',101)).toBe('101');
+    expect(formatAuditDiffValue('source.parentId',101)).toBe('101');
+    expect(formatAuditDiffValue('remark','draft')).toBe('draft');
+    expect(formatAuditDiffValue('model','normal')).toBe('normal');
+    expect(formatAuditDiffValue('isPrimary',1)).toBe('是');
+    expect(formatAuditFieldLabel('assetId')).toBe('关联设备');
+    expect(formatAuditFieldLabel('archivedAt')).toBe('归档时间');
+  });
   it('translates common business field names and nested paths to Chinese (both camelCase and snake_case)', () => {
     expect(formatAuditFieldLabel('total_amount_cents')).toBe('合同总金额');
     expect(formatAuditFieldLabel('amountCents')).toBe('合同金额');

@@ -198,6 +198,8 @@ describe('slice 1 permission matrix', () => {
     // 2026-09-07 待补资料模块永久删除（U-05）：端点不再注册，未认证请求落入 404。
     expect((await call('/api/v1/data-quality/foundation')).status).toBe(404);
     expect((await call('/api/v1/system/audit-logs')).status).toBe(401);
+    expect((await call('/api/v1/system/audit-logs/1')).status).toBe(401);
+    expect((await call('/api/v1/system/audit-logs/1/related')).status).toBe(401);
     expect((await call('/api/v1/system/archive')).status).toBe(401);
     expect((await call('/api/v1/contacts')).status).toBe(401);
   });
@@ -224,6 +226,13 @@ describe('slice 1 permission matrix', () => {
     expect(
       (await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status,
     ).toBe(403);
+    expect(
+      (await call('/api/v1/system/audit-logs/1', { headers: { Cookie: userCookie } })).status,
+    ).toBe(403);
+    expect(
+      (await call('/api/v1/system/audit-logs/1/related', { headers: { Cookie: userCookie } }))
+        .status,
+    ).toBe(403);
     expect((await call('/api/v1/system/archive', { headers: { Cookie: userCookie } })).status).toBe(
       403,
     );
@@ -240,6 +249,13 @@ describe('slice 1 permission matrix', () => {
     ).toBe(403);
     expect(
       (await call('/api/v1/system/audit-logs', { headers: { Cookie: userCookie } })).status,
+    ).toBe(403);
+    expect(
+      (await call('/api/v1/system/audit-logs/1', { headers: { Cookie: userCookie } })).status,
+    ).toBe(403);
+    expect(
+      (await call('/api/v1/system/audit-logs/1/related', { headers: { Cookie: userCookie } }))
+        .status,
     ).toBe(403);
     expect((await call('/api/v1/system/archive', { headers: { Cookie: userCookie } })).status).toBe(
       403,

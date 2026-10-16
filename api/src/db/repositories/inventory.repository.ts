@@ -1,3 +1,10 @@
+import { stockCreatedAudit, stockUpdateAudit } from '../transaction/stock-audit';
+import type { RequestOperationContext } from '../../lib/actor';
+import {
+  auditStatement,
+  guardedAuditStatement,
+  auditObjectSql,
+} from '../transaction/audit-and-settings';
 import { escapeLike } from '../../lib/query';
 import { beijingToday, normalizeSerialNo } from '@ruiding/shared';
 import type {
@@ -50,7 +57,9 @@ function buildBatchFilter(filters: InventoryBatchListQuery) {
   }
   if (filters.q?.trim()) {
     const escaped = escapeLike(filters.q.trim());
-    conditions.push(`(b.batch_no LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\' OR p.model LIKE ? ESCAPE '\\')`);
+    conditions.push(
+      `(b.batch_no LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\' OR p.model LIKE ? ESCAPE '\\')`,
+    );
     params.push(`%${escaped}%`, `%${escaped}%`, `%${escaped}%`, `%${escaped}%`);
   }
 
@@ -334,18 +343,22 @@ export class InventoryRepository {
     }
     if (filters.q?.trim()) {
       const escaped = escapeLike(filters.q.trim());
-      conditions.push(`(i.serial_no LIKE ? ESCAPE '\\' OR i.model LIKE ? ESCAPE '\\' OR i.brand LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\')`);
+      conditions.push(
+        `(i.serial_no LIKE ? ESCAPE '\\' OR i.model LIKE ? ESCAPE '\\' OR i.brand LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\')`,
+      );
       params.push(`%${escaped}%`, `%${escaped}%`, `%${escaped}%`, `%${escaped}%`);
     }
 
     const whereClause = conditions.join(' AND ');
     const countSql = `SELECT COUNT(*) AS total FROM inventory_item i JOIN product p ON p.id = i.product_id WHERE ${whereClause}`;
-    const countRes = await this.db.prepare(countSql).bind(...params).first<{ total: number }>();
+    const countRes = await this.db
+      .prepare(countSql)
+      .bind(...params)
+      .first<{ total: number }>();
     const total = countRes?.total ?? 0;
 
     const offset = (filters.page - 1) * filters.pageSize;
-    const orderBy =
-      filters.sort === 'inbound_asc' ? 'i.inbound_date ASC, i.id ASC' : 'i.id DESC';
+    const orderBy = filters.sort === 'inbound_asc' ? 'i.inbound_date ASC, i.id ASC' : 'i.id DESC';
     const selectSql = `
       SELECT
         i.*,
@@ -374,91 +387,6 @@ export class InventoryRepository {
       items: itemsRes.results ?? [],
       total,
     };
-  }
-
-  async updateItemSerialNo(
-    id: number,
-    newSerialNo: string,
-    newNormalizedSerialNo: string,
-    expectedRowVersion: number,
-    now: string,
-  ): Promise<boolean> {
-    const res = await this.db
-      .prepare(
-        `UPDATE inventory_item
-        SET serial_no = ?, normalized_serial_no = ?, row_version = row_version + 1, updated_at = ?
-        WHERE id = ? AND row_version = ?`,
-      )
-      .bind(newSerialNo, newNormalizedSerialNo, now, id, expectedRowVersion)
-      .run();
-
-    return (res.meta.changes ?? 0) > 0;
-  }
-
-  async updateItemStatus(
-    id: number,
-    fields: {
-      ownership?: string;
-      custodyStatus?: string;
-      intendedUse?: string;
-      qualityStatus?: string;
-    },
-    expectedRowVersion: number,
-    now: string,
-  ): Promise<boolean> {
-    const sets: string[] = ['updated_at = ?', 'row_version = row_version + 1'];
-    const params: unknown[] = [now];
-
-    if (fields.ownership) {
-      sets.push('ownership = ?');
-      params.push(fields.ownership);
-    }
-    if (fields.custodyStatus) {
-      sets.push('custody_status = ?');
-      params.push(fields.custodyStatus);
-    }
-    if (fields.intendedUse) {
-      sets.push('intended_use = ?');
-      params.push(fields.intendedUse);
-    }
-    if (fields.qualityStatus) {
-      sets.push('quality_status = ?');
-      params.push(fields.qualityStatus);
-    }
-
-    params.push(id, expectedRowVersion);
-
-    const res = await this.db
-      .prepare(`UPDATE inventory_item SET ${sets.join(', ')} WHERE id = ? AND row_version = ?`)
-      .bind(...params)
-      .run();
-
-    return (res.meta.changes ?? 0) > 0;
-  }
-
-  async insertSerialHistory(record: {
-    inventoryItemId: number;
-    previousSerialNo: string;
-    newSerialNo: string;
-    reason: string;
-    changedByAccountId: number;
-    createdAt: string;
-  }): Promise<void> {
-    await this.db
-      .prepare(
-        `INSERT INTO inventory_item_serial_history (
-          inventory_item_id, previous_serial_no, new_serial_no, reason, changed_by_account_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        record.inventoryItemId,
-        record.previousSerialNo,
-        record.newSerialNo,
-        record.reason,
-        record.changedByAccountId,
-        record.createdAt,
-      )
-      .run();
   }
 
   async listSerialHistory(itemId: number): Promise<SerialHistoryRow[]> {
@@ -497,7 +425,9 @@ export class InventoryRepository {
       .first<InventoryBatchRow>();
   }
 
-  async listBatchContractAllocations(batchId: number): Promise<InventoryBatchContractAllocationRow[]> {
+  async listBatchContractAllocations(
+    batchId: number,
+  ): Promise<InventoryBatchContractAllocationRow[]> {
     const result = await this.db
       .prepare(
         `SELECT c.id AS contract_id, c.contract_no, c.title AS contract_title,
@@ -534,10 +464,15 @@ export class InventoryRepository {
       .first<InventoryBatchRow>();
   }
 
-  async listBatches(filters: InventoryBatchListQuery): Promise<{ items: InventoryBatchRow[]; total: number }> {
+  async listBatches(
+    filters: InventoryBatchListQuery,
+  ): Promise<{ items: InventoryBatchRow[]; total: number }> {
     const { whereClause, params } = buildBatchFilter(filters);
     const countSql = `SELECT COUNT(*) AS total FROM inventory_batch b JOIN product p ON p.id = b.product_id WHERE ${whereClause}`;
-    const countRes = await this.db.prepare(countSql).bind(...params).first<{ total: number }>();
+    const countRes = await this.db
+      .prepare(countSql)
+      .bind(...params)
+      .first<{ total: number }>();
     const total = countRes?.total ?? 0;
 
     const offset = (filters.page - 1) * filters.pageSize;
@@ -557,16 +492,24 @@ export class InventoryRepository {
     };
   }
 
-  async listBatchGroupRows(filters: InventoryBatchListQuery): Promise<{ items: InventoryBatchRow[]; total: number }> {
+  async listBatchGroupRows(
+    filters: InventoryBatchListQuery,
+  ): Promise<{ items: InventoryBatchRow[]; total: number }> {
     const { whereClause, params } = buildBatchFilter(filters);
     // Page product identities before selecting their batches; a product cannot straddle pages.
     const [countResult, itemsResult] = await this.db.batch([
-      this.db.prepare(`
+      this.db
+        .prepare(
+          `
         SELECT COUNT(DISTINCT b.product_id) AS total
         FROM inventory_batch b JOIN product p ON p.id = b.product_id
         WHERE ${whereClause}
-      `).bind(...params),
-      this.db.prepare(`${BATCH_LIST_SELECT_SQL}
+      `,
+        )
+        .bind(...params),
+      this.db
+        .prepare(
+          `${BATCH_LIST_SELECT_SQL}
         WHERE ${whereClause} AND b.product_id IN (
           SELECT b.product_id
           FROM inventory_batch b JOIN product p ON p.id = b.product_id
@@ -576,127 +519,14 @@ export class InventoryRepository {
           LIMIT ? OFFSET ?
         )
         ORDER BY MAX(b.id) OVER (PARTITION BY b.product_id) DESC, ${BATCH_FIFO_ORDER_SQL}
-      `).bind(...params, ...params, filters.pageSize, (filters.page - 1) * filters.pageSize),
+      `,
+        )
+        .bind(...params, ...params, filters.pageSize, (filters.page - 1) * filters.pageSize),
     ]);
     return {
       items: itemsResult!.results as InventoryBatchRow[],
       total: (countResult!.results[0] as { total: number }).total,
     };
-  }
-
-  async insertBatch(batch: {
-    batchNo: string;
-    productId: number;
-    supplierId?: number | null;
-    receiptItemId?: number | null;
-    inboundDate: string;
-    onHandQuantity: number;
-    allocatedQuantity?: number;
-    ownership: string;
-    custodyStatus: string;
-    intendedUse: string;
-    qualityStatus: string;
-    createdAt: string;
-    updatedAt: string;
-  }): Promise<number> {
-    const res = await this.db
-      .prepare(
-        `INSERT INTO inventory_batch (
-          batch_no, product_id, supplier_id, receipt_item_id, inbound_date, on_hand_quantity,
-          allocated_quantity, ownership, custody_status, intended_use, quality_status,
-          row_version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-      )
-      .bind(
-        batch.batchNo,
-        batch.productId,
-        batch.supplierId ?? null,
-        batch.receiptItemId ?? null,
-        batch.inboundDate,
-        batch.onHandQuantity,
-        batch.allocatedQuantity ?? 0,
-        batch.ownership,
-        batch.custodyStatus,
-        batch.intendedUse,
-        batch.qualityStatus,
-        batch.createdAt,
-        batch.updatedAt,
-      )
-      .run();
-
-    return res.meta.last_row_id as number;
-  }
-
-  async updateBatchQuantities(
-    batchId: number,
-    deltaOnHand: number,
-    deltaAllocated: number,
-    expectedRowVersion: number,
-    now: string,
-  ): Promise<boolean> {
-    const res = await this.db
-      .prepare(
-        `UPDATE inventory_batch
-        SET 
-          on_hand_quantity = on_hand_quantity + ?,
-          allocated_quantity = allocated_quantity + ?,
-          row_version = row_version + 1,
-          updated_at = ?
-        WHERE id = ? 
-          AND row_version = ?
-          AND (on_hand_quantity + ?) >= 0
-          AND (allocated_quantity + ?) >= 0`,
-      )
-      .bind(
-        deltaOnHand,
-        deltaAllocated,
-        now,
-        batchId,
-        expectedRowVersion,
-        deltaOnHand,
-        deltaAllocated,
-      )
-      .run();
-
-    return (res.meta.changes ?? 0) > 0;
-  }
-
-  // --- Movements ---
-  async insertMovement(movement: {
-    movementType: string;
-    inventoryItemId?: number | null;
-    inventoryBatchId?: number | null;
-    quantity: number;
-    fromCustodyStatus: string;
-    toCustodyStatus: string;
-    referenceType: string;
-    referenceId: number;
-    createdByAccountId: number;
-    createdAt: string;
-  }): Promise<number> {
-    const res = await this.db
-      .prepare(
-        `INSERT INTO inventory_movement (
-          movement_type, inventory_item_id, inventory_batch_id, quantity,
-          from_custody_status, to_custody_status, reference_type, reference_id,
-          created_by_account_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        movement.movementType,
-        movement.inventoryItemId ?? null,
-        movement.inventoryBatchId ?? null,
-        movement.quantity,
-        movement.fromCustodyStatus,
-        movement.toCustodyStatus,
-        movement.referenceType,
-        movement.referenceId,
-        movement.createdByAccountId,
-        movement.createdAt,
-      )
-      .run();
-
-    return res.meta.last_row_id as number;
   }
 
   async listMovements(filters: {
@@ -790,27 +620,6 @@ export class InventoryRepository {
   }
 
   // --- Asset link ---
-  async linkAsset(assetId: number, itemId: number, now: string): Promise<void> {
-    await this.db
-      .prepare(
-        `INSERT INTO asset_inventory_item_link (asset_id, inventory_item_id, is_active, linked_at, created_at)
-        VALUES (?, ?, 1, ?, ?)`,
-      )
-      .bind(assetId, itemId, now, now)
-      .run();
-  }
-
-  async unlinkAsset(assetId: number, itemId: number, now: string): Promise<void> {
-    await this.db
-      .prepare(
-        `UPDATE asset_inventory_item_link
-        SET is_active = 0, unlinked_at = ?
-        WHERE asset_id = ? AND inventory_item_id = ? AND is_active = 1`,
-      )
-      .bind(now, assetId, itemId)
-      .run();
-  }
-
   async findActiveAssetLinkByItemId(itemId: number): Promise<{ asset_id: number } | null> {
     return this.db
       .prepare(
@@ -820,7 +629,9 @@ export class InventoryRepository {
       .first<{ asset_id: number }>();
   }
 
-  async findActiveAssetLinkByAssetId(assetId: number): Promise<{ inventory_item_id: number } | null> {
+  async findActiveAssetLinkByAssetId(
+    assetId: number,
+  ): Promise<{ inventory_item_id: number } | null> {
     return this.db
       .prepare(
         'SELECT inventory_item_id FROM asset_inventory_item_link WHERE asset_id = ? AND is_active = 1',
@@ -845,22 +656,26 @@ export class InventoryRepository {
     entityId: number;
     reason?: string;
     now: string;
+    context: RequestOperationContext;
+    before?: unknown;
+    after?: unknown;
   }): D1PreparedStatement {
-    return this.db
-      .prepare(
-        `INSERT INTO audit_log (
-          account_id, action, entity_type, entity_id, reason, request_id, created_at
-        ) SELECT ?, CASE WHEN (${input.conditionSql}) THEN ? ELSE NULL END, ?, ?, ?, 'system', ?`,
-      )
-      .bind(
-        input.actorAccountId,
-        ...input.conditionParams,
-        input.action,
-        input.entityType,
-        input.entityId,
-        input.reason ?? null,
-        input.now,
-      );
+    const audit = guardedAuditStatement({
+      accountId: input.context.actorAccountId,
+      action: input.action,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      before: input.before,
+      after: input.after,
+      reason: input.reason,
+      requestId: input.context.requestId,
+      ipHash: input.context.ipHash,
+      createdAt: input.context.now,
+      metadata: { operationId: input.context.operationId },
+      guards: [],
+      requireCondition: { sql: input.conditionSql, params: input.conditionParams },
+    });
+    return this.db.prepare(audit.sql).bind(...audit.params);
   }
 
   private async generateNo(table: string, col: string, prefixCode: string): Promise<string> {
@@ -923,9 +738,13 @@ export class InventoryRepository {
     };
   }
 
-  async createInventoryAdjustment(input: CreateInventoryAdjustmentInput, actorAccountId: number) {
+  async createInventoryAdjustment(
+    input: CreateInventoryAdjustmentInput,
+    context: RequestOperationContext,
+  ) {
+    const actorAccountId = context.actorAccountId;
     const adjNo = await this.generateNo('inventory_adjustment', 'adjustment_no', 'ADJ');
-    const now = new Date().toISOString();
+    const now = context.now;
     const hasItem = input.inventoryItemId != null;
     const hasBatch = input.inventoryBatchId != null;
     if (hasItem === hasBatch) {
@@ -937,6 +756,7 @@ export class InventoryRepository {
     const adjId = await this.nextId('inventory_adjustment');
     const batchStatements: D1PreparedStatement[] = [
       this.invariantAuditStatement({
+        context,
         conditionSql: hasItem
           ? `EXISTS (SELECT 1 FROM inventory_item WHERE id = ?)`
           : `EXISTS (
@@ -948,37 +768,56 @@ export class InventoryRepository {
           : [input.inventoryBatchId!, input.quantityDelta],
         actorAccountId,
         action: 'inventory.adjusted',
+        after: {
+          adjustmentId: adjId,
+          adjustmentNo: adjNo,
+          inventoryItemId: input.inventoryItemId ?? null,
+          inventoryBatchId: input.inventoryBatchId ?? null,
+          quantityDelta: input.quantityDelta,
+          adjustmentType: input.adjustmentType,
+          evidenceNotes: input.evidenceNotes,
+          rowVersion: 1,
+        },
         entityType: 'inventory_adjustment',
         entityId: adjId,
         reason: input.reason,
         now,
       }),
-      this.db.prepare(
-        `INSERT INTO inventory_adjustment (
+      this.db
+        .prepare(
+          `INSERT INTO inventory_adjustment (
           id, adjustment_no, adjustment_type, inventory_item_id, inventory_batch_id,
           quantity_delta, reason, evidence_notes, approved_by_account_id,
           row_version, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-      ).bind(
-        adjId,
-        adjNo,
-        input.adjustmentType,
-        input.inventoryItemId ?? null,
-        input.inventoryBatchId ?? null,
-        input.quantityDelta,
-        input.reason,
-        input.evidenceNotes,
-        actorAccountId,
-        now,
-        now,
-      ),
+        )
+        .bind(
+          adjId,
+          adjNo,
+          input.adjustmentType,
+          input.inventoryItemId ?? null,
+          input.inventoryBatchId ?? null,
+          input.quantityDelta,
+          input.reason,
+          input.evidenceNotes,
+          actorAccountId,
+          now,
+          now,
+        ),
     ];
 
     if (input.inventoryItemId) {
       if (input.quantityDelta < 0) {
         const newCustodyStatus = input.adjustmentType === 'stock_out_scrap' ? 'company' : 'unknown';
-        const newQualityStatus = input.adjustmentType === 'stock_out_scrap' ? 'scrapped' : 'unqualified';
+        const newQualityStatus =
+          input.adjustmentType === 'stock_out_scrap' ? 'scrapped' : 'unqualified';
         batchStatements.push(
+          stockUpdateAudit(this.db, context, 'inventory_item', 'r.id=?', [input.inventoryItemId], {
+            custodyStatus: { sql: '?', params: [newCustodyStatus] },
+            qualityStatus: { sql: '?', params: [newQualityStatus] },
+            rowVersion: { sql: 'r.row_version+1' },
+            updatedAt: { sql: '?', params: [now] },
+          }),
           this.db
             .prepare(
               `UPDATE inventory_item
@@ -988,12 +827,7 @@ export class InventoryRepository {
                   updated_at = ?
               WHERE id = ?`,
             )
-            .bind(
-              newCustodyStatus,
-              newQualityStatus,
-              now,
-              input.inventoryItemId,
-            ),
+            .bind(newCustodyStatus, newQualityStatus, now, input.inventoryItemId),
         );
 
         batchStatements.push(
@@ -1004,10 +838,23 @@ export class InventoryRepository {
                 to_custody_status, reference_type, reference_id, created_by_account_id, created_at
               ) VALUES ('adjustment', ?, ?, 'company', ?, 'inventory_adjustment', ?, ?, ?)`,
             )
-            .bind(input.inventoryItemId, Math.abs(input.quantityDelta), newCustodyStatus, adjId, actorAccountId, now),
+            .bind(
+              input.inventoryItemId,
+              Math.abs(input.quantityDelta),
+              newCustodyStatus,
+              adjId,
+              actorAccountId,
+              now,
+            ),
+          stockCreatedAudit(this.db, context, 'inventory_movement'),
         );
       } else {
         batchStatements.push(
+          stockUpdateAudit(this.db, context, 'inventory_item', 'r.id=?', [input.inventoryItemId], {
+            custodyStatus: { sql: "'company'" },
+            rowVersion: { sql: 'r.row_version+1' },
+            updatedAt: { sql: '?', params: [now] },
+          }),
           this.db
             .prepare(
               `UPDATE inventory_item
@@ -1028,10 +875,23 @@ export class InventoryRepository {
               ) VALUES ('adjustment', ?, ?, 'unknown', 'company', 'inventory_adjustment', ?, ?, ?)`,
             )
             .bind(input.inventoryItemId, Math.abs(input.quantityDelta), adjId, actorAccountId, now),
+          stockCreatedAudit(this.db, context, 'inventory_movement'),
         );
       }
     } else if (input.inventoryBatchId) {
       batchStatements.push(
+        stockUpdateAudit(
+          this.db,
+          context,
+          'inventory_batch',
+          'r.id=? AND r.on_hand_quantity+?>=r.allocated_quantity',
+          [input.inventoryBatchId, input.quantityDelta],
+          {
+            onHandQuantity: { sql: 'r.on_hand_quantity+?', params: [input.quantityDelta] },
+            rowVersion: { sql: 'r.row_version+1' },
+            updatedAt: { sql: '?', params: [now] },
+          },
+        ),
         this.db
           .prepare(
             `UPDATE inventory_batch
@@ -1052,6 +912,7 @@ export class InventoryRepository {
             ) VALUES ('adjustment', ?, ?, 'company', 'company', 'inventory_adjustment', ?, ?, ?)`,
           )
           .bind(input.inventoryBatchId, Math.abs(input.quantityDelta), adjId, actorAccountId, now),
+        stockCreatedAudit(this.db, context, 'inventory_movement'),
       );
     }
 
@@ -1111,8 +972,9 @@ export class InventoryRepository {
     };
   }
 
-  async createOpeningBalance(input: CreateOpeningBalanceInput, actorAccountId: number) {
-    const now = new Date().toISOString();
+  async createOpeningBalance(input: CreateOpeningBalanceInput, context: RequestOperationContext) {
+    const actorAccountId = context.actorAccountId;
+    const now = context.now;
     const product = await this.db
       .prepare(`SELECT inventory_mode, is_active FROM product WHERE id = ?`)
       .bind(input.productId)
@@ -1126,7 +988,7 @@ export class InventoryRepository {
     if (input.currency !== 'CNY') {
       throw new AppError('VALIDATION_ERROR', '期初库存模型未记录历史汇率，当前只能登记人民币成本');
     }
-    const res = await this.db
+    const insert = this.db
       .prepare(
         `INSERT INTO inventory_opening_balance (
           product_id, inventory_mode, quantity, unit_cost_cents, currency, status, inbound_date, notes, created_at, updated_at
@@ -1143,61 +1005,129 @@ export class InventoryRepository {
         input.notes ?? null,
         now,
         now,
-      )
-      .first<{ id: number }>();
-
-    return res!;
+      );
+    const audit = auditStatement({
+      accountId: context.actorAccountId,
+      action: 'inventory.opening_balance_created',
+      entityType: 'inventory_opening_balance',
+      entityId: { sql: 'ob.id', params: [] },
+      after: auditObjectSql({
+        id: { sql: 'ob.id' },
+        productId: { sql: 'ob.product_id' },
+        inventoryMode: { sql: 'ob.inventory_mode' },
+        quantity: { sql: 'ob.quantity' },
+        unitCostCents: { sql: 'ob.unit_cost_cents' },
+        currency: { sql: 'ob.currency' },
+        status: { sql: 'ob.status' },
+        inboundDate: { sql: 'ob.inbound_date' },
+        notes: { sql: 'ob.notes' },
+      }),
+      requestId: context.requestId,
+      ipHash: context.ipHash,
+      createdAt: now,
+      metadata: { operationId: context.operationId },
+      rowSource: {
+        sql: 'FROM inventory_opening_balance ob WHERE ob.id = last_insert_rowid()',
+        params: [],
+      },
+    });
+    const results = await this.db.batch([insert, this.db.prepare(audit.sql).bind(...audit.params)]);
+    return { id: Number(results[0]!.meta.last_row_id) };
   }
 
-  async confirmOpeningBalance(id: number, actorAccountId: number, serialNos?: string[]) {
+  async confirmOpeningBalance(id: number, context: RequestOperationContext, serialNos?: string[]) {
+    const actorAccountId = context.actorAccountId;
     const row = await this.db
       .prepare(`SELECT * FROM inventory_opening_balance WHERE id = ?`)
       .bind(id)
       .first<any>();
 
     if (!row) throw new AppError('NOT_FOUND', '期初记录不存在');
-    if (row.status !== 'draft') {
-      throw new AppError('STALE_WRITE', '期初记录已确认，请刷新后重试');
+    if (row.status === 'confirmed' && row.inventory_mode === 'batch') {
+      const root = await this.db
+        .prepare(
+          `SELECT json_extract(after_json,'$._audit.operationId') AS operation_id FROM audit_log WHERE entity_type='inventory_opening_balance' AND entity_id=? AND action='inventory.opening_balance_confirmed' AND json_valid(after_json) AND json_extract(after_json,'$._audit.schemaVersion')=1`,
+        )
+        .bind(id)
+        .first<{ operation_id: string }>();
+      if (root) {
+        await autoLockBatchForPendingContracts(this.db, row.product_id, context.now, {
+          accountId: context.actorAccountId,
+          requestId: context.requestId,
+          ipHash: context.ipHash,
+          causedByOperationId: root.operation_id,
+        });
+        return true;
+      }
     }
+    if (row.status !== 'draft') throw new AppError('STALE_WRITE', '期初记录已确认，请刷新后重试');
     if (row.currency !== 'CNY') {
       throw new AppError('VALIDATION_ERROR', '期初库存缺少历史汇率，不能按人民币成本确认');
     }
 
     if (row.inventory_mode === 'serial') {
-      return this.confirmSerialOpeningBalance(row, serialNos ?? [], actorAccountId);
+      return this.confirmSerialOpeningBalance(row, serialNos ?? [], context);
     }
 
-    const now = new Date().toISOString();
+    const now = context.now;
     const today = beijingToday().replace(/-/g, '').slice(2);
     const batchNo = `OB-${today}-${row.id}`;
     const batchId = await this.nextId('inventory_batch');
     const statements: D1PreparedStatement[] = [
       this.invariantAuditStatement({
+        context,
         conditionSql: `(SELECT status FROM inventory_opening_balance WHERE id = ?) = 'draft'
           AND NOT EXISTS (SELECT 1 FROM inventory_batch WHERE batch_no = ?)`,
         conditionParams: [id, batchNo],
         actorAccountId,
         action: 'inventory.opening_balance_confirmed',
+        before: { status: row.status, confirmedByAccountId: row.confirmed_by_account_id ?? null },
+        after: {
+          status: 'confirmed',
+          confirmedByAccountId: context.actorAccountId,
+          productId: row.product_id,
+          inventoryBatchId: batchId,
+          quantity: row.quantity,
+          unitCostCents: row.unit_cost_cents,
+          inboundDate: row.inbound_date,
+        },
         entityType: 'inventory_opening_balance',
         entityId: id,
         now,
       }),
-      this.db.prepare(
-        `INSERT INTO inventory_batch (
+      this.db
+        .prepare(
+          `INSERT INTO inventory_batch (
           id, product_id, batch_no, on_hand_quantity, quality_status, inbound_date, inbound_cost_cents, row_version, created_at, updated_at
         ) VALUES (?, ?, ?, ?, 'qualified', ?, ?, 1, ?, ?)`,
-      ).bind(batchId, row.product_id, batchNo, row.quantity, row.inbound_date, row.unit_cost_cents ?? 0, now, now),
-      this.db.prepare(
-        `INSERT INTO inventory_movement (
+        )
+        .bind(
+          batchId,
+          row.product_id,
+          batchNo,
+          row.quantity,
+          row.inbound_date,
+          row.unit_cost_cents ?? 0,
+          now,
+          now,
+        ),
+      stockCreatedAudit(this.db, context, 'inventory_batch'),
+      this.db
+        .prepare(
+          `INSERT INTO inventory_movement (
           movement_type, inventory_batch_id, quantity, from_custody_status,
           to_custody_status, reference_type, reference_id, created_by_account_id, created_at
         ) VALUES ('adjustment', ?, ?, 'none', 'company', 'initial_import', ?, ?, ?)`,
-      ).bind(batchId, row.quantity, id, actorAccountId, now),
-      this.db.prepare(
-        `UPDATE inventory_opening_balance
+        )
+        .bind(batchId, row.quantity, id, actorAccountId, now),
+      stockCreatedAudit(this.db, context, 'inventory_movement'),
+      this.db
+        .prepare(
+          `UPDATE inventory_opening_balance
         SET status = 'confirmed', confirmed_by_account_id = ?, updated_at = ?
         WHERE id = ? AND status = 'draft'`,
-      ).bind(actorAccountId, now, id),
+        )
+        .bind(actorAccountId, now, id),
     ];
     try {
       await this.db.batch(statements);
@@ -1208,7 +1138,12 @@ export class InventoryRepository {
       throw error;
     }
     // 批次入库后，自动为等待该产品的生效合同补充批次锁定
-    await autoLockBatchForPendingContracts(this.db, row.product_id, now);
+    await autoLockBatchForPendingContracts(this.db, row.product_id, now, {
+      accountId: context.actorAccountId,
+      requestId: context.requestId,
+      ipHash: context.ipHash,
+      causedByOperationId: context.operationId,
+    });
     return true;
   }
 
@@ -1216,11 +1151,18 @@ export class InventoryRepository {
    * 序列号型期初：确认时必须逐台提供真实序列号，本次调用内原子落库存实物与不可变流水。
    */
   private async confirmSerialOpeningBalance(
-    row: { id: number; product_id: number; quantity: number; unit_cost_cents?: number; inbound_date?: string },
+    row: {
+      id: number;
+      product_id: number;
+      quantity: number;
+      unit_cost_cents?: number;
+      inbound_date?: string;
+    },
     serialNos: string[],
-    actorAccountId: number,
+    context: RequestOperationContext,
   ): Promise<boolean> {
-    const now = new Date().toISOString();
+    const actorAccountId = context.actorAccountId;
+    const now = context.now;
     if (serialNos.length !== row.quantity) {
       throw new AppError(
         'VALIDATION_ERROR',
@@ -1268,10 +1210,20 @@ export class InventoryRepository {
 
     const statements: D1PreparedStatement[] = [
       this.invariantAuditStatement({
+        context,
         conditionSql: `(SELECT status FROM inventory_opening_balance WHERE id = ?) = 'draft'`,
         conditionParams: [row.id],
         actorAccountId,
         action: 'inventory.opening_balance_confirmed',
+        before: { status: 'draft', confirmedByAccountId: null },
+        after: {
+          status: 'confirmed',
+          confirmedByAccountId: context.actorAccountId,
+          productId: row.product_id,
+          quantity: row.quantity,
+          unitCostCents: row.unit_cost_cents,
+          inboundDate: row.inbound_date,
+        },
         entityType: 'inventory_opening_balance',
         entityId: row.id,
         now,
@@ -1299,6 +1251,7 @@ export class InventoryRepository {
             now,
             now,
           ),
+        stockCreatedAudit(this.db, context, 'inventory_item'),
       );
       statements.push(
         this.db
@@ -1310,6 +1263,7 @@ export class InventoryRepository {
               FROM inventory_item WHERE brand = ? AND normalized_serial_no = ?`,
           )
           .bind(row.id, actorAccountId, now, product.brand, entry.normalizedSerialNo),
+        stockCreatedAudit(this.db, context, 'inventory_movement'),
       );
     }
 

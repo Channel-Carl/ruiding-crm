@@ -2,8 +2,9 @@ import { normalizeProductPart, type ProductPublic } from '@ruiding/shared';
 import { reviewProduct } from './product-review';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
-import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
+import { productSupplierStatements } from '../../db/transaction/product-suppliers';
 import { ProductRepository, type ProductRow } from '../../db/repositories/product.repository';
 import type { AccountRow } from '../../db/repositories/account.repository';
 
@@ -113,58 +114,97 @@ export class ProductService {
     const specification = input.specification?.trim() || '';
     const specificationNormalized = normalizeProductPart(specification);
     const review = await reviewProduct(this.db, { ...input, brand, model, name, specification });
+    const operationId = crypto.randomUUID();
+    const productId = {
+      sql: '(SELECT id FROM product WHERE brand_normalized = ? AND model_normalized = ? AND specification_normalized = ?)',
+      params: [brandNormalized, modelNormalized, specificationNormalized],
+    };
     const audit = guardedAuditStatement({
-      accountId: input.actor.id, action: 'product.create', entityType: 'product', entityId: null,
-      after: { brand, model, name, specification, category, reviewedCandidates: review.candidates },
-      reason: input.reviewReason, requestId: input.requestId, ipHash: input.ipHash,
-      createdAt: input.now, guards: [], requireCondition: review.condition,
+      accountId: input.actor.id,
+      action: 'product.create',
+      entityType: 'product',
+      entityId: productId,
+      after: {
+        brand,
+        model,
+        name,
+        specification,
+        category,
+        description: input.description?.trim() || null,
+        inventoryMode,
+        unit,
+        createsCustomerAsset: createsCustomerAsset === 1,
+        isActive: true,
+        rowVersion: 1,
+        reviewedCandidates: review.candidates,
+      },
+      reason: input.reviewReason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { operationId },
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
     });
     try {
-      await runGuardedBatch(this.db, [
-        this.db.prepare(audit.sql).bind(...audit.params),
-        this.db.prepare(`INSERT INTO product (
+      await runGuardedBatch(
+        this.db,
+        [
+          this.db
+            .prepare(
+              `INSERT INTO product (
           brand,brand_normalized,model,model_normalized,specification,specification_normalized,
           name,category,description,inventory_mode,unit,creates_customer_asset,
           is_active,row_version,created_at,updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,1,?,?)`).bind(
-          brand,brandNormalized,model,modelNormalized,specification,specificationNormalized,
-          name,category,input.description?.trim() || null,inventoryMode,unit,createsCustomerAsset,input.now,input.now,
-        ),
-        this.db.prepare(`UPDATE audit_log SET entity_id=(SELECT id FROM product
-          WHERE brand_normalized=? AND model_normalized=? AND specification_normalized=?)
-          WHERE request_id=? AND action='product.create' AND entity_id IS NULL`).bind(
-          brandNormalized,modelNormalized,specificationNormalized,input.requestId,
-        ),
-      ], '产品候选已变化，请重新保存并核对。');
+        ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,1,1,?,? WHERE ${review.condition.sql}`,
+            )
+            .bind(
+              brand,
+              brandNormalized,
+              model,
+              modelNormalized,
+              specification,
+              specificationNormalized,
+              name,
+              category,
+              input.description?.trim() || null,
+              inventoryMode,
+              unit,
+              createsCustomerAsset,
+              input.now,
+              input.now,
+              ...review.condition.params,
+            ),
+          this.db.prepare(audit.sql).bind(...audit.params),
+          ...productSupplierStatements(this.db, {
+            ...input,
+            suppliers: input.suppliers?.length ? input.suppliers : undefined,
+            productId,
+            actorAccountId: input.actor.id,
+            operationId,
+          }),
+        ],
+        '产品候选已变化，请重新保存并核对。',
+      );
     } catch (error) {
-      if (isUniqueConstraintFailure(error,'product.brand_normalized')) {
-        await reviewProduct(this.db, { ...input, brand,model,name,specification,reviewFingerprint:undefined });
+      if (isUniqueConstraintFailure(error, 'product.brand_normalized')) {
+        await reviewProduct(this.db, {
+          ...input,
+          brand,
+          model,
+          name,
+          specification,
+          reviewFingerprint: undefined,
+        });
       }
       throw error;
     }
-    const created = await repo.findByNormalized(brandNormalized,modelNormalized,specificationNormalized);
-    if (!created) throw new AppError('INTERNAL_ERROR','产品没有创建成功，请稍后重试');
-    if (input.suppliers && input.suppliers.length > 0) {
-      for (const s of input.suppliers) {
-        await this.db
-          .prepare(
-            `INSERT INTO product_supplier (product_id, supplier_id, is_default, remark, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = excluded.is_default, remark = excluded.remark, updated_at = excluded.updated_at`,
-          )
-          .bind(created.id, s.supplierId, s.isDefault ? 1 : 0, s.remark?.trim() || null, input.now, input.now)
-          .run();
-      }
-    } else if (input.supplierId) {
-      await this.db
-        .prepare(
-          `INSERT INTO product_supplier (product_id, supplier_id, is_default, created_at, updated_at)
-           VALUES (?, ?, 1, ?, ?)
-           ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = 1, updated_at = excluded.updated_at`,
-        )
-        .bind(created.id, input.supplierId, input.now, input.now)
-        .run();
-    }
+    const created = await repo.findByNormalized(
+      brandNormalized,
+      modelNormalized,
+      specificationNormalized,
+    );
+    if (!created) throw new AppError('INTERNAL_ERROR', '产品没有创建成功，请稍后重试');
     const fullCreated = await repo.findById(created.id);
     return toPublicProduct(fullCreated ?? created);
   }
@@ -209,8 +249,10 @@ export class ProductService {
     const specificationNormalized = normalizeProductPart(specification);
     const name = input.name?.trim() ?? current.name;
     const category = input.category?.trim() ?? current.category;
-    const description = input.description === undefined ? current.description : input.description?.trim() || null;
-    const inventoryMode = input.inventoryMode === undefined ? current.inventory_mode : input.inventoryMode || null;
+    const description =
+      input.description === undefined ? current.description : input.description?.trim() || null;
+    const inventoryMode =
+      input.inventoryMode === undefined ? current.inventory_mode : input.inventoryMode || null;
     const unit = input.unit === undefined ? current.unit : input.unit?.trim() || null;
     const createsCustomerAsset =
       input.createsCustomerAsset === undefined
@@ -218,76 +260,111 @@ export class ProductService {
         : input.createsCustomerAsset
           ? 1
           : 0;
-    const identityChanged = brand !== current.brand || model !== current.model || specification !== current.specification || name !== current.name;
-    const review = identityChanged ? await reviewProduct(this.db, { ...input, brand,model,name,specification,excludeId:current.id }) : null;
+    const identityChanged =
+      brand !== current.brand ||
+      model !== current.model ||
+      specification !== current.specification ||
+      name !== current.name;
+    const review = identityChanged
+      ? await reviewProduct(this.db, {
+          ...input,
+          brand,
+          model,
+          name,
+          specification,
+          excludeId: current.id,
+        })
+      : null;
+    const operationId = crypto.randomUUID();
     const audit = guardedAuditStatement({
-      accountId:input.actor.id,action:'product.update',entityType:'product',entityId:current.id,
-      before:{ brand:current.brand,model:current.model,specification:current.specification,name:current.name,category:current.category },
-      after:{ brand,model,specification,name,category,reviewedCandidates:review?.candidates },
-      reason:input.reviewReason,requestId:input.requestId,ipHash:input.ipHash,createdAt:input.now,
-      guards:[{ table:'product',id:current.id,expectedRowVersion:input.rowVersion }],
-      requireCondition:review?.condition,
+      accountId: input.actor.id,
+      action: 'product.update',
+      entityType: 'product',
+      entityId: current.id,
+      before: {
+        brand: current.brand,
+        model: current.model,
+        specification: current.specification,
+        name: current.name,
+        category: current.category,
+        description: current.description,
+        inventoryMode: current.inventory_mode,
+        unit: current.unit,
+        createsCustomerAsset: current.creates_customer_asset === 1,
+        rowVersion: current.row_version,
+      },
+      after: {
+        brand,
+        model,
+        specification,
+        name,
+        category,
+        description,
+        inventoryMode,
+        unit,
+        createsCustomerAsset: createsCustomerAsset === 1,
+        rowVersion: current.row_version + 1,
+        reviewedCandidates: review?.candidates,
+      },
+      metadata: { operationId },
+      reason: input.reviewReason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'product', id: current.id, expectedRowVersion: input.rowVersion }],
+      requireCondition: review?.condition,
     });
     try {
-      await runGuardedBatch(this.db,[
-        this.db.prepare(audit.sql).bind(...audit.params),
-        this.db.prepare(`UPDATE product SET
+      await runGuardedBatch(
+        this.db,
+        [
+          this.db.prepare(audit.sql).bind(...audit.params),
+          this.db
+            .prepare(
+              `UPDATE product SET
           brand=?,brand_normalized=?,model=?,model_normalized=?,specification=?,specification_normalized=?,
           name=?,category=?,description=?,inventory_mode=?,unit=?,creates_customer_asset=?,
-          updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?`).bind(
-          brand,brandNormalized,model,modelNormalized,specification,specificationNormalized,
-          name,category,description,inventoryMode,unit,createsCustomerAsset,input.now,input.id,input.rowVersion,
-        ),
-      ],'产品或核对候选已变化，请刷新后重新核对。');
+          updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?`,
+            )
+            .bind(
+              brand,
+              brandNormalized,
+              model,
+              modelNormalized,
+              specification,
+              specificationNormalized,
+              name,
+              category,
+              description,
+              inventoryMode,
+              unit,
+              createsCustomerAsset,
+              input.now,
+              input.id,
+              input.rowVersion,
+            ),
+          ...productSupplierStatements(this.db, {
+            ...input,
+            productId: input.id,
+            actorAccountId: input.actor.id,
+            operationId,
+          }),
+        ],
+        '产品或核对候选已变化，请刷新后重新核对。',
+      );
     } catch (error) {
-      if (isUniqueConstraintFailure(error,'product.brand_normalized')) {
-        await reviewProduct(this.db,{ ...input,brand,model,name,specification,excludeId:current.id,reviewFingerprint:undefined });
+      if (isUniqueConstraintFailure(error, 'product.brand_normalized')) {
+        await reviewProduct(this.db, {
+          ...input,
+          brand,
+          model,
+          name,
+          specification,
+          excludeId: current.id,
+          reviewFingerprint: undefined,
+        });
       }
       throw error;
-    }
-    if (input.suppliers !== undefined) {
-      const supplierIds = input.suppliers.map((s) => s.supplierId);
-      if (supplierIds.length === 0) {
-        await this.db.prepare('DELETE FROM product_supplier WHERE product_id = ?').bind(input.id).run();
-      } else {
-        const placeholders = supplierIds.map(() => '?').join(',');
-        await this.db
-          .prepare(`DELETE FROM product_supplier WHERE product_id = ? AND supplier_id NOT IN (${placeholders})`)
-          .bind(input.id, ...supplierIds)
-          .run();
-        for (const s of input.suppliers) {
-          await this.db
-            .prepare(
-              `INSERT INTO product_supplier (product_id, supplier_id, is_default, remark, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = excluded.is_default, remark = excluded.remark, updated_at = excluded.updated_at`,
-            )
-            .bind(input.id, s.supplierId, s.isDefault ? 1 : 0, s.remark?.trim() || null, input.now, input.now)
-            .run();
-        }
-      }
-    } else if (input.supplierId !== undefined) {
-      if (input.supplierId === null) {
-        await this.db
-          .prepare('UPDATE product_supplier SET is_default = 0, updated_at = ? WHERE product_id = ?')
-          .bind(input.now, input.id)
-          .run();
-      } else {
-        await this.db
-          .prepare(
-            'UPDATE product_supplier SET is_default = 0, updated_at = ? WHERE product_id = ? AND supplier_id != ?',
-          )
-          .bind(input.now, input.id, input.supplierId)
-          .run();
-        await this.db
-          .prepare(
-            `INSERT INTO product_supplier (product_id, supplier_id, is_default, created_at, updated_at)
-             VALUES (?, ?, 1, ?, ?)
-             ON CONFLICT(product_id, supplier_id) DO UPDATE SET is_default = 1, updated_at = excluded.updated_at`,
-          )
-          .bind(input.id, input.supplierId, input.now, input.now)
-          .run();
-      }
     }
     const updated = await repo.findById(input.id);
     return toPublicProduct(updated ?? current);
@@ -310,45 +387,27 @@ export class ProductService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
-    const result = await this.db
-      .prepare(
-        `UPDATE product SET is_active = ?, updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ?`,
-      )
-      .bind(input.isActive ? 1 : 0, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const action = input.isActive ? 'product.activate' : 'product.deactivate';
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action,
-          entityType: 'product',
-          entityId: current.id,
-          before: { isActive: current.is_active === 1 },
-          after: { isActive: input.isActive },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action,
-          entityType: 'product',
-          entityId: current.id,
-          before: { isActive: current.is_active === 1 },
-          after: { isActive: input.isActive },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+    if ((current.is_active === 1) === input.isActive) return toPublicProduct(current);
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: input.isActive ? 'product.activate' : 'product.deactivate',
+      entityType: 'product',
+      entityId: current.id,
+      before: { isActive: current.is_active === 1, rowVersion: current.row_version },
+      after: { isActive: input.isActive, rowVersion: current.row_version + 1 },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'product', id: current.id, expectedRowVersion: input.rowVersion }],
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE product SET is_active = ?, updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?`,
+        )
+        .bind(input.isActive ? 1 : 0, input.now, input.id, input.rowVersion),
+    ]);
     const updated = await repo.findById(input.id);
     return toPublicProduct(updated ?? current);
   }

@@ -357,7 +357,12 @@ describe('slice-4 notification module', () => {
       'NOTIFICATION_ACCESS_DENIED',
     );
 
-    const notifications = new NotificationService(env.DB);
+    const notifications = new NotificationService(env.DB, {
+      accountId: null,
+      requestId: crypto.randomUUID(),
+      ipHash: null,
+      createdAt: new Date().toISOString(),
+    });
     const createdWithoutWorkPermission = await notifications.createIfAbsent({
       recipientAccountId: accountId,
       type: 'task_due',
@@ -582,7 +587,9 @@ describe('slice-4 notification module', () => {
       headers: { Cookie: cookie },
     });
     expect(searchRes.status).toBe(200);
-    const searchBody = (await searchRes.json()) as { data: { items: Array<{ id: number; title: string }> } };
+    const searchBody = (await searchRes.json()) as {
+      data: { items: Array<{ id: number; title: string }> };
+    };
     expect(Array.isArray(searchBody.data.items)).toBe(true);
 
     if (searchBody.data.items.length > 0) {

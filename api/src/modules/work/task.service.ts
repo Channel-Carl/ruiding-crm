@@ -1,11 +1,8 @@
+import { taskStoredSnapshot } from '../../db/transaction/work-audit';
 import { TASK_STATUS_LABELS, labelOf, type TaskPriority, type TaskStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
-import {
-  auditStatement,
-  guardedAuditStatement,
-} from '../../db/transaction/audit-and-settings';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 import { isCheckConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
-import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   taskSortColumn,
   WorkRepository,
@@ -49,32 +46,6 @@ export class TaskService {
     return new ActivityService(this.db);
   }
 
-  private async writeAudit(input: {
-    actor: AccountRow;
-    action: string;
-    entityId: number;
-    before?: unknown;
-    after?: unknown;
-    reason: string | null;
-    now: string;
-    requestId: string;
-    ipHash: string | null;
-  }) {
-    const statement = auditStatement({
-      accountId: input.actor.id,
-      action: input.action,
-      entityType: 'task',
-      entityId: input.entityId,
-      before: input.before,
-      after: input.after,
-      reason: input.reason,
-      requestId: input.requestId,
-      ipHash: input.ipHash,
-      createdAt: input.now,
-    });
-    await this.db.prepare(statement.sql).bind(...statement.params).run();
-  }
-
   async createTask(
     input: ServiceBase & {
       title?: string;
@@ -116,7 +87,7 @@ export class TaskService {
     const dueAt = input.dueAt ?? input.now;
     const assignee = input.assigneeAccountId ?? input.actor.id;
     await this.helper().validateAssignee(assignee);
-    const insert = await this.db
+    const insert = this.db
       .prepare(
         `INSERT INTO task (
            title, description, assignee_account_id, due_at, priority,
@@ -139,19 +110,20 @@ export class TaskService {
         input.actor.id,
         input.now,
         input.now,
-      )
-      .run();
-    const id = Number(insert.meta.last_row_id);
-    await this.writeAudit({
-      actor: input.actor,
+      );
+    const audit = auditStatement({
+      accountId: input.actor.id,
       action: 'task.create',
-      entityId: id,
-      after: { title, dueAt },
-      reason: null,
-      now: input.now,
+      entityType: 'task',
+      entityId: { sql: 't.id', params: [] },
+      after: taskStoredSnapshot(),
       requestId: input.requestId,
       ipHash: input.ipHash,
+      createdAt: input.now,
+      rowSource: { sql: 'FROM task t WHERE t.id = last_insert_rowid()', params: [] },
     });
+    const results = await this.db.batch([insert, this.db.prepare(audit.sql).bind(...audit.params)]);
+    const id = Number(results[0]!.meta.last_row_id);
     return this.getTask(id);
   }
 
@@ -242,13 +214,23 @@ export class TaskService {
     },
   >(items: T[]): Promise<void> {
     const orgIds = [
-      ...new Set(items.map((item) => item.organizationUnitId).filter((id): id is number => typeof id === 'number')),
+      ...new Set(
+        items
+          .map((item) => item.organizationUnitId)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
     ];
     const contactIds = [
-      ...new Set(items.map((item) => item.contactId).filter((id): id is number => typeof id === 'number')),
+      ...new Set(
+        items.map((item) => item.contactId).filter((id): id is number => typeof id === 'number'),
+      ),
     ];
     const oppIds = [
-      ...new Set(items.map((item) => item.opportunityId).filter((id): id is number => typeof id === 'number')),
+      ...new Set(
+        items
+          .map((item) => item.opportunityId)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
     ];
     const [orgNames, contactNames, oppTitles] = await Promise.all([
       this.idNameMap('organization_unit', 'name', orgIds),
@@ -256,9 +238,13 @@ export class TaskService {
       this.idNameMap('opportunity', 'title', oppIds),
     ]);
     for (const item of items) {
-      item.organizationName = item.organizationUnitId ? orgNames.get(item.organizationUnitId) ?? '' : '';
-      item.contactName = item.contactId ? contactNames.get(item.contactId) ?? null : null;
-      item.opportunityTitle = item.opportunityId ? oppTitles.get(item.opportunityId) ?? null : null;
+      item.organizationName = item.organizationUnitId
+        ? (orgNames.get(item.organizationUnitId) ?? '')
+        : '';
+      item.contactName = item.contactId ? (contactNames.get(item.contactId) ?? null) : null;
+      item.opportunityTitle = item.opportunityId
+        ? (oppTitles.get(item.opportunityId) ?? null)
+        : null;
     }
   }
 
@@ -333,7 +319,7 @@ export class TaskService {
     if (nextAssignee !== current.assignee_account_id) {
       await this.helper().validateAssignee(nextAssignee);
     }
-    const updateResult = await this.db
+    const update = this.db
       .prepare(
         `UPDATE task SET title = ?, description = ?, due_at = ?, priority = ?, assignee_account_id = ?,
            updated_at = ?, row_version = row_version + 1
@@ -348,39 +334,38 @@ export class TaskService {
         input.now,
         input.id,
         input.rowVersion,
-      )
-      .run();
-    if ((updateResult.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.writeAudit({
-      actor: input.actor,
+      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
       action: 'task.update',
+      entityType: 'task',
       entityId: current.id,
-      before: { title: current.title, dueAt: current.due_at },
-      after: {
-        title: input.title === undefined ? current.title : input.title.trim(),
-        dueAt: input.dueAt ?? current.due_at,
-      },
+      before: toPublicTask(current),
+      after: taskStoredSnapshot(),
       reason: null,
-      now: input.now,
       requestId: input.requestId,
       ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: { sql: 'FROM (SELECT 1) seed LEFT JOIN task t ON t.id = ?', params: [input.id] },
     });
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.getTask(input.id);
   }
 
   /** Terminal state transitions run as one guarded batch. */
-  private async transition(input: ServiceBase & {
-    id: number;
-    rowVersion: number;
-    fieldSql: string;
-    fields: Record<string, unknown>;
-    action: string;
-    auditAfter: Record<string, unknown>;
-    reason?: string | null;
-    requireStatus?: string;
-  }) {
+  private async transition(
+    input: ServiceBase & {
+      id: number;
+      rowVersion: number;
+      fieldSql: string;
+      fields: Record<string, unknown>;
+      action: string;
+      reason?: string | null;
+      requireStatus?: string;
+    },
+  ) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     if (input.requireStatus && current.status !== input.requireStatus) {
       throw new AppError(
@@ -396,23 +381,22 @@ export class TaskService {
         )
         .bind(...Object.values(input.fields), input.now, input.id, input.rowVersion),
     ];
-    // The audit row is gated on the same row_version as the UPDATE: if a
-    // concurrent write moved on, its action goes NULL and the whole batch
-    // rolls back instead of committing a phantom completion audit.
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: input.action,
       entityType: 'task',
       entityId: current.id,
-      before: { status: current.status },
-      after: input.auditAfter,
+      before: toPublicTask(current),
+      after: taskStoredSnapshot(),
       reason: input.reason ?? null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
-      guards: [{ table: 'task', id: input.id, expectedRowVersion: input.rowVersion }],
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: { sql: 'FROM (SELECT 1) seed LEFT JOIN task t ON t.id = ?', params: [input.id] },
     });
-    statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    statements.push(this.db.prepare(audit.sql).bind(...audit.params));
     try {
       await runGuardedBatch(this.db, statements);
     } catch (error) {
@@ -428,10 +412,9 @@ export class TaskService {
   async complete(input: ServiceBase & { id: number; rowVersion: number }) {
     return this.transition({
       ...input,
-      fieldSql: "status = ?, completed_at = ?",
+      fieldSql: 'status = ?, completed_at = ?',
       fields: { status: 'completed', completed_at: input.now },
       action: 'task.complete',
-      auditAfter: { status: 'completed' },
       requireStatus: 'pending',
     });
   }
@@ -442,7 +425,6 @@ export class TaskService {
       fieldSql: 'status = ?, completed_at = NULL',
       fields: { status: 'cancelled' },
       action: 'task.cancel',
-      auditAfter: { status: 'cancelled' },
       reason: input.reason,
       requireStatus: 'pending',
     });
@@ -451,7 +433,10 @@ export class TaskService {
   async reopen(input: ServiceBase & { id: number; rowVersion: number; dueAt?: string }) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     if (current.status !== 'completed' && current.status !== 'cancelled') {
-      throw new AppError('TASK_STATUS_TRANSITION_INVALID', '只有已完成或已取消的待办可以重新打开。请刷新后查看当前状态');
+      throw new AppError(
+        'TASK_STATUS_TRANSITION_INVALID',
+        '只有已完成或已取消的待办可以重新打开。请刷新后查看当前状态',
+      );
     }
     return this.transition({
       ...input,
@@ -461,13 +446,14 @@ export class TaskService {
           : "status = 'pending', completed_at = NULL",
       fields: input.dueAt !== undefined ? { due_at: input.dueAt } : {},
       action: 'task.reopen',
-      auditAfter: { status: 'pending', dueAt: input.dueAt ?? current.due_at },
     });
   }
 
-  async archive(input: ServiceBase & { id: number; rowVersion: number; restore: boolean; reason: string }) {
+  async archive(
+    input: ServiceBase & { id: number; rowVersion: number; restore: boolean; reason: string },
+  ) {
     const current = await this.loadMutable(input.id, input.rowVersion);
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE task SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
@@ -478,22 +464,23 @@ export class TaskService {
         input.now,
         input.id,
         input.rowVersion,
-      )
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.writeAudit({
-      actor: input.actor,
+      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
       action: input.restore ? 'task.restore' : 'task.archive',
+      entityType: 'task',
       entityId: current.id,
-      before: { archivedAt: current.archived_at },
-      after: { archivedAt: input.restore ? null : input.now },
+      before: toPublicTask(current),
+      after: taskStoredSnapshot(),
       reason: input.reason,
-      now: input.now,
       requestId: input.requestId,
       ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: { sql: 'FROM (SELECT 1) seed LEFT JOIN task t ON t.id = ?', params: [input.id] },
     });
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.getTask(input.id);
   }
 }

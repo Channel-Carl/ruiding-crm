@@ -1017,6 +1017,12 @@ CHECK：`amount_cents = quantity * unit_price_cents`。
 
 审计只追加，不提供 UPDATE API。审计快照必须剔除密码、盐、哈希、会话令牌、初始化令牌及无关大文本。
 
+2026-10-15 已批准增量（来源：[执行交接](../implementation/2026-10-15-audit-log-execution-handoff.md)）：全系统写入口、自动效果及后台任务均纳入可信记录。复用本表，不新增业务表或合同列；首次 INSERT 必须已有最终实体 ID，禁止事后补 ID。业务变化和成功审计在同一 guarded batch，零命中回滚；失败/拒绝不能标为成功。
+
+新日志在 `after_json._audit` 记录统一元数据：`schemaVersion=1`、独立业务 `operationId`、可信 actor、真实 `requestId`、主对象、实际受影响对象；配套效果用 `causedByOperationId`，撤销用 `sourceAuditLogId/sourceOperationId`。幂等独立记录 key/scope/inputDigest，摘要采用稳定编码的 SHA-256，不保存原始请求。普通前后快照字段同名同类型，有版本的对象记录真实前后 `rowVersion`；元数据不进入普通差异。大集合分组或对象级记录，不无限扩张单行 JSON。旧格式只读，不补造撤销证据。
+
+合同撤销完成的新旧边界复用 `system_setting` 的 `contract.undo_complete_boundary`，每环境首次启用时固定保存合同最大 ID（含 sqlite_sequence 身份高水位）及启用时间/初始化来源，并追加初始化审计；后续部署不得滚动边界。0034在既有环境初始化，新空环境随首个管理员同批初始化。历史合同即使以后重新完成仍排除。新合同亦须验证来源、有效完成轮次、有效依赖、当前状态与最新版本，不以边界单独授予资格。撤销审计的sourceAuditLogId和幂等键各有部分JSON唯一索引；不新增业务表、列或外键。实现验收见[U01交付](../implementation/2026-10-16-contract-undo-delivery.md)。
+
 ## 11. 建表与迁移顺序
 
 下列是完整 schema 的逻辑依赖顺序。实际按切片拆为 0001–0004；task 采用上一节批准的两阶段迁移，避免前向外键：

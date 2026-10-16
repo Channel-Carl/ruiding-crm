@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { fieldDiff } from '../../api/src/lib/field-diff';
 
 describe('fieldDiff', () => {
+  it('does not present missing-to-null as a business change and preserves zero or false values',()=>{
+    expect(fieldDiff(null,{empty:null,zero:0,flag:false})).toEqual([{field:'flag',before:undefined,after:false},{field:'zero',before:undefined,after:0}]);
+    expect(fieldDiff({optional:null},{})).toEqual([]);
+  });
   it('returns field-level changes without dumping unchanged keys', () => {
     expect(
       fieldDiff(

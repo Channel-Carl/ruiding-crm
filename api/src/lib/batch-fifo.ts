@@ -85,38 +85,32 @@ export async function loadBatchFifoStock(
 }
 
 /** Guard the whole candidate pool: concurrent releases/new arrivals can change FIFO too. */
-export function batchFifoGuards(stock: BatchFifoStock): {
+export function batchFifoGuards(stock: BatchFifoStock) {
+  return batchFifoPoolGuards([stock]);
+}
+
+/** One bound JSON snapshot keeps large product/line sets below D1's parameter limit. */
+export function batchFifoPoolGuards(stocks: readonly BatchFifoStock[]): {
   conditions: string[];
   params: unknown[];
 } {
-  const conditions = [
-    `(SELECT COUNT(*) FROM inventory_batch WHERE product_id = ? AND custody_status = 'company'
-      AND ownership = 'company' AND quality_status = 'qualified') = ?`,
-    `(SELECT COUNT(*) FROM supply_allocation sa JOIN inventory_batch b ON b.id = sa.inventory_batch_id
-      WHERE b.product_id = ? AND sa.status = 'active' AND sa.allocation_source_type = 'on_hand_batch') = ?`,
-  ];
-  const params: unknown[] = [
-    stock.productId,
-    stock.batches.length,
-    stock.productId,
-    stock.allocations.length,
-  ];
-  conditions.push(`NOT EXISTS (SELECT 1 FROM json_each(?) snapshot WHERE NOT EXISTS (
-    SELECT 1 FROM inventory_batch b WHERE b.id = json_extract(snapshot.value, '$.id')
-      AND b.row_version = json_extract(snapshot.value, '$.row_version')
-      AND b.on_hand_quantity = json_extract(snapshot.value, '$.on_hand_quantity')
-      AND b.allocated_quantity = json_extract(snapshot.value, '$.allocated_quantity')
-      AND b.inbound_date = json_extract(snapshot.value, '$.inbound_date')
-      AND b.inbound_cost_cents = json_extract(snapshot.value, '$.inbound_cost_cents')
-      AND b.custody_status = 'company' AND b.ownership = 'company' AND b.quality_status = 'qualified'))`);
-  conditions.push(`NOT EXISTS (SELECT 1 FROM json_each(?) snapshot WHERE NOT EXISTS (
-    SELECT 1 FROM supply_allocation sa WHERE sa.id = json_extract(snapshot.value, '$.id')
-      AND sa.status = 'active' AND sa.allocation_source_type = 'on_hand_batch'
-      AND sa.inventory_batch_id = json_extract(snapshot.value, '$.inventory_batch_id')
-      AND sa.contract_item_id = json_extract(snapshot.value, '$.contract_item_id')
-      AND sa.allocated_quantity = json_extract(snapshot.value, '$.allocated_quantity')))`);
-  params.push(JSON.stringify(stock.batches), JSON.stringify(stock.allocations));
-  return { conditions, params };
+  return {
+    conditions: [
+      `NOT EXISTS(SELECT 1 FROM json_each(?) pool WHERE
+    (SELECT COUNT(*) FROM inventory_batch WHERE product_id=json_extract(pool.value,'$.productId') AND custody_status='company' AND ownership='company' AND quality_status='qualified')!=json_array_length(json_extract(pool.value,'$.batches'))
+    OR (SELECT COUNT(*) FROM supply_allocation sa JOIN inventory_batch b ON b.id=sa.inventory_batch_id WHERE b.product_id=json_extract(pool.value,'$.productId') AND sa.status='active' AND sa.allocation_source_type='on_hand_batch')!=json_array_length(json_extract(pool.value,'$.allocations'))
+    OR EXISTS(SELECT 1 FROM json_each(json_extract(pool.value,'$.batches')) snapshot WHERE NOT EXISTS(
+      SELECT 1 FROM inventory_batch b WHERE b.id=json_extract(snapshot.value,'$.id') AND b.product_id=json_extract(pool.value,'$.productId')
+      AND b.row_version=json_extract(snapshot.value,'$.row_version') AND b.on_hand_quantity=json_extract(snapshot.value,'$.on_hand_quantity')
+      AND b.allocated_quantity=json_extract(snapshot.value,'$.allocated_quantity') AND b.inbound_date=json_extract(snapshot.value,'$.inbound_date')
+      AND b.inbound_cost_cents=json_extract(snapshot.value,'$.inbound_cost_cents') AND b.custody_status='company' AND b.ownership='company' AND b.quality_status='qualified'))
+    OR EXISTS(SELECT 1 FROM json_each(json_extract(pool.value,'$.allocations')) snapshot WHERE NOT EXISTS(
+      SELECT 1 FROM supply_allocation sa WHERE sa.id=json_extract(snapshot.value,'$.id') AND sa.status='active' AND sa.allocation_source_type='on_hand_batch'
+      AND sa.inventory_batch_id=json_extract(snapshot.value,'$.inventory_batch_id') AND sa.contract_item_id=json_extract(snapshot.value,'$.contract_item_id')
+      AND sa.allocated_quantity=json_extract(snapshot.value,'$.allocated_quantity'))))`,
+    ],
+    params: [JSON.stringify(stocks)],
+  };
 }
 
 /** Shared mutable pool prevents two lines of one dispatch from selecting the same free units. */

@@ -1,3 +1,11 @@
+import {
+  allocationTakeStatements,
+  stockCreatedAudit,
+  stockUpdateAudit,
+} from '../transaction/stock-audit';
+import type { RequestOperationContext } from '../../lib/actor';
+import { guardedAuditStatement } from '../transaction/audit-and-settings';
+import { auditInputDigest } from '../../lib/audit-digest';
 import { escapeLike } from '../../lib/query';
 import type {
   CancelDeliveryOrderInput,
@@ -10,8 +18,13 @@ import type {
 } from '@ruiding/shared';
 import { beijingToday } from '@ruiding/shared';
 import { normalizeSerial } from '../../lib/asset-normalize';
-import { autoLockStockForContract } from '../../lib/allocation-sql';
-import { BatchFifoPool, batchFifoGuards, loadBatchFifoStock, type BatchFifoPlan } from '../../lib/batch-fifo';
+import { contractStockTargets, stockLockStatements } from '../../lib/allocation-sql';
+import {
+  BatchFifoPool,
+  batchFifoPoolGuards,
+  loadBatchFifoStock,
+  type BatchFifoPlan,
+} from '../../lib/batch-fifo';
 import { AppError } from '../../lib/errors';
 import { fulfillmentMode } from '../../lib/fulfillment-mode';
 import {
@@ -97,53 +110,67 @@ export class DeliveryRepository {
     entityIdParams?: unknown[];
     conditions: string[];
     conditionParams: unknown[];
-    requestId: string;
+    context: RequestOperationContext;
+    idempotency?: { key: string; inputDigest: string };
+    before?: unknown;
     after: unknown;
     reason?: string | null;
     now: string;
   }): D1PreparedStatement {
-    const entityIdSql = input.entityIdSql ?? '?';
-    return this.db
-      .prepare(
-        `INSERT INTO audit_log (
-          account_id, action, entity_type, entity_id, before_json, after_json,
-          reason, request_id, ip_hash, created_at
-        ) SELECT ?, CASE WHEN ${input.conditions.map((condition) => `(${condition})`).join(' AND ')}
-          THEN ? ELSE NULL END, 'delivery_order', ${entityIdSql}, NULL, ?, ?, ?, NULL, ?`,
-      )
-      .bind(
-        input.actorAccountId,
-        ...input.conditionParams,
-        input.action,
-        ...(input.entityIdParams ?? []),
-        JSON.stringify(input.after),
-        input.reason ?? null,
-        input.requestId,
-        input.now,
-      );
+    const audit = guardedAuditStatement({
+      accountId: input.actorAccountId,
+      action: input.action,
+      entityType: 'delivery_order',
+      entityId: { sql: input.entityIdSql ?? '?', params: input.entityIdParams ?? [] },
+      before: input.before,
+      after: input.after,
+      reason: input.reason,
+      requestId: input.context.requestId,
+      ipHash: input.context.ipHash,
+      createdAt: input.context.now,
+      metadata: {
+        operationId: input.context.operationId,
+        ...(input.idempotency
+          ? { idempotency: { ...input.idempotency, scope: input.action } }
+          : {}),
+      },
+      guards: [],
+      requireCondition: {
+        sql: input.conditions.map((condition) => `(${condition})`).join(' AND '),
+        params: input.conditionParams,
+      },
+    });
+    return this.db.prepare(audit.sql).bind(...audit.params);
   }
 
   private async findReplay(action: string, idempotencyKey: string): Promise<ActionReplay | null> {
     const row = await this.db
       .prepare(
         `SELECT entity_id, after_json FROM audit_log
-         WHERE action = ? AND request_id = ? ORDER BY id DESC LIMIT 1`,
+         WHERE entity_type = 'delivery_order' AND action = ? AND (json_extract(after_json, '$._audit.idempotency.key') = ? OR (json_extract(after_json, '$._audit.idempotency.key') IS NULL AND request_id = ?)) ORDER BY id DESC LIMIT 1`,
       )
-      .bind(action, idempotencyKey)
+      .bind(action, idempotencyKey, idempotencyKey)
       .first<{ entity_id: number | null; after_json: string | null }>();
     if (!row?.entity_id) return null;
-    let payload: unknown = null;
-    try {
-      payload = row.after_json ? JSON.parse(row.after_json) : null;
-    } catch {
-      payload = null;
-    }
+    const payload: unknown = row.after_json ? JSON.parse(row.after_json) : null;
     return { entityId: row.entity_id, payload };
   }
 
-  private assertReplay(replay: ActionReplay, entityId: number | null, signature: string): void {
-    const stored = replay.payload as { signature?: string } | null;
-    if ((entityId === null || replay.entityId === entityId) && stored?.signature === signature) return;
+  private async assertReplay(
+    replay: ActionReplay,
+    entityId: number | null,
+    inputDigest: string,
+  ): Promise<void> {
+    const stored = replay.payload as {
+      _audit?: { idempotency?: { inputDigest: string } };
+      signature?: string;
+    } | null;
+    // Historical signatures are read-only. Compare in memory without copying their request body to a new log.
+    const recordedDigest =
+      stored?._audit?.idempotency?.inputDigest ??
+      (stored?.signature ? await auditInputDigest(JSON.parse(stored.signature)) : undefined);
+    if ((entityId === null || replay.entityId === entityId) && recordedDigest === inputDigest)
+      return;
     throw new AppError(
       'DELIVERY_DISPATCH_CONFLICT',
       '该幂等键已用于另一笔或不同内容的交付操作，请刷新后重试',
@@ -155,9 +182,13 @@ export class DeliveryRepository {
       .prepare(`SELECT id, status, row_version, archived_at FROM contract WHERE id = ?`)
       .bind(contractId)
       .first<ContractRow>();
-    if (!contract || contract.archived_at) throw new AppError('NOT_FOUND', '关联合同不存在或已归档');
+    if (!contract || contract.archived_at)
+      throw new AppError('NOT_FOUND', '关联合同不存在或已归档');
     if (!['signed', 'performing'].includes(contract.status)) {
-      throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有已签署或执行中的合同可以新增发货记录');
+      throw new AppError(
+        'DELIVERY_ORDER_STATUS_INVALID',
+        '只有已签署或执行中的合同可以新增发货记录',
+      );
     }
     return contract;
   }
@@ -184,14 +215,23 @@ export class DeliveryRepository {
       )
       .bind(order.direct_purchase_order_id, order.contract_id)
       .first<{ id: number }>();
-    if (!purchaseOrder) throw new AppError('DELIVERY_ITEM_MISMATCH', '直发采购单不属于当前合同或尚未下单');
+    if (!purchaseOrder)
+      throw new AppError('DELIVERY_ITEM_MISMATCH', '直发采购单不属于当前合同或尚未下单');
   }
 
-  async listDeliveryOrders(query: DeliveryOrderQuery): Promise<{ items: DeliveryOrderRow[]; total: number }> {
+  async listDeliveryOrders(
+    query: DeliveryOrderQuery,
+  ): Promise<{ items: DeliveryOrderRow[]; total: number }> {
     let whereClause = 'WHERE do.archived_at IS NULL';
     const binds: unknown[] = [];
-    if (query.contractId) { whereClause += ' AND do.contract_id = ?'; binds.push(query.contractId); }
-    if (query.status) { whereClause += ' AND do.status = ?'; binds.push(query.status); }
+    if (query.contractId) {
+      whereClause += ' AND do.contract_id = ?';
+      binds.push(query.contractId);
+    }
+    if (query.status) {
+      whereClause += ' AND do.status = ?';
+      binds.push(query.status);
+    }
     if (query.q) {
       whereClause += ` AND (do.delivery_no LIKE ? ESCAPE '\\' OR do.tracking_no LIKE ? ESCAPE '\\' OR do.recipient_name LIKE ? ESCAPE '\\')`;
       const term = `%${escapeLike(query.q)}%`;
@@ -218,8 +258,12 @@ export class DeliveryRepository {
     order: DeliveryOrderRow;
     items: DeliveryItemDetailRow[];
     receipts: Array<{
-      id: number; receipt_date: string; recipient_sign_name: string | null; notes: string | null;
-      created_by_account_name?: string; created_at: string;
+      id: number;
+      receipt_date: string;
+      recipient_sign_name: string | null;
+      notes: string | null;
+      created_by_account_name?: string;
+      created_at: string;
       items: Array<{ delivery_item_id: number; received_quantity: number }>;
     }>;
     reversal: { reason: string; reversed_by_account_name?: string; created_at: string } | null;
@@ -261,11 +305,20 @@ export class DeliveryRepository {
          WHERE dr.delivery_order_id = ? ORDER BY dr.id ASC`,
       )
       .bind(id)
-      .all<{ id: number; receipt_date: string; recipient_sign_name: string | null; notes: string | null; created_at: string; created_by_account_name?: string }>();
+      .all<{
+        id: number;
+        receipt_date: string;
+        recipient_sign_name: string | null;
+        notes: string | null;
+        created_at: string;
+        created_by_account_name?: string;
+      }>();
     const receipts = [];
     for (const receipt of receiptRows.results ?? []) {
       const receiptItems = await this.db
-        .prepare(`SELECT delivery_item_id, received_quantity FROM delivery_receipt_item WHERE delivery_receipt_id = ?`)
+        .prepare(
+          `SELECT delivery_item_id, received_quantity FROM delivery_receipt_item WHERE delivery_receipt_id = ?`,
+        )
         .bind(receipt.id)
         .all<{ delivery_item_id: number; received_quantity: number }>();
       receipts.push({ ...receipt, items: receiptItems.results ?? [] });
@@ -381,7 +434,12 @@ export class DeliveryRepository {
                           ii.id ASC`,
               )
               .bind(item.contract_item_id, item.product_id, item.contract_item_id)
-              .all<{ id: number; serial_no: string; inbound_date: string | null; is_locked: number }>()
+              .all<{
+                id: number;
+                serial_no: string;
+                inbound_date: string | null;
+                is_locked: number;
+              }>()
           : await this.db
               .prepare(
                 `SELECT ii.id, ii.serial_no, ii.inbound_date,
@@ -407,8 +465,18 @@ export class DeliveryRepository {
                           COALESCE(ii.inbound_date, '9999-12-31') ASC,
                           ii.id ASC`,
               )
-              .bind(item.contract_item_id, item.brand_snapshot, item.model_snapshot, item.contract_item_id)
-              .all<{ id: number; serial_no: string; inbound_date: string | null; is_locked: number }>();
+              .bind(
+                item.contract_item_id,
+                item.brand_snapshot,
+                item.model_snapshot,
+                item.contract_item_id,
+              )
+              .all<{
+                id: number;
+                serial_no: string;
+                inbound_date: string | null;
+                is_locked: number;
+              }>();
 
         const map = new Map<
           string,
@@ -474,7 +542,9 @@ export class DeliveryRepository {
         });
       }
 
-      const contractAssetCount = assets.filter((a) => a.assetId !== null && a.assetId !== undefined).length;
+      const contractAssetCount = assets.filter(
+        (a) => a.assetId !== null && a.assetId !== undefined,
+      ).length;
       const isContractSerialFixed = createsCustomerAsset && contractAssetCount > 0;
 
       const recommendedAssetIds = createsCustomerAsset
@@ -503,12 +573,13 @@ export class DeliveryRepository {
 
   async createDeliveryOrder(
     input: CreateDeliveryOrderInput,
-    creatorAccountId: number,
+    context: RequestOperationContext,
   ): Promise<{ id: number; deliveryNo: string }> {
-    const signature = JSON.stringify(input);
+    const creatorAccountId = context.actorAccountId;
+    const signature = await auditInputDigest(input);
     const replay = await this.findReplay('delivery_order.created', input.idempotencyKey);
     if (replay) {
-      this.assertReplay(replay, null, signature);
+      await this.assertReplay(replay, null, signature);
       const existing = await this.db
         .prepare(`SELECT id, delivery_no FROM delivery_order WHERE id = ?`)
         .bind(replay.entityId)
@@ -723,7 +794,10 @@ export class DeliveryRepository {
 
         if (inventoryItemId !== undefined) {
           if (usedInventoryItemIds.has(inventoryItemId)) {
-            throw new AppError('DELIVERY_ITEM_MISMATCH', '同一库存实物不能在同一发货记录中重复选择');
+            throw new AppError(
+              'DELIVERY_ITEM_MISMATCH',
+              '同一库存实物不能在同一发货记录中重复选择',
+            );
           }
           usedInventoryItemIds.add(inventoryItemId);
         }
@@ -738,7 +812,10 @@ export class DeliveryRepository {
       } else {
         // 数量批次产品：按 FIFO 生成出库扣减计划（可跨批次分摊）
         let batchPlan: BatchFifoPlan | undefined;
-        if (fulfillmentMode(ci.inventory_mode, ci.creates_customer_asset) === 'batch' && ci.product_id) {
+        if (
+          fulfillmentMode(ci.inventory_mode, ci.creates_customer_asset) === 'batch' &&
+          ci.product_id
+        ) {
           let pool = batchPools.get(ci.product_id);
           if (!pool) {
             pool = new BatchFifoPool(await loadBatchFifoStock(this.db, ci.product_id));
@@ -771,87 +848,98 @@ export class DeliveryRepository {
       }
     }
 
-    const now = new Date().toISOString();
+    const now = context.now;
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const deliveryNo = await this.generateDeliveryNo();
       const statements: D1PreparedStatement[] = [
-        this.db.prepare(
-          `INSERT INTO delivery_order (
+        this.db
+          .prepare(
+            `INSERT INTO delivery_order (
             delivery_no, contract_id, status, shipped_date, carrier_name, tracking_no,
             recipient_name, recipient_phone, shipping_address, is_direct_ship,
             direct_purchase_order_id, remark, row_version,
             created_at, updated_at
           ) VALUES (?, ?, 'shipped', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-        ).bind(
-          deliveryNo, input.contractId, input.shippedDate, input.carrierName ?? null,
-          input.trackingNo ?? null, input.recipientName ?? null, input.recipientPhone ?? null,
-          input.shippingAddress ?? null, input.isDirectShip ? 1 : 0,
-          input.directPurchaseOrderId ?? null, input.remark ?? null,
-          now, now,
-        ),
+          )
+          .bind(
+            deliveryNo,
+            input.contractId,
+            input.shippedDate,
+            input.carrierName ?? null,
+            input.trackingNo ?? null,
+            input.recipientName ?? null,
+            input.recipientPhone ?? null,
+            input.shippingAddress ?? null,
+            input.isDirectShip ? 1 : 0,
+            input.directPurchaseOrderId ?? null,
+            input.remark ?? null,
+            now,
+            now,
+          ),
       ];
 
       // Guard conditions
       const conditions: string[] = [
-        `NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'delivery_order.created' AND request_id = ?)`,
+        `NOT EXISTS (SELECT 1 FROM audit_log WHERE entity_type = 'delivery_order' AND action = 'delivery_order.created' AND (json_extract(after_json, '$._audit.idempotency.key') = ? OR (json_extract(after_json, '$._audit.idempotency.key') IS NULL AND request_id = ?)))`,
         `EXISTS (SELECT 1 FROM contract WHERE id = ? AND row_version = ? AND status IN ('signed', 'performing') AND archived_at IS NULL)`,
       ];
-      const conditionParams: unknown[] = [input.idempotencyKey, contract.id, contract.row_version];
+      const conditionParams: unknown[] = [
+        input.idempotencyKey,
+        input.idempotencyKey,
+        contract.id,
+        contract.row_version,
+      ];
 
-      for (const [contractItemId, requestedQty] of contractItemRequestedQty.entries()) {
-        conditions.push(
-          `(SELECT ci.quantity FROM contract_item ci WHERE ci.id = ?) >=
-             COALESCE((SELECT SUM(di.quantity) FROM delivery_item di
-                       JOIN delivery_order d ON d.id = di.delivery_order_id
-                       WHERE di.contract_item_id = ? AND d.archived_at IS NULL AND d.status IN ('shipped', 'delivered')), 0) + ?`,
-        );
-        conditionParams.push(contractItemId, contractItemId, requestedQty);
-      }
-
-      for (const assetId of usedAssetIds) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM asset WHERE id = ? AND delivery_date IS NULL AND archived_at IS NULL)`,
-        );
-        conditionParams.push(assetId);
-      }
-
-      for (const invId of usedInventoryItemIds) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM inventory_item WHERE id = ? AND custody_status = 'company' AND ownership = 'company' AND archived_at IS NULL)`,
-        );
-        conditionParams.push(invId);
-      }
-
-      for (const pool of batchPools.values()) {
-        const guard = batchFifoGuards(pool.stock);
-        conditions.push(...guard.conditions);
-        conditionParams.push(...guard.params);
-      }
+      conditions.push(
+        `NOT EXISTS(SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS(SELECT 1 FROM contract_item ci WHERE ci.id=json_extract(requested.value,'$[0]') AND (${CONTRACT_ITEM_REMAINING_QTY_SQL})>=json_extract(requested.value,'$[1]')))`,
+      );
+      conditionParams.push(JSON.stringify([...contractItemRequestedQty]));
+      conditions.push(
+        'NOT EXISTS(SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS(SELECT 1 FROM asset WHERE id=requested.value AND delivery_date IS NULL AND archived_at IS NULL))',
+      );
+      conditionParams.push(JSON.stringify([...usedAssetIds]));
+      conditions.push(
+        "NOT EXISTS(SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS(SELECT 1 FROM inventory_item WHERE id=requested.value AND custody_status='company' AND ownership='company' AND archived_at IS NULL))",
+      );
+      conditionParams.push(JSON.stringify([...usedInventoryItemIds]));
+      const fifoGuard = batchFifoPoolGuards([...batchPools.values()].map((pool) => pool.stock));
+      conditions.push(...fifoGuard.conditions);
+      conditionParams.push(...fifoGuard.params);
 
       statements.push(
         this.actionGuard({
+          context,
           actorAccountId: creatorAccountId,
           action: 'delivery_order.created',
           entityIdSql: `(SELECT id FROM delivery_order WHERE delivery_no = ?)`,
           entityIdParams: [deliveryNo],
           conditions,
           conditionParams,
-          requestId: input.idempotencyKey,
-          after: { signature, deliveryNo, status: 'shipped', shippedDate: input.shippedDate,
-            batchFifo: resolvedItems.filter((item) => item.batchPlan).map((item) => ({
-              contractItemId: item.contractItemId,
-              deductions: item.batchPlan!.deductions,
-              releasedAllocations: item.batchPlan!.releases,
-            })) },
+          idempotency: { key: input.idempotencyKey, inputDigest: signature },
+          after: {
+            contractId: input.contractId,
+            rowVersion: 1,
+            deliveryNo,
+            status: 'shipped',
+            shippedDate: input.shippedDate,
+            batchFifo: resolvedItems
+              .filter((item) => item.batchPlan)
+              .map((item) => ({
+                contractItemId: item.contractItemId,
+                deductions: item.batchPlan!.deductions,
+                releasedAllocations: item.batchPlan!.releases,
+              })),
+          },
           now,
         }),
       );
 
       for (const item of resolvedItems) {
         statements.push(
-          this.db.prepare(
-            `INSERT INTO delivery_item (
+          this.db
+            .prepare(
+              `INSERT INTO delivery_item (
               delivery_order_id, contract_item_id, target_asset_id, inventory_item_id, inventory_batch_id, quantity, cost_cents, created_at, updated_at
             ) SELECT id, ?, ?, ?, ?, ?,
               CASE
@@ -860,57 +948,115 @@ export class DeliveryRepository {
                 ELSE 0
               END,
               ?, ? FROM delivery_order WHERE delivery_no = ?`,
-          ).bind(
-            item.contractItemId,
-            item.targetAssetId ?? null,
-            item.inventoryItemId ?? null,
-            item.inventoryBatchId ?? null,
-            item.quantity,
-            item.inventoryItemId ?? null,
-            item.inventoryItemId ?? null,
-            item.inventoryBatchId ?? null,
-            item.batchPlan?.costCents ?? null,
-            now,
-            now,
-            deliveryNo,
-          ),
+            )
+            .bind(
+              item.contractItemId,
+              item.targetAssetId ?? null,
+              item.inventoryItemId ?? null,
+              item.inventoryBatchId ?? null,
+              item.quantity,
+              item.inventoryItemId ?? null,
+              item.inventoryItemId ?? null,
+              item.inventoryBatchId ?? null,
+              item.batchPlan?.costCents ?? null,
+              now,
+              now,
+              deliveryNo,
+            ),
+          stockCreatedAudit(this.db, context, 'delivery_item'),
         );
 
         if (item.targetAssetId !== undefined) {
           const serialNo = item.serialNo ?? null;
           const serialNorm = serialNo ? normalizeSerial(serialNo) : null;
           statements.push(
-            this.db.prepare(
-              `UPDATE asset SET serial_no = COALESCE(?, serial_no),
+            stockUpdateAudit(
+              this.db,
+              context,
+              'asset',
+              'r.id=? AND r.contract_item_id=? AND r.delivery_date IS NULL',
+              [item.targetAssetId, item.contractItemId],
+              {
+                serialNo: { sql: 'COALESCE(?,r.serial_no)', params: [serialNo] },
+                deliveryDate: { sql: '?', params: [input.shippedDate] },
+                lifecycleStatus: { sql: "'active'" },
+                rowVersion: { sql: 'r.row_version+1' },
+                updatedAt: { sql: '?', params: [now] },
+              },
+            ),
+            this.db
+              .prepare(
+                `UPDATE asset SET serial_no = COALESCE(?, serial_no),
                    serial_no_normalized = COALESCE(?, serial_no_normalized),
                    delivery_date = ?, lifecycle_status = 'active',
                    row_version = row_version + 1, updated_at = ?
                WHERE id = ? AND contract_item_id = ? AND delivery_date IS NULL`,
-            ).bind(serialNo, serialNorm, input.shippedDate, now, item.targetAssetId, item.contractItemId),
-            this.db.prepare(
-              `INSERT INTO asset_history (
+              )
+              .bind(
+                serialNo,
+                serialNorm,
+                input.shippedDate,
+                now,
+                item.targetAssetId,
+                item.contractItemId,
+              ),
+            this.db
+              .prepare(
+                `INSERT INTO asset_history (
                 asset_id, event_type, event_date, from_status, to_status, description,
                 created_by_account_id, created_at
               ) VALUES (?, 'delivery', ?, 'planned', 'active', ?, ?, ?)`,
-            ).bind(
-              item.targetAssetId, input.shippedDate, `发货出库 (${deliveryNo})`, creatorAccountId, now,
-            ),
+              )
+              .bind(
+                item.targetAssetId,
+                input.shippedDate,
+                `发货出库 (${deliveryNo})`,
+                creatorAccountId,
+                now,
+              ),
+            stockCreatedAudit(this.db, context, 'asset_history'),
           );
 
           if (item.inventoryItemId !== undefined) {
+            const serialAllocationWhere = `r.id = (
+                   SELECT id FROM supply_allocation
+                   WHERE (inventory_item_id = ? OR (contract_item_id = ? AND inventory_item_id IS NOT NULL))
+                     AND status = 'active'
+                   ORDER BY (CASE WHEN inventory_item_id = ? THEN 0 ELSE 1 END) ASC, id ASC
+                   LIMIT 1
+                 )`;
             statements.push(
-              this.db.prepare(
-                `UPDATE inventory_item SET custody_status = 'customer', ownership = 'customer',
+              stockUpdateAudit(
+                this.db,
+                context,
+                'inventory_item',
+                "r.id=? AND r.custody_status='company' AND r.ownership='company'",
+                [item.inventoryItemId],
+                {
+                  custodyStatus: { sql: "'customer'" },
+                  ownership: { sql: "'customer'" },
+                  rowVersion: { sql: 'r.row_version+1' },
+                  updatedAt: { sql: '?', params: [now] },
+                },
+              ),
+              this.db
+                .prepare(
+                  `UPDATE inventory_item SET custody_status = 'customer', ownership = 'customer',
                      row_version = row_version + 1, updated_at = ?
                  WHERE id = ? AND custody_status = 'company' AND ownership = 'company'`,
-              ).bind(now, item.inventoryItemId),
-              this.db.prepare(
-                `INSERT INTO asset_inventory_item_link (
+                )
+                .bind(now, item.inventoryItemId),
+              this.db
+                .prepare(
+                  `INSERT INTO asset_inventory_item_link (
                   asset_id, inventory_item_id, is_active, linked_at, created_at
                 ) VALUES (?, ?, 1, ?, ?)`,
-              ).bind(item.targetAssetId, item.inventoryItemId, now, now),
-              this.db.prepare(
-                `INSERT INTO inventory_movement (
+                )
+                .bind(item.targetAssetId, item.inventoryItemId, now, now),
+              stockCreatedAudit(this.db, context, 'asset_inventory_item_link'),
+              this.db
+                .prepare(
+                  `INSERT INTO inventory_movement (
                   movement_type, inventory_item_id, quantity,
                   from_custody_status, to_custody_status,
                   reference_type, reference_id,
@@ -921,34 +1067,77 @@ export class DeliveryRepository {
                   'delivery_order', (SELECT id FROM delivery_order WHERE delivery_no = ?),
                   ?, ?
                 )`,
-              ).bind(item.inventoryItemId, deliveryNo, creatorAccountId, now),
-              this.db.prepare(
-                `UPDATE supply_allocation
+                )
+                .bind(item.inventoryItemId, deliveryNo, creatorAccountId, now),
+              stockCreatedAudit(this.db, context, 'inventory_movement'),
+              stockUpdateAudit(
+                this.db,
+                context,
+                'supply_allocation',
+                serialAllocationWhere,
+                [item.inventoryItemId, item.contractItemId, item.inventoryItemId],
+                {
+                  status: {
+                    sql: "CASE WHEN r.inventory_item_id=? THEN 'consumed' ELSE 'released' END",
+                    params: [item.inventoryItemId],
+                  },
+                  updatedAt: { sql: '?', params: [now] },
+                },
+              ),
+              this.db
+                .prepare(
+                  `UPDATE supply_allocation AS r
                  SET status = CASE WHEN inventory_item_id = ? THEN 'consumed' ELSE 'released' END,
                      updated_at = ?
-                 WHERE id = (
-                   SELECT id FROM supply_allocation
-                   WHERE (inventory_item_id = ? OR (contract_item_id = ? AND inventory_item_id IS NOT NULL))
-                     AND status = 'active'
-                   ORDER BY (CASE WHEN inventory_item_id = ? THEN 0 ELSE 1 END) ASC, id ASC
-                   LIMIT 1
-                 )`,
-              ).bind(item.inventoryItemId, now, item.inventoryItemId, item.contractItemId, item.inventoryItemId),
+                 WHERE ${serialAllocationWhere}`,
+                )
+                .bind(
+                  item.inventoryItemId,
+                  now,
+                  item.inventoryItemId,
+                  item.contractItemId,
+                  item.inventoryItemId,
+                ),
             );
           }
         } else {
           // 数量批次：按 FIFO 扣减批次在手量、按量核销锁定分配并记录出库流水
           for (const deduction of item.batchPlan?.deductions ?? []) {
             statements.push(
-              this.db.prepare(
-                `UPDATE inventory_batch
+              stockUpdateAudit(
+                this.db,
+                context,
+                'inventory_batch',
+                'r.id=? AND r.on_hand_quantity>=?',
+                [deduction.batchId, deduction.quantity],
+                {
+                  onHandQuantity: { sql: 'r.on_hand_quantity-?', params: [deduction.quantity] },
+                  allocatedQuantity: {
+                    sql: 'r.allocated_quantity-?',
+                    params: [deduction.lockedQuantity],
+                  },
+                  rowVersion: { sql: 'r.row_version+1' },
+                  updatedAt: { sql: '?', params: [now] },
+                },
+              ),
+              this.db
+                .prepare(
+                  `UPDATE inventory_batch
                  SET on_hand_quantity = on_hand_quantity - ?,
                      allocated_quantity = allocated_quantity - ?,
                      row_version = row_version + 1, updated_at = ?
                  WHERE id = ? AND on_hand_quantity >= ?`,
-              ).bind(deduction.quantity, deduction.lockedQuantity, now, deduction.batchId, deduction.quantity),
-              this.db.prepare(
-                `INSERT INTO inventory_movement (
+                )
+                .bind(
+                  deduction.quantity,
+                  deduction.lockedQuantity,
+                  now,
+                  deduction.batchId,
+                  deduction.quantity,
+                ),
+              this.db
+                .prepare(
+                  `INSERT INTO inventory_movement (
                   movement_type, inventory_batch_id, quantity,
                   from_custody_status, to_custody_status,
                   reference_type, reference_id,
@@ -959,38 +1148,43 @@ export class DeliveryRepository {
                   'delivery_order', (SELECT id FROM delivery_order WHERE delivery_no = ?),
                   ?, ?
                 )`,
-              ).bind(deduction.batchId, deduction.quantity, deliveryNo, creatorAccountId, now),
+                )
+                .bind(deduction.batchId, deduction.quantity, deliveryNo, creatorAccountId, now),
+              stockCreatedAudit(this.db, context, 'inventory_movement'),
             );
             for (const allocation of deduction.allocations) {
               // 分配行不允许出现 0 数量：整行核销时保留数量并置为 consumed，部分核销才扣减数量
               statements.push(
-                this.db.prepare(
-                  `UPDATE supply_allocation
-                   SET allocated_quantity = CASE WHEN allocated_quantity > ? THEN allocated_quantity - ? ELSE allocated_quantity END,
-                       status = CASE WHEN allocated_quantity > ? THEN status ELSE 'consumed' END,
-                       updated_at = ?
-                   WHERE id = ? AND status = 'active' AND allocated_quantity >= ?`,
-                ).bind(
-                  allocation.quantity,
-                  allocation.quantity,
-                  allocation.quantity,
-                  now,
+                ...allocationTakeStatements(
+                  this.db,
+                  context,
                   allocation.id,
                   allocation.quantity,
+                  'consumed',
                 ),
               );
             }
           }
           for (const release of item.batchPlan?.releases ?? []) {
             statements.push(
-              this.db.prepare(`UPDATE inventory_batch SET allocated_quantity = allocated_quantity - ?,
-                row_version = row_version + 1, updated_at = ? WHERE id = ?`)
+              stockUpdateAudit(this.db, context, 'inventory_batch', 'r.id=?', [release.batchId], {
+                allocatedQuantity: { sql: 'r.allocated_quantity-?', params: [release.quantity] },
+                rowVersion: { sql: 'r.row_version+1' },
+                updatedAt: { sql: '?', params: [now] },
+              }),
+              this.db
+                .prepare(
+                  `UPDATE inventory_batch SET allocated_quantity = allocated_quantity - ?,
+                row_version = row_version + 1, updated_at = ? WHERE id = ?`,
+                )
                 .bind(release.quantity, now, release.batchId),
-              this.db.prepare(`UPDATE supply_allocation
-                SET allocated_quantity = CASE WHEN allocated_quantity > ? THEN allocated_quantity - ? ELSE allocated_quantity END,
-                  status = CASE WHEN allocated_quantity > ? THEN status ELSE 'released' END, updated_at = ?
-                WHERE id = ? AND status = 'active' AND allocated_quantity >= ?`)
-                .bind(release.quantity, release.quantity, release.quantity, now, release.allocationId, release.quantity),
+              ...allocationTakeStatements(
+                this.db,
+                context,
+                release.allocationId,
+                release.quantity,
+                'released',
+              ),
             );
           }
         }
@@ -1005,16 +1199,20 @@ export class DeliveryRepository {
         if (!created) throw new AppError('INTERNAL_ERROR', '发货记录没有创建成功');
         return { id: created.id, deliveryNo };
       } catch (error) {
-        const concurrentReplay = await this.findReplay('delivery_order.created', input.idempotencyKey);
+        const concurrentReplay = await this.findReplay(
+          'delivery_order.created',
+          input.idempotencyKey,
+        );
         if (concurrentReplay) {
-          this.assertReplay(concurrentReplay, null, signature);
+          await this.assertReplay(concurrentReplay, null, signature);
           const existing = await this.db
             .prepare(`SELECT id, delivery_no FROM delivery_order WHERE id = ?`)
             .bind(concurrentReplay.entityId)
             .first<{ id: number; delivery_no: string }>();
           if (existing) return { id: existing.id, deliveryNo: existing.delivery_no };
         }
-        if (isUniqueConstraintFailure(error, /delivery_order\.delivery_no|uq_delivery_order_no/i)) continue;
+        if (isUniqueConstraintFailure(error, /delivery_order\.delivery_no|uq_delivery_order_no/i))
+          continue;
         throw error;
       }
     }
@@ -1022,106 +1220,187 @@ export class DeliveryRepository {
     throw new AppError('DELIVERY_DISPATCH_CONFLICT', '发货记录编号并发占用，请重试');
   }
 
-  async receiveDeliveryOrder(id: number, input: ReceiveDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
-    const signature = JSON.stringify(input);
+  async receiveDeliveryOrder(
+    id: number,
+    input: ReceiveDeliveryOrderInput,
+    context: RequestOperationContext,
+  ): Promise<boolean> {
+    const actorAccountId = context.actorAccountId;
+    const signature = await auditInputDigest(input);
     const replay = await this.findReplay('delivery_order.received', input.idempotencyKey);
-    if (replay) { this.assertReplay(replay, id, signature); return true; }
-    const order = await this.db.prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
-      .bind(id).first<DeliveryOrderRow>();
+    if (replay) {
+      await this.assertReplay(replay, id, signature);
+      return true;
+    }
+    const order = await this.db
+      .prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
+      .bind(id)
+      .first<DeliveryOrderRow>();
     if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
     if (!['shipped', 'delivered'].includes(order.status)) {
       throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '发货记录尚未发货，不能登记签收');
     }
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
+    if (order.row_version !== input.rowVersion)
+      throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
 
     const receiptItems: Array<{
-      deliveryItemId: number; receivedQuantity: number; quantity: number;
-      received: number; targetAssetId: number | null;
+      deliveryItemId: number;
+      receivedQuantity: number;
+      quantity: number;
+      received: number;
+      targetAssetId: number | null;
     }> = [];
     for (const requested of input.items) {
-      const item = await this.db.prepare(
-        `SELECT di.id, di.quantity, di.target_asset_id,
+      const item = await this.db
+        .prepare(
+          `SELECT di.id, di.quantity, di.target_asset_id,
                 COALESCE(SUM(dri.received_quantity), 0) AS received
          FROM delivery_item di LEFT JOIN delivery_receipt_item dri ON dri.delivery_item_id = di.id
          WHERE di.id = ? AND di.delivery_order_id = ? GROUP BY di.id`,
-      ).bind(requested.deliveryItemId, id)
-        .first<{ id: number; quantity: number; target_asset_id: number | null; received: number }>();
+        )
+        .bind(requested.deliveryItemId, id)
+        .first<{
+          id: number;
+          quantity: number;
+          target_asset_id: number | null;
+          received: number;
+        }>();
       if (!item) throw new AppError('DELIVERY_ITEM_MISMATCH', '签收明细不属于当前发货记录');
       if (item.received + requested.receivedQuantity > item.quantity) {
         throw new AppError('DELIVERY_ITEM_MISMATCH', '累计签收数量不能超过发货数量');
       }
       receiptItems.push({
-        deliveryItemId: item.id, receivedQuantity: requested.receivedQuantity,
-        quantity: item.quantity, received: item.received, targetAssetId: item.target_asset_id,
+        deliveryItemId: item.id,
+        receivedQuantity: requested.receivedQuantity,
+        quantity: item.quantity,
+        received: item.received,
+        targetAssetId: item.target_asset_id,
       });
     }
-    const allItems = await this.db.prepare(
-      `SELECT di.id, di.quantity, COALESCE(SUM(dri.received_quantity), 0) AS received
+    const allItems = await this.db
+      .prepare(
+        `SELECT di.id, di.quantity, COALESCE(SUM(dri.received_quantity), 0) AS received
        FROM delivery_item di LEFT JOIN delivery_receipt_item dri ON dri.delivery_item_id = di.id
        WHERE di.delivery_order_id = ? GROUP BY di.id`,
-    ).bind(id).all<{ id: number; quantity: number; received: number }>();
-    const additions = new Map(input.items.map((item) => [item.deliveryItemId, item.receivedQuantity]));
+      )
+      .bind(id)
+      .all<{ id: number; quantity: number; received: number }>();
+    const additions = new Map(
+      input.items.map((item) => [item.deliveryItemId, item.receivedQuantity]),
+    );
     const becomesDelivered = (allItems.results ?? []).every(
       (item) => item.received + (additions.get(item.id) ?? 0) === item.quantity,
     );
-    const now = new Date().toISOString();
+    const now = context.now;
     const guardConditions = [
-      `NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'delivery_order.received' AND request_id = ?)`,
+      `NOT EXISTS (SELECT 1 FROM audit_log WHERE entity_type = 'delivery_order' AND action = 'delivery_order.received' AND (json_extract(after_json, '$._audit.idempotency.key') = ? OR (json_extract(after_json, '$._audit.idempotency.key') IS NULL AND request_id = ?)))`,
       `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status IN ('shipped', 'delivered') AND archived_at IS NULL)`,
     ];
-    const guardParams: unknown[] = [input.idempotencyKey, id, input.rowVersion];
-    for (const item of receiptItems) {
-      guardConditions.push(
-        `EXISTS (SELECT 1 FROM delivery_item di WHERE di.id = ? AND di.delivery_order_id = ?
-          AND COALESCE((SELECT SUM(dri.received_quantity) FROM delivery_receipt_item dri
-                        WHERE dri.delivery_item_id = di.id), 0) + ? <= di.quantity)`,
-      );
-      guardParams.push(item.deliveryItemId, id, item.receivedQuantity);
-    }
+    const guardParams: unknown[] = [
+      input.idempotencyKey,
+      input.idempotencyKey,
+      id,
+      input.rowVersion,
+    ];
+    guardConditions.push(
+      `NOT EXISTS(SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS(SELECT 1 FROM delivery_item di WHERE di.id=json_extract(requested.value,'$.deliveryItemId') AND di.delivery_order_id=? AND COALESCE((SELECT SUM(received_quantity) FROM delivery_receipt_item WHERE delivery_item_id=di.id),0)+json_extract(requested.value,'$.receivedQuantity')<=di.quantity))`,
+    );
+    guardParams.push(JSON.stringify(receiptItems), id);
     const statements: D1PreparedStatement[] = [
       this.actionGuard({
-        actorAccountId, action: 'delivery_order.received', conditions: guardConditions,
-        conditionParams: guardParams, requestId: input.idempotencyKey, entityIdParams: [id],
-        after: { signature, receiptDate: input.receiptDate }, now,
+        context,
+        actorAccountId,
+        action: 'delivery_order.received',
+        conditions: guardConditions,
+        conditionParams: guardParams,
+        idempotency: { key: input.idempotencyKey, inputDigest: signature },
+        entityIdParams: [id],
+        before: { status: order.status, rowVersion: order.row_version },
+        after: {
+          receiptDate: input.receiptDate,
+          status: becomesDelivered ? 'delivered' : 'shipped',
+          rowVersion: order.row_version + 1,
+        },
+        now,
       }),
-      this.db.prepare(
-        `INSERT INTO delivery_receipt (
+      this.db
+        .prepare(
+          `INSERT INTO delivery_receipt (
           delivery_order_id, receipt_date, recipient_sign_name, notes, created_by_account_id, created_at
         ) VALUES (?, ?, ?, ?, ?, ?)`,
-      ).bind(id, input.receiptDate, input.recipientSignName ?? null, input.notes ?? null, actorAccountId, now),
+        )
+        .bind(
+          id,
+          input.receiptDate,
+          input.recipientSignName ?? null,
+          input.notes ?? null,
+          actorAccountId,
+          now,
+        ),
+      stockCreatedAudit(this.db, context, 'delivery_receipt'),
     ];
     for (const item of receiptItems) {
-      statements.push(this.db.prepare(
-        `INSERT INTO delivery_receipt_item (
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO delivery_receipt_item (
           delivery_receipt_id, delivery_item_id, received_quantity, created_at
-        ) SELECT MAX(id), ?, ?, ? FROM delivery_receipt
-          WHERE delivery_order_id = ? AND created_by_account_id = ? AND created_at = ?`,
-      ).bind(item.deliveryItemId, item.receivedQuantity, now, id, actorAccountId, now));
+        ) SELECT entity_id,?,?,? FROM audit_log WHERE action='delivery_receipt.create' AND request_id=? AND json_extract(after_json,'$._audit.causedByOperationId')=?`,
+          )
+          .bind(
+            item.deliveryItemId,
+            item.receivedQuantity,
+            now,
+            context.requestId,
+            context.operationId,
+          ),
+        stockCreatedAudit(this.db, context, 'delivery_receipt_item'),
+      );
       if (item.targetAssetId && item.received + item.receivedQuantity === item.quantity) {
         statements.push(
-          this.db.prepare(
-            `UPDATE asset SET acceptance_date = COALESCE(acceptance_date, ?),
+          stockUpdateAudit(this.db, context, 'asset', 'r.id=?', [item.targetAssetId], {
+            acceptanceDate: { sql: 'COALESCE(r.acceptance_date,?)', params: [input.receiptDate] },
+            rowVersion: { sql: 'r.row_version+1' },
+            updatedAt: { sql: '?', params: [now] },
+          }),
+          this.db
+            .prepare(
+              `UPDATE asset SET acceptance_date = COALESCE(acceptance_date, ?),
                  row_version = row_version + 1, updated_at = ? WHERE id = ?`,
-          ).bind(input.receiptDate, now, item.targetAssetId),
-          this.db.prepare(
-            `INSERT INTO asset_history (
+            )
+            .bind(input.receiptDate, now, item.targetAssetId),
+          this.db
+            .prepare(
+              `INSERT INTO asset_history (
               asset_id, event_type, event_date, from_status, to_status, description,
               created_by_account_id, created_at
             ) VALUES (?, 'acceptance', ?, 'active', 'active', '客户签收验收', ?, ?)`,
-          ).bind(item.targetAssetId, input.receiptDate, actorAccountId, now),
+            )
+            .bind(item.targetAssetId, input.receiptDate, actorAccountId, now),
+          stockCreatedAudit(this.db, context, 'asset_history'),
         );
       }
     }
-    statements.push(this.db.prepare(
-      `UPDATE delivery_order SET status = ?, row_version = row_version + 1, updated_at = ?
+    statements.push(
+      this.db
+        .prepare(
+          `UPDATE delivery_order SET status = ?, row_version = row_version + 1, updated_at = ?
        WHERE id = ? AND row_version = ? AND status IN ('shipped', 'delivered')`,
-    ).bind(becomesDelivered ? 'delivered' : 'shipped', now, id, input.rowVersion));
+        )
+        .bind(becomesDelivered ? 'delivered' : 'shipped', now, id, input.rowVersion),
+    );
     try {
       await runGuardedBatch(this.db, statements, '签收数量或发货记录版本已变化，请刷新后重试');
       return true;
     } catch (error) {
-      const concurrentReplay = await this.findReplay('delivery_order.received', input.idempotencyKey);
-      if (concurrentReplay) { this.assertReplay(concurrentReplay, id, signature); return true; }
+      const concurrentReplay = await this.findReplay(
+        'delivery_order.received',
+        input.idempotencyKey,
+      );
+      if (concurrentReplay) {
+        await this.assertReplay(concurrentReplay, id, signature);
+        return true;
+      }
       throw error;
     }
   }
@@ -1129,8 +1408,9 @@ export class DeliveryRepository {
   async updateDeliveryOrder(
     id: number,
     input: UpdateDeliveryOrderInput,
-    actorAccountId: number,
+    context: RequestOperationContext,
   ): Promise<{ ok: boolean; rowVersion: number }> {
+    const actorAccountId = context.actorAccountId;
     const order = await this.db
       .prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id)
@@ -1143,26 +1423,41 @@ export class DeliveryRepository {
       throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
     }
 
-    const now = new Date().toISOString();
+    const now = context.now;
     const newShippedDate = input.shippedDate !== undefined ? input.shippedDate : order.shipped_date;
-    const newCarrierName = input.carrierName !== undefined ? (input.carrierName || null) : order.carrier_name;
-    const newTrackingNo = input.trackingNo !== undefined ? (input.trackingNo || null) : order.tracking_no;
-    const newRecipientName = input.recipientName !== undefined ? (input.recipientName || null) : order.recipient_name;
-    const newRecipientPhone = input.recipientPhone !== undefined ? (input.recipientPhone || null) : order.recipient_phone;
-    const newShippingAddress = input.shippingAddress !== undefined ? (input.shippingAddress || null) : order.shipping_address;
-    const newRemark = input.remark !== undefined ? (input.remark || null) : order.remark;
+    const newCarrierName =
+      input.carrierName !== undefined ? input.carrierName || null : order.carrier_name;
+    const newTrackingNo =
+      input.trackingNo !== undefined ? input.trackingNo || null : order.tracking_no;
+    const newRecipientName =
+      input.recipientName !== undefined ? input.recipientName || null : order.recipient_name;
+    const newRecipientPhone =
+      input.recipientPhone !== undefined ? input.recipientPhone || null : order.recipient_phone;
+    const newShippingAddress =
+      input.shippingAddress !== undefined ? input.shippingAddress || null : order.shipping_address;
+    const newRemark = input.remark !== undefined ? input.remark || null : order.remark;
 
     const statements: D1PreparedStatement[] = [
       this.actionGuard({
+        context,
         actorAccountId,
         action: 'delivery_order.update',
         conditions: [
           `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status NOT IN ('cancelled', 'reversed'))`,
         ],
         conditionParams: [id, input.rowVersion],
-        requestId: `delivery:update:${id}:${input.rowVersion}:${Date.now()}`,
         entityIdParams: [id],
+        before: {
+          shippedDate: order.shipped_date,
+          carrierName: order.carrier_name,
+          trackingNo: order.tracking_no,
+          recipientName: order.recipient_name,
+          shippingAddress: order.shipping_address,
+          remark: order.remark,
+          rowVersion: order.row_version,
+        },
         after: {
+          rowVersion: order.row_version + 1,
           shippedDate: newShippedDate,
           carrierName: newCarrierName,
           trackingNo: newTrackingNo,
@@ -1173,8 +1468,9 @@ export class DeliveryRepository {
         },
         now,
       }),
-      this.db.prepare(
-        `UPDATE delivery_order
+      this.db
+        .prepare(
+          `UPDATE delivery_order
          SET shipped_date = ?,
              carrier_name = ?,
              tracking_no = ?,
@@ -1185,30 +1481,45 @@ export class DeliveryRepository {
              row_version = row_version + 1,
              updated_at = ?
          WHERE id = ? AND row_version = ? AND status NOT IN ('cancelled', 'reversed')`,
-      ).bind(
-        newShippedDate,
-        newCarrierName,
-        newTrackingNo,
-        newRecipientName,
-        newRecipientPhone,
-        newShippingAddress,
-        newRemark,
-        now,
-        id,
-        input.rowVersion,
-      ),
+        )
+        .bind(
+          newShippedDate,
+          newCarrierName,
+          newTrackingNo,
+          newRecipientName,
+          newRecipientPhone,
+          newShippingAddress,
+          newRemark,
+          now,
+          id,
+          input.rowVersion,
+        ),
     ];
 
     if (newShippedDate && newShippedDate !== order.shipped_date) {
       statements.push(
-        this.db.prepare(
-          `UPDATE asset
-           SET delivery_date = ?, updated_at = ?
+        stockUpdateAudit(
+          this.db,
+          context,
+          'asset',
+          'r.id IN(SELECT target_asset_id FROM delivery_item WHERE delivery_order_id=? AND target_asset_id IS NOT NULL) AND r.archived_at IS NULL',
+          [id],
+          {
+            deliveryDate: { sql: '?', params: [newShippedDate] },
+            rowVersion: { sql: 'r.row_version+1' },
+            updatedAt: { sql: '?', params: [now] },
+          },
+        ),
+        this.db
+          .prepare(
+            `UPDATE asset
+           SET delivery_date = ?, updated_at = ?,row_version=row_version+1
            WHERE id IN (
              SELECT target_asset_id FROM delivery_item
              WHERE delivery_order_id = ? AND target_asset_id IS NOT NULL
            ) AND archived_at IS NULL`,
-        ).bind(newShippedDate, now, id),
+          )
+          .bind(newShippedDate, now, id),
       );
     }
 
@@ -1216,33 +1527,57 @@ export class DeliveryRepository {
     return { ok: true, rowVersion: order.row_version + 1 };
   }
 
-  async cancelDeliveryOrder(id: number, input: CancelDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
+  async cancelDeliveryOrder(
+    id: number,
+    input: CancelDeliveryOrderInput,
+    context: RequestOperationContext,
+  ): Promise<boolean> {
+    const actorAccountId = context.actorAccountId;
     const order = await this.db
-      .prepare(`SELECT status, row_version FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
-      .bind(id).first<{ status: string; row_version: number }>();
+      .prepare(
+        `SELECT status, row_version FROM delivery_order WHERE id = ? AND archived_at IS NULL`,
+      )
+      .bind(id)
+      .first<{ status: string; row_version: number }>();
     if (!order) throw new AppError('NOT_FOUND', '发货记录不存在');
     if (!['draft', 'ready'].includes(order.status)) {
       throw new AppError('DELIVERY_ORDER_STATUS_INVALID', '只有草稿或待发货的发货记录可以取消');
     }
-    if (order.row_version !== input.rowVersion) throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
-    const now = new Date().toISOString();
+    if (order.row_version !== input.rowVersion)
+      throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
+    const now = context.now;
     await runGuardedBatch(this.db, [
       this.actionGuard({
-        actorAccountId, action: 'delivery_order.cancelled',
-        conditions: [`EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status IN ('draft', 'ready'))`],
-        conditionParams: [id, input.rowVersion], requestId: `delivery:cancel:${id}:${input.rowVersion}`,
-        entityIdParams: [id], after: { status: 'cancelled' }, reason: input.reason, now,
+        context,
+        actorAccountId,
+        action: 'delivery_order.cancelled',
+        conditions: [
+          `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status IN ('draft', 'ready'))`,
+        ],
+        conditionParams: [id, input.rowVersion],
+        entityIdParams: [id],
+        before: { status: order.status, rowVersion: order.row_version },
+        after: { status: 'cancelled', rowVersion: order.row_version + 1 },
+        reason: input.reason,
+        now,
       }),
-      this.db.prepare(
-        `UPDATE delivery_order SET status = 'cancelled', remark = COALESCE(remark || '; ' || ?, ?),
+      this.db
+        .prepare(
+          `UPDATE delivery_order SET status = 'cancelled', remark = COALESCE(remark || '; ' || ?, ?),
              row_version = row_version + 1, updated_at = ?
          WHERE id = ? AND row_version = ? AND status IN ('draft', 'ready')`,
-      ).bind(input.reason, input.reason, now, id, input.rowVersion),
+        )
+        .bind(input.reason, input.reason, now, id, input.rowVersion),
     ]);
     return true;
   }
 
-  async reverseDeliveryOrder(id: number, input: ReverseDeliveryOrderInput, actorAccountId: number): Promise<boolean> {
+  async reverseDeliveryOrder(
+    id: number,
+    input: ReverseDeliveryOrderInput,
+    context: RequestOperationContext,
+  ): Promise<boolean> {
+    const actorAccountId = context.actorAccountId;
     const order = await this.db
       .prepare(`SELECT * FROM delivery_order WHERE id = ? AND archived_at IS NULL`)
       .bind(id)
@@ -1275,7 +1610,7 @@ export class DeliveryRepository {
         quantity: number;
       }>();
     const items = itemResult.results ?? [];
-    const now = new Date().toISOString();
+    const now = context.now;
 
     // 批次出库实际上账依据不可变流水：一个发货单可能跨多个批次分摊
     const batchIssueRows = await this.db
@@ -1296,39 +1631,23 @@ export class DeliveryRepository {
     ];
     const conditionParams: unknown[] = [id, input.rowVersion, id, id];
 
-    for (const item of items) {
-      if (item.inventory_item_id) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM inventory_item WHERE id = ? AND ownership = 'customer' AND custody_status = 'customer')`,
-        );
-        conditionParams.push(item.inventory_item_id);
-      }
-      if (item.target_asset_id && item.inventory_item_id) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM asset a JOIN asset_inventory_item_link l ON l.asset_id = a.id AND l.is_active = 1
-            WHERE a.id = ? AND a.contract_item_id = ? AND l.inventory_item_id = ? AND a.lifecycle_status = 'active')`,
-        );
-        conditionParams.push(item.target_asset_id, item.contract_item_id, item.inventory_item_id);
-      } else if (item.target_asset_id) {
-        conditions.push(
-          `EXISTS (SELECT 1 FROM asset WHERE id = ? AND contract_item_id = ? AND delivery_date IS NOT NULL)`,
-        );
-        conditionParams.push(item.target_asset_id, item.contract_item_id);
-      }
-    }
-
-    for (const row of batchIssueRows.results ?? []) {
-      conditions.push(`EXISTS (SELECT 1 FROM inventory_batch WHERE id = ?)`);
-      conditionParams.push(row.inventory_batch_id);
-    }
+    conditions.push(`NOT EXISTS(SELECT 1 FROM json_each(?) item WHERE
+      (json_extract(item.value,'$.inventory_item_id') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM inventory_item WHERE id=json_extract(item.value,'$.inventory_item_id') AND ownership='customer' AND custody_status='customer'))
+      OR (json_extract(item.value,'$.target_asset_id') IS NOT NULL AND json_extract(item.value,'$.inventory_item_id') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM asset a JOIN asset_inventory_item_link l ON l.asset_id=a.id AND l.is_active=1 WHERE a.id=json_extract(item.value,'$.target_asset_id') AND a.contract_item_id=json_extract(item.value,'$.contract_item_id') AND l.inventory_item_id=json_extract(item.value,'$.inventory_item_id') AND a.lifecycle_status='active'))
+      OR (json_extract(item.value,'$.target_asset_id') IS NOT NULL AND json_extract(item.value,'$.inventory_item_id') IS NULL AND NOT EXISTS(SELECT 1 FROM asset WHERE id=json_extract(item.value,'$.target_asset_id') AND contract_item_id=json_extract(item.value,'$.contract_item_id') AND delivery_date IS NOT NULL)))`);
+    conditionParams.push(JSON.stringify(items));
+    conditions.push(
+      `NOT EXISTS(SELECT 1 FROM json_each(?) item WHERE NOT EXISTS(SELECT 1 FROM inventory_batch WHERE id=json_extract(item.value,'$.inventory_batch_id')))`,
+    );
+    conditionParams.push(JSON.stringify(batchIssueRows.results));
 
     const statements: D1PreparedStatement[] = [
       this.actionGuard({
+        context,
         actorAccountId,
         action: 'delivery_order.reversed',
         conditions,
         conditionParams,
-        requestId: `delivery:reverse:${id}:${input.rowVersion}`,
         entityIdParams: [id],
         after: { status: 'reversed' },
         reason: input.reason,
@@ -1340,6 +1659,7 @@ export class DeliveryRepository {
            VALUES (?, ?, ?, ?)`,
         )
         .bind(id, input.reason, actorAccountId, now),
+      stockCreatedAudit(this.db, context, 'delivery_reversal'),
       this.db
         .prepare(
           `UPDATE delivery_order SET status = 'reversed', row_version = row_version + 1, updated_at = ?
@@ -1360,12 +1680,26 @@ export class DeliveryRepository {
             ) VALUES ('reversal', ?, ?, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
           )
           .bind(row.inventory_batch_id, row.quantity, id, actorAccountId, now),
+        stockCreatedAudit(this.db, context, 'inventory_movement'),
       );
     }
 
     for (const item of items) {
       if (item.inventory_item_id) {
         statements.push(
+          stockUpdateAudit(
+            this.db,
+            context,
+            'inventory_item',
+            "r.id=? AND r.ownership='customer' AND r.custody_status='customer'",
+            [item.inventory_item_id],
+            {
+              ownership: { sql: "'company'" },
+              custodyStatus: { sql: "'company'" },
+              rowVersion: { sql: 'r.row_version+1' },
+              updatedAt: { sql: '?', params: [now] },
+            },
+          ),
           this.db
             .prepare(
               `UPDATE inventory_item SET ownership = 'company', custody_status = 'company',
@@ -1381,9 +1715,24 @@ export class DeliveryRepository {
               ) VALUES ('reversal', ?, 1, 'customer', 'company', 'delivery_order', ?, ?, ?)`,
             )
             .bind(item.inventory_item_id, id, actorAccountId, now),
+          stockCreatedAudit(this.db, context, 'inventory_movement'),
         );
         if (item.target_asset_id) {
           statements.push(
+            stockUpdateAudit(
+              this.db,
+              context,
+              'asset',
+              "r.id=? AND r.contract_item_id=? AND r.lifecycle_status='active'",
+              [item.target_asset_id, item.contract_item_id],
+              {
+                serialNo: { sql: 'NULL' },
+                lifecycleStatus: { sql: "'planned'" },
+                deliveryDate: { sql: 'NULL' },
+                rowVersion: { sql: 'r.row_version+1' },
+                updatedAt: { sql: '?', params: [now] },
+              },
+            ),
             this.db
               .prepare(
                 `UPDATE asset SET serial_no = NULL, serial_no_normalized = NULL, lifecycle_status = 'planned',
@@ -1399,6 +1748,15 @@ export class DeliveryRepository {
                 ) VALUES (?, 'correction', ?, 'active', 'planned', '发货冲销解绑序列号', ?, ?)`,
               )
               .bind(item.target_asset_id, now.slice(0, 10), actorAccountId, now),
+            stockCreatedAudit(this.db, context, 'asset_history'),
+            stockUpdateAudit(
+              this.db,
+              context,
+              'asset_inventory_item_link',
+              'r.asset_id=? AND r.inventory_item_id=? AND r.is_active=1',
+              [item.target_asset_id, item.inventory_item_id],
+              { isActive: { sql: '0' }, unlinkedAt: { sql: '?', params: [now] } },
+            ),
             this.db
               .prepare(
                 `UPDATE asset_inventory_item_link SET is_active = 0, unlinked_at = ?
@@ -1411,6 +1769,21 @@ export class DeliveryRepository {
         // New-style delivery line: item.target_asset_id does NOT clear serial_no!
         if (item.target_asset_id) {
           statements.push(
+            stockUpdateAudit(
+              this.db,
+              context,
+              'asset',
+              'r.id=? AND r.contract_item_id=?',
+              [item.target_asset_id, item.contract_item_id],
+              {
+                deliveryDate: { sql: 'NULL' },
+                lifecycleStatus: {
+                  sql: "CASE WHEN r.lifecycle_status='active' THEN 'planned' ELSE r.lifecycle_status END",
+                },
+                rowVersion: { sql: 'r.row_version+1' },
+                updatedAt: { sql: '?', params: [now] },
+              },
+            ),
             this.db
               .prepare(
                 `UPDATE asset SET delivery_date = NULL,
@@ -1433,6 +1806,7 @@ export class DeliveryRepository {
                 actorAccountId,
                 now,
               ),
+            stockCreatedAudit(this.db, context, 'asset_history'),
           );
         }
       }
@@ -1440,6 +1814,11 @@ export class DeliveryRepository {
 
     for (const [batchId, quantity] of batchTotals) {
       statements.push(
+        stockUpdateAudit(this.db, context, 'inventory_batch', 'r.id=?', [batchId], {
+          onHandQuantity: { sql: 'r.on_hand_quantity+?', params: [quantity] },
+          rowVersion: { sql: 'r.row_version+1' },
+          updatedAt: { sql: '?', params: [now] },
+        }),
         this.db
           .prepare(
             `UPDATE inventory_batch SET on_hand_quantity = on_hand_quantity + ?,
@@ -1449,16 +1828,56 @@ export class DeliveryRepository {
       );
     }
 
-    await runGuardedBatch(this.db, statements, '发货记录或下游事实已变化，请刷新后重试');
-
-    // 冲销后待发数量恢复，为仍在履约的合同重新锁定批次现货
     const contract = await this.db
-      .prepare(`SELECT status FROM contract WHERE id = ?`)
+      .prepare('SELECT status,row_version FROM contract WHERE id=?')
       .bind(order.contract_id)
-      .first<{ status: string }>();
+      .first<{ status: string; row_version: number }>();
     if (contract && ['signed', 'performing'].includes(contract.status)) {
-      await autoLockStockForContract(this.db, order.contract_id, now);
+      // Existing action guard was bound before reading this contract; add a guarded consuming lock phase too.
+      const targets = await contractStockTargets(this.db, order.contract_id);
+      const restoredDemand = await this.db
+        .prepare(
+          `SELECT ci.seq_no,SUM(di.quantity) AS quantity FROM delivery_item di JOIN contract_item ci ON ci.id=di.contract_item_id WHERE di.delivery_order_id=? GROUP BY ci.seq_no`,
+        )
+        .bind(id)
+        .all<{ seq_no: number; quantity: number }>();
+      for (const target of targets)
+        target.remainingQuantity +=
+          restoredDemand.results.find((row) => row.seq_no === target.seqNo)?.quantity ?? 0;
+      const locks = await stockLockStatements(
+        this.db,
+        order.contract_id,
+        targets,
+        [],
+        [...batchTotals].map(([batchId, quantity]) => ({ batchId, quantity })),
+        now,
+        {
+          accountId: context.actorAccountId,
+          requestId: context.requestId,
+          ipHash: context.ipHash,
+          causedByOperationId: context.operationId,
+        },
+      );
+      const contractGuard = guardedAuditStatement({
+        accountId: context.actorAccountId,
+        action: 'delivery_order.relock',
+        entityType: 'delivery_order',
+        entityId: id,
+        requestId: context.requestId,
+        ipHash: context.ipHash,
+        createdAt: now,
+        metadata: { causedByOperationId: context.operationId },
+        guards: [
+          { table: 'contract', id: order.contract_id, expectedRowVersion: contract.row_version },
+        ],
+      });
+      if (locks.statements.length)
+        statements.push(
+          this.db.prepare(contractGuard.sql).bind(...contractGuard.params),
+          ...locks.statements,
+        );
     }
+    await runGuardedBatch(this.db, statements, '发货记录或下游事实已变化，请刷新后重试');
     return true;
   }
 }

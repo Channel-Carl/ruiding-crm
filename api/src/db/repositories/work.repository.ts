@@ -1,4 +1,9 @@
-import type { ActivityType, TaskPriority, TaskStatus } from '@ruiding/shared';
+import {
+  TASK_STATUSES,
+  type ActivityType,
+  type TaskPriority,
+  type TaskStatus,
+} from '@ruiding/shared';
 import { escapeLike } from '../../lib/query';
 
 export type ActivityRow = {
@@ -58,6 +63,7 @@ const TASK_SORT_COLUMNS: Record<string, string> = {
   priority: 't.priority',
   createdAt: 't.created_at',
 };
+const TASK_STATUS_ORDER_SQL = `CASE t.status ${TASK_STATUSES.map((status, index) => `WHEN '${status}' THEN ${index}`).join(' ')} END`;
 
 export function activitySortColumn(sortKey: string | undefined): string {
   return ACTIVITY_SORT_COLUMNS[sortKey ?? ''] ?? 'a.occurred_at';
@@ -256,7 +262,7 @@ export class WorkRepository {
     const rows = await this.db
       .prepare(
         `SELECT t.* FROM task t ${whereClause}
-         ORDER BY ${input.sortColumn} ${direction}, t.id ${direction} LIMIT ? OFFSET ?`,
+         ORDER BY ${TASK_STATUS_ORDER_SQL}, ${input.sortColumn} ${direction}, t.id ${direction} LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)
       .all<TaskRow>();
@@ -270,7 +276,7 @@ export class WorkRepository {
       .prepare(
         `SELECT t.* FROM task t
          WHERE t.parent_task_id IN (${placeholders}) AND t.archived_at IS NULL
-         ORDER BY t.due_at ASC, t.id ASC`,
+         ORDER BY ${TASK_STATUS_ORDER_SQL}, t.due_at ASC, t.id ASC`,
       )
       .bind(...parentIds)
       .all<TaskRow>();

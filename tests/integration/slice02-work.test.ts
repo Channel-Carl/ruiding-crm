@@ -106,6 +106,60 @@ async function fixture() {
 }
 
 describe('slice-2 work module (2D)', () => {
+  it('orders tasks by status before dates across pages and within subtasks', async () => {
+    const fx = await fixture();
+    const headers = { Cookie: fx.cookie };
+    async function add(title: string, dueAt: string, parentTaskId?: number) {
+      const response = await call('/api/v1/tasks', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title, dueAt, opportunityId: fx.opp.data.id, parentTaskId }),
+      });
+      expect(response.status).toBe(201);
+      return ((await response.json()) as { data: { id: number; rowVersion: number } }).data;
+    }
+    async function finish(task: { id: number; rowVersion: number }, action: string) {
+      const response = await call(`/api/v1/tasks/${task.id}/${action}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ rowVersion: task.rowVersion, reason: '排序测试取消' }),
+      });
+      expect(response.status).toBe(200);
+    }
+    const early = await add('早期待办', '2026-08-01T00:00:00.000Z');
+    const later = await add('晚期待办', '2026-08-02T00:00:00.000Z');
+    const done = await add('已完成', '2026-09-01T00:00:00.000Z');
+    const cancelled = await add('已取消', '2026-10-01T00:00:00.000Z');
+    await finish(done, 'complete');
+    await finish(cancelled, 'cancel');
+    const childDone = await add('已完成子项', '2026-07-01T00:00:00.000Z', early.id);
+    const childPending = await add('待处理子项', '2026-08-01T00:00:00.000Z', early.id);
+    await finish(childDone, 'complete');
+    for (const direction of ['ASC', 'DESC']) {
+      const ids: number[] = [];
+      for (const page of [1, 2]) {
+        const response = await call(
+          `/api/v1/tasks?opportunityId=${fx.opp.data.id}&rootsOnly=true&pageSize=2&page=${page}&sortDir=${direction}`,
+          { headers },
+        );
+        expect(response.status).toBe(200);
+        const { data } = (await response.json()) as {
+          data: { total: number; items: Array<{ id: number; subtasks: Array<{ id: number }> }> };
+        };
+        expect(data.total).toBe(4);
+        ids.push(...data.items.map((item) => item.id));
+        const parent = data.items.find((item) => item.id === early.id);
+        if (parent)
+          expect(parent.subtasks.map((item) => item.id)).toEqual([childPending.id, childDone.id]);
+      }
+      expect(ids).toEqual([
+        ...(direction === 'ASC' ? [early.id, later.id] : [later.id, early.id]),
+        done.id,
+        cancelled.id,
+      ]);
+    }
+  });
+
   it('2D01/2D02: link checks and atomic activity+task creation', async () => {
     const fx = await fixture();
 

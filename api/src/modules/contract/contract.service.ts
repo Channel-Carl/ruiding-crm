@@ -1,3 +1,7 @@
+import { CONTRACT_ITEM_REMAINING_QTY_SQL } from '../../lib/delivery-sql';
+import { opportunityStoredSnapshot } from '../../db/transaction/opportunity-audit';
+import { contractChildAudit } from '../../db/transaction/contract-audit';
+import { assetStoredSnapshot } from '../../db/transaction/asset-audit';
 import {
   CONTRACT_PARTY_ROLE_LABELS,
   CONTRACT_STATUS_LABELS,
@@ -12,7 +16,11 @@ import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { fulfillmentMode } from '../../lib/fulfillment-mode';
 import { shanghaiToday } from '../../lib/payment-status';
-import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import {
+  auditStatement,
+  guardedAuditStatement,
+  auditObjectSql,
+} from '../../db/transaction/audit-and-settings';
 import { isGuardedAuditFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import {
@@ -23,7 +31,10 @@ import {
   type ContractShipmentRow,
   contractSortColumn,
 } from '../../db/repositories/contract.repository';
-import { allocateContractNo } from '../../db/transaction/business-number';
+import {
+  businessNumberAllocation,
+  isBusinessNumberExhausted,
+} from '../../db/transaction/business-number';
 import { sumLineAmounts } from '../../lib/opportunity-math';
 import { computeDeltaPct } from '../../lib/dashboard-math';
 import { escapeLike } from '../../lib/query';
@@ -32,9 +43,14 @@ import { AssetService } from '../asset/asset.service';
 import { AssetRepository } from '../../db/repositories/asset.repository';
 import {
   CONTRACT_RECEIVABLE_TARGET_SQL,
+  EFFECTIVE_CONTRACT_RECEIVED_SQL,
   contractReceivableTargetCents,
 } from '../../lib/payment-sql';
-import { autoLockStockForContract, releaseStockForContract } from '../../lib/allocation-sql';
+import {
+  contractStockTargets,
+  stockLockStatements,
+  releaseStockStatements,
+} from '../../lib/allocation-sql';
 
 export interface ServiceBase {
   actor: AccountRow;
@@ -187,6 +203,37 @@ export function toPublicShipment(row: ContractShipmentRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+const CONTRACT_AUDIT_COLUMNS = {
+  id: 'id',
+  contractNo: 'contract_no',
+  title: 'title',
+  status: 'status',
+  signDate: 'sign_date',
+  effectiveDate: 'effective_date',
+  amountCents: 'amount_cents',
+  actualAmountCents: 'actual_amount_cents',
+  ownerAccountId: 'owner_account_id',
+  paymentTerms: 'payment_terms',
+  deliveryRequirement: 'delivery_requirement',
+  acceptanceRequirement: 'acceptance_requirement',
+  completionNote: 'completion_note',
+  cancelledReason: 'cancelled_reason',
+  rowVersion: 'row_version',
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+  archivedAt: 'archived_at',
+};
+function contractStoredSnapshot(
+  overrides: Record<string, { sql: string; params?: unknown[] }> = {},
+) {
+  return auditObjectSql({
+    ...Object.fromEntries(
+      Object.entries(CONTRACT_AUDIT_COLUMNS).map(([key, column]) => [key, { sql: `c.${column}` }]),
+    ),
+    ...overrides,
+  });
 }
 
 export class ContractService {
@@ -571,19 +618,22 @@ export class ContractService {
       }
     }
 
-    const contractNo = await allocateContractNo(this.db, input.now);
+    const allocation = businessNumberAllocation(this.db, {
+      type: 'contract',
+      nowUtcIso: input.now,
+    });
     const amountCents = input.amountCents ?? 0;
     const actualAmountCents = input.actualAmountCents ?? amountCents;
-    const insert = await this.db
+    const insert = this.db
       .prepare(
         `INSERT INTO contract (
            contract_no, title, amount_cents, actual_amount_cents, owner_account_id, payment_terms,
            delivery_requirement, acceptance_requirement, created_by_account_id,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) SELECT ${allocation.numberSql}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1`,
       )
       .bind(
-        contractNo,
+        ...allocation.numberParams,
         defaultText(input.title, '未命名合同'),
         amountCents,
         actualAmountCents,
@@ -594,32 +644,64 @@ export class ContractService {
         input.actor.id,
         input.now,
         input.now,
-      )
-      .run();
-    const id = Number(insert.meta.last_row_id);
-
-    if (uniqueOppIds.length > 0) {
-      await this.replaceOpportunityLinks(id, uniqueOppIds, input.actor.id, input.now);
-    }
-    const statement = auditStatement({
+      );
+    const operationId = crypto.randomUUID();
+    const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'contract.create',
       entityType: 'contract',
-      entityId: id,
-      after: {
-        contractNo,
-        title: input.title?.trim() || '未命名合同',
-        amountCents,
-        actualAmountCents,
-      },
+      entityId: { sql: 'c.id', params: [] },
+      after: contractStoredSnapshot(),
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      metadata: { operationId },
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id = last_insert_rowid()',
+        params: [],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
+    const statements = [allocation.claim, insert, this.db.prepare(audit.sql).bind(...audit.params)];
+    for (const opportunityId of uniqueOppIds) {
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO contract_opportunity (contract_id, opportunity_id, created_at, created_by_account_id)
+        SELECT entity_id, ?, ?, ? FROM audit_log WHERE request_id = ? AND action = 'contract.create' AND json_extract(after_json, '$._audit.operationId') = ?`,
+          )
+          .bind(opportunityId, input.now, input.actor.id, input.requestId, operationId),
+      );
+    }
+    statements.push(
+      this.childAudit(
+        input,
+        operationId,
+        'contract_opportunity',
+        'create',
+        "r.contract_id=(SELECT entity_id FROM audit_log WHERE request_id=? AND action='contract.create' AND json_extract(after_json,'$._audit.operationId')=?)",
+        [input.requestId, operationId],
+      ),
+    );
+    let results: D1Result[];
+    try {
+      results = await runGuardedBatch(this.db, statements);
+    } catch (error) {
+      if (
+        isGuardedAuditFailure(error) ||
+        (error instanceof AppError && error.code === 'STALE_WRITE')
+      ) {
+        if (await isBusinessNumberExhausted(this.db, { type: 'contract', nowUtcIso: input.now })) {
+          throw new AppError(
+            'BUSINESS_NUMBER_EXHAUSTED',
+            '当日编号已达上限（999），请次日再试或联系管理员',
+          );
+        }
+      }
+      throw error;
+    }
+    const id = Number(results[1]!.meta.last_row_id);
     return this.get(id);
   }
 
@@ -628,8 +710,8 @@ export class ContractService {
       action: string;
       entityId: number;
       rowVersion: number;
-      after?: unknown;
-      before?: unknown;
+      operationId?: string;
+      requireCondition?: { sql: string; params: unknown[] };
     },
   ) {
     return guardedAuditStatement({
@@ -637,8 +719,20 @@ export class ContractService {
       action: input.action,
       entityType: 'contract',
       entityId: input.entityId,
-      before: input.before,
-      after: input.after,
+      metadata: { operationId: input.operationId },
+      before: contractStoredSnapshot(),
+      after: contractStoredSnapshot({
+        updatedAt: { sql: '?', params: [input.now] },
+        rowVersion: { sql: 'c.row_version+1' },
+      }),
+      requireCondition: {
+        sql: `c.archived_at IS NULL ${input.requireCondition ? `AND (${input.requireCondition.sql})` : ''}`,
+        params: input.requireCondition?.params ?? [],
+      },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id=?',
+        params: [input.entityId],
+      },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -646,35 +740,62 @@ export class ContractService {
     });
   }
 
+  private childAudit(
+    input: ServiceBase,
+    operationId: string,
+    table: Parameters<typeof contractChildAudit>[3],
+    action: Parameters<typeof contractChildAudit>[4],
+    where: string,
+    params: unknown[],
+    overrides: Parameters<typeof contractChildAudit>[7] = {},
+  ) {
+    return contractChildAudit(
+      this.db,
+      {
+        accountId: input.actor.id,
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        createdAt: input.now,
+      },
+      operationId,
+      table,
+      action,
+      where,
+      params,
+      overrides,
+    );
+  }
+
   private opportunityLinkStatements(
+    input: ServiceBase,
     contractId: number,
     opportunityIds: number[],
-    actorId: number,
-    now: string,
+    operationId: string,
   ): D1PreparedStatement[] {
-    const statements: D1PreparedStatement[] = [
-      this.db.prepare('DELETE FROM contract_opportunity WHERE contract_id = ?').bind(contractId),
+    const statements = [
+      this.childAudit(input, operationId, 'contract_opportunity', 'remove', 'r.contract_id=?', [
+        contractId,
+      ]),
+      this.db.prepare('DELETE FROM contract_opportunity WHERE contract_id=?').bind(contractId),
     ];
-    for (const oppId of [...new Set(opportunityIds)]) {
+    for (const opportunityId of [...new Set(opportunityIds)]) {
       statements.push(
         this.db
           .prepare(
-            `INSERT INTO contract_opportunity (contract_id, opportunity_id, created_at, created_by_account_id)
-             VALUES (?, ?, ?, ?)`,
+            'INSERT INTO contract_opportunity(contract_id,opportunity_id,created_at,created_by_account_id) VALUES(?,?,?,?)',
           )
-          .bind(contractId, oppId, now, actorId),
+          .bind(contractId, opportunityId, input.now, input.actor.id),
+        this.childAudit(
+          input,
+          operationId,
+          'contract_opportunity',
+          'create',
+          'r.contract_id=? AND r.opportunity_id=?',
+          [contractId, opportunityId],
+        ),
       );
     }
     return statements;
-  }
-
-  private async replaceOpportunityLinks(
-    contractId: number,
-    opportunityIds: number[],
-    actorId: number,
-    now: string,
-  ): Promise<void> {
-    await this.db.batch(this.opportunityLinkStatements(contractId, opportunityIds, actorId, now));
   }
 
   async patch(
@@ -727,23 +848,19 @@ export class ContractService {
       action: 'contract.update',
       entityType: 'contract',
       entityId: current.id,
-      before: {
-        title: current.title,
-        amountCents: current.amount_cents,
-        actualAmountCents: current.actual_amount_cents,
-      },
-      after: {
-        title: input.title === undefined ? current.title : input.title.trim(),
-        amountCents: nextAmountCents,
-        actualAmountCents: nextActualAmountCents,
-      },
+      before: toPublicContract(current),
+      after: contractStoredSnapshot(),
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
-      guards: [{ table: 'contract', id: current.id, expectedRowVersion: input.rowVersion }],
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id = ?',
+        params: [input.id],
+      },
     });
     const statements: D1PreparedStatement[] = [
-      this.db.prepare(statement.sql).bind(...statement.params),
       this.db
         .prepare(
           `UPDATE contract SET title = ?, owner_account_id = ?, payment_terms = ?,
@@ -772,6 +889,7 @@ export class ContractService {
           input.id,
           input.rowVersion,
         ),
+      this.db.prepare(statement.sql).bind(...statement.params),
     ];
     await runGuardedBatch(this.db, statements);
     return this.get(input.id);
@@ -819,11 +937,10 @@ export class ContractService {
       ...input,
       action: 'contract.opportunities',
       entityId: current.id,
-      after: { opportunityIds: uniqueIds },
     });
     const statements: D1PreparedStatement[] = [
       this.db.prepare(audit.sql).bind(...audit.params),
-      ...this.opportunityLinkStatements(current.id, uniqueIds, input.actor.id, input.now),
+      ...this.opportunityLinkStatements(input, current.id, uniqueIds, audit.operationId),
       this.db
         .prepare(
           'UPDATE contract SET updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ?',
@@ -871,7 +988,11 @@ export class ContractService {
         .first<{ id: number }>();
       if (!org) throw new AppError('NOT_FOUND', '所选机构不存在，请重新选择合同方');
     }
+    const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [
+      this.childAudit(input, operationId, 'contract_party', 'remove', 'r.contract_id=?', [
+        current.id,
+      ]),
       this.db.prepare('DELETE FROM contract_party WHERE contract_id = ?').bind(current.id),
     ];
     for (const party of input.parties) {
@@ -893,6 +1014,16 @@ export class ContractService {
             input.now,
           ),
       );
+      statements.push(
+        this.childAudit(
+          input,
+          operationId,
+          'contract_party',
+          'create',
+          'r.id=last_insert_rowid() AND changes()=1',
+          [],
+        ),
+      );
     }
     statements.push(
       this.db
@@ -903,9 +1034,13 @@ export class ContractService {
     );
     const audit = this.guardedContractAudit({
       ...input,
+      operationId,
       action: 'contract.parties',
       entityId: current.id,
-      after: { count: input.parties.length },
+      requireCondition: {
+        sql: `NOT EXISTS(SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS(SELECT 1 FROM organization_unit WHERE id=json_extract(requested.value,'$.organizationUnitId')))`,
+        params: [JSON.stringify(input.parties)],
+      },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
     await runGuardedBatch(this.db, statements);
@@ -1012,11 +1147,24 @@ export class ContractService {
       }
       await this.assertLinkableProduct(item.productId, `第 ${item.seqNo} 行`);
     }
-    // 替换明细前释放该合同现有的锁定库存，并在删除 contract_item 前清理 allocation 避免外键约束拦截
-    await releaseStockForContract(this.db, current.id, input.now, true);
-
+    const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [
-      this.db.prepare('DELETE FROM contract_item WHERE contract_id = ?').bind(current.id),
+      ...releaseStockStatements(
+        this.db,
+        current.id,
+        input.now,
+        {
+          accountId: input.actor.id,
+          requestId: input.requestId,
+          ipHash: input.ipHash,
+          causedByOperationId: operationId,
+        },
+        true,
+      ),
+      this.childAudit(input, operationId, 'contract_item', 'remove', 'r.contract_id=?', [
+        current.id,
+      ]),
+      this.db.prepare('DELETE FROM contract_item WHERE contract_id=?').bind(current.id),
     ];
     for (const item of input.items) {
       const brandSnapshot = defaultText(item.brandSnapshot, '—');
@@ -1049,6 +1197,16 @@ export class ContractService {
             input.now,
           ),
       );
+      statements.push(
+        this.childAudit(
+          input,
+          operationId,
+          'contract_item',
+          'create',
+          'r.id=last_insert_rowid() AND changes()=1',
+          [],
+        ),
+      );
     }
     statements.push(
       this.db
@@ -1061,17 +1219,46 @@ export class ContractService {
     );
     const audit = this.guardedContractAudit({
       ...input,
+      operationId,
       action: 'contract.items',
       entityId: current.id,
-      after: {
-        count: input.items.length,
-        itemTotalCents,
+      requireCondition: {
+        sql: `NOT EXISTS(SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS(SELECT 1 FROM product WHERE id=json_extract(requested.value,'$.productId') AND is_active=1 AND inventory_mode IS NOT NULL))`,
+        params: [JSON.stringify(input.items)],
       },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
+    const previousItems = await this.repo().items(current.id);
+    const targets = [];
+    for (const item of input.items) {
+      const product = await this.db
+        .prepare('SELECT inventory_mode FROM product WHERE id=?')
+        .bind(item.productId)
+        .first<{ inventory_mode: string }>();
+      if (product!.inventory_mode === 'batch')
+        targets.push({
+          seqNo: item.seqNo,
+          productId: item.productId,
+          remainingQuantity: item.quantity ?? 1,
+          activeLockedQuantity: 0,
+        });
+    }
+    const locks = await stockLockStatements(
+      this.db,
+      current.id,
+      targets,
+      previousItems.map((item) => item.id),
+      [],
+      input.now,
+      {
+        accountId: input.actor.id,
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        causedByOperationId: operationId,
+      },
+    );
+    statements.push(...locks.statements);
     await runGuardedBatch(this.db, statements);
-    // 替换明细后重新为数量批次产品锁定在库现货
-    await autoLockStockForContract(this.db, current.id, input.now);
     return this.get(input.id);
   }
 
@@ -1114,10 +1301,25 @@ export class ContractService {
       ...input,
       action: 'contract.item.link_product',
       entityId: current.id,
-      after: { itemId: item.id, seqNo: item.seq_no, productId: input.productId },
+      requireCondition: {
+        sql: 'EXISTS(SELECT 1 FROM contract_item WHERE id=? AND contract_id=? AND product_id IS NULL) AND EXISTS(SELECT 1 FROM product WHERE id=? AND is_active=1 AND inventory_mode IS NOT NULL)',
+        params: [item.id, current.id, input.productId],
+      },
     });
     const statements: D1PreparedStatement[] = [
       this.db.prepare(audit.sql).bind(...audit.params),
+      this.childAudit(
+        input,
+        audit.operationId,
+        'contract_item',
+        'update',
+        'r.id=? AND r.contract_id=?',
+        [item.id, current.id],
+        {
+          productId: { sql: '?', params: [input.productId] },
+          updatedAt: { sql: '?', params: [input.now] },
+        },
+      ),
       this.db
         .prepare(
           `UPDATE contract_item SET product_id = ?, updated_at = ?
@@ -1131,9 +1333,34 @@ export class ContractService {
         )
         .bind(input.now, current.id, input.rowVersion),
     ];
+    const targets = await contractStockTargets(this.db, current.id);
+    const product = await this.db
+      .prepare('SELECT inventory_mode FROM product WHERE id=?')
+      .bind(input.productId)
+      .first<{ inventory_mode: string }>();
+    if (product!.inventory_mode === 'batch') {
+      const demand = await this.db
+        .prepare(
+          `SELECT ci.seq_no,(${CONTRACT_ITEM_REMAINING_QTY_SQL}) AS remaining,COALESCE((SELECT SUM(allocated_quantity) FROM supply_allocation WHERE contract_item_id=ci.id AND status='active'),0) AS locked FROM contract_item ci WHERE ci.id=?`,
+        )
+        .bind(item.id)
+        .first<{ seq_no: number; remaining: number; locked: number }>();
+      targets.push({
+        seqNo: demand!.seq_no,
+        productId: input.productId,
+        remainingQuantity: demand!.remaining,
+        activeLockedQuantity: demand!.locked,
+      });
+      targets.sort((a, b) => a.seqNo - b.seqNo);
+    }
+    const locks = await stockLockStatements(this.db, current.id, targets, [], [], input.now, {
+      accountId: input.actor.id,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      causedByOperationId: audit.operationId,
+    });
+    statements.push(...locks.statements);
     await runGuardedBatch(this.db, statements);
-    // 补挂产品后自动为数量批次产品锁定在库现货
-    await autoLockStockForContract(this.db, current.id, input.now);
     return this.get(input.id);
   }
 
@@ -1189,16 +1416,49 @@ export class ContractService {
       ...input,
       action: 'contract.warranty.update',
       entityId: current.id,
-      after: {
-        warrantyStart: input.warrantyStart,
-        warrantyEnd: input.warrantyEnd,
-        warrantyMonths,
-        itemCount: items.length,
-      },
     });
     const specified = input.warrantyStart !== null;
+    const assetCondition =
+      "a.archived_at IS NULL AND a.lifecycle_status!='retired' AND a.contract_item_id IN(SELECT id FROM contract_item WHERE contract_id=?)";
+    const warrantyDate =
+      'CASE WHEN ? IS NULL THEN COALESCE(a.install_date,a.delivery_date) ELSE ? END';
+    const assetAudit = auditStatement({
+      accountId: input.actor.id,
+      action: 'asset.warranty.update',
+      entityType: 'asset',
+      entityId: { sql: 'a.id', params: [] },
+      before: assetStoredSnapshot(),
+      after: assetStoredSnapshot({
+        warrantyStartDate: {
+          sql: warrantyDate,
+          params: [input.warrantyStart, input.warrantyStart],
+        },
+        warrantyUntil: { sql: warrantyDate, params: [input.warrantyStart, input.warrantyEnd] },
+        updatedAt: { sql: '?', params: [input.now] },
+        rowVersion: { sql: 'a.row_version+1' },
+      }),
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { causedByOperationId: audit.operationId },
+      rowSource: { sql: `FROM asset a WHERE ${assetCondition}`, params: [current.id] },
+    });
     const statements: D1PreparedStatement[] = [
       this.db.prepare(audit.sql).bind(...audit.params),
+      this.childAudit(
+        input,
+        audit.operationId,
+        'contract_item',
+        'update',
+        'r.contract_id=?',
+        [current.id],
+        {
+          warrantyMonths: { sql: '?', params: [warrantyMonths] },
+          warrantyStartRule: { sql: '?', params: [specified ? 'specified' : 'installation'] },
+          specifiedWarrantyStartDate: { sql: '?', params: [input.warrantyStart] },
+          updatedAt: { sql: '?', params: [input.now] },
+        },
+      ),
       this.db
         .prepare(
           `UPDATE contract_item
@@ -1212,14 +1472,14 @@ export class ContractService {
           input.now,
           current.id,
         ),
+      this.db.prepare(assetAudit.sql).bind(...assetAudit.params),
       this.db
         .prepare(
-          `UPDATE asset
-           SET warranty_start_date = CASE WHEN ? IS NULL THEN COALESCE(install_date, delivery_date) ELSE ? END,
-               warranty_until = CASE WHEN ? IS NULL THEN COALESCE(install_date, delivery_date) ELSE ? END,
+          `UPDATE asset AS a
+           SET warranty_start_date = ${warrantyDate},
+               warranty_until = ${warrantyDate},
                updated_at = ?, row_version = row_version + 1
-           WHERE archived_at IS NULL AND lifecycle_status != 'retired'
-             AND contract_item_id IN (SELECT id FROM contract_item WHERE contract_id = ?)`,
+           WHERE ${assetCondition}`,
         )
         .bind(
           input.warrantyStart,
@@ -1296,23 +1556,20 @@ export class ContractService {
       )
       .bind(current.id)
       .all<{ id: number }>();
-    if (assetGeneratingItems.results.length > 0) {
-      const endUser = await this.db
-        .prepare(
-          `SELECT organization_unit_id FROM contract_party WHERE contract_id = ? AND role = 'end_user' LIMIT 1`,
-        )
-        .bind(current.id)
-        .first<{ organization_unit_id: number }>();
-      if (!endUser) {
-        throw new AppError(
-          'CONTRACT_SIGN_INCOMPLETE',
-          '合同包含需要生成设备台账的产品，签署前需要指定最终用户',
-        );
-      }
-    }
+    const endUser = await this.db
+      .prepare(
+        "SELECT organization_unit_id FROM contract_party WHERE contract_id=? AND role='end_user' LIMIT 1",
+      )
+      .bind(current.id)
+      .first<{ organization_unit_id: number }>();
+    if (assetGeneratingItems.results.length > 0 && !endUser)
+      throw new AppError(
+        'CONTRACT_SIGN_INCOMPLETE',
+        '合同包含需要生成设备台账的产品，签署前需要指定最终用户',
+      );
 
     const markWon = input.markLinkedOpportunitiesWon !== false;
-    const winnables = await this.repo().winnableOpportunities(current.id);
+    const operationId = crypto.randomUUID();
     const planSummary = await this.db
       .prepare(
         `SELECT
@@ -1338,16 +1595,27 @@ export class ContractService {
         this.db
           .prepare(
             `INSERT INTO payment_installment (contract_id, seq_no, name, due_date, amount_cents, created_at, updated_at)
-             VALUES (?, ?, '合同到款', ?, ?, ?, ?)`,
+             SELECT ?,COALESCE((SELECT MAX(seq_no) FROM payment_installment WHERE contract_id=?),0)+1,'合同到款',?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM payment_installment WHERE contract_id=? AND cancelled_at IS NULL)`,
           )
           .bind(
             current.id,
-            (planSummary?.max_seq ?? 0) + 1,
+            current.id,
             input.signDate,
             receivableTarget,
             input.now,
             input.now,
+            current.id,
           ),
+      );
+      statements.push(
+        this.childAudit(
+          input,
+          operationId,
+          'payment_installment',
+          'create',
+          'r.id=last_insert_rowid() AND changes()=1',
+          [],
+        ),
       );
     }
     const audit = guardedAuditStatement({
@@ -1355,24 +1623,30 @@ export class ContractService {
       action: markWon ? 'contract.sign_with_win' : 'contract.sign',
       entityType: 'contract',
       entityId: current.id,
-      before: { status: 'draft' },
-      after: {
-        status: 'signed',
-        signDate: input.signDate,
-        wonOpportunities: winnables.map((o) => o.id),
-      },
+      before: toPublicContract(current),
+      after: contractStoredSnapshot(),
+      metadata: { operationId },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
-      guards: [{ table: 'contract', id: current.id, expectedRowVersion: input.rowVersion }],
+      guards: [],
       requireCondition: {
-        sql: `(SELECT COALESCE(SUM(amount_cents), 0) FROM payment_installment
-               WHERE contract_id = ? AND cancelled_at IS NULL)
-              = (SELECT ${CONTRACT_RECEIVABLE_TARGET_SQL} FROM contract c WHERE c.id = ?)`,
-        params: [current.id, current.id],
+        sql: `changes()=1 AND (SELECT COALESCE(SUM(amount_cents),0) FROM payment_installment WHERE contract_id=? AND cancelled_at IS NULL)=(SELECT ${CONTRACT_RECEIVABLE_TARGET_SQL} FROM contract c WHERE c.id=?) AND (NOT EXISTS(SELECT 1 FROM contract_item WHERE contract_id=?) OR (SELECT SUM(amount_cents) FROM contract_item WHERE contract_id=?)=(SELECT amount_cents FROM contract WHERE id=?)) AND (SELECT json_group_array(id) FROM (SELECT ci.id FROM contract_item ci JOIN product p ON p.id=ci.product_id WHERE ci.contract_id=? AND p.creates_customer_asset=1 AND (p.inventory_mode='serial' OR p.inventory_mode IS NULL) ORDER BY ci.id))=?`,
+        params: [
+          current.id,
+          current.id,
+          current.id,
+          current.id,
+          current.id,
+          current.id,
+          JSON.stringify(assetGeneratingItems.results.map((row) => row.id).sort((a, b) => a - b)),
+        ],
+      },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id=?',
+        params: [current.id],
       },
     });
-    statements.push(this.db.prepare(audit.sql).bind(...audit.params));
     statements.push(
       this.db
         .prepare(
@@ -1382,20 +1656,79 @@ export class ContractService {
         )
         .bind(input.signDate, input.effectiveDate ?? null, input.now, current.id, input.rowVersion),
     );
+    statements.push(this.db.prepare(audit.sql).bind(...audit.params));
     if (markWon) {
-      for (const opportunity of winnables) {
-        statements.push(
-          this.db
-            .prepare(
-              `UPDATE opportunity SET status = 'won', won_date = ?, lost_date = NULL, lost_reason = NULL,
-                 hold_reason = NULL, resume_date = NULL, current_blocker = ?, last_meaningful_activity_at = ?,
-                 updated_at = ?, row_version = row_version + 1
-               WHERE id = ? AND status IN ('open','on_hold')`,
-            )
-            .bind(input.signDate, TRACKING_STATUS_PRESETS[3], input.now, input.now, opportunity.id),
-        );
-      }
+      const condition =
+        "o.id IN(SELECT opportunity_id FROM contract_opportunity WHERE contract_id=?) AND o.status IN ('open','on_hold') AND o.archived_at IS NULL";
+      const won = auditStatement({
+        accountId: input.actor.id,
+        action: 'opportunity.win',
+        entityType: 'opportunity',
+        entityId: { sql: 'o.id', params: [] },
+        before: opportunityStoredSnapshot(),
+        after: opportunityStoredSnapshot({
+          status: { sql: "'won'" },
+          wonDate: { sql: '?', params: [input.signDate] },
+          lostDate: { sql: 'NULL' },
+          lostReason: { sql: 'NULL' },
+          holdReason: { sql: 'NULL' },
+          resumeDate: { sql: 'NULL' },
+          currentBlocker: { sql: '?', params: [TRACKING_STATUS_PRESETS[3]] },
+          lastMeaningfulActivityAt: { sql: '?', params: [input.now] },
+          updatedAt: { sql: '?', params: [input.now] },
+          rowVersion: { sql: 'o.row_version+1' },
+        }),
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        createdAt: input.now,
+        metadata: { causedByOperationId: operationId },
+        rowSource: { sql: `FROM opportunity o WHERE ${condition}`, params: [current.id] },
+      });
+      statements.push(
+        this.db.prepare(won.sql).bind(...won.params),
+        this.db
+          .prepare(
+            `UPDATE opportunity AS o SET status='won',won_date=?,lost_date=NULL,lost_reason=NULL,hold_reason=NULL,resume_date=NULL,current_blocker=?,last_meaningful_activity_at=?,updated_at=?,row_version=row_version+1 WHERE ${condition}`,
+          )
+          .bind(input.signDate, TRACKING_STATUS_PRESETS[3], input.now, input.now, current.id),
+      );
     }
+    const generatingIds = new Set(assetGeneratingItems.results.map((row) => row.id));
+    const assetRepo = new AssetRepository(this.db);
+    const assetService = new AssetService(this.db);
+    for (const item of items) {
+      if (!generatingIds.has(item.id)) continue;
+      const remaining = item.quantity - (await assetRepo.generatedQuantityForItem(item.id));
+      if (remaining <= 0) continue;
+      const generation = assetService.contractGenerationStatements(
+        {
+          ...input,
+          contractItemId: item.id,
+          quantity: remaining,
+          mode: 'per_unit',
+          confirmEndUserOrganizationId: endUser!.organization_unit_id,
+          causedByOperationId: operationId,
+        },
+        item,
+        { ...current, row_version: input.rowVersion + 1, status: 'signed' },
+      );
+      statements.push(...generation.statements);
+    }
+    const locks = await stockLockStatements(
+      this.db,
+      current.id,
+      await contractStockTargets(this.db, current.id),
+      [],
+      [],
+      input.now,
+      {
+        accountId: input.actor.id,
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        causedByOperationId: operationId,
+      },
+    );
+    statements.push(...locks.statements);
     try {
       await this.db.batch(statements);
     } catch (error) {
@@ -1420,81 +1753,7 @@ export class ContractService {
       }
       throw error;
     }
-    const assetWarnings = await this.autoGenerateAssetsFromContract(input, current.id);
-    // 签署后自动为数量批次产品锁定在库现货（仪器序列号由人工选号锁定，不在此处自动锁）
-    await autoLockStockForContract(this.db, current.id, input.now);
-    const signed = await this.get(input.id);
-    return assetWarnings.length
-      ? { ...signed, warnings: [...signed.warnings, ...assetWarnings] }
-      : signed;
-  }
-
-  /** After sign, create placeholder assets per contract line (serial no. filled later). */
-  private async autoGenerateAssetsFromContract(
-    input: ServiceBase,
-    contractId: number,
-  ): Promise<string[]> {
-    const warnings: string[] = [];
-    const endUser = await this.db
-      .prepare(
-        `SELECT organization_unit_id FROM contract_party WHERE contract_id = ? AND role = 'end_user' LIMIT 1`,
-      )
-      .bind(contractId)
-      .first<{ organization_unit_id: number }>();
-    if (!endUser) {
-      const count = await this.db
-        .prepare(
-          `SELECT COUNT(*) AS count
-           FROM contract_item ci
-           JOIN product p ON p.id = ci.product_id
-           WHERE ci.contract_id = ?
-             AND p.creates_customer_asset = 1
-             AND (p.inventory_mode = 'serial' OR p.inventory_mode IS NULL)`,
-        )
-        .bind(contractId)
-        .first<{ count: number }>();
-      if ((count?.count ?? 0) > 0) {
-        warnings.push('未指定最终用户，已跳过设备台账占位');
-      }
-      return warnings;
-    }
-
-    const items = await this.repo().items(contractId);
-    const generatingRows = await this.db
-      .prepare(
-        `SELECT ci.id
-         FROM contract_item ci
-         JOIN product p ON p.id = ci.product_id
-         WHERE ci.contract_id = ?
-           AND p.creates_customer_asset = 1
-           AND (p.inventory_mode = 'serial' OR p.inventory_mode IS NULL)`,
-      )
-      .bind(contractId)
-      .all<{ id: number }>();
-    const generatingItemIds = new Set(generatingRows.results.map((row) => row.id));
-    const assetService = new AssetService(this.db);
-    const assetRepo = new AssetRepository(this.db);
-
-    for (const item of items) {
-      if (!generatingItemIds.has(item.id)) continue;
-      const existing = await assetRepo.generatedQuantityForItem(item.id);
-      const remaining = item.quantity - existing;
-      if (remaining <= 0) continue;
-      try {
-        await assetService.generateFromContractItem({
-          ...input,
-          contractItemId: item.id,
-          quantity: remaining,
-          mode: 'per_unit',
-          confirmEndUserOrganizationId: endUser.organization_unit_id,
-          skipItems: true,
-        });
-      } catch (error) {
-        const message = error instanceof AppError ? error.message : '设备占位生成失败';
-        warnings.push(`明细「${item.model_snapshot}」未能生成设备：${message}`);
-      }
-    }
-    return warnings;
+    return this.get(input.id);
   }
 
   async startPerformance(input: ServiceBase & { id: number; rowVersion: number }) {
@@ -1505,31 +1764,34 @@ export class ContractService {
         '只有已签署的合同才能开始执行。请先签署。',
       );
     }
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE contract SET status = 'performing', updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ? AND status = 'signed'`,
       )
-      .bind(input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const statement = auditStatement({
+      .bind(input.now, input.id, input.rowVersion);
+    const statement = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'contract.start_performance',
       entityType: 'contract',
       entityId: current.id,
-      before: { status: 'signed' },
-      after: { status: 'performing' },
+      before: toPublicContract(current),
+      after: contractStoredSnapshot(),
+      reason: null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id = ?',
+        params: [input.id],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
+    await runGuardedBatch(this.db, [
+      update,
+      this.db.prepare(statement.sql).bind(...statement.params),
+    ]);
     return this.get(input.id);
   }
 
@@ -1562,33 +1824,36 @@ export class ContractService {
         );
       }
     }
-    const result = await this.db
+    const update = this.db
       .prepare(
-        `UPDATE contract SET status = 'completed', completion_note = COALESCE(?, completion_note),
-           updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ? AND status = 'performing'`,
+        `UPDATE contract AS c SET status = 'completed', completion_note = COALESCE(?, completion_note),
+      updated_at = ?, row_version = row_version + 1 WHERE id = ? AND row_version = ? AND status = 'performing' AND archived_at IS NULL
+      AND (${EFFECTIVE_CONTRACT_RECEIVED_SQL} >= ${CONTRACT_RECEIVABLE_TARGET_SQL}) = ?`,
       )
-      .bind(note, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const statement = auditStatement({
+      .bind(note, input.now, input.id, input.rowVersion, settled ? 1 : 0);
+    const statement = guardedAuditStatement({
       accountId: input.actor.id,
       action: unmet ? 'contract.complete_override' : 'contract.complete',
       entityType: 'contract',
       entityId: current.id,
-      before: { status: 'performing', receivedTotal, settled },
-      after: { status: 'completed', note },
+      before: toPublicContract(current),
+      after: contractStoredSnapshot(),
       reason: note,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id = ?',
+        params: [input.id],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
+    await runGuardedBatch(
+      this.db,
+      [update, this.db.prepare(statement.sql).bind(...statement.params)],
+      '合同版本或有效到款已变化，请刷新后重新检查完成条件',
+    );
     return this.get(input.id);
   }
 
@@ -1620,33 +1885,40 @@ export class ContractService {
         },
       );
     }
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE contract SET status = 'cancelled', cancelled_reason = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
       )
-      .bind(input.reason.trim(), input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const statement = auditStatement({
+      .bind(input.reason.trim(), input.now, input.id, input.rowVersion);
+    const statement = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'contract.cancel',
       entityType: 'contract',
       entityId: current.id,
-      before: { status: current.status },
-      after: { status: 'cancelled' },
+      before: toPublicContract(current),
+      after: contractStoredSnapshot(),
       reason: input.reason,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id = ?',
+        params: [input.id],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
-    await releaseStockForContract(this.db, current.id, input.now, false);
+    await runGuardedBatch(this.db, [
+      update,
+      this.db.prepare(statement.sql).bind(...statement.params),
+      ...releaseStockStatements(this.db, current.id, input.now, {
+        accountId: input.actor.id,
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        causedByOperationId: statement.operationId,
+      }),
+    ]);
     return this.get(input.id);
   }
 
@@ -1658,7 +1930,7 @@ export class ContractService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE contract SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
@@ -1669,32 +1941,37 @@ export class ContractService {
         input.now,
         input.id,
         input.rowVersion,
-      )
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const statement = auditStatement({
+      );
+    const statement = guardedAuditStatement({
       accountId: input.actor.id,
       action: input.restore ? 'contract.restore' : 'contract.archive',
       entityType: 'contract',
       entityId: current.id,
-      before: { archivedAt: current.archived_at },
-      after: { archivedAt: input.restore ? null : input.now },
+      before: toPublicContract(current),
+      after: contractStoredSnapshot(),
       reason: input.reason,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contract c ON c.id = ?',
+        params: [input.id],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
-
-    if (!input.restore) {
-      await releaseStockForContract(this.db, current.id, input.now, false);
-    }
-
+    await runGuardedBatch(this.db, [
+      update,
+      this.db.prepare(statement.sql).bind(...statement.params),
+      ...(input.restore
+        ? []
+        : releaseStockStatements(this.db, current.id, input.now, {
+            accountId: input.actor.id,
+            requestId: input.requestId,
+            ipHash: input.ipHash,
+            causedByOperationId: statement.operationId,
+          })),
+    ]);
     return this.get(input.id);
   }
 }

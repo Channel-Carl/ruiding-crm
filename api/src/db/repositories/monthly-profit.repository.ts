@@ -1,7 +1,7 @@
 import type { MonthlyExpenseInput } from '@ruiding/shared';
 import { CONTRACT_RECOGNITION_MONTH_SQL } from '../../lib/profit-math';
 import { AppError } from '../../lib/errors';
-import { toAuditJson } from '../../lib/audit-sanitize';
+import { guardedAuditStatement } from '../transaction/audit-and-settings';
 import { runGuardedBatch } from '../transaction/guarded-batch';
 
 export interface MonthlyExpenseRow {
@@ -92,23 +92,35 @@ export class MonthlyProfitRepository {
             )
             .bind(...fields, input.month, values.rowVersion);
     // changes() 必须紧跟被保护的写入；版本冲突使审计 NOT NULL 约束失败，整批回滚。
-    const audit = this.db
-      .prepare(
-        `INSERT INTO audit_log (
-      account_id,action,entity_type,entity_id,before_json,after_json,reason,request_id,ip_hash,created_at
-    ) SELECT ?, CASE WHEN changes() = 1 THEN 'monthly_expense.save' ELSE NULL END,
-      'monthly_operating_expense',?,?,?,?,?,?,?`,
-      )
-      .bind(
-        input.actorId,
-        Number(input.month.replace('-', '')),
-        toAuditJson(before),
-        toAuditJson({ month: input.month, ...values, rowVersion: values.rowVersion + 1 }),
-        values.status === 'confirmed' ? '确认当月经营费用' : '保存当月经营费用草稿',
-        input.requestId,
-        input.ipHash,
-        input.now,
-      );
-    await runGuardedBatch(this.db, [write, audit], '本月费用已被修改，请刷新后再保存');
+    const audit = guardedAuditStatement({
+      accountId: input.actorId,
+      action: 'monthly_expense.save',
+      entityType: 'monthly_operating_expense',
+      entityId: Number(input.month.replace('-', '')),
+      before: before
+        ? {
+            month: before.expense_month,
+            outboundFreightCents: before.outbound_freight_cents,
+            laborCents: before.labor_cents,
+            rentCents: before.rent_cents,
+            otherCents: before.other_cents,
+            remark: before.remark,
+            status: before.status,
+            rowVersion: before.row_version,
+          }
+        : undefined,
+      after: { month: input.month, ...values, rowVersion: values.rowVersion + 1 },
+      reason: values.status === 'confirmed' ? '确认当月经营费用' : '保存当月经营费用草稿',
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+    });
+    await runGuardedBatch(
+      this.db,
+      [write, this.db.prepare(audit.sql).bind(...audit.params)],
+      '本月费用已被修改，请刷新后再保存',
+    );
   }
 }

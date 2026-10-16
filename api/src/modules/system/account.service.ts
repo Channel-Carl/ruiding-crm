@@ -10,9 +10,14 @@ import { hashPassword } from '../../lib/crypto';
 import { generateDefaultUsername, generateTemporaryPassword } from '../../lib/temporary-password';
 import { PASSWORD_ALGORITHM } from '../../lib/constants';
 import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
-import { isCheckConstraintFailure, isGuardedAuditFailure, isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
+import {
+  isCheckConstraintFailure,
+  isGuardedAuditFailure,
+  isUniqueConstraintFailure,
+} from '../../db/transaction/guarded-batch';
 import { AccountRepository, type AccountRow } from '../../db/repositories/account.repository';
 import { toPublicAccount } from '../auth/account-public';
+import { sessionRevocationAudit } from '../auth/session-audit';
 
 const DELETED_ACCOUNT_PREFIX = '__deleted_account_';
 
@@ -63,7 +68,9 @@ export class AccountService {
     const temporaryPassword = tempRaw || generateTemporaryPassword();
     const usernameNormalized = normalizeUsername(username);
     if (!usernameNormalized) {
-      throw new AppError('VALIDATION_ERROR', '请填写有效的用户名（不要只填空格或符号）', { username: '请填写有效用户名' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的用户名（不要只填空格或符号）', {
+        username: '请填写有效用户名',
+      });
     }
     const existing = await new AccountRepository(this.db).findByNormalizedUsername(
       usernameNormalized,
@@ -72,6 +79,27 @@ export class AccountService {
       throw new AppError('DUPLICATE_USERNAME', '这个登录名已经有人用了，请换一个');
     }
     const hashed = await hashPassword(temporaryPassword);
+    const audit = auditStatement({
+      accountId: input.actor.id,
+      action: 'account.create',
+      entityType: 'account',
+      entityId: {
+        sql: '(SELECT id FROM account WHERE username_normalized = ?)',
+        params: [usernameNormalized],
+      },
+      after: {
+        username: username.trim(),
+        displayName: displayName.trim(),
+        isAdmin: input.isAdmin,
+        isActive: true,
+        requiresCredentialChange: true,
+        credentialChanged: true,
+        rowVersion: 1,
+      },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
     try {
       await this.db.batch([
         this.db
@@ -95,39 +123,7 @@ export class AccountService {
             input.now,
             input.now,
           ),
-        this.db
-          .prepare(
-            auditStatement({
-              accountId: input.actor.id,
-              action: 'account.create',
-              entityType: 'account',
-              entityId: null,
-              after: {
-                username: username.trim(),
-                displayName: displayName.trim(),
-                isAdmin: input.isAdmin,
-              },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).sql,
-          )
-          .bind(
-            ...auditStatement({
-              accountId: input.actor.id,
-              action: 'account.create',
-              entityType: 'account',
-              entityId: null,
-              after: {
-                username: username.trim(),
-                displayName: displayName.trim(),
-                isAdmin: input.isAdmin,
-              },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).params,
-          ),
+        this.db.prepare(audit.sql).bind(...audit.params),
       ]);
     } catch (error) {
       if (isUniqueConstraintFailure(error, 'account.username_normalized')) {
@@ -141,12 +137,6 @@ export class AccountService {
     if (!created) {
       throw new AppError('INTERNAL_ERROR', '账号没有创建成功，请稍后重试');
     }
-    await this.db
-      .prepare(
-        'UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL',
-      )
-      .bind(created.id, input.requestId, 'account.create')
-      .run();
     const account = toPublicAccount(created, []);
     return generatedTemporaryPassword
       ? { ...account, generatedTemporaryPassword: temporaryPassword }
@@ -181,9 +171,13 @@ export class AccountService {
     const removesAdminRole =
       current.is_admin === 1 && current.is_active === 1 && (!nextAdmin || !nextActive);
     if (removesAdminRole && (await repo.countActiveAdmins()) <= 1) {
-      throw new AppError('LAST_ADMIN_REQUIRED', '至少要留一个可用的管理员，请先指定其他人再停用或删除');
+      throw new AppError(
+        'LAST_ADMIN_REQUIRED',
+        '至少要留一个可用的管理员，请先指定其他人再停用或删除',
+      );
     }
 
+    const operationId = crypto.randomUUID();
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'account.update',
@@ -193,8 +187,15 @@ export class AccountService {
         displayName: current.display_name,
         isAdmin: current.is_admin === 1,
         isActive: current.is_active === 1,
+        rowVersion: current.row_version,
       },
-      after: { displayName: nextDisplay, isAdmin: nextAdmin, isActive: nextActive },
+      after: {
+        displayName: nextDisplay,
+        isAdmin: nextAdmin,
+        isActive: nextActive,
+        rowVersion: current.row_version + 1,
+      },
+      metadata: { operationId },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -207,6 +208,16 @@ export class AccountService {
 
     const statements: D1PreparedStatement[] = [this.db.prepare(audit.sql).bind(...audit.params)];
     if (current.is_active === 1 && !nextActive) {
+      const revoked = sessionRevocationAudit({
+        accountId: current.id,
+        actorAccountId: input.actor.id,
+        reason: 'account_deactivated',
+        operationId,
+        now: input.now,
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+      });
+      statements.push(this.db.prepare(revoked.sql).bind(...revoked.params));
       statements.push(
         this.db
           .prepare(
@@ -247,7 +258,10 @@ export class AccountService {
       if (!fresh || fresh.row_version !== input.rowVersion) {
         throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
       }
-      throw new AppError('LAST_ADMIN_REQUIRED', '至少要留一个可用的管理员，请先指定其他人再停用或删除');
+      throw new AppError(
+        'LAST_ADMIN_REQUIRED',
+        '至少要留一个可用的管理员，请先指定其他人再停用或删除',
+      );
     }
     if ((results[updateIndex]?.meta.changes ?? 0) === 0) {
       throw new AppError('INTERNAL_ERROR', '没有保存成功，请刷新后再试');
@@ -286,6 +300,8 @@ export class AccountService {
     }
 
     const tombstoneUsername = `${DELETED_ACCOUNT_PREFIX}${current.id}_${input.requestId.replace(/[^a-zA-Z0-9]/g, '')}`;
+    const oldPermissions = await repo.permissions(input.id);
+    const operationId = crypto.randomUUID();
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'account.delete',
@@ -296,8 +312,20 @@ export class AccountService {
         displayName: current.display_name,
         isAdmin: current.is_admin === 1,
         isActive: current.is_active === 1,
+        rowVersion: current.row_version,
+        permissions: oldPermissions,
       },
-      after: { deleted: true },
+      after: {
+        username: tombstoneUsername,
+        displayName: current.display_name,
+        isAdmin: false,
+        isActive: false,
+        rowVersion: current.row_version + 1,
+        permissions: [],
+        requiresCredentialChange: true,
+        deleted: true,
+      },
+      metadata: { operationId },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -308,8 +336,18 @@ export class AccountService {
       },
     });
 
+    const revoked = sessionRevocationAudit({
+      accountId: input.id,
+      actorAccountId: input.actor.id,
+      reason: 'account_deleted',
+      operationId,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
     const statements: D1PreparedStatement[] = [
       this.db.prepare(audit.sql).bind(...audit.params),
+      this.db.prepare(revoked.sql).bind(...revoked.params),
       this.db
         .prepare(
           `UPDATE session SET revoked_at = ?, revoke_reason = 'account_deleted'
@@ -373,19 +411,39 @@ export class AccountService {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     const hashed = await hashPassword(input.temporaryPassword);
+    const operationId = crypto.randomUUID();
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'account.reset_password',
       entityType: 'account',
       entityId: input.id,
-      after: { mustChangePassword: true },
+      before: {
+        requiresCredentialChange: current.must_change_password === 1,
+        rowVersion: current.row_version,
+      },
+      after: {
+        requiresCredentialChange: true,
+        credentialChanged: true,
+        rowVersion: current.row_version + 1,
+      },
+      metadata: { operationId },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
       guards: [{ table: 'account', id: input.id, expectedRowVersion: input.rowVersion }],
     });
+    const revoked = sessionRevocationAudit({
+      accountId: input.id,
+      actorAccountId: input.actor.id,
+      reason: 'password_reset',
+      operationId,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
     const statements: D1PreparedStatement[] = [
       this.db.prepare(audit.sql).bind(...audit.params),
+      this.db.prepare(revoked.sql).bind(...revoked.params),
       this.db
         .prepare(
           `UPDATE session SET revoked_at = ?, revoke_reason = 'password_reset'
@@ -497,7 +555,8 @@ export class AccountService {
       }
     }
     const contractPermission = permissions.find((item) => item.module === 'contract');
-    const existingContractPermission = (await repo.permissions(input.id)).find(
+    const existingPermissions = await repo.permissions(input.id);
+    const existingContractPermission = existingPermissions.find(
       (item) => item.module === 'contract',
     );
     const contractFieldPermissions = input.contractFieldPermissions ?? {
@@ -514,10 +573,7 @@ export class AccountService {
         existingContractPermission?.can_view_payment_status === 1 ||
         (!existingContractPermission && contractPermission?.canView === true),
     };
-    if (
-      Object.values(contractFieldPermissions).some(Boolean) &&
-      !contractPermission?.canView
-    ) {
+    if (Object.values(contractFieldPermissions).some(Boolean) && !contractPermission?.canView) {
       throw new AppError('VALIDATION_ERROR', '要开启合同字段权限，请先勾选合同「查看」');
     }
 
@@ -563,9 +619,25 @@ export class AccountService {
       action: 'account.permissions',
       entityType: 'account',
       entityId: input.id,
+      before: {
+        permissions: existingPermissions.map((p) => ({
+          module: p.module,
+          canView: p.can_view === 1,
+          canEdit: p.can_edit === 1,
+          canArchive: p.can_archive === 1,
+        })),
+        contractFieldPermissions: {
+          canViewAmount: existingContractPermission?.can_view_contract_amount === 1,
+          canViewActualAmount: existingContractPermission?.can_view_actual_contract_amount === 1,
+          canViewBuyer: existingContractPermission?.can_view_contract_buyer === 1,
+          canViewPaymentStatus: existingContractPermission?.can_view_payment_status === 1,
+        },
+        rowVersion: current.row_version,
+      },
       after: {
         permissions,
         contractFieldPermissions,
+        rowVersion: current.row_version + 1,
       },
       requestId: input.requestId,
       ipHash: input.ipHash,
@@ -587,7 +659,10 @@ export class AccountService {
       }
       // Real D1 CHECK text is the constraint expression, not the table name.
       if (isCheckConstraintFailure(error, 'can_archive = 0')) {
-        throw new AppError('VALIDATION_ERROR', '这个权限组合不允许。请先勾选「查看」，再开「编辑」或「归档」');
+        throw new AppError(
+          'VALIDATION_ERROR',
+          '这个权限组合不允许。请先勾选「查看」，再开「编辑」或「归档」',
+        );
       }
       throw error;
     }

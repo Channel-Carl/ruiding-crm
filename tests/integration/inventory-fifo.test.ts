@@ -47,9 +47,21 @@ async function opening(productId: number, quantity: number, cost: number, date: 
       currency: 'CNY',
       inboundDate: date,
     },
-    ADMIN,
+    {
+      actorAccountId: ADMIN,
+      requestId: crypto.randomUUID(),
+      ipHash: 'test-ip',
+      now: NOW,
+      operationId: crypto.randomUUID(),
+    },
   );
-  await repo.confirmOpeningBalance(id, ADMIN);
+  await repo.confirmOpeningBalance(id, {
+    actorAccountId: ADMIN,
+    requestId: crypto.randomUUID(),
+    ipHash: 'test-ip',
+    now: NOW,
+    operationId: crypto.randomUUID(),
+  });
   const row = await env.DB.prepare(
     `SELECT inventory_batch_id AS id FROM inventory_movement
     WHERE reference_type='initial_import' AND reference_id=?`,
@@ -186,7 +198,12 @@ describe('Quantity batches use business inbound dates for FIFO', () => {
     const earlier = await opening(pid, 5, 20000, '2026-09-22');
     expect(earlier).toBeGreaterThan(later);
     const c = await contract(pid);
-    await autoLockStockForContract(env.DB, c.id, NOW);
+    await autoLockStockForContract(env.DB, c.id, NOW, {
+      accountId: ADMIN,
+      requestId: crypto.randomUUID(),
+      ipHash: 'test-ip',
+      causedByOperationId: crypto.randomUUID(),
+    });
     expect((await amounts(earlier))?.allocated_quantity).toBe(2);
     expect((await amounts(later))?.allocated_quantity).toBe(0);
     const listed = await new InventoryRepository(env.DB).listBatches({
@@ -213,8 +230,18 @@ describe('Quantity batches use business inbound dates for FIFO', () => {
     const first = await opening(pid, 1, 10000, '2026-09-22');
     const second = await opening(pid, 2, 20000, '2026-09-22');
     const c = await contract(pid);
-    await autoLockStockForContract(env.DB, c.id, NOW);
-    await autoLockStockForContract(env.DB, c.id, NOW);
+    await autoLockStockForContract(env.DB, c.id, NOW, {
+      accountId: ADMIN,
+      requestId: crypto.randomUUID(),
+      ipHash: 'test-ip',
+      causedByOperationId: crypto.randomUUID(),
+    });
+    await autoLockStockForContract(env.DB, c.id, NOW, {
+      accountId: ADMIN,
+      requestId: crypto.randomUUID(),
+      ipHash: 'test-ip',
+      causedByOperationId: crypto.randomUUID(),
+    });
     expect((await amounts(first))?.allocated_quantity).toBe(1);
     expect((await amounts(second))?.allocated_quantity).toBe(1);
     expect(
@@ -277,9 +304,11 @@ describe('Quantity batches use business inbound dates for FIFO', () => {
     expect((await dispatch(c.id, items, 'fake-screenshot-fifo')).status).toBe(201);
     expect(await amounts(old)).toEqual({ on_hand_quantity: 13, allocated_quantity: 10 });
     const audit = await env.DB.prepare(
-      `SELECT after_json FROM audit_log WHERE request_id='fake-screenshot-fifo'
+      `SELECT request_id, after_json FROM audit_log WHERE json_extract(after_json, '$._audit.idempotency.key')='fake-screenshot-fifo'
       AND action='delivery_order.created'`,
-    ).first<{ after_json: string }>();
+    ).first<{ request_id: string; after_json: string }>();
+    expect(audit!.request_id).not.toBe('fake-screenshot-fifo');
+    expect(JSON.parse(audit!.after_json)._audit.idempotency.scope).toBe('delivery_order.created');
     expect(JSON.parse(audit!.after_json).batchFifo[0].releasedAllocations).toEqual([
       { batchId: recent, allocationId: newLock, quantity: 1 },
     ]);
@@ -406,7 +435,14 @@ describe('Quantity batches use business inbound dates for FIFO', () => {
         .bind(batch)
         .run();
     });
-    await expect(autoLockStockForContract(db, c.id, NOW)).rejects.toMatchObject({
+    await expect(
+      autoLockStockForContract(db, c.id, NOW, {
+        accountId: ADMIN,
+        requestId: crypto.randomUUID(),
+        ipHash: 'test-ip',
+        causedByOperationId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({
       code: 'STALE_WRITE',
     });
     expect((await amounts(batch))?.allocated_quantity).toBe(0);
@@ -429,7 +465,12 @@ describe('Quantity batches use business inbound dates for FIFO', () => {
       ),
     );
     const c = await contract(pid);
-    await autoLockStockForContract(env.DB, c.id, NOW);
+    await autoLockStockForContract(env.DB, c.id, NOW, {
+      accountId: ADMIN,
+      requestId: crypto.randomUUID(),
+      ipHash: 'test-ip',
+      causedByOperationId: crypto.randomUUID(),
+    });
     expect((await dispatch(c.id, [{ contractItemId: c.items[0]!, quantity: 2 }])).status).toBe(201);
     expect(
       await env.DB.prepare(
@@ -504,10 +545,22 @@ async function receive(po: number, item: number, date: string, batchNo: string) 
       ],
       idempotencyKey: `fake-fifo-gr-${++sequence}`,
     },
-    ADMIN,
+    {
+      actorAccountId: ADMIN,
+      requestId: crypto.randomUUID(),
+      ipHash: 'test-ip',
+      now: NOW,
+      operationId: crypto.randomUUID(),
+    },
   );
   const confirm = () =>
-    repo.confirmGoodsReceipt(id, [{ purchaseOrderItemId: item, batchNo }], ADMIN);
+    repo.confirmGoodsReceipt(id, [{ purchaseOrderItemId: item, batchNo }], {
+      actorAccountId: ADMIN,
+      requestId: crypto.randomUUID(),
+      ipHash: 'test-ip',
+      now: NOW,
+      operationId: crypto.randomUUID(),
+    });
   return { id, confirm };
 }
 describe('Receiving preserves inbound-date and cost layers', () => {

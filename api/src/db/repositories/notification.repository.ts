@@ -1,3 +1,34 @@
+import {
+  auditObjectSql,
+  auditStatement,
+  requireAuditSource,
+  type AuditSource,
+} from '../transaction/audit-and-settings';
+
+const NOTIFICATION_AUDIT_COLUMNS = {
+  id: 'id',
+  recipientAccountId: 'recipient_account_id',
+  type: 'type',
+  entityType: 'entity_type',
+  entityId: 'entity_id',
+  dedupKey: 'dedup_key',
+  remindAt: 'remind_at',
+  readAt: 'read_at',
+  resolvedAt: 'resolved_at',
+  createdAt: 'created_at',
+};
+function notificationSnapshot(overrides: Record<string, { sql: string; params?: unknown[] }> = {}) {
+  return auditObjectSql({
+    ...Object.fromEntries(
+      Object.entries(NOTIFICATION_AUDIT_COLUMNS).map(([key, column]) => [
+        key,
+        { sql: `notification.${column}` },
+      ]),
+    ),
+    ...overrides,
+  });
+}
+
 import type { NotificationEntityType, NotificationType, PermissionModule } from '@ruiding/shared';
 
 const NOTIFICATION_VIEW_MODULES: Record<NotificationType, readonly PermissionModule[]> = {
@@ -58,7 +89,39 @@ export type CreateNotificationInput = {
 };
 
 export class NotificationRepository {
-  constructor(private readonly db: D1Database) {}
+  constructor(
+    private readonly db: D1Database,
+    private readonly source?: AuditSource,
+  ) {}
+
+  private async mutate(
+    where: string,
+    params: unknown[],
+    column: 'read_at' | 'resolved_at',
+    value: string | null,
+    action: string,
+    reason?: string,
+  ): Promise<number> {
+    const source = requireAuditSource(this.source);
+    const field = column === 'read_at' ? 'readAt' : 'resolvedAt';
+    const audit = auditStatement({
+      ...source,
+      action,
+      entityType: 'notification',
+      entityId: { sql: 'notification.id', params: [] },
+      before: notificationSnapshot(),
+      after: notificationSnapshot({ [field]: { sql: '?', params: [value] } }),
+      reason,
+      rowSource: { sql: `FROM notification WHERE ${where}`, params },
+    });
+    const results = await this.db.batch([
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(`UPDATE notification SET ${column} = ? WHERE ${where}`)
+        .bind(value, ...params),
+    ]);
+    return results[1]!.meta.changes;
+  }
 
   findById(id: number): Promise<NotificationRow | null> {
     return this.db
@@ -123,9 +186,13 @@ export class NotificationRepository {
       } else if (input.category === 'task_due') {
         where.push("type = 'task_due'");
       } else if (input.category === 'contract') {
-        where.push("(type = 'payment_overdue' OR entity_type = 'payment_installment' OR message LIKE '%合同%')");
+        where.push(
+          "(type = 'payment_overdue' OR entity_type = 'payment_installment' OR message LIKE '%合同%')",
+        );
       } else if (input.category === 'service') {
-        where.push("(type IN ('service_schedule', 'warranty_expiry') OR entity_type IN ('service_case', 'asset'))");
+        where.push(
+          "(type IN ('service_schedule', 'warranty_expiry') OR entity_type IN ('service_case', 'asset'))",
+        );
       }
     }
     if (input.q && input.q.trim()) {
@@ -260,16 +327,13 @@ export class NotificationRepository {
     readAt: string,
   ): Promise<number> {
     if (ids.length === 0) return 0;
-    const placeholders = ids.map(() => '?').join(', ');
-    const result = await this.db
-      .prepare(
-        `UPDATE notification SET read_at = ?
-         WHERE id IN (${placeholders}) AND recipient_account_id = ? AND read_at IS NULL
-           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
-      )
-      .bind(readAt, ...ids, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
-      .run();
-    return result.meta?.changes ?? 0;
+    return this.mutate(
+      `id IN (SELECT value FROM json_each(?)) AND recipient_account_id = ? AND read_at IS NULL AND ${VISIBLE_TO_RECIPIENT_SQL}`,
+      [JSON.stringify(ids), recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId],
+      'read_at',
+      readAt,
+      'notification.read',
+    );
   }
 
   async batchMarkUnread(
@@ -278,16 +342,13 @@ export class NotificationRepository {
     recipientIsAdmin: boolean,
   ): Promise<number> {
     if (ids.length === 0) return 0;
-    const placeholders = ids.map(() => '?').join(', ');
-    const result = await this.db
-      .prepare(
-        `UPDATE notification SET read_at = NULL
-         WHERE id IN (${placeholders}) AND recipient_account_id = ? AND read_at IS NOT NULL
-           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
-      )
-      .bind(...ids, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
-      .run();
-    return result.meta?.changes ?? 0;
+    return this.mutate(
+      `id IN (SELECT value FROM json_each(?)) AND recipient_account_id = ? AND read_at IS NOT NULL AND ${VISIBLE_TO_RECIPIENT_SQL}`,
+      [JSON.stringify(ids), recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId],
+      'read_at',
+      null,
+      'notification.unread',
+    );
   }
 
   async markRead(
@@ -296,15 +357,7 @@ export class NotificationRepository {
     recipientIsAdmin: boolean,
     readAt: string,
   ): Promise<boolean> {
-    const result = await this.db
-      .prepare(
-        `UPDATE notification SET read_at = ?
-         WHERE id = ? AND recipient_account_id = ? AND read_at IS NULL
-           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
-      )
-      .bind(readAt, id, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
-      .run();
-    return (result.meta?.changes ?? 0) > 0;
+    return (await this.batchMarkRead([id], recipientAccountId, recipientIsAdmin, readAt)) > 0;
   }
 
   async markUnread(
@@ -312,15 +365,7 @@ export class NotificationRepository {
     recipientAccountId: number,
     recipientIsAdmin: boolean,
   ): Promise<boolean> {
-    const result = await this.db
-      .prepare(
-        `UPDATE notification SET read_at = NULL
-         WHERE id = ? AND recipient_account_id = ?
-           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
-      )
-      .bind(id, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
-      .run();
-    return (result.meta?.changes ?? 0) > 0;
+    return (await this.batchMarkUnread([id], recipientAccountId, recipientIsAdmin)) > 0;
   }
 
   async readAll(
@@ -328,15 +373,13 @@ export class NotificationRepository {
     recipientIsAdmin: boolean,
     readAt: string,
   ): Promise<number> {
-    const result = await this.db
-      .prepare(
-        `UPDATE notification SET read_at = ?
-         WHERE recipient_account_id = ? AND read_at IS NULL
-           AND ${VISIBLE_TO_RECIPIENT_SQL}`,
-      )
-      .bind(readAt, recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId)
-      .run();
-    return result.meta?.changes ?? 0;
+    return this.mutate(
+      `recipient_account_id = ? AND read_at IS NULL AND ${VISIBLE_TO_RECIPIENT_SQL}`,
+      [recipientAccountId, recipientIsAdmin ? 1 : 0, recipientAccountId],
+      'read_at',
+      readAt,
+      'notification.read',
+    );
   }
 
   /** INSERT with dedup via uq_notification_dedup; returns true when a new row was created. */
@@ -351,7 +394,8 @@ export class NotificationRepository {
               AND notification_permission.can_view = 1
               AND notification_permission.module IN (${requiredModules.map(() => '?').join(', ')})
           )`;
-    const result = await this.db
+    const source = requireAuditSource(this.source);
+    const insert = this.db
       .prepare(
         `INSERT OR IGNORE INTO notification (
           recipient_account_id, type, title, message, entity_type, entity_id,
@@ -375,17 +419,33 @@ export class NotificationRepository {
         input.createdAt,
         input.recipientAccountId,
         ...requiredModules,
-      )
-      .run();
-    return (result.meta?.changes ?? 0) > 0;
+      );
+    const audit = auditStatement({
+      ...source,
+      action: 'notification.create',
+      entityType: 'notification',
+      entityId: { sql: 'notification.id', params: [] },
+      after: notificationSnapshot(),
+      rowSource: {
+        sql: 'FROM notification WHERE id = last_insert_rowid() AND changes() = 1',
+        params: [],
+      },
+    });
+    const results = await this.db.batch([insert, this.db.prepare(audit.sql).bind(...audit.params)]);
+    return results[0]!.meta.changes === 1;
   }
 
-  async resolveById(id: number, resolvedAt: string): Promise<boolean> {
-    const result = await this.db
-      .prepare(`UPDATE notification SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`)
-      .bind(resolvedAt, id)
-      .run();
-    return (result.meta?.changes ?? 0) > 0;
+  async resolveById(id: number, resolvedAt: string, reason?: string): Promise<boolean> {
+    return (
+      (await this.mutate(
+        'id = ? AND resolved_at IS NULL',
+        [id],
+        'resolved_at',
+        resolvedAt,
+        'notification.resolve',
+        reason,
+      )) > 0
+    );
   }
 
   async resolveByDedupKey(
@@ -393,22 +453,25 @@ export class NotificationRepository {
     dedupKey: string,
     resolvedAt: string,
   ): Promise<boolean> {
-    const result = await this.db
-      .prepare(
-        `UPDATE notification SET resolved_at = ?
-         WHERE recipient_account_id = ? AND dedup_key = ? AND resolved_at IS NULL`,
-      )
-      .bind(resolvedAt, recipientAccountId, dedupKey)
-      .run();
-    return (result.meta?.changes ?? 0) > 0;
+    return (
+      (await this.mutate(
+        'recipient_account_id = ? AND dedup_key = ? AND resolved_at IS NULL',
+        [recipientAccountId, dedupKey],
+        'resolved_at',
+        resolvedAt,
+        'notification.resolve',
+      )) > 0
+    );
   }
 
   async resolveAllUnresolvedByType(type: string, resolvedAt: string): Promise<number> {
-    const result = await this.db
-      .prepare(`UPDATE notification SET resolved_at = ? WHERE type = ? AND resolved_at IS NULL`)
-      .bind(resolvedAt, type)
-      .run();
-    return result.meta?.changes ?? 0;
+    return this.mutate(
+      'type = ? AND resolved_at IS NULL',
+      [type],
+      'resolved_at',
+      resolvedAt,
+      'notification.resolve',
+    );
   }
 
   async listUnresolvedByType(input: {

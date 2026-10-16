@@ -5,7 +5,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 export function fieldDiff(before: unknown, after: unknown, prefix = ''): FieldDiff[] {
-  if (Object.is(before, after)) {
+  if ((before == null && after == null) || Object.is(before, after)) {
     return [];
   }
   if (isPlainObject(before) || isPlainObject(after)) {

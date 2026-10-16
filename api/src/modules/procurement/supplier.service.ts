@@ -6,13 +6,14 @@ import {
   type SupplierListQuery,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
-import { isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import {
   SupplierRepository,
   type SupplierRow,
   type ProductSupplierRow,
 } from '../../db/repositories/supplier.repository';
+import { productSupplierStatements } from '../../db/transaction/product-suppliers';
 import { ProductRepository } from '../../db/repositories/product.repository';
 import type { AccountRow } from '../../db/repositories/account.repository';
 
@@ -98,11 +99,40 @@ export class SupplierService {
     const repo = new SupplierRepository(this.db);
     const existing = await repo.findByNormalizedName(normalizedName);
     if (existing) {
-      throw new AppError('DUPLICATE_SUPPLIER', `已存在同名供应商「${existing.name}」，请直接查看或使用已有供应商`, {
-        existingId: String(existing.id),
-      });
+      throw new AppError(
+        'DUPLICATE_SUPPLIER',
+        `已存在同名供应商「${existing.name}」，请直接查看或使用已有供应商`,
+        {
+          existingId: String(existing.id),
+        },
+      );
     }
 
+    const audit = auditStatement({
+      accountId: input.actor.id,
+      action: 'supplier.create',
+      entityType: 'supplier',
+      entityId: {
+        sql: '(SELECT id FROM supplier WHERE normalized_name = ?)',
+        params: [normalizedName],
+      },
+      after: {
+        name,
+        countryRegion: input.data.countryRegion || 'CN',
+        defaultCurrency: input.data.defaultCurrency || 'CNY',
+        contactName: input.data.contactName?.trim() || null,
+        organizationUnitId: input.data.organizationUnitId || null,
+        remark: input.data.remark?.trim() || null,
+        isActive: true,
+        rowVersion: 1,
+        contactDetailsChanged: Boolean(
+          input.data.contactPhone?.trim() || input.data.contactEmail?.trim(),
+        ),
+      },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
     try {
       await this.db.batch([
         this.db
@@ -126,39 +156,7 @@ export class SupplierService {
             input.now,
             input.now,
           ),
-        this.db
-          .prepare(
-            auditStatement({
-              accountId: input.actor.id,
-              action: 'supplier.create',
-              entityType: 'supplier',
-              entityId: null,
-              after: {
-                name,
-                countryRegion: input.data.countryRegion || 'CN',
-                defaultCurrency: input.data.defaultCurrency || 'CNY',
-              },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).sql,
-          )
-          .bind(
-            ...auditStatement({
-              accountId: input.actor.id,
-              action: 'supplier.create',
-              entityType: 'supplier',
-              entityId: null,
-              after: {
-                name,
-                countryRegion: input.data.countryRegion || 'CN',
-                defaultCurrency: input.data.defaultCurrency || 'CNY',
-              },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).params,
-          ),
+        this.db.prepare(audit.sql).bind(...audit.params),
       ]);
     } catch (error) {
       if (isUniqueConstraintFailure(error, 'supplier.normalized_name')) {
@@ -171,13 +169,6 @@ export class SupplierService {
     if (!created) {
       throw new AppError('INTERNAL_ERROR', '供应商创建失败，请稍后重试');
     }
-
-    await this.db
-      .prepare(
-        'UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL',
-      )
-      .bind(created.id, input.requestId, 'supplier.create')
-      .run();
 
     return toPublicSupplier(created);
   }
@@ -212,11 +203,17 @@ export class SupplierService {
 
     const countryRegion = input.data.countryRegion?.trim() ?? current.country_region;
     const contactName =
-      input.data.contactName !== undefined ? input.data.contactName?.trim() || null : current.contact_name;
+      input.data.contactName !== undefined
+        ? input.data.contactName?.trim() || null
+        : current.contact_name;
     const contactPhone =
-      input.data.contactPhone !== undefined ? input.data.contactPhone?.trim() || null : current.contact_phone;
+      input.data.contactPhone !== undefined
+        ? input.data.contactPhone?.trim() || null
+        : current.contact_phone;
     const contactEmail =
-      input.data.contactEmail !== undefined ? input.data.contactEmail?.trim() || null : current.contact_email;
+      input.data.contactEmail !== undefined
+        ? input.data.contactEmail?.trim() || null
+        : current.contact_email;
     const defaultCurrency = input.data.defaultCurrency ?? current.default_currency;
     const organizationUnitId =
       input.data.organizationUnitId !== undefined
@@ -225,62 +222,65 @@ export class SupplierService {
     const remark =
       input.data.remark !== undefined ? input.data.remark?.trim() || null : current.remark;
 
-    const result = await this.db
-      .prepare(
-        `UPDATE supplier SET
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'supplier.update',
+      entityType: 'supplier',
+      entityId: current.id,
+      before: {
+        name: current.name,
+        countryRegion: current.country_region,
+        defaultCurrency: current.default_currency,
+        contactName: current.contact_name,
+        organizationUnitId: current.organization_unit_id,
+        remark: current.remark,
+        rowVersion: current.row_version,
+      },
+      after: {
+        name,
+        countryRegion,
+        defaultCurrency,
+        contactName,
+        organizationUnitId,
+        remark,
+        rowVersion: current.row_version + 1,
+        contactDetailsChanged:
+          contactPhone !== current.contact_phone || contactEmail !== current.contact_email,
+      },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: {
+        sql: 'EXISTS (SELECT 1 FROM supplier WHERE id = ? AND row_version = ?)',
+        params: [input.id, input.data.rowVersion],
+      },
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE supplier SET
            name = ?, normalized_name = ?, country_region = ?, contact_name = ?, contact_phone = ?,
            contact_email = ?, default_currency = ?, organization_unit_id = ?, remark = ?,
            updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
-      )
-      .bind(
-        name,
-        normalizedName,
-        countryRegion,
-        contactName,
-        contactPhone,
-        contactEmail,
-        defaultCurrency,
-        organizationUnitId,
-        remark,
-        input.now,
-        input.id,
-        input.data.rowVersion,
-      )
-      .run();
-
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '供应商数据已被其他人更新，请刷新后重试');
-    }
-
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'supplier.update',
-          entityType: 'supplier',
-          entityId: current.id,
-          before: { name: current.name, countryRegion: current.country_region, defaultCurrency: current.default_currency },
-          after: { name, countryRegion, defaultCurrency },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'supplier.update',
-          entityType: 'supplier',
-          entityId: current.id,
-          before: { name: current.name, countryRegion: current.country_region, defaultCurrency: current.default_currency },
-          after: { name, countryRegion, defaultCurrency },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+        )
+        .bind(
+          name,
+          normalizedName,
+          countryRegion,
+          contactName,
+          contactPhone,
+          contactEmail,
+          defaultCurrency,
+          organizationUnitId,
+          remark,
+          input.now,
+          input.id,
+          input.data.rowVersion,
+        ),
+    ]);
 
     const updated = await repo.findById(input.id);
     if (!updated) {
@@ -309,43 +309,51 @@ export class SupplierService {
     }
 
     const restore = Boolean(input.restore);
-    const result = await this.db
-      .prepare(
-        `UPDATE supplier SET
-           is_active = ?, archived_at = ?, archived_by_account_id = ?,
-           updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ?`,
-      )
-      .bind(
-        restore ? 1 : 0,
-        restore ? null : input.now,
-        restore ? null : input.actor.id,
-        input.now,
-        input.id,
-        input.rowVersion,
-      )
-      .run();
-
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '供应商已被其他人更新，请刷新后重试');
-    }
-
-    const audit = auditStatement({
+    const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: restore ? 'supplier.restore' : 'supplier.archive',
       entityType: 'supplier',
       entityId: current.id,
-      before: { isActive: current.is_active, archivedAt: current.archived_at },
-      after: { isActive: restore ? 1 : 0, archivedAt: restore ? null : input.now },
+      before: {
+        isActive: current.is_active === 1,
+        archivedAt: current.archived_at,
+        archivedByAccountId: current.archived_by_account_id,
+        rowVersion: current.row_version,
+      },
+      after: {
+        isActive: restore,
+        archivedAt: restore ? null : input.now,
+        archivedByAccountId: restore ? null : input.actor.id,
+        rowVersion: current.row_version + 1,
+      },
       reason: input.reason ?? null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: {
+        sql: 'EXISTS (SELECT 1 FROM supplier WHERE id = ? AND row_version = ?)',
+        params: [input.id, input.rowVersion],
+      },
     });
-    await this.db
-      .prepare(audit.sql)
-      .bind(...audit.params)
-      .run();
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE supplier SET
+           is_active = ?, archived_at = ?, archived_by_account_id = ?,
+           updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+        )
+        .bind(
+          restore ? 1 : 0,
+          restore ? null : input.now,
+          restore ? null : input.actor.id,
+          input.now,
+          input.id,
+          input.rowVersion,
+        ),
+    ]);
 
     const updated = await repo.findById(input.id);
     if (!updated) {
@@ -385,60 +393,36 @@ export class SupplierService {
       throw new AppError('VALIDATION_ERROR', '同一个产品最多只能设置一个默认供应商');
     }
 
-    // 在单 batch 事务中原子替换
-    const statements = [
-      this.db.prepare('DELETE FROM product_supplier WHERE product_id = ?').bind(input.productId),
-    ];
-
-    for (const item of input.data.suppliers) {
-      statements.push(
-        this.db
-          .prepare(
-            `INSERT INTO product_supplier (
-              product_id, supplier_id, is_default, supplier_product_code, remark, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            input.productId,
-            item.supplierId,
-            item.isDefault ? 1 : 0,
-            item.supplierProductCode?.trim() || null,
-            item.remark?.trim() || null,
-            input.now,
-            input.now,
-          ),
-      );
-    }
-
-    statements.push(
+    const operationId = crypto.randomUUID();
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'product_supplier.set',
+      entityType: 'product',
+      entityId: input.productId,
+      before: { rowVersion: prod.row_version },
+      after: { rowVersion: prod.row_version + 1 },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { operationId },
+      guards: [{ table: 'product', id: input.productId, expectedRowVersion: prod.row_version }],
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      ...productSupplierStatements(this.db, {
+        ...input,
+        productId: input.productId,
+        suppliers: input.data.suppliers,
+        actorAccountId: input.actor.id,
+        operationId,
+        replaceAll: true,
+      }),
       this.db
         .prepare(
-          auditStatement({
-            accountId: input.actor.id,
-            action: 'product_supplier.set',
-            entityType: 'product',
-            entityId: input.productId,
-            after: { suppliersCount: input.data.suppliers.length },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).sql,
+          'UPDATE product SET row_version = row_version + 1, updated_at = ? WHERE id = ? AND row_version = ?',
         )
-        .bind(
-          ...auditStatement({
-            accountId: input.actor.id,
-            action: 'product_supplier.set',
-            entityType: 'product',
-            entityId: input.productId,
-            after: { suppliersCount: input.data.suppliers.length },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
-    );
-
-    await this.db.batch(statements);
+        .bind(input.now, input.productId, prod.row_version),
+    ]);
     const repo = new SupplierRepository(this.db);
     const rows = await repo.listProductSuppliers(input.productId);
     return rows.map(toPublicProductSupplier);

@@ -10,13 +10,15 @@ import {
   SESSION_TTL_DAYS,
   addUtcDays,
 } from '../../lib/constants';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import {
   AccountRepository,
   LoginAttemptRepository,
   type AccountRow,
 } from '../../db/repositories/account.repository';
 import { toPublicAccount } from './account-public';
+import { sessionRevocationAudit } from './session-audit';
 
 /**
  * 对不存在/已停用账号执行等价 PBKDF2 验证，抹平登录响应时序差，
@@ -71,39 +73,26 @@ export class AuthService {
     }
 
     if (!passwordOk || !account || account.is_active !== 1) {
-      await this.db
-        .prepare(
-          `INSERT INTO login_attempt (username_normalized, ip_hash, succeeded, attempted_at)
+      const audit = auditStatement({
+        accountId: null,
+        action: 'auth.login_failed',
+        entityType: 'account',
+        entityId: account?.id ?? null,
+        reason: 'invalid_credentials',
+        requestId: input.requestId,
+        ipHash,
+        createdAt: input.now,
+        metadata: { outcome: 'rejected', actor: { kind: 'system' } },
+      });
+      await this.db.batch([
+        this.db
+          .prepare(
+            `INSERT INTO login_attempt (username_normalized, ip_hash, succeeded, attempted_at)
            VALUES (?, ?, 0, ?)`,
-        )
-        .bind(usernameNormalized, ipHash, input.now)
-        .run();
-      await this.db
-        .prepare(
-          auditStatement({
-            accountId: account?.id ?? null,
-            action: 'auth.login_failed',
-            entityType: 'account',
-            entityId: account?.id ?? null,
-            reason: 'invalid_credentials',
-            requestId: input.requestId,
-            ipHash,
-            createdAt: input.now,
-          }).sql,
-        )
-        .bind(
-          ...auditStatement({
-            accountId: account?.id ?? null,
-            action: 'auth.login_failed',
-            entityType: 'account',
-            entityId: account?.id ?? null,
-            reason: 'invalid_credentials',
-            requestId: input.requestId,
-            ipHash,
-            createdAt: input.now,
-          }).params,
-        )
-        .run();
+          )
+          .bind(usernameNormalized, ipHash, input.now),
+        this.db.prepare(audit.sql).bind(...audit.params),
+      ]);
       const cooldownSince = new Date(
         new Date(input.now).getTime() - LOGIN_COOLDOWN_MS,
       ).toISOString();
@@ -118,8 +107,41 @@ export class AuthService {
     const tokenHash = await sha256Hex(token);
     const expiresAt = addUtcDays(input.now, SESSION_TTL_DAYS);
     const absoluteExpiresAt = addUtcDays(input.now, SESSION_ABSOLUTE_DAYS);
+    const operationId = crypto.randomUUID();
+    const audit = guardedAuditStatement({
+      accountId: account.id,
+      action: 'auth.login',
+      entityType: 'account',
+      entityId: account.id,
+      before: { lastLoginAt: account.last_login_at, rowVersion: account.row_version },
+      after: { lastLoginAt: input.now, rowVersion: account.row_version + 1 },
+      requestId: input.requestId,
+      ipHash,
+      createdAt: input.now,
+      metadata: { operationId },
+      guards: [{ table: 'account', id: account.id, expectedRowVersion: account.row_version }],
+    });
+    const sessionAudit = auditStatement({
+      accountId: account.id,
+      action: 'session.create',
+      entityType: 'session',
+      entityId: { sql: 'session.id', params: [] },
+      after: {
+        accountId: account.id,
+        expiresAt,
+        absoluteExpiresAt,
+        revokedAt: null,
+        lastSeenAt: input.now,
+      },
+      requestId: input.requestId,
+      ipHash,
+      createdAt: input.now,
+      metadata: { causedByOperationId: operationId },
+      rowSource: { sql: 'FROM session WHERE token_hash = ?', params: [tokenHash] },
+    });
 
-    await this.db.batch([
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
       this.db
         .prepare(
           `INSERT INTO session (
@@ -127,6 +149,7 @@ export class AuthService {
           ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`,
         )
         .bind(account.id, tokenHash, expiresAt, absoluteExpiresAt, input.now, input.now),
+      this.db.prepare(sessionAudit.sql).bind(...sessionAudit.params),
       this.db
         .prepare(
           `UPDATE account SET last_login_at = ?, updated_at = ?, row_version = row_version + 1 WHERE id = ?`,
@@ -138,29 +161,6 @@ export class AuthService {
            VALUES (?, ?, 1, ?)`,
         )
         .bind(usernameNormalized, ipHash, input.now),
-      this.db
-        .prepare(
-          auditStatement({
-            accountId: account.id,
-            action: 'auth.login',
-            entityType: 'account',
-            entityId: account.id,
-            requestId: input.requestId,
-            ipHash,
-            createdAt: input.now,
-          }).sql,
-        )
-        .bind(
-          ...auditStatement({
-            accountId: account.id,
-            action: 'auth.login',
-            entityType: 'account',
-            entityId: account.id,
-            requestId: input.requestId,
-            ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
     ]);
 
     const fresh = await accounts.findById(account.id);
@@ -178,35 +178,34 @@ export class AuthService {
     requestId: string;
     ipHash: string | null;
   }): Promise<void> {
-    await this.db.batch([
+    const current = await this.db
+      .prepare('SELECT revoked_at FROM session WHERE id = ? AND account_id = ?')
+      .bind(input.sessionId, input.accountId)
+      .first<{ revoked_at: string | null }>();
+    if (!current || current.revoked_at !== null) return;
+    const audit = guardedAuditStatement({
+      accountId: input.accountId,
+      action: 'auth.logout',
+      entityType: 'session',
+      entityId: input.sessionId,
+      before: { revokedAt: null, revokeReason: null },
+      after: { revokedAt: input.now, revokeReason: 'logout' },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: {
+        sql: 'EXISTS (SELECT 1 FROM session WHERE id = ? AND account_id = ? AND revoked_at IS NULL)',
+        params: [input.sessionId, input.accountId],
+      },
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
       this.db
         .prepare(
           `UPDATE session SET revoked_at = ?, revoke_reason = 'logout' WHERE id = ? AND revoked_at IS NULL`,
         )
         .bind(input.now, input.sessionId),
-      this.db
-        .prepare(
-          auditStatement({
-            accountId: input.accountId,
-            action: 'auth.logout',
-            entityType: 'session',
-            entityId: input.sessionId,
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).sql,
-        )
-        .bind(
-          ...auditStatement({
-            accountId: input.accountId,
-            action: 'auth.logout',
-            entityType: 'session',
-            entityId: input.sessionId,
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
     ]);
   }
 
@@ -228,7 +227,42 @@ export class AuthService {
       throw new AppError('INVALID_CREDENTIALS', '用户名或密码不正确。请核对后再试。');
     }
     const hashed = await hashPassword(input.newPassword);
-    await this.db.batch([
+    const operationId = crypto.randomUUID();
+    const audit = guardedAuditStatement({
+      accountId: input.account.id,
+      action: 'auth.change_password',
+      entityType: 'account',
+      entityId: input.account.id,
+      before: {
+        requiresCredentialChange: input.account.must_change_password === 1,
+        rowVersion: input.account.row_version,
+      },
+      after: {
+        requiresCredentialChange: false,
+        credentialChanged: true,
+        rowVersion: input.account.row_version + 1,
+      },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { operationId },
+      guards: [
+        { table: 'account', id: input.account.id, expectedRowVersion: input.account.row_version },
+      ],
+    });
+    const revoked = sessionRevocationAudit({
+      accountId: input.account.id,
+      actorAccountId: input.account.id,
+      excludeSessionId: input.sessionId,
+      reason: 'password_changed',
+      operationId,
+      now: input.now,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db.prepare(revoked.sql).bind(...revoked.params),
       this.db
         .prepare(
           `UPDATE account SET
@@ -244,31 +278,6 @@ export class AuthService {
            WHERE account_id = ? AND id != ? AND revoked_at IS NULL`,
         )
         .bind(input.now, input.account.id, input.sessionId),
-      this.db
-        .prepare(
-          auditStatement({
-            accountId: input.account.id,
-            action: 'auth.change_password',
-            entityType: 'account',
-            entityId: input.account.id,
-            after: { mustChangePassword: false },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).sql,
-        )
-        .bind(
-          ...auditStatement({
-            accountId: input.account.id,
-            action: 'auth.change_password',
-            entityType: 'account',
-            entityId: input.account.id,
-            after: { mustChangePassword: false },
-            requestId: input.requestId,
-            ipHash: input.ipHash,
-            createdAt: input.now,
-          }).params,
-        ),
     ]);
   }
 

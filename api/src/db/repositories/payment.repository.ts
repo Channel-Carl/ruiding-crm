@@ -10,6 +10,7 @@ export type InstallmentRow = {
   amount_cents: number;
   condition_text: string | null;
   cancelled_at: string | null;
+  cancelled_by_account_id: number | null;
   cancel_reason: string | null;
   row_version: number;
   created_at: string;
@@ -97,9 +98,7 @@ export class PaymentRepository {
     return row?.total ?? 0;
   }
 
-  async effectiveReceivedByInstallmentIds(
-    installmentIds: number[],
-  ): Promise<Map<number, number>> {
+  async effectiveReceivedByInstallmentIds(installmentIds: number[]): Promise<Map<number, number>> {
     const totals = new Map<number, number>();
     if (installmentIds.length === 0) return totals;
     const placeholders = installmentIds.map(() => '?').join(',');

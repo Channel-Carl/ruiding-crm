@@ -1,3 +1,5 @@
+import type { RequestOperationContext } from '../../lib/actor';
+import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import {
   calculateBatchAvailable,
   isBatchSellable,
@@ -26,7 +28,7 @@ import {
   type InventoryItemRow,
   type InventoryMovementRow,
 } from '../../db/repositories/inventory.repository';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
+import { guardedAuditStatement } from '../../db/transaction/audit-and-settings';
 
 function toPublicItem(row: InventoryItemRow): InventoryItemPublic {
   const isAllocated = row.is_allocated === 1;
@@ -136,7 +138,9 @@ function toPublicMovement(row: InventoryMovementRow): InventoryMovementPublic {
 export class InventoryService {
   constructor(private readonly db: D1Database) {}
 
-  async listItems(query: InventoryItemListQuery): Promise<{ items: InventoryItemPublic[]; total: number }> {
+  async listItems(
+    query: InventoryItemListQuery,
+  ): Promise<{ items: InventoryItemPublic[]; total: number }> {
     const repo = new InventoryRepository(this.db);
     const { items, total } = await repo.listItems(query);
     return {
@@ -181,7 +185,7 @@ export class InventoryService {
   async correctSerial(
     id: number,
     input: CorrectSerialRequest,
-    accountId: number,
+    context: RequestOperationContext,
   ): Promise<InventoryItemPublic> {
     const repo = new InventoryRepository(this.db);
     const item = await repo.findItemById(id);
@@ -200,52 +204,55 @@ export class InventoryService {
 
     const existing = await repo.findItemByBrandAndNormalizedSerial(item.brand, newNormalized);
     if (existing && existing.id !== id) {
-      throw new AppError('INVENTORY_SERIAL_DUPLICATE', `品牌 ${item.brand} 下已存在序列号为 ${input.newSerialNo} 的设备`);
+      throw new AppError(
+        'INVENTORY_SERIAL_DUPLICATE',
+        `品牌 ${item.brand} 下已存在序列号为 ${input.newSerialNo} 的设备`,
+      );
     }
 
-    const now = new Date().toISOString();
-    const updated = await repo.updateItemSerialNo(
-      id,
-      input.newSerialNo.trim(),
-      newNormalized,
-      input.rowVersion,
-      now,
-    );
-
-    if (!updated) {
-      throw new AppError('STALE_WRITE', '实物设备已被其他人修改，请刷新后重试');
-    }
-
-    await repo.insertSerialHistory({
-      inventoryItemId: id,
-      previousSerialNo: item.serial_no,
-      newSerialNo: input.newSerialNo.trim(),
-      reason: input.reason.trim(),
-      changedByAccountId: accountId,
-      createdAt: now,
-    });
-
-    const audit = auditStatement({
-      accountId,
+    const now = context.now;
+    const audit = guardedAuditStatement({
+      accountId: context.actorAccountId,
       action: 'inventory_item.correct_serial',
       entityType: 'inventory_item',
       entityId: id,
-      before: { serialNo: item.serial_no },
-      after: {
-        serialNo: input.newSerialNo.trim(),
-        reason: input.reason.trim(),
-      },
-      requestId: 'internal',
-      ipHash: null,
+      before: { serialNo: item.serial_no, rowVersion: item.row_version },
+      after: { serialNo: input.newSerialNo.trim(), rowVersion: item.row_version + 1 },
+      reason: input.reason.trim(),
+      requestId: context.requestId,
+      ipHash: context.ipHash,
       createdAt: now,
+      metadata: { operationId: context.operationId },
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
     });
-    await this.db.prepare(audit.sql).bind(...audit.params).run();
-
+    await runGuardedBatch(this.db, [
+      this.db
+        .prepare(
+          'UPDATE inventory_item SET serial_no = ?, normalized_serial_no = ?, row_version = row_version + 1, updated_at = ? WHERE id = ? AND row_version = ?',
+        )
+        .bind(input.newSerialNo.trim(), newNormalized, now, id, input.rowVersion),
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          'INSERT INTO inventory_item_serial_history (inventory_item_id, previous_serial_no, new_serial_no, reason, changed_by_account_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          id,
+          item.serial_no,
+          input.newSerialNo.trim(),
+          input.reason.trim(),
+          context.actorAccountId,
+          now,
+        ),
+    ]);
     const reloaded = await repo.findItemById(id);
     return toPublicItem(reloaded!);
   }
 
-  async listBatches(query: InventoryBatchListQuery): Promise<{ items: InventoryBatchPublic[]; total: number }> {
+  async listBatches(
+    query: InventoryBatchListQuery,
+  ): Promise<{ items: InventoryBatchPublic[]; total: number }> {
     const repo = new InventoryRepository(this.db);
     const { items, total } = await repo.listBatches(query);
     return {
@@ -336,16 +343,19 @@ export class InventoryService {
     return new InventoryRepository(this.db).listInventoryAdjustments(query);
   }
 
-  async createInventoryAdjustment(input: CreateInventoryAdjustmentInput, actorId: number) {
-    return new InventoryRepository(this.db).createInventoryAdjustment(input, actorId);
+  async createInventoryAdjustment(
+    input: CreateInventoryAdjustmentInput,
+    context: RequestOperationContext,
+  ) {
+    return new InventoryRepository(this.db).createInventoryAdjustment(input, context);
   }
 
   async listOpeningBalances(
     query: QueryOpeningBalanceInput,
   ): Promise<{ items: OpeningBalancePublic[]; total: number; page: number; pageSize: number }> {
-    const { items, total, page, pageSize } = await new InventoryRepository(this.db).listOpeningBalances(
-      query,
-    );
+    const { items, total, page, pageSize } = await new InventoryRepository(
+      this.db,
+    ).listOpeningBalances(query);
     return {
       items: items.map((row) => ({
         id: row.id,
@@ -371,11 +381,11 @@ export class InventoryService {
     };
   }
 
-  async createOpeningBalance(input: CreateOpeningBalanceInput, actorId: number) {
-    return new InventoryRepository(this.db).createOpeningBalance(input, actorId);
+  async createOpeningBalance(input: CreateOpeningBalanceInput, context: RequestOperationContext) {
+    return new InventoryRepository(this.db).createOpeningBalance(input, context);
   }
 
-  async confirmOpeningBalance(id: number, actorId: number, serialNos?: string[]) {
-    return new InventoryRepository(this.db).confirmOpeningBalance(id, actorId, serialNos);
+  async confirmOpeningBalance(id: number, context: RequestOperationContext, serialNos?: string[]) {
+    return new InventoryRepository(this.db).confirmOpeningBalance(id, context, serialNos);
   }
 }

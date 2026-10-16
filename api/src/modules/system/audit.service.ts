@@ -1,5 +1,13 @@
-import { NOISE_AUDIT_FIELDS } from '@ruiding/shared';
+import { AppError } from '../../lib/errors';
+import {
+  auditTraceSchema,
+  type AuditLogDetail,
+  type AuditRelatedLogs,
+  NOISE_AUDIT_FIELDS,
+} from '@ruiding/shared';
 import { fieldDiff } from '../../lib/field-diff';
+import { sanitizeAuditValue } from '../../lib/audit-sanitize';
+import { ContractUndoRepository } from '../../db/repositories/contract-undo.repository';
 
 function extractEntityTitle(
   entityType: string,
@@ -11,7 +19,12 @@ function extractEntityTitle(
 
   switch (entityType) {
     case 'contract': {
-      const code = source.contractNo ?? source.contract_no ?? source.contractCode ?? source.contract_code ?? source.code;
+      const code =
+        source.contractNo ??
+        source.contract_no ??
+        source.contractCode ??
+        source.contract_code ??
+        source.code;
       const title = source.title;
       if (code && title) return `${code} (${title})`;
       if (code) return String(code);
@@ -122,8 +135,180 @@ function extractEntityTitle(
   return null;
 }
 
+function toPublicAudit(record: Record<string, unknown>) {
+  const before = sanitizeAuditValue(
+    record.before_json ? JSON.parse(String(record.before_json)) : null,
+  ) as Record<string, unknown> | null;
+  const after = sanitizeAuditValue(
+    record.after_json ? JSON.parse(String(record.after_json)) : null,
+  ) as Record<string, unknown> | null;
+  const allDiffs = fieldDiff(before, after);
+  const cleanDiffs = allDiffs.filter(
+    (diff) => !diff.field.split('.').some((part) => NOISE_AUDIT_FIELDS.has(part)),
+  );
+  const entityTitle = extractEntityTitle(String(record.entity_type), before, after);
+
+  return {
+    id: Number(record.id),
+    accountId: record.account_id == null ? null : Number(record.account_id),
+    accountDisplayName: record.account_display_name ? String(record.account_display_name) : null,
+    accountUsername: record.account_username ? String(record.account_username) : null,
+    action: String(record.action),
+    entityType: String(record.entity_type),
+    entityId: record.entity_id == null ? null : Number(record.entity_id),
+    entityTitle,
+    reason: record.reason == null ? null : String(record.reason),
+    requestId: String(record.request_id),
+    createdAt: String(record.created_at),
+    diffs: cleanDiffs,
+  };
+}
+
 export class AuditService {
   constructor(private readonly db: D1Database) {}
+
+  private async withUndo<T extends ReturnType<typeof toPublicAudit>>(items: T[]) {
+    const candidates = items.filter(
+      (row) =>
+        row.entityType === 'contract' &&
+        ['contract.complete', 'contract.complete_override'].includes(row.action),
+    );
+    const processed = await new ContractUndoRepository(this.db).processed(
+      candidates.map((row) => row.id),
+    );
+    return items.map((row) =>
+      candidates.includes(row)
+        ? {
+            ...row,
+            undo: {
+              status: processed.has(row.id) ? ('processed' as const) : ('available' as const),
+              auditLogId: processed.get(row.id) ?? null,
+            },
+          }
+        : row,
+    );
+  }
+
+  private async record(id: number) {
+    if (!Number.isSafeInteger(id) || id <= 0)
+      throw new AppError('VALIDATION_ERROR', '操作记录编号无效');
+    const row = await this.db
+      .prepare(
+        `SELECT audit_log.*,account.display_name AS account_display_name,account.username AS account_username FROM audit_log LEFT JOIN account ON account.id=audit_log.account_id WHERE audit_log.id=?`,
+      )
+      .bind(id)
+      .first<Record<string, unknown>>();
+    if (!row) throw new AppError('NOT_FOUND', '找不到这条操作记录');
+    return row;
+  }
+
+  async detail(id: number): Promise<AuditLogDetail> {
+    const row = await this.record(id);
+    const before = sanitizeAuditValue(row.before_json ? JSON.parse(String(row.before_json)) : null);
+    const after = sanitizeAuditValue(row.after_json ? JSON.parse(String(row.after_json)) : null);
+    const metadata =
+      after && typeof after === 'object' && !Array.isArray(after)
+        ? (after as Record<string, unknown>)._audit
+        : undefined;
+    const trace = metadata ? auditTraceSchema.parse(metadata) : null;
+    const business = (value: unknown) => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const { _audit, ...fields } = value as Record<string, unknown>;
+        return fields;
+      }
+      return value;
+    };
+    return {
+      ...(await this.withUndo([toPublicAudit(row)]))[0]!,
+      trace,
+      snapshots: { before: business(before), after: business(after) },
+    };
+  }
+
+  async related(
+    id: number,
+    input: { kind: 'operation' | 'entity'; beforeId?: number; limit: number },
+  ): Promise<AuditRelatedLogs> {
+    const source = await this.detail(id);
+    const where = ['audit_log.id!=?'];
+    const params: unknown[] = [id];
+    if (input.kind === 'entity') {
+      if (source.entityId === null) {
+        const keys: Record<string, readonly string[]> = {
+          contract_opportunity: ['contractId', 'opportunityId'],
+          service_case_asset: ['serviceCaseId', 'assetId'],
+          opportunity_stakeholder: ['opportunityId', 'contactId', 'role'],
+          contact_topic: ['contactId', 'researchTopicId'],
+          organization_topic: ['organizationUnitId', 'researchTopicId'],
+        };
+        const fields = keys[source.entityType];
+        if (!fields) return { items: [], page: { nextBeforeId: null, limit: input.limit } };
+        const before = source.snapshots.before as Record<string, unknown> | null;
+        const after = source.snapshots.after as Record<string, unknown> | null;
+        const identity = fields.every((field) => after && after[field] !== undefined)
+          ? after
+          : before;
+        if (
+          !identity ||
+          fields.some((field) => !['string', 'number'].includes(typeof identity[field]))
+        )
+          throw new AppError('INTERNAL_ERROR', '关联记录缺少完整身份');
+        where.push(
+          `audit_log.entity_type=? AND audit_log.entity_id IS NULL AND (( ${fields.map((field) => `json_extract(audit_log.after_json,'$.${field}')=?`).join(' AND ')} ) OR ( ${fields.map((field) => `json_extract(audit_log.before_json,'$.${field}')=?`).join(' AND ')} ))`,
+        );
+        params.push(
+          source.entityType,
+          ...fields.map((field) => identity[field]),
+          ...fields.map((field) => identity[field]),
+        );
+      } else {
+        where.push('audit_log.entity_type=? AND audit_log.entity_id=?');
+        params.push(source.entityType, source.entityId);
+      }
+    } else {
+      const alternatives = ['audit_log.id=?'];
+      const relatedParams: unknown[] = [source.trace?.sourceAuditLogId ?? -1];
+      if (source.trace) {
+        where.push(
+          "json_valid(audit_log.after_json) AND json_extract(audit_log.after_json,'$._audit.schemaVersion')=1",
+        );
+        for (const operationId of new Set(
+          [
+            source.trace.operationId,
+            source.trace.causedByOperationId,
+            source.trace.sourceOperationId,
+          ].filter((value): value is string => !!value),
+        )) {
+          alternatives.push("json_extract(audit_log.after_json,'$._audit.operationId')=?");
+          relatedParams.push(operationId);
+        }
+        alternatives.push(
+          "json_extract(audit_log.after_json,'$._audit.causedByOperationId')=?",
+          "json_extract(audit_log.after_json,'$._audit.sourceOperationId')=?",
+        );
+        relatedParams.push(source.trace.operationId, source.trace.operationId);
+      }
+      alternatives.push(
+        "(json_valid(audit_log.after_json) AND json_extract(audit_log.after_json,'$._audit.sourceAuditLogId')=?)",
+      );
+      relatedParams.push(id);
+      where.push(`(${alternatives.join(' OR ')})`);
+      params.push(...relatedParams);
+    }
+    if (input.beforeId) {
+      where.push('audit_log.id<?');
+      params.push(input.beforeId);
+    }
+    const result = await this.db
+      .prepare(
+        `SELECT audit_log.*,account.display_name AS account_display_name,account.username AS account_username FROM audit_log LEFT JOIN account ON account.id=audit_log.account_id WHERE ${where.join(' AND ')} ORDER BY audit_log.id DESC LIMIT ?`,
+      )
+      .bind(...params, input.limit + 1)
+      .all<Record<string, unknown>>();
+    const hasMore = result.results.length > input.limit;
+    const items = await this.withUndo(result.results.slice(0, input.limit).map(toPublicAudit));
+    return { items, page: { nextBeforeId: hasMore ? items.at(-1)!.id : null, limit: input.limit } };
+  }
 
   async list(input: {
     entityType?: string;
@@ -187,28 +372,7 @@ export class AuditService {
       .all<Record<string, unknown>>();
     const hasMore = rows.results.length > input.limit;
     const pageRows = hasMore ? rows.results.slice(0, input.limit) : rows.results;
-    const items = pageRows.map((record) => {
-      const before = record.before_json ? JSON.parse(String(record.before_json)) : null;
-      const after = record.after_json ? JSON.parse(String(record.after_json)) : null;
-      const allDiffs = fieldDiff(before, after);
-      const cleanDiffs = allDiffs.filter((d) => !NOISE_AUDIT_FIELDS.has(d.field));
-      const entityTitle = extractEntityTitle(String(record.entity_type), before, after);
-
-      return {
-        id: Number(record.id),
-        accountId: record.account_id == null ? null : Number(record.account_id),
-        accountDisplayName: record.account_display_name ? String(record.account_display_name) : null,
-        accountUsername: record.account_username ? String(record.account_username) : null,
-        action: String(record.action),
-        entityType: String(record.entity_type),
-        entityId: record.entity_id == null ? null : Number(record.entity_id),
-        entityTitle,
-        reason: record.reason == null ? null : String(record.reason),
-        requestId: String(record.request_id),
-        createdAt: String(record.created_at),
-        diffs: cleanDiffs,
-      };
-    });
+    const items = await this.withUndo(pageRows.map(toPublicAudit));
     const last = items.at(-1);
     return {
       items,

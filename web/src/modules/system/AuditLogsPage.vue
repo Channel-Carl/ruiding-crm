@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import type { AuditLogPublic } from '@ruiding/shared';
+import type {
+  AuditLogDetail,
+  AuditLogPublic,
+  ContractUndoPreview,
+  ContractUndoRequest,
+  ContractUndoResult,
+} from '@ruiding/shared';
 import {
   ENTITY_TYPE_LABELS,
   auditActionLabel,
@@ -12,8 +18,16 @@ import {
   formatBeijingDateTime,
   getActionEmptyDiffHint,
   labelOf,
+  CONTRACT_STATUS_LABELS,
 } from '@ruiding/shared';
-import { listAuditLogs } from '../../api/foundation';
+import {
+  getAuditLogDetail,
+  getRelatedAuditLogs,
+  listAuditLogs,
+  previewContractUndo,
+  executeContractUndo,
+} from '../../api/foundation';
+import { ApiClientError } from '../../api/client';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
@@ -28,8 +42,95 @@ const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
 
 const expandedRows = ref<Record<number, boolean>>({});
-const activeDetail = ref<AuditLogPublic | null>(null);
+const activeDetail = ref<AuditLogDetail | null>(null);
+const detailLoading = ref(false);
+const detailError = ref('');
+const retryDetailId = ref(0);
+let detailRequest = 0;
+const relatedKind = ref<'operation' | 'entity'>('operation');
+const relatedItems = ref<AuditLogPublic[]>([]);
+const relatedCursor = ref<number | null>(null);
+const relatedLoading = ref(false);
+const relatedError = ref('');
+let relatedRequest = 0;
+const detailTrail = ref<number[]>([]);
 const drawerOpen = ref(false);
+const undoOpen = ref(false);
+const undoSourceId = ref(0);
+const undoPreview = ref<ContractUndoPreview | null>(null);
+const undoResult = ref<ContractUndoResult | null>(null);
+const undoLoading = ref(false);
+const undoSubmitting = ref(false);
+const undoError = ref('');
+const undoReason = ref('');
+const undoKey = ref('');
+const undoAttempt = ref<ContractUndoRequest | null>(null);
+const undoReasonError = ref('');
+
+async function openUndo(id: number) {
+  if (undoSourceId.value !== id || undoResult.value) {
+    undoReason.value = '';
+    undoKey.value = crypto.randomUUID();
+    undoAttempt.value = null;
+  }
+  undoSourceId.value = id;
+  undoOpen.value = true;
+  undoResult.value = null;
+  undoReasonError.value = '';
+  await checkUndo();
+}
+async function checkUndo() {
+  undoLoading.value = true;
+  undoPreview.value = null;
+  undoError.value = '';
+  try {
+    undoPreview.value = await previewContractUndo(undoSourceId.value);
+  } catch (error) {
+    undoError.value = parseContentLoadFailure(error, '无法检查撤销资格').errorMessage;
+  } finally {
+    undoLoading.value = false;
+  }
+}
+function closeUndo(done: () => void) {
+  if (!undoSubmitting.value && !undoAttempt.value) done();
+}
+async function submitUndo() {
+  if (undoSubmitting.value) return;
+  undoReasonError.value = '';
+  if (!undoAttempt.value) {
+    if (!undoReason.value.trim()) {
+      undoReasonError.value = '请填写撤销原因';
+      return;
+    }
+    if (!undoPreview.value?.eligible || !undoPreview.value.contract) return;
+    undoAttempt.value = {
+      rowVersion: undoPreview.value.contract.rowVersion,
+      reason: undoReason.value.trim(),
+      idempotencyKey: undoKey.value,
+    };
+  }
+  undoSubmitting.value = true;
+  undoError.value = '';
+  try {
+    undoResult.value = await executeContractUndo(undoSourceId.value, undoAttempt.value);
+    undoAttempt.value = null;
+    void load();
+    if (activeDetail.value) void openDetail({ id: activeDetail.value.id }, false);
+  } catch (error) {
+    undoError.value = parseContentLoadFailure(
+      error,
+      '撤销结果暂未确认，请使用原请求重试',
+    ).errorMessage;
+    // A received rejection is definitive. Network/500 failures keep the exact request for recovery.
+    if (error instanceof ApiClientError && error.status < 500) {
+      undoAttempt.value = null;
+      await checkUndo();
+      undoError.value = error.message;
+    }
+  } finally {
+    undoSubmitting.value = false;
+  }
+}
 
 const entityType = computed(() => String(route.query.entityType ?? ''));
 const accountId = computed(() => String(route.query.accountId ?? ''));
@@ -59,10 +160,69 @@ function toggleExpand(id: number) {
   expandedRows.value[id] = !expandedRows.value[id];
 }
 
-function openDetail(row: AuditLogPublic) {
-  activeDetail.value = row;
+async function openDetail(row: Pick<AuditLogPublic, 'id'>, remember = true) {
+  retryDetailId.value = row.id;
+  if (remember && drawerOpen.value && activeDetail.value && activeDetail.value.id !== row.id)
+    detailTrail.value.push(activeDetail.value.id);
+  if (!drawerOpen.value) detailTrail.value = [];
+  const request = ++detailRequest;
+  ++relatedRequest;
   drawerOpen.value = true;
+  activeDetail.value = null;
+  detailError.value = '';
+  detailLoading.value = true;
+  relatedItems.value = [];
+  relatedCursor.value = null;
+  relatedError.value = '';
+  relatedKind.value = 'operation';
+  try {
+    const detail = await getAuditLogDetail(row.id);
+    if (request !== detailRequest) return;
+    activeDetail.value = detail;
+    void loadRelated();
+  } catch (error) {
+    if (request === detailRequest)
+      detailError.value = parseContentLoadFailure(error, '无法加载操作详情').errorMessage;
+  } finally {
+    if (request === detailRequest) detailLoading.value = false;
+  }
 }
+function previousDetail() {
+  const id = detailTrail.value.pop();
+  if (id) void openDetail({ id }, false);
+}
+async function loadRelated(beforeId?: number) {
+  const id = activeDetail.value?.id;
+  if (!id) return;
+  const request = ++relatedRequest;
+  const kind = relatedKind.value;
+  relatedLoading.value = true;
+  relatedError.value = '';
+  try {
+    const data = await getRelatedAuditLogs(id, kind, beforeId);
+    if (request !== relatedRequest || activeDetail.value?.id !== id) return;
+    relatedItems.value = beforeId ? [...relatedItems.value, ...data.items] : data.items;
+    relatedCursor.value = data.page.nextBeforeId;
+  } catch (error) {
+    if (request === relatedRequest)
+      relatedError.value = parseContentLoadFailure(error, '无法加载关联记录').errorMessage;
+  } finally {
+    if (request === relatedRequest) relatedLoading.value = false;
+  }
+}
+watch(relatedKind, () => {
+  relatedItems.value = [];
+  relatedCursor.value = null;
+  void loadRelated();
+});
+watch(drawerOpen, (open) => {
+  if (!open) {
+    ++detailRequest;
+    ++relatedRequest;
+    detailLoading.value = false;
+    relatedLoading.value = false;
+  }
+});
 
 async function load(cursor?: string) {
   loading.value = true;
@@ -161,7 +321,16 @@ watch([entityType, accountId, action, from, to], () => {
         </div>
       </div>
 
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+      <el-alert
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <el-button v-if="errorMessage" link type="primary" @click="load()"
+        >重试加载操作记录</el-button
+      >
 
       <MotionReveal
         :content-key="
@@ -187,7 +356,11 @@ watch([entityType, accountId, action, from, to], () => {
               <template #default="{ row }">
                 <div class="actor-info">
                   <span class="actor-name">
-                    {{ row.accountDisplayName || row.accountUsername || ('#' + (row.accountId ?? '系统')) }}
+                    {{
+                      row.accountDisplayName ||
+                      row.accountUsername ||
+                      '#' + (row.accountId ?? '系统')
+                    }}
                   </span>
                   <span v-if="row.accountDisplayName && row.accountUsername" class="actor-sub">
                     @{{ row.accountUsername }}
@@ -230,14 +403,10 @@ watch([entityType, accountId, action, from, to], () => {
                       class="entity-link"
                       :title="row.entityTitle || ''"
                     >
-                      {{ row.entityTitle || ('#' + row.entityId) }}
+                      {{ row.entityTitle || '#' + row.entityId }}
                     </router-link>
-                    <span
-                      v-else
-                      class="entity-title-text"
-                      :title="row.entityTitle || ''"
-                    >
-                      {{ row.entityTitle || (row.entityId ? ('#' + row.entityId) : '—') }}
+                    <span v-else class="entity-title-text" :title="row.entityTitle || ''">
+                      {{ row.entityTitle || (row.entityId ? '#' + row.entityId : '—') }}
                     </span>
                   </div>
                 </div>
@@ -269,19 +438,26 @@ watch([entityType, accountId, action, from, to], () => {
                 <div v-else class="diff-block">
                   <ul class="diff-list">
                     <li
-                      v-for="diff in (expandedRows[row.id] ? row.diffs : row.diffs.slice(0, 2))"
+                      v-for="diff in expandedRows[row.id] ? row.diffs : row.diffs.slice(0, 2)"
                       :key="diff.field"
                       class="diff-item"
                     >
-                      <span class="diff-field">{{ formatAuditFieldLabel(diff.field) }}</span>：
-                      <del class="diff-old">{{ formatAuditDiffValue(diff.field, diff.before) }}</del>
+                      <span class="diff-field">{{ formatAuditFieldLabel(diff.field) }}</span
+                      >：
+                      <del class="diff-old">{{
+                        formatAuditDiffValue(diff.field, diff.before)
+                      }}</del>
                       <span class="diff-arrow">→</span>
                       <ins class="diff-new">{{ formatAuditDiffValue(diff.field, diff.after) }}</ins>
                     </li>
                   </ul>
                   <div v-if="row.diffs.length > 2" class="diff-expand-btn">
                     <el-button link size="small" type="primary" @click="toggleExpand(row.id)">
-                      {{ expandedRows[row.id] ? '收起明细' : `展开剩余 ${row.diffs.length - 2} 项变动` }}
+                      {{
+                        expandedRows[row.id]
+                          ? '收起明细'
+                          : `展开剩余 ${row.diffs.length - 2} 项变动`
+                      }}
                     </el-button>
                   </div>
                 </div>
@@ -289,11 +465,26 @@ watch([entityType, accountId, action, from, to], () => {
             </el-table-column>
 
             <!-- 7. 操作入口 -->
-            <el-table-column label="操作" width="70" fixed="right" align="center">
+            <el-table-column label="操作" width="145" fixed="right" align="center">
               <template #default="{ row }">
                 <el-button link size="small" type="primary" @click="openDetail(row)">
                   详情
                 </el-button>
+                <el-button
+                  v-if="row.undo?.status === 'available'"
+                  link
+                  size="small"
+                  type="warning"
+                  @click="openUndo(row.id)"
+                  >检查撤销完成</el-button
+                >
+                <el-button
+                  v-else-if="row.undo?.auditLogId"
+                  link
+                  size="small"
+                  @click="openDetail({ id: row.undo.auditLogId })"
+                  >已撤销 #{{ row.undo.auditLogId }}</el-button
+                >
               </template>
             </el-table-column>
           </el-table>
@@ -310,10 +501,40 @@ watch([entityType, accountId, action, from, to], () => {
       v-model="drawerOpen"
       title="操作记录审计详情"
       direction="rtl"
-      size="480px"
+      size="min(680px, 100vw)"
       destroy-on-close
     >
-      <div v-if="activeDetail" class="detail-drawer">
+      <el-button v-if="detailTrail.length" link type="primary" @click="previousDetail"
+        >返回上一条记录</el-button
+      >
+      <el-skeleton v-if="detailLoading" :rows="6" animated />
+      <el-alert
+        v-else-if="detailError"
+        :title="detailError"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <el-button
+        v-if="detailError"
+        link
+        type="primary"
+        @click="openDetail({ id: retryDetailId }, false)"
+        >重试加载操作详情</el-button
+      >
+      <div v-else-if="activeDetail" class="detail-drawer">
+        <el-button
+          v-if="activeDetail.undo?.status === 'available'"
+          type="warning"
+          @click="openUndo(activeDetail.id)"
+          >检查撤销完成</el-button
+        >
+        <el-button
+          v-else-if="activeDetail.undo?.auditLogId"
+          type="info"
+          @click="openDetail({ id: activeDetail.undo.auditLogId })"
+          >已撤销，查看记录 #{{ activeDetail.undo.auditLogId }}</el-button
+        >
         <section class="drawer-section">
           <h3>事件基本信息</h3>
           <dl class="drawer-dl">
@@ -321,8 +542,14 @@ watch([entityType, accountId, action, from, to], () => {
             <dd>{{ formatBeijingDateTime(activeDetail.createdAt) }}</dd>
             <dt>操作人</dt>
             <dd>
-              <strong>{{ activeDetail.accountDisplayName || activeDetail.accountUsername || ('#' + activeDetail.accountId) }}</strong>
-              <span v-if="activeDetail.accountId" class="mono-id"> (ID: {{ activeDetail.accountId }})</span>
+              <strong>{{
+                activeDetail.accountDisplayName ||
+                activeDetail.accountUsername ||
+                (activeDetail.accountId ? '#' + activeDetail.accountId : '系统')
+              }}</strong>
+              <span v-if="activeDetail.accountId" class="mono-id">
+                (ID: {{ activeDetail.accountId }})</span
+              >
             </dd>
             <dt>动作类型</dt>
             <dd>
@@ -334,12 +561,19 @@ watch([entityType, accountId, action, from, to], () => {
             <dt>关联对象</dt>
             <dd>
               <span>{{ labelOf(ENTITY_TYPE_LABELS, activeDetail.entityType) }}</span>
-              <span v-if="activeDetail.entityId" class="mono-id"> #{{ activeDetail.entityId }}</span>
+              <span v-if="activeDetail.entityId" class="mono-id">
+                #{{ activeDetail.entityId }}</span
+              >
               <div v-if="activeDetail.entityTitle" class="drawer-entity-title">
                 {{ activeDetail.entityTitle }}
               </div>
-              <div v-if="resolveAuditEntityLink(activeDetail.entityType, activeDetail.entityId)" class="drawer-link-wrap">
-                <router-link :to="resolveAuditEntityLink(activeDetail.entityType, activeDetail.entityId)!">
+              <div
+                v-if="resolveAuditEntityLink(activeDetail.entityType, activeDetail.entityId)"
+                class="drawer-link-wrap"
+              >
+                <router-link
+                  :to="resolveAuditEntityLink(activeDetail.entityType, activeDetail.entityId)!"
+                >
                   前往对应详情页 &rarr;
                 </router-link>
               </div>
@@ -349,7 +583,9 @@ watch([entityType, accountId, action, from, to], () => {
               {{ activeDetail.reason }}
             </dd>
             <dt>请求标识</dt>
-            <dd><span class="mono-id">{{ activeDetail.requestId }}</span></dd>
+            <dd>
+              <span class="mono-id">{{ activeDetail.requestId }}</span>
+            </dd>
           </dl>
         </section>
 
@@ -359,11 +595,7 @@ watch([entityType, accountId, action, from, to], () => {
             {{ getActionEmptyDiffHint(activeDetail.action) }}
           </p>
           <div v-else class="drawer-diff-table">
-            <div
-              v-for="diff in activeDetail.diffs"
-              :key="diff.field"
-              class="drawer-diff-row"
-            >
+            <div v-for="diff in activeDetail.diffs" :key="diff.field" class="drawer-diff-row">
               <div class="drawer-diff-field">
                 <strong>{{ formatAuditFieldLabel(diff.field) }}</strong>
                 <span class="mono-code-sub">{{ diff.field }}</span>
@@ -381,12 +613,200 @@ watch([entityType, accountId, action, from, to], () => {
             </div>
           </div>
         </section>
+        <section class="drawer-section">
+          <h3>关联操作</h3>
+          <el-radio-group v-model="relatedKind" size="small" aria-label="关联操作范围">
+            <el-radio-button value="operation">本次操作及来源</el-radio-button>
+            <el-radio-button value="entity">同一对象历史</el-radio-button>
+          </el-radio-group>
+          <el-alert
+            v-if="relatedError"
+            :title="relatedError"
+            type="error"
+            :closable="false"
+            show-icon
+          />
+          <el-button v-if="relatedError" link type="primary" @click="loadRelated()"
+            >重试加载关联记录</el-button
+          >
+          <el-skeleton v-if="relatedLoading && !relatedItems.length" :rows="3" animated />
+          <el-empty
+            v-else-if="!relatedItems.length && !relatedError"
+            description="没有关联操作记录"
+            :image-size="50"
+          />
+          <ul v-else class="related-logs">
+            <li v-for="related in relatedItems" :key="related.id">
+              <el-button link type="primary" @click="openDetail(related)"
+                >#{{ related.id }} {{ auditActionLabel(related.action) }}</el-button
+              >
+              <span
+                >{{ labelOf(ENTITY_TYPE_LABELS, related.entityType)
+                }}{{ related.entityId ? ' #' + related.entityId : '' }}</span
+              >
+              <p class="text-muted">
+                {{ formatBeijingDateTime(related.createdAt) }} · {{ formatAuditSummary(related) }}
+              </p>
+            </li>
+          </ul>
+          <el-button
+            v-if="relatedCursor"
+            :loading="relatedLoading"
+            @click="loadRelated(relatedCursor)"
+            >加载更多关联记录</el-button
+          >
+        </section>
+        <el-collapse>
+          <el-collapse-item title="操作追踪信息" name="trace">
+            <p v-if="!activeDetail.trace" class="text-muted">此历史记录未保存结构化操作关联。</p>
+            <dl v-else class="drawer-dl">
+              <dt>操作编号</dt>
+              <dd class="mono-code">{{ activeDetail.trace.operationId }}</dd>
+              <dt>执行来源</dt>
+              <dd>{{ activeDetail.trace.actor.kind === 'system' ? '系统任务' : '登录用户' }}</dd>
+              <dt>结果</dt>
+              <dd>
+                {{
+                  { success: '成功', rejected: '已拒绝', failed: '失败' }[
+                    activeDetail.trace.outcome
+                  ]
+                }}
+              </dd>
+              <template v-if="activeDetail.trace.jobRunId"
+                ><dt>任务运行</dt>
+                <dd>#{{ activeDetail.trace.jobRunId }}</dd></template
+              >
+              <template v-if="activeDetail.trace.causedByOperationId"
+                ><dt>父操作编号</dt>
+                <dd class="mono-code">{{ activeDetail.trace.causedByOperationId }}</dd></template
+              >
+              <template v-if="activeDetail.trace.sourceAuditLogId"
+                ><dt>来源记录</dt>
+                <dd>
+                  <el-button
+                    link
+                    type="primary"
+                    @click="openDetail({ id: activeDetail.trace.sourceAuditLogId! })"
+                    >#{{ activeDetail.trace.sourceAuditLogId }}</el-button
+                  >
+                </dd></template
+              >
+            </dl>
+          </el-collapse-item>
+        </el-collapse>
       </div>
     </el-drawer>
+    <el-dialog
+      v-model="undoOpen"
+      title="撤销合同完成"
+      width="560px"
+      :before-close="closeUndo"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!undoSubmitting && !undoAttempt"
+    >
+      <p>
+        来源操作记录 #{{
+          undoSourceId
+        }}。本次仅将合同恢复为执行中，保留完成说明、回款、发货、库存、设备和明细。
+      </p>
+      <p class="text-muted">启用前的历史合同不支持撤销完成。</p>
+      <el-skeleton v-if="undoLoading" :rows="3" animated />
+      <el-alert v-if="undoError" :title="undoError" type="error" :closable="false" show-icon />
+      <template v-if="undoResult">
+        <el-alert title="该次合同完成已撤销" type="success" :closable="false" show-icon />
+        <p>
+          撤销时恢复为执行中（版本 {{ undoResult.applied.rowVersion }}）；当前合同为{{
+            labelOf(CONTRACT_STATUS_LABELS, undoResult.current.status)
+          }}（版本 {{ undoResult.current.rowVersion }}）。
+        </p>
+        <el-button
+          link
+          type="primary"
+          @click="
+            undoOpen = false;
+            openDetail({ id: undoResult.undoAuditLogId });
+          "
+          >查看撤销记录 #{{ undoResult.undoAuditLogId }}</el-button
+        >
+      </template>
+      <template v-else>
+        <template v-if="undoPreview">
+          <p v-if="undoPreview.contract">
+            {{ undoPreview.contract.contractNo }} · {{ undoPreview.contract.title }}<br />当前{{
+              labelOf(CONTRACT_STATUS_LABELS, undoPreview.contract.status)
+            }}，版本 {{ undoPreview.contract.rowVersion }}
+          </p>
+          <el-alert
+            v-for="blocker in undoPreview.blockers"
+            :key="blocker.code"
+            :title="blocker.message"
+            type="warning"
+            :closable="false"
+          />
+          <el-button
+            v-if="undoPreview.processedAuditLogId"
+            link
+            type="primary"
+            @click="
+              undoOpen = false;
+              openDetail({ id: undoPreview.processedAuditLogId });
+            "
+            >查看已撤销记录 #{{ undoPreview.processedAuditLogId }}</el-button
+          >
+        </template>
+        <el-form label-position="top" @submit.prevent="submitUndo">
+          <el-form-item label="撤销原因" :error="undoReasonError">
+            <el-input
+              v-model="undoReason"
+              type="textarea"
+              :rows="3"
+              maxlength="500"
+              show-word-limit
+              :disabled="undoSubmitting || !!undoAttempt"
+              placeholder="说明本次撤销合同完成的原因"
+              data-testid="undo-reason"
+            />
+          </el-form-item>
+        </el-form>
+        <p v-if="undoAttempt" class="text-muted">
+          请求结果尚未确认，请重试确认结果；系统将使用相同请求编号，避免重复撤销。
+        </p>
+      </template>
+      <template #footer>
+        <el-button :disabled="undoSubmitting || !!undoAttempt" @click="undoOpen = false"
+          >关闭</el-button
+        >
+        <el-button
+          v-if="!undoResult && !undoAttempt"
+          :loading="undoLoading"
+          :disabled="undoSubmitting"
+          @click="checkUndo"
+          >重新检查</el-button
+        >
+        <el-button
+          v-if="!undoResult"
+          type="warning"
+          :loading="undoSubmitting"
+          :disabled="undoLoading || (!undoAttempt && !undoPreview?.eligible)"
+          @click="submitUndo"
+          >{{ undoAttempt && !undoSubmitting ? '重试确认撤销结果' : '确认撤销完成' }}</el-button
+        >
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.related-logs {
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.related-logs li {
+  margin: 12px 0;
+}
+.drawer-dl dd {
+  overflow-wrap: anywhere;
+}
 .audit-page {
   display: flex;
   flex-direction: column;

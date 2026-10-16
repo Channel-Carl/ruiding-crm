@@ -2,8 +2,8 @@ import { normalizeName, type ResearchTopicPublic } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { ancestorPath, wouldCreateParentCycle } from '../../lib/tree';
-import { auditStatement } from '../../db/transaction/audit-and-settings';
-import { isUniqueConstraintFailure } from '../../db/transaction/guarded-batch';
+import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import {
   ResearchTopicRepository,
   type ResearchTopicRow,
@@ -66,15 +66,21 @@ export class ResearchTopicService {
     const displayName = defaultText(input.name, '未命名方向');
     const normalizedName = normalizeName(displayName);
     if (!normalizedName) {
-      throw new AppError('VALIDATION_ERROR', '请填写有效的研究方向名称', { name: '请填写有效名称' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的研究方向名称', {
+        name: '请填写有效名称',
+      });
     }
     const repo = new ResearchTopicRepository(this.db);
     const existing = await repo.findByNormalizedName(normalizedName);
     if (existing) {
-      throw new AppError('DUPLICATE_TOPIC', `已有相同研究方向「${existing.name}」，请换一个名称或打开已有方向`, {
-        existingId: String(existing.id),
-        existingName: existing.name,
-      });
+      throw new AppError(
+        'DUPLICATE_TOPIC',
+        `已有相同研究方向「${existing.name}」，请换一个名称或打开已有方向`,
+        {
+          existingId: String(existing.id),
+          existingName: existing.name,
+        },
+      );
     }
     const parentId = input.parentId ?? null;
     if (parentId !== null) {
@@ -84,6 +90,19 @@ export class ResearchTopicService {
       }
     }
     const sortOrder = input.sortOrder ?? 0;
+    const audit = auditStatement({
+      accountId: input.actor.id,
+      action: 'research_topic.create',
+      entityType: 'research_topic',
+      entityId: {
+        sql: '(SELECT id FROM research_topic WHERE normalized_name = ?)',
+        params: [normalizedName],
+      },
+      after: { name: displayName, parentId, sortOrder, isActive: true, rowVersion: 1 },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    });
     try {
       await this.db.batch([
         this.db
@@ -93,39 +112,19 @@ export class ResearchTopicService {
             ) VALUES (?, ?, ?, 1, ?, 1, ?, ?)`,
           )
           .bind(parentId, displayName, normalizedName, sortOrder, input.now, input.now),
-        this.db
-          .prepare(
-            auditStatement({
-              accountId: input.actor.id,
-              action: 'research_topic.create',
-              entityType: 'research_topic',
-              entityId: null,
-              after: { name: displayName, parentId, sortOrder },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).sql,
-          )
-          .bind(
-            ...auditStatement({
-              accountId: input.actor.id,
-              action: 'research_topic.create',
-              entityType: 'research_topic',
-              entityId: null,
-              after: { name: displayName, parentId, sortOrder },
-              requestId: input.requestId,
-              ipHash: input.ipHash,
-              createdAt: input.now,
-            }).params,
-          ),
+        this.db.prepare(audit.sql).bind(...audit.params),
       ]);
     } catch (error) {
       if (isUniqueConstraintFailure(error, 'research_topic')) {
         const dup = await repo.findByNormalizedName(normalizedName);
-        throw new AppError('DUPLICATE_TOPIC', `已有相同研究方向「${dup?.name ?? displayName}」，请换一个名称或打开已有方向`, {
-          existingId: dup ? String(dup.id) : '',
-          existingName: dup?.name ?? '',
-        });
+        throw new AppError(
+          'DUPLICATE_TOPIC',
+          `已有相同研究方向「${dup?.name ?? displayName}」，请换一个名称或打开已有方向`,
+          {
+            existingId: dup ? String(dup.id) : '',
+            existingName: dup?.name ?? '',
+          },
+        );
       }
       throw error;
     }
@@ -133,10 +132,6 @@ export class ResearchTopicService {
     if (!created) {
       throw new AppError('INTERNAL_ERROR', '研究方向没有创建成功，请稍后重试');
     }
-    await this.db
-      .prepare('UPDATE audit_log SET entity_id = ? WHERE request_id = ? AND action = ? AND entity_id IS NULL')
-      .bind(created.id, input.requestId, 'research_topic.create')
-      .run();
     return created.id;
   }
 
@@ -161,54 +156,47 @@ export class ResearchTopicService {
     const name = input.name?.trim() ?? current.name;
     const normalizedName = normalizeName(name);
     if (!normalizedName) {
-      throw new AppError('VALIDATION_ERROR', '请填写有效的研究方向名称', { name: '请填写有效名称' });
+      throw new AppError('VALIDATION_ERROR', '请填写有效的研究方向名称', {
+        name: '请填写有效名称',
+      });
     }
     const clash = await repo.findByNormalizedName(normalizedName);
     if (clash && clash.id !== current.id) {
-      throw new AppError('DUPLICATE_TOPIC', `已有相同研究方向「${clash.name}」，请换一个名称或打开已有方向`, {
-        existingId: String(clash.id),
-        existingName: clash.name,
-      });
+      throw new AppError(
+        'DUPLICATE_TOPIC',
+        `已有相同研究方向「${clash.name}」，请换一个名称或打开已有方向`,
+        {
+          existingId: String(clash.id),
+          existingName: clash.name,
+        },
+      );
     }
     const sortOrder = input.sortOrder ?? current.sort_order;
-    const result = await this.db
-      .prepare(
-        `UPDATE research_topic SET name = ?, normalized_name = ?, sort_order = ?, updated_at = ?, row_version = row_version + 1
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'research_topic.update',
+      entityType: 'research_topic',
+      entityId: current.id,
+      before: {
+        name: current.name,
+        sortOrder: current.sort_order,
+        rowVersion: current.row_version,
+      },
+      after: { name, sortOrder, rowVersion: current.row_version + 1 },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'research_topic', id: current.id, expectedRowVersion: input.rowVersion }],
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE research_topic SET name = ?, normalized_name = ?, sort_order = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
-      )
-      .bind(name, normalizedName, sortOrder, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'research_topic.update',
-          entityType: 'research_topic',
-          entityId: current.id,
-          before: { name: current.name, sortOrder: current.sort_order },
-          after: { name, sortOrder },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'research_topic.update',
-          entityType: 'research_topic',
-          entityId: current.id,
-          before: { name: current.name, sortOrder: current.sort_order },
-          after: { name, sortOrder },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+        )
+        .bind(name, normalizedName, sortOrder, input.now, input.id, input.rowVersion),
+    ]);
     return { ok: true };
   }
 
@@ -229,45 +217,28 @@ export class ResearchTopicService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
-    const result = await this.db
-      .prepare(
-        `UPDATE research_topic SET is_active = ?, updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ?`,
-      )
-      .bind(input.isActive ? 1 : 0, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
     const action = input.isActive ? 'research_topic.activate' : 'research_topic.deactivate';
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action,
-          entityType: 'research_topic',
-          entityId: current.id,
-          before: { isActive: current.is_active === 1 },
-          after: { isActive: input.isActive },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action,
-          entityType: 'research_topic',
-          entityId: current.id,
-          before: { isActive: current.is_active === 1 },
-          after: { isActive: input.isActive },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action,
+      entityType: 'research_topic',
+      entityId: current.id,
+      before: { isActive: current.is_active === 1, rowVersion: current.row_version },
+      after: { isActive: input.isActive, rowVersion: current.row_version + 1 },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'research_topic', id: current.id, expectedRowVersion: input.rowVersion }],
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE research_topic SET is_active = ?, updated_at = ?, row_version = row_version + 1
+         WHERE id = ? AND row_version = ?`,
+        )
+        .bind(input.isActive ? 1 : 0, input.now, input.id, input.rowVersion),
+    ]);
     return { ok: true };
   }
 
@@ -301,46 +272,41 @@ export class ResearchTopicService {
       throw new AppError('TREE_CYCLE', '不能把研究方向挪到自己或下级下面。请换一个上级。');
     }
     const fromPath = ancestorPath(input.id, parentOf, nameOf);
-    const toPath =
-      input.parentId === null ? [] : ancestorPath(input.parentId, parentOf, nameOf);
-    const result = await this.db
-      .prepare(
-        `UPDATE research_topic SET parent_id = ?, updated_at = ?, row_version = row_version + 1
+    const toPath = input.parentId === null ? [] : ancestorPath(input.parentId, parentOf, nameOf);
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'research_topic.move',
+      entityType: 'research_topic',
+      entityId: current.id,
+      before: { parentId: current.parent_id, path: fromPath, rowVersion: current.row_version },
+      after: {
+        parentId: input.parentId,
+        path: [...toPath, current.name],
+        rowVersion: current.row_version + 1,
+      },
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [{ table: 'research_topic', id: current.id, expectedRowVersion: input.rowVersion }],
+      requireCondition: {
+        sql: `? IS NULL OR (? <> ? AND NOT EXISTS (
+          WITH RECURSIVE descendants(id) AS (
+            SELECT id FROM research_topic WHERE parent_id = ?
+            UNION SELECT child.id FROM research_topic child JOIN descendants d ON child.parent_id = d.id
+          ) SELECT 1 FROM descendants WHERE id = ?
+        ))`,
+        params: [input.parentId, input.parentId, input.id, input.id, input.parentId],
+      },
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.db
+        .prepare(
+          `UPDATE research_topic SET parent_id = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
-      )
-      .bind(input.parentId, input.now, input.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'research_topic.move',
-          entityType: 'research_topic',
-          entityId: current.id,
-          before: { parentId: current.parent_id, path: fromPath },
-          after: { parentId: input.parentId, path: [...toPath, current.name] },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'research_topic.move',
-          entityType: 'research_topic',
-          entityId: current.id,
-          before: { parentId: current.parent_id, path: fromPath },
-          after: { parentId: input.parentId, path: [...toPath, current.name] },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+        )
+        .bind(input.parentId, input.now, input.id, input.rowVersion),
+    ]);
     return { ok: true };
   }
 }

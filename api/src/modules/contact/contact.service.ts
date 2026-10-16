@@ -1,3 +1,4 @@
+import { inspectMergeRelations, mergeRowAudit } from '../../db/transaction/merge-audit';
 import { normalizeEmail, normalizePhone } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
@@ -5,7 +6,11 @@ import { computeDeltaPct } from '../../lib/dashboard-math';
 import { shanghaiToday } from '../../lib/payment-status';
 import { ancestorPath } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
-import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import {
+  auditStatement,
+  guardedAuditStatement,
+  auditObjectSql,
+} from '../../db/transaction/audit-and-settings';
 import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction/guarded-batch';
 import type { AccountRow } from '../../db/repositories/account.repository';
 import { OrganizationRepository } from '../../db/repositories/organization.repository';
@@ -21,6 +26,46 @@ function assertDateOrder(startDate: string | null | undefined, endDate: string |
       endDate: '必须不早于开始日期',
     });
   }
+}
+
+const AUDIT_COLUMNS = {
+  name: 'name',
+  title: 'title',
+  officeAddress: 'office_address',
+  profileSummary: 'profile_summary',
+  ownerAccountId: 'owner_account_id',
+  remark: 'remark',
+  archivedAt: 'archived_at',
+  archivedByAccountId: 'archived_by_account_id',
+  rowVersion: 'row_version',
+};
+function safeSnapshot(row: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(AUDIT_COLUMNS).map(([key, column]) => [key, row[column]]),
+  );
+}
+function storedSnapshot(contactDetailsChanged = false) {
+  return auditObjectSql({
+    ...Object.fromEntries(
+      Object.entries(AUDIT_COLUMNS).map(([key, column]) => [key, { sql: `co.${column}` }]),
+    ),
+    ...(contactDetailsChanged ? { contactDetailsChanged: { sql: "json('true')" } } : {}),
+  });
+}
+
+function affiliationSnapshot(isPrimary?: number) {
+  return auditObjectSql({
+    affiliationId: { sql: 'ca.id' },
+    contactId: { sql: 'ca.contact_id' },
+    organizationUnitId: { sql: 'ca.organization_unit_id' },
+    position: { sql: 'ca.position' },
+    isPrimary: {
+      sql: isPrimary === undefined ? 'ca.is_primary' : '?',
+      params: isPrimary === undefined ? [] : [isPrimary],
+    },
+    startDate: { sql: 'ca.start_date' },
+    endDate: { sql: 'ca.end_date' },
+  });
 }
 
 export class ContactService {
@@ -258,7 +303,7 @@ export class ContactService {
     const emailNormalized = input.email ? normalizeEmail(input.email) || null : null;
     const wechat = input.wechat?.trim() || null;
     await this.assertDuplicates(phoneNormalized, emailNormalized, wechat, input.confirmDuplicate);
-    const inserted = await this.db
+    const insert = this.db
       .prepare(
         `INSERT INTO contact (
           name, title, phone, phone_normalized, email, email_normalized, wechat, office_address,
@@ -279,58 +324,66 @@ export class ContactService {
         input.remark?.trim() || null,
         input.now,
         input.now,
-      )
-      .run();
-    const contactId = Number(inserted.meta.last_row_id);
+      );
+    const operationId = crypto.randomUUID();
+    const audit = auditStatement({
+      accountId: input.actor.id,
+      action: 'contact.create',
+      entityType: 'contact',
+      entityId: { sql: 'co.id', params: [] },
+      after: storedSnapshot(
+        Boolean(input.phone?.trim() || input.email?.trim() || input.wechat?.trim()),
+      ),
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { operationId },
+      rowSource: { sql: 'FROM contact co WHERE co.id = last_insert_rowid()', params: [] },
+    });
+    const statements = [insert, this.db.prepare(audit.sql).bind(...audit.params)];
     if (input.affiliation) {
-      await this.db
-        .prepare(
-          `INSERT INTO contact_affiliation (
-            contact_id, organization_unit_id, position, is_primary, start_date, end_date, created_at, updated_at
-          ) VALUES (?, ?, ?, 1, ?, NULL, ?, ?)`,
-        )
-        .bind(
-          contactId,
-          input.affiliation.organizationUnitId,
-          input.affiliation.position?.trim() || null,
-          input.affiliation.startDate ?? null,
-          input.now,
-          input.now,
-        )
-        .run();
+      statements.push(
+        this.db
+          .prepare(
+            `INSERT INTO contact_affiliation (
+        contact_id, organization_unit_id, position, is_primary, start_date, end_date, created_at, updated_at
+      ) VALUES ((SELECT entity_id FROM audit_log WHERE id = last_insert_rowid() AND action = 'contact.create'), ?, ?, 1, ?, NULL, ?, ?)`,
+          )
+          .bind(
+            input.affiliation.organizationUnitId,
+            input.affiliation.position?.trim() || null,
+            input.affiliation.startDate ?? null,
+            input.now,
+            input.now,
+          ),
+      );
+      const affiliationAudit = auditStatement({
+        accountId: input.actor.id,
+        action: 'contact_affiliation.create',
+        entityType: 'contact_affiliation',
+        entityId: { sql: 'ca.id', params: [] },
+        after: auditObjectSql({
+          id: { sql: 'ca.id' },
+          contactId: { sql: 'ca.contact_id' },
+          organizationUnitId: { sql: 'ca.organization_unit_id' },
+          position: { sql: 'ca.position' },
+          isPrimary: { sql: 'ca.is_primary' },
+          startDate: { sql: 'ca.start_date' },
+          endDate: { sql: 'ca.end_date' },
+        }),
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        createdAt: input.now,
+        metadata: { causedByOperationId: operationId },
+        rowSource: {
+          sql: 'FROM contact_affiliation ca WHERE ca.id = last_insert_rowid()',
+          params: [],
+        },
+      });
+      statements.push(this.db.prepare(affiliationAudit.sql).bind(...affiliationAudit.params));
     }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.create',
-          entityType: 'contact',
-          entityId: contactId,
-          after: {
-            name: displayName,
-            organizationUnitId: input.affiliation?.organizationUnitId ?? null,
-          },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.create',
-          entityType: 'contact',
-          entityId: contactId,
-          after: {
-            name: displayName,
-            organizationUnitId: input.affiliation?.organizationUnitId ?? null,
-          },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+    const results = await this.db.batch(statements);
+    const contactId = Number(results[0]!.meta.last_row_id);
     return this.get(contactId);
   }
 
@@ -372,7 +425,7 @@ export class ContactService {
       input.confirmDuplicate,
       current.id,
     );
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE contact SET
            name = ?, title = ?, phone = ?, phone_normalized = ?, email = ?, email_normalized = ?,
@@ -399,39 +452,27 @@ export class ContactService {
         input.now,
         input.id,
         input.rowVersion,
-      )
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.update',
-          entityType: 'contact',
-          entityId: current.id,
-          before: { name: current.name },
-          after: { name: input.name?.trim() ?? current.name },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.update',
-          entityType: 'contact',
-          entityId: current.id,
-          before: { name: current.name },
-          after: { name: input.name?.trim() ?? current.name },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'contact.update',
+      entityType: 'contact',
+      entityId: input.id,
+      before: safeSnapshot(current as unknown as Record<string, unknown>),
+      after: storedSnapshot(
+        phone !== current.phone || email !== current.email || wechat !== current.wechat,
+      ),
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contact co ON co.id = ?',
+        params: [input.id],
+      },
+    });
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.get(input.id);
   }
 
@@ -451,7 +492,7 @@ export class ContactService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE contact SET archived_at = ?, archived_by_account_id = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
@@ -462,37 +503,25 @@ export class ContactService {
         input.now,
         input.id,
         input.rowVersion,
-      )
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: input.restore ? 'contact.restore' : 'contact.archive',
-          entityType: 'contact',
-          entityId: current.id,
-          after: { archivedAt: input.restore ? null : input.now },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: input.restore ? 'contact.restore' : 'contact.archive',
-          entityType: 'contact',
-          entityId: current.id,
-          after: { archivedAt: input.restore ? null : input.now },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
+      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: input.restore ? 'contact.restore' : 'contact.archive',
+      entityType: 'contact',
+      entityId: input.id,
+      before: safeSnapshot(current as unknown as Record<string, unknown>),
+      after: storedSnapshot(),
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contact co ON co.id = ?',
+        params: [input.id],
+      },
+    });
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.get(input.id);
   }
 
@@ -518,8 +547,26 @@ export class ContactService {
     }
     assertDateOrder(input.startDate, input.endDate);
     const isPrimary = input.isPrimary !== false && !input.endDate ? 1 : input.isPrimary ? 1 : 0;
+    const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [];
     if (isPrimary === 1 && !input.endDate) {
+      const demoted = auditStatement({
+        accountId: input.actor.id,
+        action: 'contact_affiliation.update',
+        entityType: 'contact_affiliation',
+        entityId: { sql: 'ca.id', params: [] },
+        before: affiliationSnapshot(),
+        after: affiliationSnapshot(0),
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        createdAt: input.now,
+        metadata: { causedByOperationId: operationId },
+        rowSource: {
+          sql: 'FROM contact_affiliation ca WHERE ca.contact_id = ? AND ca.end_date IS NULL AND ca.is_primary = 1',
+          params: [input.contactId],
+        },
+      });
+      statements.push(this.db.prepare(demoted.sql).bind(...demoted.params));
       statements.push(
         this.db
           .prepare(
@@ -547,40 +594,36 @@ export class ContactService {
           input.now,
         ),
     );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'contact.affiliation_add',
+      entityType: 'contact',
+      entityId: input.contactId,
+      before: undefined,
+      after: affiliationSnapshot(),
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { operationId },
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contact_affiliation ca ON ca.id = last_insert_rowid()',
+        params: [],
+      },
+    });
+    statements.push(this.db.prepare(audit.sql).bind(...audit.params));
     try {
-      await this.db.batch(statements);
+      await runGuardedBatch(this.db, statements);
     } catch (error) {
       if (isUniqueConstraintFailure(error, 'contact_affiliation')) {
-        throw new AppError('PRIMARY_AFFILIATION_CONFLICT', '主要任职冲突，或任职时间段重叠。请改成一段时间内只有一个主要任职');
+        throw new AppError(
+          'PRIMARY_AFFILIATION_CONFLICT',
+          '主要任职冲突，或任职时间段重叠。请改成一段时间内只有一个主要任职',
+        );
       }
       throw error;
     }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.affiliation_add',
-          entityType: 'contact',
-          entityId: input.contactId,
-          after: { organizationUnitId: input.organizationUnitId, isPrimary: isPrimary === 1 },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.affiliation_add',
-          entityType: 'contact',
-          entityId: input.contactId,
-          after: { organizationUnitId: input.organizationUnitId, isPrimary: isPrimary === 1 },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
     return this.get(input.contactId);
   }
 
@@ -607,8 +650,26 @@ export class ContactService {
     const endDate = input.endDate === undefined ? current.end_date : input.endDate;
     assertDateOrder(startDate, endDate);
     const isPrimary = input.isPrimary === undefined ? current.is_primary : input.isPrimary ? 1 : 0;
+    const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [];
     if (isPrimary === 1 && !endDate) {
+      const demoted = auditStatement({
+        accountId: input.actor.id,
+        action: 'contact_affiliation.update',
+        entityType: 'contact_affiliation',
+        entityId: { sql: 'ca.id', params: [] },
+        before: affiliationSnapshot(),
+        after: affiliationSnapshot(0),
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        createdAt: input.now,
+        metadata: { causedByOperationId: operationId },
+        rowSource: {
+          sql: 'FROM contact_affiliation ca WHERE ca.contact_id = ? AND ca.end_date IS NULL AND ca.is_primary = 1 AND ca.id <> ?',
+          params: [input.contactId, input.affiliationId],
+        },
+      });
+      statements.push(this.db.prepare(demoted.sql).bind(...demoted.params));
       statements.push(
         this.db
           .prepare(
@@ -622,7 +683,7 @@ export class ContactService {
       this.db
         .prepare(
           `UPDATE contact_affiliation SET position = ?, is_primary = ?, start_date = ?, end_date = ?, updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND contact_id = ? AND organization_unit_id = ? AND position IS ? AND is_primary = ? AND start_date IS ? AND end_date IS ?`,
         )
         .bind(
           input.position === undefined ? current.position : input.position?.trim() || null,
@@ -631,42 +692,52 @@ export class ContactService {
           endDate,
           input.now,
           input.affiliationId,
+          input.contactId,
+          current.organization_unit_id,
+          current.position,
+          current.is_primary,
+          current.start_date,
+          current.end_date,
         ),
     );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'contact.affiliation_update',
+      entityType: 'contact',
+      entityId: input.contactId,
+      before: {
+        affiliationId: current.id,
+        contactId: current.contact_id,
+        organizationUnitId: current.organization_unit_id,
+        position: current.position,
+        isPrimary: current.is_primary,
+        startDate: current.start_date,
+        endDate: current.end_date,
+      },
+      after: affiliationSnapshot(),
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: { operationId },
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN contact_affiliation ca ON ca.id = ?',
+        params: [input.affiliationId],
+      },
+    });
+    statements.push(this.db.prepare(audit.sql).bind(...audit.params));
     try {
-      await this.db.batch(statements);
+      await runGuardedBatch(this.db, statements);
     } catch (error) {
       if (isUniqueConstraintFailure(error, 'contact_affiliation')) {
-        throw new AppError('VALIDATION_ERROR', '任职日期冲突，或主要任职设置不被允许。请检查开始/结束日期和主要任职后再保存');
+        throw new AppError(
+          'VALIDATION_ERROR',
+          '任职日期冲突，或主要任职设置不被允许。请检查开始/结束日期和主要任职后再保存',
+        );
       }
       throw error;
     }
-    await this.db
-      .prepare(
-        auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.affiliation_update',
-          entityType: 'contact',
-          entityId: input.contactId,
-          after: { affiliationId: input.affiliationId, isPrimary: isPrimary === 1 },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).sql,
-      )
-      .bind(
-        ...auditStatement({
-          accountId: input.actor.id,
-          action: 'contact.affiliation_update',
-          entityType: 'contact',
-          entityId: input.contactId,
-          after: { affiliationId: input.affiliationId, isPrimary: isPrimary === 1 },
-          requestId: input.requestId,
-          ipHash: input.ipHash,
-          createdAt: input.now,
-        }).params,
-      )
-      .run();
     return this.get(input.contactId);
   }
 
@@ -702,6 +773,7 @@ export class ContactService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
+    const oldTopicIds = await new ContactRepository(this.db).topicIds(input.id);
     const uniqueIds = [...new Set(input.topicIds)];
     const statements: D1PreparedStatement[] = [
       this.db.prepare('DELETE FROM contact_topic WHERE contact_id = ?').bind(input.id),
@@ -729,7 +801,8 @@ export class ContactService {
       action: 'contact.topics',
       entityType: 'contact',
       entityId: input.id,
-      after: { topicIds: uniqueIds },
+      before: { topicIds: oldTopicIds, rowVersion: current.row_version },
+      after: { topicIds: uniqueIds, rowVersion: current.row_version + 1 },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -755,6 +828,10 @@ export class ContactService {
   }
 
   async mergePreview(sourceId: number, targetId: number) {
+    return (await this.mergeInspection(sourceId, targetId)).preview;
+  }
+
+  private async mergeInspection(sourceId: number, targetId: number) {
     const repo = new ContactRepository(this.db);
     const source = await repo.findById(sourceId);
     const target = await repo.findById(targetId);
@@ -782,11 +859,17 @@ export class ContactService {
       affiliationCount: affiliationCount?.count ?? 0,
       topicCount: topicCount?.count ?? 0,
     };
+    const relations = await inspectMergeRelations(this.db, 'contact', sourceId, targetId);
     return {
-      ...summary,
-      previewHash: await sha256Hex(JSON.stringify(summary)),
-      sourceName: source.name,
-      targetName: target.name,
+      preview: {
+        ...summary,
+        previewHash: await sha256Hex(JSON.stringify({ summary, relations: relations.signatures })),
+        sourceName: source.name,
+        targetName: target.name,
+      },
+      source,
+      target,
+      relations,
     };
   }
 
@@ -802,7 +885,10 @@ export class ContactService {
     requestId: string;
     ipHash: string | null;
   }) {
-    const preview = await this.mergePreview(input.sourceId, input.targetId);
+    const { preview, source, target, relations } = await this.mergeInspection(
+      input.sourceId,
+      input.targetId,
+    );
     if (
       preview.previewHash !== input.previewHash ||
       preview.sourceRowVersion !== input.rowVersion ||
@@ -810,13 +896,46 @@ export class ContactService {
     ) {
       throw new AppError('STALE_WRITE', '合并预览已过期，请重新预览后再合并');
     }
+    const operationId = crypto.randomUUID();
+    const provenance = {
+      accountId: input.actor.id,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+    };
+    const row = (
+      table: Parameters<typeof mergeRowAudit>[3],
+      action: Parameters<typeof mergeRowAudit>[4],
+      where: string,
+      params: unknown[],
+      overrides: Parameters<typeof mergeRowAudit>[7] = {},
+    ) => mergeRowAudit(this.db, provenance, operationId, table, action, where, params, overrides);
     const statements: D1PreparedStatement[] = [
+      row(
+        'contact_affiliation',
+        'demote',
+        'r.contact_id=? AND r.is_primary=1 AND r.end_date IS NULL',
+        [input.sourceId],
+        { isPrimary: { sql: '0' } },
+      ),
       this.db
         .prepare(
           `UPDATE contact_affiliation SET is_primary = 0
            WHERE contact_id = ? AND is_primary = 1 AND end_date IS NULL`,
         )
         .bind(input.sourceId),
+      row(
+        'contact_affiliation',
+        'remove',
+        "r.contact_id=? AND EXISTS(SELECT 1 FROM contact_affiliation t WHERE t.contact_id=? AND t.organization_unit_id=r.organization_unit_id AND IFNULL(t.start_date,'')=IFNULL(r.start_date,''))",
+        [input.sourceId, input.targetId],
+        {
+          mergedIntoAffiliationId: {
+            sql: "(SELECT t.id FROM contact_affiliation t WHERE t.contact_id=? AND t.organization_unit_id=r.organization_unit_id AND IFNULL(t.start_date,'')=IFNULL(r.start_date,'') ORDER BY t.id LIMIT 1)",
+            params: [input.targetId],
+          },
+        },
+      ),
       this.db
         .prepare(
           `DELETE FROM contact_affiliation WHERE id IN (
@@ -829,9 +948,22 @@ export class ContactService {
            )`,
         )
         .bind(input.targetId, input.sourceId),
+      row('contact_affiliation', 'move', 'r.contact_id=?', [input.sourceId], {
+        contactId: { sql: '?', params: [input.targetId] },
+      }),
       this.db
         .prepare('UPDATE contact_affiliation SET contact_id = ? WHERE contact_id = ?')
         .bind(input.targetId, input.sourceId),
+      row(
+        'contact_topic',
+        'remove',
+        'r.contact_id=? AND EXISTS(SELECT 1 FROM contact_topic t WHERE t.contact_id=? AND t.research_topic_id=r.research_topic_id)',
+        [input.sourceId, input.targetId],
+        {
+          mergedIntoContactId: { sql: '?', params: [input.targetId] },
+          researchTopicId: { sql: 'r.research_topic_id' },
+        },
+      ),
       this.db
         .prepare(
           `DELETE FROM contact_topic WHERE contact_id = ? AND research_topic_id IN (
@@ -839,6 +971,9 @@ export class ContactService {
            )`,
         )
         .bind(input.sourceId, input.targetId),
+      row('contact_topic', 'move', 'r.contact_id=?', [input.sourceId], {
+        contactId: { sql: '?', params: [input.targetId] },
+      }),
       this.db
         .prepare('UPDATE contact_topic SET contact_id = ? WHERE contact_id = ?')
         .bind(input.targetId, input.sourceId),
@@ -868,17 +1003,44 @@ export class ContactService {
         )
         .bind(input.sourceId, input.targetId, input.reason, input.actor.id, input.now),
     );
+    statements.push(
+      row('entity_merge_map', 'create', 'r.id=last_insert_rowid() AND changes()=1', []),
+    );
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'contact.merge',
       entityType: 'contact',
       entityId: input.targetId,
-      before: { sourceId: input.sourceId },
-      after: preview,
+      before: {
+        source: { id: source.id, ...safeSnapshot(source as unknown as Record<string, unknown>) },
+        target: { id: target.id, ...safeSnapshot(target as unknown as Record<string, unknown>) },
+      },
+      after: {
+        source: {
+          id: source.id,
+          ...safeSnapshot(source as unknown as Record<string, unknown>),
+          archivedAt: input.now,
+          archivedByAccountId: input.actor.id,
+          rowVersion: input.rowVersion + 1,
+        },
+        target: {
+          id: target.id,
+          ...safeSnapshot(target as unknown as Record<string, unknown>),
+          rowVersion: input.targetRowVersion + 1,
+        },
+      },
       reason: input.reason,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      metadata: {
+        operationId,
+        affectedEntities: [{ entityType: 'contact', entityId: input.sourceId }],
+      },
+      requireCondition: {
+        sql: `(${relations.condition.sql}) AND EXISTS(SELECT 1 FROM contact WHERE id=? AND archived_at IS NULL) AND EXISTS(SELECT 1 FROM contact WHERE id=? AND archived_at IS NULL)`,
+        params: [...relations.condition.params, input.sourceId, input.targetId],
+      },
       guards: [
         { table: 'contact', id: input.sourceId, expectedRowVersion: input.rowVersion },
         { table: 'contact', id: input.targetId, expectedRowVersion: input.targetRowVersion },

@@ -67,6 +67,42 @@ export const auditLogPublicSchema = z.object({
   requestId: z.string(),
   createdAt: z.string(),
   diffs: z.array(auditFieldDiffSchema),
+  undo: z
+    .object({
+      status: z.enum(['available', 'processed']),
+      auditLogId: z.number().int().positive().nullable(),
+    })
+    .optional(),
 });
 
 export type AuditLogPublic = z.infer<typeof auditLogPublicSchema>;
+
+export const auditTraceSchema = z.object({
+  schemaVersion: z.literal(1),
+  operationId: z.string().min(1).max(200),
+  actor: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('account'), accountId: z.number().int().positive() }),
+    z.object({ kind: z.literal('system'), jobRunId: z.number().int().positive().optional() }),
+  ]),
+  causedByOperationId: z.string().min(1).max(200).optional(),
+  jobRunId: z.number().int().positive().optional(),
+  sourceAuditLogId: z.number().int().positive().optional(),
+  sourceOperationId: z.string().min(1).max(200).optional(),
+  sourceAction: z.string().optional(),
+  outcome: z.enum(['success', 'rejected', 'failed']),
+});
+export type AuditTrace = z.infer<typeof auditTraceSchema>;
+export const auditLogDetailSchema = auditLogPublicSchema.extend({
+  trace: auditTraceSchema.nullable(),
+  snapshots: z.object({ before: z.unknown(), after: z.unknown() }),
+});
+export type AuditLogDetail = z.infer<typeof auditLogDetailSchema>;
+export const auditRelationQuerySchema = z.object({
+  kind: z.enum(['operation', 'entity']).default('operation'),
+  beforeId: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type AuditRelatedLogs = {
+  items: AuditLogPublic[];
+  page: { nextBeforeId: number | null; limit: number };
+};

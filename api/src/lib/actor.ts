@@ -2,6 +2,30 @@ import { AppError } from './errors';
 import { AccountRepository, type AccountRow } from '../db/repositories/account.repository';
 import { clientIp } from './origin';
 import { hashIp } from './crypto';
+import { nowUtc } from './constants';
+
+export type RequestOperationContext = {
+  actorAccountId: number;
+  requestId: string;
+  ipHash: string;
+  now: string;
+  operationId: string;
+};
+
+export async function requestOperationContext(
+  request: Request,
+  env: IpPepperEnv,
+  actorAccountId: number,
+  requestId: string,
+): Promise<RequestOperationContext> {
+  return {
+    actorAccountId,
+    requestId,
+    ipHash: await requestIpHash(request, env),
+    now: nowUtc(),
+    operationId: crypto.randomUUID(),
+  };
+}
 
 export type IpPepperEnv = { IP_HASH_PEPPER?: string; ENVIRONMENT?: string };
 

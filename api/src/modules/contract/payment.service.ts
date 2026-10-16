@@ -1,3 +1,5 @@
+import { contractChildAudit } from '../../db/transaction/contract-audit';
+import { auditInputDigest } from '../../lib/audit-digest';
 import { formatYuan, type InstallmentViewStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import {
@@ -7,7 +9,11 @@ import {
   contractReceivableTargetCents,
 } from '../../lib/payment-sql';
 import { shanghaiToday } from '../../lib/payment-status';
-import { auditStatement, guardedAuditStatement } from '../../db/transaction/audit-and-settings';
+import {
+  auditStatement,
+  guardedAuditStatement,
+  auditObjectSql,
+} from '../../db/transaction/audit-and-settings';
 import {
   isGuardedAuditFailure,
   isUniqueConstraintFailure,
@@ -95,11 +101,97 @@ export function toPublicReceipt(row: ReceiptRow) {
   };
 }
 
+const RECEIPT_AUDIT_COLUMNS = {
+  id: 'id',
+  paymentInstallmentId: 'payment_installment_id',
+  receivedDate: 'received_date',
+  amountCents: 'amount_cents',
+  method: 'method',
+  referenceNo: 'reference_no',
+  remark: 'remark',
+  reversalOfReceiptId: 'reversal_of_receipt_id',
+  voidedAt: 'voided_at',
+  voidReason: 'void_reason',
+  createdAt: 'created_at',
+};
+function receiptStoredSnapshot() {
+  return auditObjectSql({
+    ...Object.fromEntries(
+      Object.entries(RECEIPT_AUDIT_COLUMNS).map(([key, column]) => [key, { sql: `r.${column}` }]),
+    ),
+    contractId: { sql: 'i.contract_id' },
+  });
+}
+function installmentSnapshot(row: InstallmentRow) {
+  return {
+    installmentId: row.id,
+    contractId: row.contract_id,
+    seqNo: row.seq_no,
+    name: row.name,
+    dueDate: row.due_date,
+    amountCents: row.amount_cents,
+    conditionText: row.condition_text,
+    cancelledAt: row.cancelled_at,
+    cancelReason: row.cancel_reason,
+    rowVersion: row.row_version,
+    cancelledByAccountId: row.cancelled_by_account_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+function installmentStoredSnapshot(
+  overrides: Record<string, { sql: string; params?: unknown[] }> = {},
+) {
+  return auditObjectSql({
+    ...Object.fromEntries(
+      Object.entries({
+        installmentId: 'id',
+        contractId: 'contract_id',
+        seqNo: 'seq_no',
+        name: 'name',
+        dueDate: 'due_date',
+        amountCents: 'amount_cents',
+        conditionText: 'condition_text',
+        cancelledAt: 'cancelled_at',
+        cancelReason: 'cancel_reason',
+        rowVersion: 'row_version',
+        cancelledByAccountId: 'cancelled_by_account_id',
+        createdAt: 'created_at',
+        updatedAt: 'updated_at',
+      }).map(([key, column]) => [key, { sql: `i.${column}` }]),
+    ),
+    ...overrides,
+  });
+}
+
 export class PaymentService {
   constructor(private readonly db: D1Database) {}
 
   private repo(): PaymentRepository {
     return new PaymentRepository(this.db);
+  }
+
+  private planAudit(
+    input: ServiceBase,
+    operationId: string,
+    action: 'create' | 'remove',
+    where: string,
+    params: unknown[],
+  ) {
+    return contractChildAudit(
+      this.db,
+      {
+        accountId: input.actor.id,
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        createdAt: input.now,
+      },
+      operationId,
+      'payment_installment',
+      action,
+      where,
+      params,
+    );
   }
 
   async listInstallments(contractId: number, nowIso: string) {
@@ -186,12 +278,28 @@ export class PaymentService {
       action: 'payment_plan.ensure_default',
       entityType: 'contract',
       entityId: contract.id,
-      after: { seqNo, amountCents: receivableTarget, dueDate },
+      before: { rowVersion: contract.row_version },
+      after: { rowVersion: contract.row_version + 1 },
+      requireCondition: {
+        sql: "NOT EXISTS(SELECT 1 FROM payment_installment WHERE contract_id=? AND cancelled_at IS NULL) AND EXISTS(SELECT 1 FROM contract WHERE id=? AND archived_at IS NULL AND status NOT IN ('cancelled','completed'))",
+        params: [contract.id, contract.id],
+      },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
       guards: [{ table: 'contract', id: contract.id, expectedRowVersion: contract.row_version }],
     });
+    statements.splice(
+      1,
+      0,
+      this.planAudit(
+        input,
+        statement.operationId,
+        'create',
+        'r.id=last_insert_rowid() AND changes()=1',
+        [],
+      ),
+    );
     statements.unshift(this.db.prepare(statement.sql).bind(...statement.params));
     try {
       await this.db.batch(statements);
@@ -262,7 +370,9 @@ export class PaymentService {
         `未取消各期合计 ${formatYuan(total)}，合同金额 ${formatYuan(receivableTarget)}，两边必须一致。请调整各期金额后再保存。`,
       );
     }
+    const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [
+      this.planAudit(input, operationId, 'remove', 'r.contract_id=?', [contract.id]),
       this.db
         .prepare('DELETE FROM payment_installment WHERE contract_id = ?')
         .bind(input.contractId),
@@ -285,6 +395,15 @@ export class PaymentService {
             input.now,
           ),
       );
+      statements.push(
+        this.planAudit(
+          input,
+          operationId,
+          'create',
+          'r.id=last_insert_rowid() AND changes()=1',
+          [],
+        ),
+      );
     }
     statements.push(
       this.db
@@ -298,7 +417,13 @@ export class PaymentService {
       action: 'payment_plan.replace',
       entityType: 'contract',
       entityId: contract.id,
-      after: { count: input.items.length, total },
+      before: { rowVersion: contract.row_version },
+      after: { rowVersion: contract.row_version + 1 },
+      metadata: { operationId },
+      requireCondition: {
+        sql: "EXISTS(SELECT 1 FROM contract WHERE id=? AND status='draft' AND archived_at IS NULL)",
+        params: [contract.id],
+      },
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -325,32 +450,31 @@ export class PaymentService {
     },
   ) {
     const current = await this.loadMutableInstallment(input.installmentId, input.rowVersion);
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE payment_installment SET due_date = ?, updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ?`,
       )
-      .bind(input.dueDate, input.now, current.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const statement = auditStatement({
+      .bind(input.dueDate, input.now, current.id, input.rowVersion);
+    const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'payment_plan.adjust_due',
       entityType: 'payment_installment',
       entityId: current.id,
-      before: { dueDate: current.due_date },
-      after: { dueDate: input.dueDate },
+      before: installmentSnapshot(current),
+      after: installmentStoredSnapshot(),
       reason: input.reason,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN payment_installment i ON i.id = ?',
+        params: [current.id],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.getInstallment(current.id, input.now);
   }
 
@@ -422,15 +546,25 @@ export class PaymentService {
       action: 'payment_plan.cancel_installment',
       entityType: 'payment_installment',
       entityId: id,
-      before: { cancelled: false },
-      after: { cancelled: true },
+      before: installmentStoredSnapshot(),
+      after: installmentStoredSnapshot({
+        cancelledAt: { sql: '?', params: [now] },
+        cancelledByAccountId: { sql: '?', params: [actorId] },
+        cancelReason: { sql: '?', params: [reason] },
+        updatedAt: { sql: '?', params: [now] },
+        rowVersion: { sql: 'i.row_version+1' },
+      }),
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN payment_installment i ON i.id=?',
+        params: [id],
+      },
       reason,
       requestId,
       ipHash,
       createdAt: now,
       guards: [{ table: 'payment_installment', id, expectedRowVersion: rowVersion }],
       requireCondition: {
-        sql: `COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
+        sql: `i.cancelled_at IS NULL AND EXISTS(SELECT 1 FROM contract c WHERE c.id=i.contract_id AND (c.status IN ('draft','cancelled') OR (SELECT COALESCE(SUM(amount_cents),0) FROM payment_installment WHERE contract_id=c.id AND cancelled_at IS NULL)-i.amount_cents=${CONTRACT_RECEIVABLE_TARGET_SQL})) AND COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
           WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0) = 0`,
         params: [id],
       },
@@ -475,32 +609,35 @@ export class PaymentService {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
     await this.assertSignedPlanTotal(current.contract_id, current.amount_cents);
-    const result = await this.db
+    const update = this.db
       .prepare(
         `UPDATE payment_installment SET cancelled_at = NULL, cancelled_by_account_id = NULL, cancel_reason = NULL,
            updated_at = ?, row_version = row_version + 1
          WHERE id = ? AND row_version = ? AND cancelled_at IS NOT NULL`,
       )
-      .bind(input.now, current.id, input.rowVersion)
-      .run();
-    if ((result.meta.changes ?? 0) === 0) {
-      throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
-    }
-    const statement = auditStatement({
+      .bind(input.now, current.id, input.rowVersion);
+    const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'payment_plan.restore_installment',
       entityType: 'payment_installment',
       entityId: current.id,
-      before: { cancelled: true },
-      after: { cancelled: false },
+      before: installmentSnapshot(current),
+      after: installmentStoredSnapshot(),
+      reason: null,
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
+      guards: [],
+      requireCondition: {
+        sql: `changes()=1 AND EXISTS(SELECT 1 FROM contract c WHERE c.id=i.contract_id AND (c.status IN ('draft','cancelled') OR (SELECT COALESCE(SUM(amount_cents),0) FROM payment_installment WHERE contract_id=c.id AND cancelled_at IS NULL)=${CONTRACT_RECEIVABLE_TARGET_SQL}))`,
+        params: [],
+      },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN payment_installment i ON i.id = ?',
+        params: [current.id],
+      },
     });
-    await this.db
-      .prepare(statement.sql)
-      .bind(...statement.params)
-      .run();
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
     return this.getInstallment(current.id, input.now);
   }
 
@@ -622,29 +759,35 @@ export class PaymentService {
     // The in-batch guard recomputes headroom AND re-checks that the installment
     // is still active, so neither a concurrent overshoot nor a concurrent
     // cancellation can be committed under a receipt.
-    const guardSql = `INSERT INTO audit_log (
-        account_id, action, entity_type, entity_id, before_json, after_json, request_id, created_at
-      ) SELECT ?, CASE WHEN (
-          COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r
-            WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0) <= ?
-          AND (SELECT cancelled_at FROM payment_installment WHERE id = ?) IS NULL
-          AND (SELECT ${EFFECTIVE_CONTRACT_RECEIVED_SQL} <= ${CONTRACT_RECEIVABLE_TARGET_SQL}
-               FROM contract c WHERE c.id = ?)
-        ) THEN 'payment_receipt.create' ELSE NULL END,
-        'payment_receipt', NULL, ?, ?, ?, ?`;
-    const guard = this.db
-      .prepare(guardSql)
-      .bind(
-        input.actor.id,
-        current.id,
-        current.amount_cents,
-        current.id,
-        current.contract_id,
-        JSON.stringify({ amountCents, idempotencyKey: input.idempotencyKey }),
-        JSON.stringify({ receivedDate, method }),
-        input.requestId,
-        input.now,
-      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'payment_receipt.create',
+      entityType: 'payment_receipt',
+      entityId: { sql: 'r.id', params: [] },
+      after: receiptStoredSnapshot(),
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      metadata: {
+        idempotency: {
+          key: input.idempotencyKey,
+          scope: `payment_installment:${current.id}`,
+          inputDigest: await auditInputDigest(requestPayload),
+        },
+      },
+      guards: [],
+      requireCondition: {
+        sql: `changes() = 1 AND COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r WHERE r.payment_installment_id = ? AND ${EFFECTIVE_RECEIPT_WHERE_CLAUSE}), 0) <= ?
+          AND EXISTS (SELECT 1 FROM payment_installment WHERE id = ? AND cancelled_at IS NULL)
+          AND (SELECT ${EFFECTIVE_CONTRACT_RECEIVED_SQL} <= ${CONTRACT_RECEIVABLE_TARGET_SQL} FROM contract c WHERE c.id = ?)`,
+        params: [current.id, current.amount_cents, current.id, current.contract_id],
+      },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN payment_receipt r ON r.id = last_insert_rowid() LEFT JOIN payment_installment i ON i.id = r.payment_installment_id',
+        params: [],
+      },
+    });
+    const guard = this.db.prepare(audit.sql).bind(...audit.params);
     try {
       await this.db.batch([insert, guard]);
     } catch (error) {
@@ -703,28 +846,25 @@ export class PaymentService {
            )`,
       )
       .bind(input.now, input.actor.id, input.reason.trim(), receipt.id);
-    const guardAudit = this.db
-      .prepare(
-        `INSERT INTO audit_log (
-           account_id, action, entity_type, entity_id, before_json, after_json, reason, request_id, ip_hash, created_at
-         ) SELECT ?, CASE WHEN EXISTS (
-             SELECT 1 FROM payment_receipt WHERE id = ? AND voided_at = ? AND voided_by_account_id = ?
-           ) THEN 'payment_receipt.void' ELSE NULL END,
-           'payment_receipt', ?, ?, ?, ?, ?, ?, ?`,
-      )
-      .bind(
-        input.actor.id,
-        receipt.id,
-        input.now,
-        input.actor.id,
-        receipt.id,
-        JSON.stringify({ amountCents: receipt.amount_cents, voided: false }),
-        JSON.stringify({ voided: true }),
-        input.reason,
-        input.requestId,
-        input.ipHash,
-        input.now,
-      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'payment_receipt.void',
+      entityType: 'payment_receipt',
+      entityId: receipt.id,
+      before: toPublicReceipt(receipt),
+      after: receiptStoredSnapshot(),
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN payment_receipt r ON r.id = ? LEFT JOIN payment_installment i ON i.id = r.payment_installment_id',
+        params: [receipt.id],
+      },
+    });
+    const guardAudit = this.db.prepare(audit.sql).bind(...audit.params);
     try {
       await this.db.batch([update, guardAudit]);
     } catch (error) {
@@ -770,7 +910,8 @@ export class PaymentService {
         `INSERT INTO payment_receipt (payment_installment_id, received_date, amount_cents, method,
            reference_no, remark, reversal_of_receipt_id, created_by_account_id, created_at)
          SELECT payment_installment_id, ?, amount_cents, method, reference_no, ?, ?, ?, ?
-         FROM payment_receipt WHERE id = ?`,
+         FROM payment_receipt source WHERE source.id = ? AND source.voided_at IS NULL AND source.reversal_of_receipt_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM payment_receipt rev WHERE rev.reversal_of_receipt_id = source.id AND rev.voided_at IS NULL)`,
       )
       .bind(
         input.receivedDate,
@@ -780,31 +921,26 @@ export class PaymentService {
         input.now,
         original.id,
       );
-    // Explicit existence+state guard: payment_receipt has no row_version column.
-    const explicitAudit = this.db
-      .prepare(
-        `INSERT INTO audit_log (
-           account_id, action, entity_type, entity_id, before_json, after_json, reason, request_id, ip_hash, created_at
-         ) SELECT ?, CASE WHEN EXISTS (
-             SELECT 1 FROM payment_receipt WHERE id = ? AND voided_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM payment_receipt rev WHERE rev.reversal_of_receipt_id = payment_receipt.id AND rev.voided_at IS NULL)
-           ) THEN ? ELSE NULL END,
-           'payment_receipt', ?, ?, ?, ?, ?, ?, ?`,
-      )
-      .bind(
-        input.actor.id,
-        original.id,
-        'payment_receipt.reverse',
-        original.id,
-        JSON.stringify({ amountCents: original.amount_cents }),
-        JSON.stringify({ reversed: true }),
-        input.reason,
-        input.requestId,
-        input.ipHash,
-        input.now,
-      );
+    const audit = guardedAuditStatement({
+      accountId: input.actor.id,
+      action: 'payment_receipt.reverse',
+      entityType: 'payment_receipt',
+      entityId: { sql: 'r.id', params: [] },
+      after: receiptStoredSnapshot(),
+      reason: input.reason,
+      requestId: input.requestId,
+      ipHash: input.ipHash,
+      createdAt: input.now,
+      guards: [],
+      requireCondition: { sql: 'changes() = 1', params: [] },
+      rowSource: {
+        sql: 'FROM (SELECT 1) seed LEFT JOIN payment_receipt r ON r.id = last_insert_rowid() LEFT JOIN payment_installment i ON i.id = r.payment_installment_id',
+        params: [],
+      },
+    });
+    const explicitAudit = this.db.prepare(audit.sql).bind(...audit.params);
     try {
-      await this.db.batch([explicitAudit, reversalInsert]);
+      await this.db.batch([reversalInsert, explicitAudit]);
     } catch (error) {
       if (
         isGuardedAuditFailure(error) ||
