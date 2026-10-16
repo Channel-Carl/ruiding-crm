@@ -47,3 +47,4 @@ export * from './lib/landed-cost';
 export * from './lib/audit-format';
 export * from './lib/audit-metadata';
 export * from './schemas/contract-undo';
+export * from './schemas/relations';

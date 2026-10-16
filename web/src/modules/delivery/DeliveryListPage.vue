@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { ref, onMounted, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -172,6 +173,7 @@ onMounted(() => {
       <el-table-column prop="created_at" label="创建时间" width="150">
         <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
       </el-table-column>
+    <RelatedQueryColumn entity-type="delivery_order" />
     </el-table>
 
     <!-- 分页 -->

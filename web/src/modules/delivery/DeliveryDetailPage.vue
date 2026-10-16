@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, ref, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -355,6 +356,7 @@ onMounted(() => {
               <span v-else class="mono" style="color: #9ca3af">—</span>
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="delivery_item" />
         </el-table>
       </div>
 

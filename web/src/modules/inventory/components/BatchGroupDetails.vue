@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../../components/RelatedQueryColumn.vue';
 import { ref } from 'vue';
 import type { InventoryBatchPublic } from '@ruiding/shared';
 import {
@@ -82,6 +83,7 @@ function onBatchExpand(_batch: InventoryBatchPublic, expanded: InventoryBatchPub
           <el-button link type="primary" @click="$emit('verify', row.id)">核对流水</el-button>
         </template>
       </el-table-column>
+    <RelatedQueryColumn entity-type="inventory_batch" />
     </el-table>
   </div>
 </template>

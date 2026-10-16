@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
@@ -594,6 +595,7 @@ async function onCreate() {
                 </el-link>
               </template>
             </el-table-column>
+          <RelatedQueryColumn entity-type="opportunity" />
           </el-table>
           <div class="pager">
             <el-pagination

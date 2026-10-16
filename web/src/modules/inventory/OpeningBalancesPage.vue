@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -287,6 +288,7 @@ onMounted(() => {
             </el-link>
           </template>
         </el-table-column>
+      <RelatedQueryColumn entity-type="inventory_opening_balance" />
       </el-table>
 
       <div class="pagination-row">

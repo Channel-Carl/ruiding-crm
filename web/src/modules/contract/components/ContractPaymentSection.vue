@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../../components/RelatedQueryColumn.vue';
 import { computed, ref } from 'vue';
 import { Money } from '@element-plus/icons-vue';
 import type { InstallmentWithDerived, PaymentMethod, ReceiptPublic } from '@ruiding/shared';
@@ -127,6 +128,7 @@ defineExpose({
       <el-table-column label="性质" min-width="100">
         <template #default="{ row }">{{ receiptNature(row) }}</template>
       </el-table-column>
+    <RelatedQueryColumn entity-type="payment_receipt" />
     </el-table>
     <p v-else class="empty-copy">暂无到款记录</p>
     <div v-if="canRegister" class="panel-actions">

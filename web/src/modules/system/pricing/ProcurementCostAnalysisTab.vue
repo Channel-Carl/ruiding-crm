@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../../components/RelatedQueryColumn.vue';
+import { useAuthStore } from '../../../stores/auth';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
@@ -22,6 +24,7 @@ import MotionReveal from '../../../components/MotionReveal.vue';
 
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
 
 // Filters state
 const productsList = ref<ProductPublic[]>([]);
@@ -1211,6 +1214,7 @@ watch(
                 </el-button>
               </template>
             </el-table-column>
+            <RelatedQueryColumn v-if="auth.canView('procurement')" entity-type="purchase_order" id-field="orderId" />
           </el-table>
 
           <!-- Table Pagination (Matching sales table-pagination-bar) -->

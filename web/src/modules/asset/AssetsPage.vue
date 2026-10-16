@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
@@ -494,6 +495,7 @@ async function onCreate() {
               <span class="mono-num">{{ row.warrantyUntil ?? '未填写' }}</span>
             </template>
           </el-table-column>
+        <RelatedQueryColumn entity-type="asset" />
         </el-table>
         <div v-if="displayItems.length > 0" class="table-foot">
           <span class="table-foot__total">共 {{ totalUnits }} 台设备</span>

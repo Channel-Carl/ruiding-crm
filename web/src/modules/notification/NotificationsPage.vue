@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
@@ -655,6 +656,7 @@ async function goToEntity(item: NotificationPublic) {
                 </div>
               </template>
             </el-table-column>
+          <RelatedQueryColumn entity-type="notification" />
           </el-table>
 
           <!-- Table Footer -->

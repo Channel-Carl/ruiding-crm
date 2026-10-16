@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { ArchiveEntityType, ArchivedRecord } from '@ruiding/shared';
@@ -163,6 +164,7 @@ watch([type, q, page, pageSize], load);
               ></template
             >
           </el-table-column>
+        <RelatedQueryColumn type-field="entityType" id-field="entityId" />
         </el-table>
         <div class="archive-center-page__foot">
           <span>共 {{ total }} 条</span>
