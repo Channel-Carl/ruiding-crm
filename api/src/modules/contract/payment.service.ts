@@ -1,6 +1,6 @@
 import { contractChildAudit } from '../../db/transaction/contract-audit';
 import { auditInputDigest } from '../../lib/audit-digest';
-import { formatYuan, type InstallmentViewStatus } from '@ruiding/shared';
+import { formatYuan, type ErrorCode, type InstallmentViewStatus } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import {
   CONTRACT_RECEIVABLE_TARGET_SQL,
@@ -9,11 +9,7 @@ import {
   contractReceivableTargetCents,
 } from '../../lib/payment-sql';
 import { shanghaiToday } from '../../lib/payment-status';
-import {
-  auditStatement,
-  guardedAuditStatement,
-  auditObjectSql,
-} from '../../db/transaction/audit-and-settings';
+import { guardedAuditStatement, auditObjectSql } from '../../db/transaction/audit-and-settings';
 import {
   isGuardedAuditFailure,
   isUniqueConstraintFailure,
@@ -23,6 +19,7 @@ import type { AccountRow } from '../../db/repositories/account.repository';
 import {
   deriveStatus,
   PaymentRepository,
+  RECEIPT_MUTABLE_CONTRACT_SQL,
   type InstallmentRow,
   type ReceiptRow,
 } from '../../db/repositories/payment.repository';
@@ -820,40 +817,135 @@ export class PaymentService {
     return toPublicReceipt(receiptRow!);
   }
 
-  async voidReceipt(input: ServiceBase & { receiptId: number; reason: string }) {
-    const repo = this.repo();
-    const receipt = await repo.findReceipt(input.receiptId);
+  async receiptChangeBlockers(receiptId: number) {
+    const receipt = await this.repo().findReceipt(receiptId);
     if (!receipt) throw new AppError('NOT_FOUND', '找不到这笔到款，请刷新后再试');
-    if (receipt.voided_at !== null) {
+    const state = await this.db
+      .prepare(
+        `SELECT c.id,c.status,c.archived_at,
+      ${RECEIPT_MUTABLE_CONTRACT_SQL} AS mutable
+      FROM payment_receipt r JOIN payment_installment i ON i.id=r.payment_installment_id
+      JOIN contract c ON c.id=i.contract_id WHERE r.id=?`,
+      )
+      .bind(receiptId)
+      .first<{ id: number; status: string; archived_at: string | null; mutable: number }>();
+    if (!state) throw new AppError('NOT_FOUND', '找不到这笔到款所属的合同');
+    const blockers: Array<{ code: ErrorCode; message: string }> = [];
+    if (receipt.reversal_of_receipt_id !== null)
+      blockers.push({
+        code: 'PAYMENT_REVERSAL_INVALID',
+        message: '这是冲正记录，不能再作废或冲正；如需补款请重新登记到款。',
+      });
+    if (receipt.voided_at !== null)
+      blockers.push({
+        code: 'PAYMENT_RECEIPT_ALREADY_VOIDED',
+        message: '这笔到款已经作废，请刷新后查看。',
+      });
+    if (await this.repo().hasActiveReversal(receiptId))
+      blockers.push({
+        code: 'PAYMENT_REVERSAL_DUPLICATE',
+        message: '这笔到款已有有效冲正，不能再作废或冲正。',
+      });
+    if (!state.mutable)
+      blockers.push({
+        code: 'CONTRACT_TERMINAL_EDIT_FORBIDDEN',
+        message: state.archived_at
+          ? '合同已归档，请先恢复归档后重新检查。'
+          : state.status === 'completed'
+            ? '合同已经完成，请先撤销当前合同完成操作后重新检查到款。'
+            : '合同当前状态不允许变更到款。',
+      });
+    return { receipt, contractId: state.id, blockers };
+  }
+
+  async voidReceipt(
+    input: ServiceBase & {
+      receiptId: number;
+      reason: string;
+      undo?: {
+        sourceId: number;
+        sourceOperationId: string;
+        sourceBefore: string | null;
+        sourceAfter: string;
+        rowVersion: number;
+        idempotencyKey: string;
+        inputDigest: string;
+      };
+    },
+  ) {
+    const { receipt, contractId, blockers } = await this.receiptChangeBlockers(input.receiptId);
+    if (blockers.length)
       throw new AppError(
-        'PAYMENT_RECEIPT_ALREADY_VOIDED',
-        '这笔到款已经作废，不用再作废。请刷新后查看当前记录。',
+        blockers[0]!.code === 'PAYMENT_REVERSAL_DUPLICATE'
+          ? 'PAYMENT_REVERSAL_INVALID'
+          : blockers[0]!.code,
+        blockers.map((b) => b.message).join('；'),
       );
-    }
-    if (await repo.hasActiveReversal(receipt.id)) {
-      throw new AppError(
-        'PAYMENT_REVERSAL_INVALID',
-        '这笔到款已经冲过，不能再作废。请刷新后查看当前记录。',
-      );
-    }
+    const undo = input.undo;
+    const undoCondition = undo
+      ? `AND EXISTS(SELECT 1 FROM account WHERE id=? AND is_admin=1 AND is_active=1)
+      AND EXISTS(SELECT 1 FROM payment_installment i JOIN contract c ON c.id=i.contract_id WHERE i.id=r.payment_installment_id AND c.row_version=?)
+      AND EXISTS(SELECT 1 FROM audit_log WHERE id=? AND action='payment_receipt.create' AND entity_type='payment_receipt'
+        AND entity_id=r.id AND before_json IS ? AND after_json=?
+        AND account_id=json_extract(after_json,'$._audit.actor.accountId')
+        AND request_id=json_extract(after_json,'$._audit.requestId')
+        AND r.payment_installment_id=json_extract(after_json,'$.paymentInstallmentId')
+        AND r.received_date=json_extract(after_json,'$.receivedDate') AND r.amount_cents=json_extract(after_json,'$.amountCents')
+        AND r.method=json_extract(after_json,'$.method') AND r.reference_no IS json_extract(after_json,'$.referenceNo')
+        AND r.remark IS json_extract(after_json,'$.remark') AND r.created_at=json_extract(after_json,'$.createdAt')
+        AND EXISTS(SELECT 1 FROM payment_installment i WHERE i.id=r.payment_installment_id AND i.contract_id=json_extract(after_json,'$.contractId')))
+      AND NOT EXISTS(SELECT 1 FROM audit_log WHERE action='payment_receipt.void' AND json_valid(after_json)
+        AND json_extract(after_json,'$._audit.idempotency.scope')='payment_receipt.void'
+        AND json_extract(after_json,'$._audit.idempotency.key')=?)`
+      : '';
     const update = this.db
       .prepare(
-        `UPDATE payment_receipt SET voided_at = ?, voided_by_account_id = ?, void_reason = ?
-         WHERE id = ? AND voided_at IS NULL
+        `UPDATE payment_receipt AS r SET voided_at = ?, voided_by_account_id = ?, void_reason = ?
+         WHERE r.id = ? AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+           AND ${RECEIPT_MUTABLE_CONTRACT_SQL}
            AND NOT EXISTS (
              SELECT 1 FROM payment_receipt rev
-             WHERE rev.reversal_of_receipt_id = payment_receipt.id AND rev.voided_at IS NULL
-           )`,
+             WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL
+           ) ${undoCondition}`,
       )
-      .bind(input.now, input.actor.id, input.reason.trim(), receipt.id);
+      .bind(
+        input.now,
+        input.actor.id,
+        input.reason.trim(),
+        receipt.id,
+        ...(undo
+          ? [
+              input.actor.id,
+              undo.rowVersion,
+              undo.sourceId,
+              undo.sourceBefore,
+              undo.sourceAfter,
+              undo.idempotencyKey,
+            ]
+          : []),
+      );
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
       action: 'payment_receipt.void',
       entityType: 'payment_receipt',
       entityId: receipt.id,
-      before: toPublicReceipt(receipt),
+      before: { ...toPublicReceipt(receipt), contractId },
       after: receiptStoredSnapshot(),
       reason: input.reason,
+      ...(undo
+        ? {
+            metadata: {
+              sourceAuditLogId: undo.sourceId,
+              sourceOperationId: undo.sourceOperationId,
+              sourceAction: 'payment_receipt.create',
+              idempotency: {
+                key: undo.idempotencyKey,
+                scope: 'payment_receipt.void',
+                inputDigest: undo.inputDigest,
+              },
+            },
+          }
+        : {}),
       requestId: input.requestId,
       ipHash: input.ipHash,
       createdAt: input.now,
@@ -883,24 +975,14 @@ export class PaymentService {
       reason: string;
     },
   ) {
-    const repo = this.repo();
-    const original = await repo.findReceipt(input.receiptId);
-    if (!original) throw new AppError('NOT_FOUND', '找不到原来的到款记录，请刷新后再试');
-    if (original.reversal_of_receipt_id !== null) {
+    const { receipt: original, blockers } = await this.receiptChangeBlockers(input.receiptId);
+    if (blockers.length)
       throw new AppError(
-        'PAYMENT_REVERSAL_INVALID',
-        '这是冲正记录，不能再冲一次。如需改回，请重新登记到款。',
+        blockers[0]!.code === 'PAYMENT_RECEIPT_ALREADY_VOIDED'
+          ? 'PAYMENT_RECEIPT_IMMUTABLE'
+          : blockers[0]!.code,
+        blockers.map((b) => b.message).join('；'),
       );
-    }
-    if (original.voided_at !== null) {
-      throw new AppError('PAYMENT_RECEIPT_IMMUTABLE', '这笔到款已经作废，不能再冲。请刷新后查看。');
-    }
-    if (await repo.hasActiveReversal(original.id)) {
-      throw new AppError(
-        'PAYMENT_REVERSAL_DUPLICATE',
-        '这笔到款已经冲过，不能再冲一次。请刷新后查看。',
-      );
-    }
     const today = shanghaiToday(input.now);
     if (input.receivedDate > today) {
       throw new AppError('PAYMENT_FUTURE_DATE_INVALID', '冲正日期不能选今天之后，请改成今天或更早');
@@ -910,8 +992,9 @@ export class PaymentService {
         `INSERT INTO payment_receipt (payment_installment_id, received_date, amount_cents, method,
            reference_no, remark, reversal_of_receipt_id, created_by_account_id, created_at)
          SELECT payment_installment_id, ?, amount_cents, method, reference_no, ?, ?, ?, ?
-         FROM payment_receipt source WHERE source.id = ? AND source.voided_at IS NULL AND source.reversal_of_receipt_id IS NULL
-           AND NOT EXISTS (SELECT 1 FROM payment_receipt rev WHERE rev.reversal_of_receipt_id = source.id AND rev.voided_at IS NULL)`,
+         FROM payment_receipt r WHERE r.id = ? AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL
+           AND ${RECEIPT_MUTABLE_CONTRACT_SQL}
+           AND NOT EXISTS (SELECT 1 FROM payment_receipt rev WHERE rev.reversal_of_receipt_id = r.id AND rev.voided_at IS NULL)`,
       )
       .bind(
         input.receivedDate,

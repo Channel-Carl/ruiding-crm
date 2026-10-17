@@ -10,6 +10,7 @@ import {
 import { runGuardedBatch } from '../transaction/guarded-batch';
 import { beijingToday, calculateLandedCosts, normalizeSerialNo } from '@ruiding/shared';
 import type {
+  AuditMetadata,
   CreateGoodsReceiptInput,
   CreatePurchaseOrderInput,
   PurchaseOrderQuery,
@@ -19,7 +20,33 @@ import type {
 import { AppError } from '../../lib/errors';
 import { escapeLike } from '../../lib/query';
 import { autoLockBatchForPendingContracts } from '../../lib/allocation-sql';
+import { EFFECTIVE_DELIVERY_ORDER_WHERE } from '../../lib/delivery-sql';
 import { isGuardedAuditFailure, isUniqueConstraintFailure } from '../transaction/guarded-batch';
+
+/** Write context for procurement operations; the ip hash is absent for audit-log undo. */
+export type ProcurementWriteContext = {
+  actorAccountId: number;
+  requestId: string;
+  ipHash: string | null;
+  now: string;
+  operationId: string;
+};
+
+/** Undo provenance attached to a reversal requested from the operation record. */
+export type GoodsReceiptReverseUndo = {
+  sourceId: number;
+  sourceOperationId: string;
+  sourceBefore: string | null;
+  sourceAfter: string;
+  inputDigest: string;
+};
+
+type ReceiptDependencyPredicate = {
+  code: string;
+  message: string;
+  sql: string;
+  params: unknown[];
+};
 
 export interface PurchaseOrderRow {
   id: number;
@@ -156,17 +183,21 @@ export class ProcurementRepository {
     action: string;
     key: string;
     fingerprint: string;
+    inputDigestOverride?: string;
     resultNo?: string;
     actorId: number;
     entityType: string;
     entityId: AuditEntityId;
     now: string;
-    context: RequestOperationContext;
+    context: ProcurementWriteContext;
     additionalConditionSql?: string;
     additionalConditionParams?: unknown[];
     reason?: string;
     before?: unknown;
     after?: Record<string, unknown>;
+    metadataExtra?: Partial<
+      Pick<AuditMetadata, 'sourceAuditLogId' | 'sourceOperationId' | 'sourceAction'>
+    >;
   }): D1PreparedStatement {
     const audit = guardedAuditStatement({
       accountId: input.context.actorAccountId,
@@ -181,7 +212,12 @@ export class ProcurementRepository {
       createdAt: input.context.now,
       metadata: {
         operationId: input.context.operationId,
-        idempotency: { key: input.key, scope: input.action, inputDigest: input.fingerprint },
+        ...(input.metadataExtra ?? {}),
+        idempotency: {
+          key: input.key,
+          scope: input.action,
+          inputDigest: input.inputDigestOverride ?? input.fingerprint,
+        },
       },
       guards: [],
       requireCondition: {
@@ -591,7 +627,16 @@ export class ProcurementRepository {
               JOIN goods_receipt gr ON gr.id=gri.goods_receipt_id
               WHERE gri.purchase_order_item_id=json_extract(expected.value,'$.id') AND gr.status='confirmed'
             ),0))`,
-        params: [id, input.rowVersion, JSON.stringify(existingItems.results.map(item => ({ id: item.id, receivedQuantity: item.received_quantity })))],
+        params: [
+          id,
+          input.rowVersion,
+          JSON.stringify(
+            existingItems.results.map((item) => ({
+              id: item.id,
+              receivedQuantity: item.received_quantity,
+            })),
+          ),
+        ],
       },
     });
     const statements: D1PreparedStatement[] = [this.db.prepare(audit.sql).bind(...audit.params)];
@@ -1855,39 +1900,8 @@ export class ProcurementRepository {
     await this.finishReceiptAllocation(receiptId, context.operationId, context);
   }
 
-  async reverseGoodsReceipt(
-    receiptId: number,
-    input: ReverseGoodsReceiptInput,
-    context: RequestOperationContext,
-  ): Promise<void> {
-    const actorId = context.actorAccountId;
-    const action = 'goods_receipt.reverse';
-    const fingerprint = await auditInputDigest({
-      receiptId,
-      reason: input.reason,
-      rowVersion: input.rowVersion,
-    });
-    const replay = await this.findIdempotencyRecord(action, input.idempotencyKey);
-    if (replay) {
-      await this.assertIdempotencyReplay(replay, fingerprint);
-      return;
-    }
-    const receipt = await this.db
-      .prepare(
-        `SELECT gr.*, po.status AS po_status
-       FROM goods_receipt gr JOIN purchase_order po ON po.id = gr.purchase_order_id
-       WHERE gr.id = ?`,
-      )
-      .bind(receiptId)
-      .first<any>();
-    if (!receipt) throw new AppError('NOT_FOUND', '收货单不存在');
-    if (receipt.status !== 'confirmed') {
-      throw new AppError('GOODS_RECEIPT_STATUS_INVALID', '只有已确认的收货单可以冲销');
-    }
-    if (receipt.row_version !== input.rowVersion) {
-      throw new AppError('STALE_WRITE', '收货单已被其他人修改，请刷新后重试');
-    }
-
+  /** Inventory identities one confirmed receipt created; shared by precheck and batch guard. */
+  private async receiptInventoryIdentities(receiptId: number) {
     const serialItems =
       (
         await this.db
@@ -1921,34 +1935,142 @@ export class ProcurementRepository {
             received_quantity: number;
           }>()
       ).results ?? [];
-    const serialIds = serialItems.map((item) => item.id);
-    const batchIds = batchRows.map((batch) => batch.id);
-    const serialPlaceholders = 'SELECT value FROM json_each(?)';
-    const batchPlaceholders = 'SELECT value FROM json_each(?)';
-    const dependency = await this.db
+    return {
+      serialItems,
+      batchRows,
+      serialIds: serialItems.map((item) => item.id),
+      batchIds: batchRows.map((batch) => batch.id),
+    };
+  }
+
+  /**
+   * Direct, still-effective downstream facts of one receipt's inventory. A delivery is only
+   * effective when its order is live, so an already-reversed delivery no longer blocks; the
+   * receipt's own inbound/reversal movements are excluded for the same reason.
+   */
+  private receiptDependencyPredicates(input: {
+    receiptId: number;
+    serialIds: number[];
+    batchIds: number[];
+  }): ReceiptDependencyPredicate[] {
+    const serialJson = JSON.stringify(input.serialIds);
+    const batchJson = JSON.stringify(input.batchIds);
+    return [
+      {
+        code: 'RECEIPT_EFFECTIVE_DELIVERY_EXISTS',
+        message: '收货已产生有效交付，不能撤回。',
+        sql: `EXISTS(SELECT 1 FROM delivery_item di JOIN delivery_order do ON do.id = di.delivery_order_id
+          WHERE (di.inventory_item_id IN (SELECT value FROM json_each(?)) OR di.inventory_batch_id IN (SELECT value FROM json_each(?)))
+            AND ${EFFECTIVE_DELIVERY_ORDER_WHERE})`,
+        params: [serialJson, batchJson],
+      },
+      {
+        code: 'RECEIPT_ASSET_LINK_EXISTS',
+        message: '收货实物已绑定设备台账，不能撤回。',
+        sql: `EXISTS(SELECT 1 FROM asset_inventory_item_link
+          WHERE is_active = 1 AND inventory_item_id IN (SELECT value FROM json_each(?)))`,
+        params: [serialJson],
+      },
+      {
+        code: 'RECEIPT_ALLOCATION_EXISTS',
+        message: '收货实物或批次仍有有效库存占用，不能撤回。',
+        sql: `EXISTS(SELECT 1 FROM supply_allocation WHERE status = 'active'
+          AND ((allocation_source_type = 'on_hand_item' AND inventory_item_id IN (SELECT value FROM json_each(?)))
+            OR (allocation_source_type = 'on_hand_batch' AND inventory_batch_id IN (SELECT value FROM json_each(?)))))`,
+        params: [serialJson, batchJson],
+      },
+      {
+        code: 'RECEIPT_DOWNSTREAM_MOVEMENT_EXISTS',
+        message: '收货实物或批次已有其他有效库存变动，不能撤回。',
+        sql: `EXISTS(SELECT 1 FROM inventory_movement im
+          WHERE (im.inventory_item_id IN (SELECT value FROM json_each(?)) OR im.inventory_batch_id IN (SELECT value FROM json_each(?)))
+            AND NOT (im.reference_type = 'goods_receipt' AND im.reference_id = ?)
+            AND NOT (im.reference_type = 'delivery_order' AND EXISTS(SELECT 1 FROM delivery_order d
+              WHERE d.id = im.reference_id AND (d.status IN ('reversed','cancelled') OR d.archived_at IS NOT NULL))))`,
+        params: [serialJson, batchJson, input.receiptId],
+      },
+    ];
+  }
+
+  private async scanReceiptDependencies(predicates: ReceiptDependencyPredicate[]) {
+    if (!predicates.length) return [];
+    const row = await this.db
       .prepare(
-        `SELECT
-        EXISTS(SELECT 1 FROM delivery_item
-          WHERE inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders})) AS has_delivery,
-        EXISTS(SELECT 1 FROM asset_inventory_item_link
-          WHERE is_active = 1 AND inventory_item_id IN (${serialPlaceholders})) AS has_asset,
-        EXISTS(SELECT 1 FROM inventory_movement
-          WHERE (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))
-            AND NOT (reference_type = 'goods_receipt' AND reference_id = ? AND movement_type = 'receipt')) AS has_downstream`,
+        `SELECT ${predicates.map((_, index) => `(${predicates[index]!.sql}) AS p${index}`).join(', ')}`,
       )
-      .bind(
-        JSON.stringify(serialIds),
-        JSON.stringify(batchIds),
-        JSON.stringify(serialIds),
-        JSON.stringify(serialIds),
-        JSON.stringify(batchIds),
-        receiptId,
-      )
+      .bind(...predicates.flatMap((predicate) => predicate.params))
       .first<Record<string, number>>();
-    if (dependency && Object.values(dependency).some((value) => value === 1)) {
+    return predicates.filter((_, index) => row?.[`p${index}`] === 1);
+  }
+
+  /** Read-only blocker list for the operation-record undo preview. */
+  async receiptReverseBlockers(
+    receiptId: number,
+  ): Promise<Array<{ code: string; message: string }>> {
+    const identities = await this.receiptInventoryIdentities(receiptId);
+    const blocking = await this.scanReceiptDependencies(
+      this.receiptDependencyPredicates({
+        receiptId,
+        serialIds: identities.serialIds,
+        batchIds: identities.batchIds,
+      }),
+    );
+    const blockers = blocking.map(({ code, message }) => ({ code, message }));
+    if (
+      identities.batchRows.some(
+        (batch) =>
+          batch.allocated_quantity !== 0 || batch.on_hand_quantity < batch.received_quantity,
+      )
+    )
+      blockers.push({
+        code: 'RECEIPT_BATCH_INSUFFICIENT',
+        message: '收货批次的当前库存已不足以完整冲销。',
+      });
+    return blockers;
+  }
+
+  async reverseGoodsReceipt(
+    receiptId: number,
+    input: ReverseGoodsReceiptInput,
+    context: ProcurementWriteContext,
+    undo?: GoodsReceiptReverseUndo,
+  ): Promise<void> {
+    const actorId = context.actorAccountId;
+    const action = 'goods_receipt.reverse';
+    const fingerprint = await auditInputDigest({
+      receiptId,
+      reason: input.reason,
+      rowVersion: input.rowVersion,
+    });
+    const replay = await this.findIdempotencyRecord(action, input.idempotencyKey);
+    if (replay) {
+      await this.assertIdempotencyReplay(replay, fingerprint);
+      return;
+    }
+    const receipt = await this.db
+      .prepare(
+        `SELECT gr.*, po.status AS po_status
+       FROM goods_receipt gr JOIN purchase_order po ON po.id = gr.purchase_order_id
+       WHERE gr.id = ?`,
+      )
+      .bind(receiptId)
+      .first<any>();
+    if (!receipt) throw new AppError('NOT_FOUND', '收货单不存在');
+    if (receipt.status !== 'confirmed') {
+      throw new AppError('GOODS_RECEIPT_STATUS_INVALID', '只有已确认的收货单可以冲销');
+    }
+    if (receipt.row_version !== input.rowVersion) {
+      throw new AppError('STALE_WRITE', '收货单已被其他人修改，请刷新后重试');
+    }
+
+    const identities = await this.receiptInventoryIdentities(receiptId);
+    const { serialItems, batchRows, serialIds, batchIds } = identities;
+    const predicates = this.receiptDependencyPredicates({ receiptId, serialIds, batchIds });
+    const blocking = await this.scanReceiptDependencies(predicates);
+    if (blocking.length) {
       throw new AppError(
         'REVERSAL_DEPENDENCY_BLOCK',
-        '收货已产生交付、设备或下游库存变动，不能直接冲销',
+        blocking.map((predicate) => predicate.message).join('；'),
       );
     }
     for (const batch of batchRows) {
@@ -1958,29 +2080,27 @@ export class ProcurementRepository {
     }
 
     const now = context.now;
-    const dependencyGuardSql = `(SELECT status FROM goods_receipt WHERE id = ?) = 'confirmed'
-      AND (SELECT row_version FROM goods_receipt WHERE id = ?) = ?
-      AND NOT EXISTS (SELECT 1 FROM delivery_item
-        WHERE inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))
-      AND NOT EXISTS (SELECT 1 FROM asset_inventory_item_link
-        WHERE is_active = 1 AND inventory_item_id IN (${serialPlaceholders}))
-      AND NOT EXISTS (SELECT 1 FROM inventory_movement
-        WHERE (inventory_item_id IN (${serialPlaceholders}) OR inventory_batch_id IN (${batchPlaceholders}))
-          AND NOT (reference_type = 'goods_receipt' AND reference_id = ? AND movement_type = 'receipt'))
-      AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(SELECT 1 FROM inventory_item WHERE id=json_extract(expected.value,'$.id') AND row_version=json_extract(expected.value,'$.row_version')))
-      AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(SELECT 1 FROM inventory_batch WHERE id=json_extract(expected.value,'$.id') AND row_version=json_extract(expected.value,'$.row_version') AND allocated_quantity=0 AND on_hand_quantity>=json_extract(expected.value,'$.received_quantity')))`;
-    const dependencyGuardParams = [
+    const dependencyGuardSql = [
+      `(SELECT status FROM goods_receipt WHERE id = ?) = 'confirmed'`,
+      `(SELECT row_version FROM goods_receipt WHERE id = ?) = ?`,
+      ...predicates.map((predicate) => `NOT ${predicate.sql}`),
+      `NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(SELECT 1 FROM inventory_item WHERE id=json_extract(expected.value,'$.id') AND row_version=json_extract(expected.value,'$.row_version')))`,
+      `NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(SELECT 1 FROM inventory_batch WHERE id=json_extract(expected.value,'$.id') AND row_version=json_extract(expected.value,'$.row_version') AND allocated_quantity=0 AND on_hand_quantity>=json_extract(expected.value,'$.received_quantity')))`,
+      ...(undo
+        ? [
+            `EXISTS(SELECT 1 FROM account WHERE id = ? AND is_admin = 1 AND is_active = 1)`,
+            `EXISTS(SELECT 1 FROM audit_log WHERE id = ? AND action = 'goods_receipt.confirm' AND entity_type = 'goods_receipt' AND entity_id = ? AND before_json IS ? AND after_json = ? AND request_id = json_extract(after_json, '$._audit.requestId'))`,
+          ]
+        : []),
+    ].join('\n      AND ');
+    const dependencyGuardParams: unknown[] = [
       receiptId,
       receiptId,
       input.rowVersion,
-      JSON.stringify(serialIds),
-      JSON.stringify(batchIds),
-      JSON.stringify(serialIds),
-      JSON.stringify(serialIds),
-      JSON.stringify(batchIds),
-      receiptId,
+      ...predicates.flatMap((predicate) => predicate.params),
       JSON.stringify(serialItems),
       JSON.stringify(batchRows),
+      ...(undo ? [actorId, undo.sourceId, receiptId, undo.sourceBefore, undo.sourceAfter] : []),
     ];
     const statements: D1PreparedStatement[] = [
       this.idempotencyGuardStatement({
@@ -1995,6 +2115,7 @@ export class ProcurementRepository {
         },
         key: input.idempotencyKey,
         fingerprint,
+        ...(undo ? { inputDigestOverride: undo.inputDigest } : {}),
         actorId,
         entityType: 'goods_receipt',
         entityId: receiptId,
@@ -2002,6 +2123,15 @@ export class ProcurementRepository {
         now,
         additionalConditionSql: dependencyGuardSql,
         additionalConditionParams: dependencyGuardParams,
+        ...(undo
+          ? {
+              metadataExtra: {
+                sourceAuditLogId: undo.sourceId,
+                sourceOperationId: undo.sourceOperationId,
+                sourceAction: 'goods_receipt.confirm',
+              },
+            }
+          : {}),
       }),
     ];
     for (const item of serialItems) {

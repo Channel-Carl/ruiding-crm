@@ -1,6 +1,13 @@
 import type { InstallmentViewStatus } from '@ruiding/shared';
 import { escapeLike } from '../../lib/query';
 
+// Alias r is the original receipt in both the preview and guarded reverse writes.
+export const RECEIPT_MUTABLE_CONTRACT_SQL = `EXISTS (
+  SELECT 1 FROM payment_installment i JOIN contract c ON c.id=i.contract_id
+  WHERE i.id=r.payment_installment_id AND c.archived_at IS NULL
+    AND c.status IN ('draft','signed','performing')
+)`;
+
 export type InstallmentRow = {
   id: number;
   contract_id: number;

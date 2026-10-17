@@ -6,7 +6,11 @@ import {
   type ReverseGoodsReceiptInput,
   type UpdatePurchaseOrderInput,
 } from '@ruiding/shared';
-import { ProcurementRepository } from '../../db/repositories/procurement.repository';
+import {
+  ProcurementRepository,
+  type GoodsReceiptReverseUndo,
+  type ProcurementWriteContext,
+} from '../../db/repositories/procurement.repository';
 
 export class ProcurementService {
   private readonly repo: ProcurementRepository;
@@ -101,8 +105,13 @@ export class ProcurementService {
   async reverseGoodsReceipt(
     receiptId: number,
     input: ReverseGoodsReceiptInput,
-    context: RequestOperationContext,
+    context: ProcurementWriteContext,
+    undo?: GoodsReceiptReverseUndo,
   ) {
-    return this.repo.reverseGoodsReceipt(receiptId, input, context);
+    return this.repo.reverseGoodsReceipt(receiptId, input, context, undo);
+  }
+
+  async receiptReverseBlockers(receiptId: number) {
+    return this.repo.receiptReverseBlockers(receiptId);
   }
 }

@@ -1,5 +1,9 @@
 import type { RequestOperationContext } from '../../lib/actor';
-import { DeliveryRepository } from '../../db/repositories/delivery.repository';
+import {
+  DeliveryRepository,
+  type DeliveryReverseUndo,
+  type DeliveryWriteContext,
+} from '../../db/repositories/delivery.repository';
 import type {
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
@@ -62,8 +66,13 @@ export class DeliveryService {
   async reverseDeliveryOrder(
     id: number,
     input: ReverseDeliveryOrderInput,
-    context: RequestOperationContext,
+    context: DeliveryWriteContext,
+    undo?: DeliveryReverseUndo,
   ) {
-    return this.repo.reverseDeliveryOrder(id, input, context);
+    return this.repo.reverseDeliveryOrder(id, input, context, undo);
+  }
+
+  async reverseDependencyBlockers(id: number) {
+    return this.repo.reverseDependencyBlockers(id);
   }
 }

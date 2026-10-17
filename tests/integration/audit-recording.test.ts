@@ -24,6 +24,7 @@ import { OrganizationService } from '../../api/src/modules/organization/organiza
 import { ContactService } from '../../api/src/modules/contact/contact.service';
 import { ActivityService } from '../../api/src/modules/work/activity.service';
 import { ContractService } from '../../api/src/modules/contract/contract.service';
+import { ContractUndoService } from '../../api/src/modules/contract/contract-undo.service';
 import { PaymentService } from '../../api/src/modules/contract/payment.service';
 import { AssetService } from '../../api/src/modules/asset/asset.service';
 import { ServiceCaseService } from '../../api/src/modules/service/service-case.service';
@@ -1625,6 +1626,19 @@ describe('trusted audit evidence', () => {
       status: 'completed',
       rowVersion: noted.rowVersion + 1,
       completionNote: '原说明应保留',
+    });
+    // 合同完成后，到款纠错必须先撤完成（与操作记录撤回一致），再冲正到款。
+    const completionAudit = await env.DB.prepare(
+      "SELECT id FROM audit_log WHERE action='contract.complete' AND entity_id=? ORDER BY id DESC LIMIT 1",
+    )
+      .bind(created.id)
+      .first<{ id: number }>();
+    await new ContractUndoService(env.DB).execute(completionAudit!.id, {
+      ...context(),
+      actor: root,
+      rowVersion: completed.rowVersion,
+      reason: '撤回完成以修正到款证据',
+      idempotencyKey: crypto.randomUUID(),
     });
     const reversal = await payments.reverseReceipt({
       ...context(),

@@ -2,11 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   calculateChanneledAdaptiveEdge,
   buildDynamicEdges,
+  resolveLabelCollisions,
   CARD_WIDTH,
   CARD_HEIGHT,
   type RoutingNode,
 } from '../../web/src/lib/relation-routing';
 import type { RelationEdge } from '@ruiding/shared';
+import {
+  createThreeCardCollinearFixture,
+  createTwoLabelsCollisionFixture,
+  polylineIntersectsBox,
+  boxesIntersect,
+  parseSvgPathToPoints,
+} from '../fixtures/global-relations-graph';
 
 describe('relation-routing: 自适应分轨走线与防遮挡引擎', () => {
   it('当买方和实际使用者是同一机构时，连线分轨且标签错位防遮挡', () => {
@@ -181,5 +189,44 @@ describe('relation-routing: 自适应分轨走线与防遮挡引擎', () => {
 
     expect(insideCardA).toBe(false);
     expect(insideCardB).toBe(false);
+  });
+
+  it('跨列连线不得穿过中间障碍卡片 (旧实现应失败)', () => {
+    const { nodes, coords, rawEdges } = createThreeCardCollinearFixture();
+    const edges = buildDynamicEdges(rawEdges, nodes, (n) => coords.get(n.key)!);
+    expect(edges.length).toBe(1);
+
+    const edge = edges[0]!;
+    const points = parseSvgPathToPoints(edge.d);
+    const obstacleBox = {
+      left: 360,
+      top: 60,
+      right: 360 + CARD_WIDTH,
+      bottom: 60 + CARD_HEIGHT,
+    };
+
+    // 连线绝不能穿过中间障碍卡片内部
+    expect(polylineIntersectsBox(points, obstacleBox)).toBe(false);
+  });
+
+  it('两标签推离卡片后不得二次完全重叠 (旧实现应失败)', () => {
+    const { cardNode, cardCoords, labelEdges } = createTwoLabelsCollisionFixture();
+    resolveLabelCollisions(labelEdges, [cardNode], (n) => cardCoords.get(n.key)!);
+
+    const box1 = {
+      left: labelEdges[0]!.labelX - labelEdges[0]!.boxWidth / 2,
+      right: labelEdges[0]!.labelX + labelEdges[0]!.boxWidth / 2,
+      top: labelEdges[0]!.labelY - 9,
+      bottom: labelEdges[0]!.labelY + 9,
+    };
+    const box2 = {
+      left: labelEdges[1]!.labelX - labelEdges[1]!.boxWidth / 2,
+      right: labelEdges[1]!.labelX + labelEdges[1]!.boxWidth / 2,
+      top: labelEdges[1]!.labelY - 9,
+      bottom: labelEdges[1]!.labelY + 9,
+    };
+
+    // 两个标签包围盒绝不能发生完全重叠
+    expect(boxesIntersect(box1, box2)).toBe(false);
   });
 });

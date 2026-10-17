@@ -8,6 +8,7 @@ import { guardedAuditStatement } from '../transaction/audit-and-settings';
 import { auditInputDigest } from '../../lib/audit-digest';
 import { escapeLike } from '../../lib/query';
 import type {
+  AuditMetadata,
   CancelDeliveryOrderInput,
   CreateDeliveryOrderInput,
   DeliveryContractOption,
@@ -90,6 +91,47 @@ type ContractItemRow = {
   inventory_mode: string | null;
 };
 type ActionReplay = { entityId: number; payload: unknown };
+type ReverseDeliveryItemRow = {
+  id: number;
+  contract_item_id: number;
+  inventory_item_id: number | null;
+  inventory_batch_id: number | null;
+  target_asset_id: number | null;
+  quantity: number;
+};
+type ReverseDependencyPredicate = {
+  code: string;
+  message: string;
+  sql: string;
+  params: unknown[];
+};
+type ReverseDependencyContext = {
+  items: ReverseDeliveryItemRow[];
+  batchIssues: Array<{ inventory_batch_id: number; quantity: number }>;
+  predicates: ReverseDependencyPredicate[];
+};
+
+/** Write context for delivery operations; the ip hash is absent for audit-log undo. */
+export type DeliveryWriteContext = {
+  actorAccountId: number;
+  requestId: string;
+  ipHash: string | null;
+  now: string;
+  operationId: string;
+};
+
+/**
+ * Undo provenance for an operation-record reversal. The reverse service stores it on the
+ * success audit so the same request key replays and a competing request is rejected.
+ */
+export type DeliveryReverseUndo = {
+  sourceId: number;
+  sourceOperationId: string;
+  sourceBefore: string | null;
+  sourceAfter: string;
+  idempotencyKey: string;
+  inputDigest: string;
+};
 
 export class DeliveryRepository {
   constructor(private readonly db: D1Database) {}
@@ -110,8 +152,11 @@ export class DeliveryRepository {
     entityIdParams?: unknown[];
     conditions: string[];
     conditionParams: unknown[];
-    context: RequestOperationContext;
+    context: DeliveryWriteContext;
     idempotency?: { key: string; inputDigest: string };
+    metadataExtra?: Partial<
+      Pick<AuditMetadata, 'sourceAuditLogId' | 'sourceOperationId' | 'sourceAction'>
+    >;
     before?: unknown;
     after: unknown;
     reason?: string | null;
@@ -130,6 +175,7 @@ export class DeliveryRepository {
       createdAt: input.context.now,
       metadata: {
         operationId: input.context.operationId,
+        ...(input.metadataExtra ?? {}),
         ...(input.idempotency
           ? { idempotency: { ...input.idempotency, scope: input.action } }
           : {}),
@@ -1572,10 +1618,99 @@ export class DeliveryRepository {
     return true;
   }
 
+  /**
+   * Direct, still-effective downstream facts of one delivery order. Preview (undo inspection)
+   * and the reversal batch guard run the exact same predicate set so a check-after-preview race
+   * cannot slip through. Dropped legacy tables (sales_return/cost_component) are intentionally absent.
+   */
+  private async loadReverseDependencyContext(orderId: number): Promise<ReverseDependencyContext> {
+    const itemResult = await this.db
+      .prepare(
+        `SELECT id, contract_item_id, inventory_item_id, inventory_batch_id, target_asset_id, quantity
+         FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`,
+      )
+      .bind(orderId)
+      .all<ReverseDeliveryItemRow>();
+    const items = itemResult.results ?? [];
+    const batchIssueRows = await this.db
+      .prepare(
+        `SELECT inventory_batch_id, SUM(quantity) AS quantity
+         FROM inventory_movement
+         WHERE reference_type = 'delivery_order' AND reference_id = ?
+           AND movement_type = 'issue' AND inventory_batch_id IS NOT NULL
+         GROUP BY inventory_batch_id`,
+      )
+      .bind(orderId)
+      .all<{ inventory_batch_id: number; quantity: number }>();
+    const assetIdsJson = JSON.stringify(
+      items.map((item) => item.target_asset_id).filter((value): value is number => value !== null),
+    );
+    const predicates: ReverseDependencyPredicate[] = [
+      {
+        code: 'DELIVERY_RECEIPT_EXISTS',
+        message: '该发货记录已有签收信息，不能撤回；请先处理签收。',
+        sql: `EXISTS(SELECT 1 FROM delivery_receipt WHERE delivery_order_id = ?)`,
+        params: [orderId],
+      },
+      {
+        code: 'DELIVERY_ASSET_INSTALLED_OR_ACCEPTED',
+        message: '交付的设备已有安装或验收记录，不能撤回。',
+        sql: `EXISTS(SELECT 1 FROM asset WHERE id IN (SELECT value FROM json_each(?))
+          AND (install_date IS NOT NULL OR acceptance_date IS NOT NULL))`,
+        params: [assetIdsJson],
+      },
+      {
+        code: 'DELIVERY_ASSET_STATE_CHANGED',
+        message: '交付的设备状态或交付日期已被后续修改，不能撤回。',
+        sql: `EXISTS(SELECT 1 FROM delivery_item di JOIN asset a ON a.id = di.target_asset_id
+          WHERE di.delivery_order_id = ?
+            AND (a.lifecycle_status <> 'active'
+              OR (a.delivery_date IS NOT NULL
+                AND a.delivery_date <> (SELECT shipped_date FROM delivery_order WHERE id = ?))))`,
+        params: [orderId, orderId],
+      },
+      {
+        code: 'DELIVERY_ASSET_SERVICE_EXISTS',
+        message: '交付的设备已有售后记录，不能撤回。',
+        sql: `EXISTS(SELECT 1 FROM service_case sc WHERE sc.status <> 'cancelled'
+          AND (sc.asset_id IN (SELECT value FROM json_each(?))
+            OR EXISTS(SELECT 1 FROM service_case_asset sca WHERE sca.service_case_id = sc.id
+              AND sca.asset_id IN (SELECT value FROM json_each(?)))))`,
+        params: [assetIdsJson, assetIdsJson],
+      },
+    ];
+    return { items, batchIssues: batchIssueRows.results ?? [], predicates };
+  }
+
+  private async scanDependencyPredicates(
+    predicates: ReverseDependencyPredicate[],
+  ): Promise<ReverseDependencyPredicate[]> {
+    if (!predicates.length) return [];
+    const row = await this.db
+      .prepare(
+        `SELECT ${predicates.map((_, index) => `(${predicates[index]!.sql}) AS p${index}`).join(', ')}`,
+      )
+      .bind(...predicates.flatMap((predicate) => predicate.params))
+      .first<Record<string, number>>();
+    return predicates.filter((_, index) => row?.[`p${index}`] === 1);
+  }
+
+  /** Read-only blocker list for the operation-record undo preview. */
+  async reverseDependencyBlockers(
+    orderId: number,
+  ): Promise<Array<{ code: string; message: string }>> {
+    const context = await this.loadReverseDependencyContext(orderId);
+    return (await this.scanDependencyPredicates(context.predicates)).map(({ code, message }) => ({
+      code,
+      message,
+    }));
+  }
+
   async reverseDeliveryOrder(
     id: number,
     input: ReverseDeliveryOrderInput,
-    context: RequestOperationContext,
+    context: DeliveryWriteContext,
+    undo?: DeliveryReverseUndo,
   ): Promise<boolean> {
     const actorAccountId = context.actorAccountId;
     const order = await this.db
@@ -1590,46 +1725,42 @@ export class DeliveryRepository {
       throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
     }
 
-    const receipt = await this.db
-      .prepare(`SELECT id FROM delivery_receipt WHERE delivery_order_id = ? LIMIT 1`)
-      .bind(id)
-      .first<{ id: number }>();
-    if (receipt) {
-      throw new AppError('REVERSAL_DEPENDENCY_BLOCK', '该发货记录已有签收信息，不能冲销');
+    const dependency = await this.loadReverseDependencyContext(id);
+    const blocking = await this.scanDependencyPredicates(dependency.predicates);
+    if (blocking.length) {
+      throw new AppError(
+        'REVERSAL_DEPENDENCY_BLOCK',
+        blocking.map((blocker) => blocker.message).join('；'),
+      );
     }
-
-    const itemResult = await this.db
-      .prepare(`SELECT * FROM delivery_item WHERE delivery_order_id = ? ORDER BY id`)
-      .bind(id)
-      .all<{
-        id: number;
-        contract_item_id: number;
-        inventory_item_id: number | null;
-        inventory_batch_id: number | null;
-        target_asset_id: number | null;
-        quantity: number;
-      }>();
-    const items = itemResult.results ?? [];
+    const items = dependency.items;
+    const batchIssues = dependency.batchIssues;
     const now = context.now;
-
-    // 批次出库实际上账依据不可变流水：一个发货单可能跨多个批次分摊
-    const batchIssueRows = await this.db
-      .prepare(
-        `SELECT inventory_batch_id, SUM(quantity) AS quantity
-         FROM inventory_movement
-         WHERE reference_type = 'delivery_order' AND reference_id = ?
-           AND movement_type = 'issue' AND inventory_batch_id IS NOT NULL
-         GROUP BY inventory_batch_id`,
-      )
-      .bind(id)
-      .all<{ inventory_batch_id: number; quantity: number }>();
 
     const conditions = [
       `EXISTS (SELECT 1 FROM delivery_order WHERE id = ? AND row_version = ? AND status = 'shipped' AND archived_at IS NULL)`,
-      `NOT EXISTS (SELECT 1 FROM delivery_receipt WHERE delivery_order_id = ?)`,
       `NOT EXISTS (SELECT 1 FROM delivery_reversal WHERE delivery_order_id = ?)`,
     ];
-    const conditionParams: unknown[] = [id, input.rowVersion, id, id];
+    const conditionParams: unknown[] = [id, input.rowVersion, id];
+
+    for (const predicate of dependency.predicates) {
+      conditions.push(`NOT ${predicate.sql}`);
+      conditionParams.push(...predicate.params);
+    }
+    if (undo) {
+      conditions.push(
+        `EXISTS (SELECT 1 FROM account WHERE id = ? AND is_admin = 1 AND is_active = 1)`,
+      );
+      conditionParams.push(actorAccountId);
+      conditions.push(
+        `EXISTS (SELECT 1 FROM audit_log WHERE id = ? AND action = 'delivery_order.created' AND entity_type = 'delivery_order' AND entity_id = ? AND before_json IS ? AND after_json = ? AND request_id = json_extract(after_json, '$._audit.requestId'))`,
+      );
+      conditionParams.push(undo.sourceId, id, undo.sourceBefore, undo.sourceAfter);
+      conditions.push(
+        `NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'delivery_order.reversed' AND json_valid(after_json) AND json_extract(after_json, '$._audit.idempotency.scope') = 'delivery_order.reversed' AND json_extract(after_json, '$._audit.idempotency.key') = ?)`,
+      );
+      conditionParams.push(undo.idempotencyKey);
+    }
 
     conditions.push(`NOT EXISTS(SELECT 1 FROM json_each(?) item WHERE
       (json_extract(item.value,'$.inventory_item_id') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM inventory_item WHERE id=json_extract(item.value,'$.inventory_item_id') AND ownership='customer' AND custody_status='customer'))
@@ -1639,7 +1770,7 @@ export class DeliveryRepository {
     conditions.push(
       `NOT EXISTS(SELECT 1 FROM json_each(?) item WHERE NOT EXISTS(SELECT 1 FROM inventory_batch WHERE id=json_extract(item.value,'$.inventory_batch_id')))`,
     );
-    conditionParams.push(JSON.stringify(batchIssueRows.results));
+    conditionParams.push(JSON.stringify(batchIssues));
 
     const statements: D1PreparedStatement[] = [
       this.actionGuard({
@@ -1649,6 +1780,16 @@ export class DeliveryRepository {
         conditions,
         conditionParams,
         entityIdParams: [id],
+        ...(undo
+          ? {
+              idempotency: { key: undo.idempotencyKey, inputDigest: undo.inputDigest },
+              metadataExtra: {
+                sourceAuditLogId: undo.sourceId,
+                sourceOperationId: undo.sourceOperationId,
+                sourceAction: 'delivery_order.created',
+              },
+            }
+          : {}),
         after: { status: 'reversed' },
         reason: input.reason,
         now,
@@ -1669,7 +1810,7 @@ export class DeliveryRepository {
     ];
 
     const batchTotals = new Map<number, number>();
-    for (const row of batchIssueRows.results ?? []) {
+    for (const row of batchIssues) {
       batchTotals.set(row.inventory_batch_id, row.quantity);
       statements.push(
         this.db

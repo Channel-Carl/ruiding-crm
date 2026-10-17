@@ -8,6 +8,9 @@ import {
 import { fieldDiff } from '../../lib/field-diff';
 import { sanitizeAuditValue } from '../../lib/audit-sanitize';
 import { ContractUndoRepository } from '../../db/repositories/contract-undo.repository';
+import { PaymentUndoRepository } from '../../db/repositories/payment-undo.repository';
+import { DeliveryUndoRepository } from '../../db/repositories/delivery-undo.repository';
+import { GoodsReceiptUndoRepository } from '../../db/repositories/procurement-undo.repository';
 
 function extractEntityTitle(
   entityType: string,
@@ -168,14 +171,34 @@ export class AuditService {
   constructor(private readonly db: D1Database) {}
 
   private async withUndo<T extends ReturnType<typeof toPublicAudit>>(items: T[]) {
-    const candidates = items.filter(
+    const contracts = items.filter(
       (row) =>
         row.entityType === 'contract' &&
         ['contract.complete', 'contract.complete_override'].includes(row.action),
     );
-    const processed = await new ContractUndoRepository(this.db).processed(
-      candidates.map((row) => row.id),
+    const payments = items.filter(
+      (row) => row.entityType === 'payment_receipt' && row.action === 'payment_receipt.create',
     );
+    const deliveries = items.filter(
+      (row) => row.entityType === 'delivery_order' && row.action === 'delivery_order.created',
+    );
+    const receipts = items.filter(
+      (row) => row.entityType === 'goods_receipt' && row.action === 'goods_receipt.confirm',
+    );
+    const candidates = [...contracts, ...payments, ...deliveries, ...receipts];
+    const [contractProcessed, paymentProcessed, deliveryProcessed, receiptProcessed] =
+      await Promise.all([
+        new ContractUndoRepository(this.db).processed(contracts.map((row) => row.id)),
+        new PaymentUndoRepository(this.db).processed(payments.map((row) => row.id)),
+        new DeliveryUndoRepository(this.db).processed(deliveries.map((row) => row.id)),
+        new GoodsReceiptUndoRepository(this.db).processed(receipts.map((row) => row.id)),
+      ]);
+    const processed = new Map([
+      ...contractProcessed,
+      ...paymentProcessed,
+      ...deliveryProcessed,
+      ...receiptProcessed,
+    ]);
     return items.map((row) =>
       candidates.includes(row)
         ? {

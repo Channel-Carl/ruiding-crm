@@ -22,6 +22,9 @@ import { AccountRepository, type AccountRow } from '../../db/repositories/accoun
 import { AccountService } from './account.service';
 import { AuditService } from './audit.service';
 import { ContractUndoService } from '../contract/contract-undo.service';
+import { PaymentUndoService } from '../contract/payment-undo.service';
+import { DeliveryUndoService } from '../delivery/delivery-undo.service';
+import { ProcurementUndoService } from '../procurement/procurement-undo.service';
 import { queryInt } from '../../lib/query';
 import { JobRunRepository } from '../../db/repositories/job-run.repository';
 import { dispatchCronJobs, toPublicJobRun } from '../../jobs/cron-dispatcher';
@@ -154,16 +157,17 @@ systemRoutes.get('/system/audit-logs/:id', requireAdmin, async (c) => {
   return c.json(success(data, c.get('requestId')));
 });
 systemRoutes.get('/system/audit-logs/:id/undo-preview', requireAdmin, async (c) => {
-  const data = await new ContractUndoService(c.env.DB).preview(
-    Number(c.req.param('id')),
-    c.get('account')!.id,
-  );
+  const id = Number(c.req.param('id'));
+  const source = await new AuditService(c.env.DB).detail(id);
+  const data = await undoService(c.env.DB, source).preview(id, c.get('account')!.id);
   return c.json(success(data, c.get('requestId')));
 });
 systemRoutes.post('/system/audit-logs/:id/undo', requireAdmin, async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const body = await parseJson(c.req.raw, contractUndoRequestSchema);
-  const data = await new ContractUndoService(c.env.DB).execute(Number(c.req.param('id')), {
+  const id = Number(c.req.param('id'));
+  const source = await new AuditService(c.env.DB).detail(id);
+  const data = await undoService(c.env.DB, source).execute(id, {
     ...body,
     actor,
     now: nowUtc(),
@@ -206,6 +210,20 @@ systemRoutes.get('/system/audit-logs', requireAdmin, async (c) => {
   });
   return c.json(success(data, c.get('requestId')));
 });
+
+type UndoAuditSource = { action: string; entityType: string };
+function undoService(
+  db: D1Database,
+  source: UndoAuditSource,
+): ContractUndoService | PaymentUndoService | DeliveryUndoService | ProcurementUndoService {
+  if (source.action === 'payment_receipt.create' && source.entityType === 'payment_receipt')
+    return new PaymentUndoService(db);
+  if (source.action === 'delivery_order.created' && source.entityType === 'delivery_order')
+    return new DeliveryUndoService(db);
+  if (source.action === 'goods_receipt.confirm' && source.entityType === 'goods_receipt')
+    return new ProcurementUndoService(db);
+  return new ContractUndoService(db);
+}
 
 async function loadActor(
   db: D1Database,

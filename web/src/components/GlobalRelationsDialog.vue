@@ -22,9 +22,14 @@ import {
 import {
   CARD_WIDTH,
   CARD_HEIGHT,
-  buildDynamicEdges,
   type DynamicEdgeItem,
 } from '../lib/relation-routing';
+import {
+  calculateRelationLayout,
+  resolveCardDropOverlap,
+  type DisplayNode,
+  type DisplayLane,
+} from '../lib/relation-layout';
 import { getRelations } from '../api/relations';
 import { formatApiError } from '../lib/api-error';
 import { useAuthStore } from '../stores/auth';
@@ -44,6 +49,8 @@ const listMode = ref(false);
 const loading = ref(false);
 const error = ref('');
 const selectedKey = ref('');
+const hoveredNodeKey = ref('');
+const viewMode = ref<'backbone' | 'full'>('backbone');
 const centers = ref<string[]>([]);
 const unfolded = ref(new Set<string>());
 const typeFilter = ref<RelationEntityType[]>([]);
@@ -131,53 +138,6 @@ function status(node: RelationNode) {
     : (label ?? RELATION_ENTITY_LABELS[node.type]);
 }
 
-// 6 大标准化阶段泳道配置
-const laneNames = [
-  '客户与方向',
-  '商机与跟进',
-  '采购与收货',
-  '产品与库存',
-  '合同与回款',
-  '交付与售后',
-];
-
-const lanes: Partial<Record<RelationEntityType, number>> = {
-  organization_unit: 0,
-  contact: 0,
-  research_topic: 0,
-  opportunity: 1,
-  activity: 1,
-  task: 1,
-  notification: 1,
-  audit_log: 1,
-  contract: 4,
-  contract_item: 4,
-  payment_installment: 4,
-  payment_receipt: 4,
-  monthly_profit: 4,
-  product: 3,
-  supplier: 2,
-  purchase_order: 2,
-  purchase_order_item: 2,
-  goods_receipt: 2,
-  inventory_item: 3,
-  inventory_batch: 3,
-  inventory_movement: 3,
-  inventory_adjustment: 3,
-  inventory_opening_balance: 3,
-  delivery_order: 5,
-  delivery_item: 5,
-  delivery_receipt: 5,
-  asset: 5,
-  service_case: 5,
-  service_action: 5,
-  service_part: 5,
-  asset_history: 5,
-  opportunity_stage_history: 1,
-  inventory_item_serial_history: 3,
-  delivery_reversal: 5,
-};
-
 // 实体类型视觉色系
 const ENTITY_COLORS: Partial<Record<RelationEntityType, { bg: string; text: string }>> = {
   organization_unit: { bg: '#e0e7ff', text: '#3730a3' },
@@ -206,159 +166,80 @@ const ENTITY_COLORS: Partial<Record<RelationEntityType, { bg: string; text: stri
 };
 
 const hoveredEdgeKey = ref('');
-const LANE_STEP = 330;
-const V_GAP = 24;
-const V_STEP = CARD_HEIGHT + V_GAP;
-const PAD_X = 30;
-const PAD_Y = 60;
-
-interface DisplayNode {
-  key: string;
-  label: string;
-  type: RelationEntityType;
-  node?: RelationNode;
-  children: RelationNode[];
-  initialX: number;
-  initialY: number;
-  lane: number;
-  laneIndex: number;
-}
-
-interface DisplayLane {
-  index: number;
-  name: string;
-  count: number;
-  x: number;
-}
-
-// 阶段泳道基准节点计算
-const baseDisplay = computed(() => {
-  const buckets = new Map<RelationEntityType, RelationNode[]>();
-  for (const node of graph.value?.nodes ?? []) {
-    if (
-      typeFilter.value.length &&
-      !typeFilter.value.includes(node.type) &&
-      node.key !== graph.value?.root
-    )
-      continue;
-    if (!buckets.has(node.type)) buckets.set(node.type, []);
-    buckets.get(node.type)!.push(node);
-  }
-
-  const activeLanes = [...new Set([...buckets.keys()].map((type) => lanes[type] ?? 1))].sort(
-    (a, b) => a - b,
-  );
-
-  const rootKey = graph.value?.root;
-  const directConnectedKeys = new Set(
-    (graph.value?.edges ?? [])
-      .filter((e) => e.source === rootKey || e.target === rootKey)
-      .flatMap((e) => [e.source, e.target]),
-  );
-
-  const laneCardGroups = new Map<
-    number,
-    { node?: RelationNode; children: RelationNode[]; type: RelationEntityType }[]
-  >();
-  for (const lane of activeLanes) {
-    laneCardGroups.set(lane, []);
-  }
-
-  for (const [type, values] of buckets) {
-    const center = values.filter((n) => n.key === rootKey);
-    const rest = values.filter((n) => n.key !== rootKey);
-    const groups: { node?: RelationNode; children: RelationNode[]; type: RelationEntityType }[] =
-      center.map((node) => ({
-        node,
-        children: [node],
-        type,
-      }));
-    if (rest.length > 4 && !unfolded.value.has(type)) {
-      groups.push({ children: rest, type });
-    } else {
-      groups.push(...rest.map((node) => ({ node, children: [node], type })));
-    }
-    const lane = lanes[type] ?? 1;
-    laneCardGroups.get(lane)?.push(...groups);
-  }
-
-  // 泳道内启发式排序：中心置顶，直连一阶次之，普通在后，聚合折叠置底
-  for (const [, items] of laneCardGroups) {
-    items.sort((a, b) => {
-      const isRootA = a.node?.key === rootKey;
-      const isRootB = b.node?.key === rootKey;
-      if (isRootA) return -1;
-      if (isRootB) return 1;
-
-      const isConnA = a.children.some((c) => directConnectedKeys.has(c.key));
-      const isConnB = b.children.some((c) => directConnectedKeys.has(c.key));
-      if (isConnA && !isConnB) return -1;
-      if (!isConnA && isConnB) return 1;
-
-      const isGroupA = !a.node;
-      const isGroupB = !b.node;
-      if (isGroupA !== isGroupB) return isGroupA ? 1 : -1;
-
-      return 0;
-    });
-  }
-
-  const result: DisplayNode[] = [];
-  const laneMeta: DisplayLane[] = [];
-  const positions: number[] = [];
-
-  activeLanes.forEach((lane, laneIndex) => {
-    const items = laneCardGroups.get(lane) ?? [];
-    positions.push(items.length);
-    const laneX = PAD_X + laneIndex * LANE_STEP;
-    laneMeta.push({
-      index: lane,
-      name: laneNames[lane] ?? '业务',
-      count: items.reduce((sum, item) => sum + item.children.length, 0),
-      x: laneX,
-    });
-
-    items.forEach((item, itemIndex) => {
-      result.push({
-        ...item,
-        key: item.node?.key ?? `group:${item.type}`,
-        label:
-          item.node?.label ??
-          `${RELATION_ENTITY_LABELS[item.type]} · 已加载 ${item.children.length} 条`,
-        lane,
-        laneIndex,
-        initialX: laneX,
-        initialY: PAD_Y + itemIndex * V_STEP,
-      });
-    });
+// 统一几何布局与正交避障计算核心
+const layoutResult = computed(() => {
+  return calculateRelationLayout({
+    graph: graph.value,
+    unfolded: unfolded.value,
+    typeFilter: typeFilter.value,
+    customPositions: nodeCustomPositions.value,
+    viewMode: viewMode.value,
   });
-
-  const maxPositions = positions.length ? Math.max(...positions) : 0;
-  return {
-    nodes: result,
-    lanes: laneMeta,
-    width: Math.max(800, activeLanes.length * LANE_STEP + PAD_X * 2),
-    height: Math.max(680, (maxPositions + 1) * V_STEP + PAD_Y * 2),
-  };
 });
 
-// 获取卡片当前坐标（支持拖拽偏移）
+const baseDisplay = computed(() => ({
+  nodes: layoutResult.value.nodes,
+  lanes: layoutResult.value.lanes,
+  width: layoutResult.value.bounds.width,
+  height: layoutResult.value.bounds.height,
+}));
+
 function getNodeCoords(node: DisplayNode): { x: number; y: number } {
-  const custom = nodeCustomPositions.value.get(node.key);
-  if (custom) return custom;
-  return { x: node.initialX, y: node.initialY };
+  return layoutResult.value.getNodeCoords(node);
 }
 
-
-
-// 实时响应式多轨连线与防遮挡标签计算
 const dynamicEdges = computed<DynamicEdgeItem[]>(() => {
-  return buildDynamicEdges(
-    graph.value?.edges ?? [],
-    baseDisplay.value.nodes,
-    getNodeCoords,
-  );
+  return layoutResult.value.edges;
 });
+
+// 聚光灯聚焦对象：当前悬停节点或当前选中节点
+const activeFocusKey = computed(() => hoveredNodeKey.value || selectedKey.value);
+
+// 焦点链路子图：包含焦点节点及其直接相连的上游、下游节点和连线
+const spotlightSubgraph = computed(() => {
+  const target = activeFocusKey.value;
+  if (!target) return null;
+
+  const connectedNodeKeys = new Set<string>([target]);
+  const connectedEdgeKeys = new Set<string>();
+
+  for (const edge of dynamicEdges.value) {
+    if (edge.source === target || edge.target === target) {
+      connectedEdgeKeys.add(edge.key);
+      edge.keys.forEach((k) => connectedEdgeKeys.add(k));
+      connectedNodeKeys.add(edge.source);
+      connectedNodeKeys.add(edge.target);
+    }
+  }
+
+  return { connectedNodeKeys, connectedEdgeKeys };
+});
+
+function isNodeDimmed(item: DisplayNode): boolean {
+  if (!spotlightSubgraph.value) return false;
+  const match =
+    spotlightSubgraph.value.connectedNodeKeys.has(item.key) ||
+    item.children.some((c) => spotlightSubgraph.value!.connectedNodeKeys.has(c.key));
+  return !match;
+}
+
+function isNodeHighlighted(item: DisplayNode): boolean {
+  if (!spotlightSubgraph.value) return item.node?.key === graph.value?.root;
+  return (
+    spotlightSubgraph.value.connectedNodeKeys.has(item.key) ||
+    item.children.some((c) => spotlightSubgraph.value!.connectedNodeKeys.has(c.key))
+  );
+}
+
+function isEdgeDimmed(edge: DynamicEdgeItem): boolean {
+  if (!spotlightSubgraph.value) return false;
+  return !spotlightSubgraph.value.connectedEdgeKeys.has(edge.key);
+}
+
+function isEdgeHighlighted(edge: DynamicEdgeItem): boolean {
+  if (!spotlightSubgraph.value) return isEdgeActive(edge);
+  return spotlightSubgraph.value.connectedEdgeKeys.has(edge.key);
+}
 
 function isEdgeActive(edge: DynamicEdgeItem) {
   if (edge.source === selectedKey.value || edge.target === selectedKey.value) return true;
@@ -370,31 +251,27 @@ function handleEdgeClick(edge: DynamicEdgeItem) {
   selectedKey.value = edge.source === selectedKey.value ? edge.target : edge.source;
 }
 
-// 画布自适应居中与适配（Auto Center & Fit）
+// 画布自适应居中与适配（基于卡片、连线与标签真实包围盒）
 function autoCenterAndFit() {
   if (!viewportRef.value) return;
   const vw = viewportRef.value.clientWidth || 1000;
   const vh = viewportRef.value.clientHeight || 650;
 
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  baseDisplay.value.nodes.forEach((n) => {
-    const pos = getNodeCoords(n);
-    minX = Math.min(minX, pos.x);
-    minY = Math.min(minY, pos.y);
-    maxX = Math.max(maxX, pos.x + CARD_WIDTH);
-    maxY = Math.max(maxY, pos.y + CARD_HEIGHT);
-  });
-
-  if (!isFinite(minX)) {
-    minX = 0; minY = 0; maxX = 800; maxY = 600;
-  }
-
-  const contentW = maxX - minX + 80;
-  const contentH = maxY - minY + 80;
+  const bounds = layoutResult.value.bounds;
+  const contentW = bounds.width;
+  const contentH = bounds.height;
 
   zoom.value = Math.max(0.4, Math.min(0.95, Math.min(vw / contentW, vh / contentH)));
-  panX.value = (vw - (maxX + minX) * zoom.value) / 2;
-  panY.value = (vh - (maxY + minY) * zoom.value) / 2;
+  panX.value = (vw - (bounds.maxX + bounds.minX) * zoom.value) / 2;
+  panY.value = (vh - (bounds.maxY + bounds.minY) * zoom.value) / 2;
+}
+
+// 重新整理：清除全部手动摆放，重新运行确定性全局布局并适配视口
+function resetLayout() {
+  nodeCustomPositions.value = new Map();
+  void nextTick(() => {
+    autoCenterAndFit();
+  });
 }
 
 // 画布缩放步进
@@ -453,6 +330,9 @@ function onNodePointerDown(event: PointerEvent, item: DisplayNode) {
   dragStartNodeY = currentPos.y;
 }
 
+let dragRafId: number | null = null;
+let pendingPos: { x: number; y: number } | null = null;
+
 // 全局移动响应
 function onGlobalPointerMove(event: PointerEvent) {
   if (isDraggingCanvas.value) {
@@ -466,12 +346,21 @@ function onGlobalPointerMove(event: PointerEvent) {
       hasMovedThreshold = true;
     }
 
-    const nextPosMap = new Map(nodeCustomPositions.value);
-    nextPosMap.set(activeDragKey, {
+    pendingPos = {
       x: dragStartNodeX + dx,
       y: dragStartNodeY + dy,
-    });
-    nodeCustomPositions.value = nextPosMap;
+    };
+
+    if (dragRafId === null) {
+      dragRafId = window.requestAnimationFrame(() => {
+        if (pendingPos && activeDragKey) {
+          const nextPosMap = new Map(nodeCustomPositions.value);
+          nextPosMap.set(activeDragKey, pendingPos);
+          nodeCustomPositions.value = nextPosMap;
+        }
+        dragRafId = null;
+      });
+    }
   }
 }
 
@@ -481,12 +370,30 @@ function onGlobalPointerUp() {
     isDraggingCanvas.value = false;
   }
   if (isDraggingNode.value) {
-    if (!hasMovedThreshold && activeDragKey) {
+    if (dragRafId !== null) {
+      window.cancelAnimationFrame(dragRafId);
+      dragRafId = null;
+    }
+    if (hasMovedThreshold && activeDragKey) {
+      const currentPos = pendingPos ?? nodeCustomPositions.value.get(activeDragKey);
+      if (currentPos) {
+        const adjustedPos = resolveCardDropOverlap(
+          activeDragKey,
+          currentPos,
+          layoutResult.value.nodes,
+          getNodeCoords,
+        );
+        const nextPosMap = new Map(nodeCustomPositions.value);
+        nextPosMap.set(activeDragKey, adjustedPos);
+        nodeCustomPositions.value = nextPosMap;
+      }
+    } else if (!hasMovedThreshold && activeDragKey) {
       const item = baseDisplay.value.nodes.find((n) => n.key === activeDragKey);
       if (item) inspect(item);
     }
     isDraggingNode.value = false;
     activeDragKey = '';
+    pendingPos = null;
   }
 }
 
@@ -598,11 +505,17 @@ function previous() {
 }
 
 function inspect(item: DisplayNode) {
-  if (item.node) selectedKey.value = item.node.key;
-  else {
+  if (item.node) {
+    selectedKey.value = item.node.key;
+  } else {
     const next = new Set(unfolded.value);
-    next.add(item.type);
+    if (next.has(item.type)) {
+      next.delete(item.type);
+    } else {
+      next.add(item.type);
+    }
     unfolded.value = next;
+    void nextTick(autoCenterAndFit);
   }
 }
 
@@ -632,6 +545,10 @@ function isNodeMatchSearch(item: DisplayNode) {
     (item.node && item.node.id.toLowerCase().includes(q))
   );
 }
+
+watch(viewMode, () => {
+  void nextTick(autoCenterAndFit);
+});
 
 watch(
   () => route.hash,
@@ -681,7 +598,7 @@ onBeforeUnmount(() => {
             <div class="relations-title-row">
               <strong class="relations-title">全局联查全景探索</strong>
               <span class="relations-subtitle-tag">
-                阶段泳道推进 · 自由拖动画布 · 节点动态避让
+                {{ viewMode === 'backbone' ? '核心主干模式 · 单向因果贯通' : '全景探索模式 · 全量发散拓扑' }}
               </span>
             </div>
             <div class="relations-caption">
@@ -719,20 +636,27 @@ onBeforeUnmount(() => {
           <span class="toolbar-divider">|</span>
 
           <span class="entity-count-summary" v-if="graph">
-            已加载 <strong class="text-dark">{{ graph.nodes.length }}</strong> 实体 /
-            <strong class="text-dark">{{ graph.edges.length }}</strong> 关系
+            {{ viewMode === 'backbone' ? '主干' : '全景' }}已显 <strong class="text-dark">{{ baseDisplay.nodes.length }}</strong> 节点 /
+            <strong class="text-dark">{{ dynamicEdges.length }}</strong> 关系
             <span v-if="loading" class="text-muted">（正在加载…）</span>
           </span>
         </div>
 
         <!-- 右侧：工具组件群 -->
         <div class="toolbar-group">
+          <el-radio-group v-model="viewMode" size="small">
+            <el-radio-button value="backbone">主干模式</el-radio-button>
+            <el-radio-button value="full">全景探索</el-radio-button>
+          </el-radio-group>
+
+          <span class="toolbar-divider">|</span>
+
           <el-input
             v-model="searchQuery"
             size="small"
             placeholder="搜索编号/名称..."
             clearable
-            style="width: 140px"
+            style="width: 130px"
           />
 
           <el-checkbox v-model="history" :disabled="loading">
@@ -770,6 +694,8 @@ onBeforeUnmount(() => {
               <button class="zoom-btn" @click="zoomDelta(0.08)">＋</button>
               <button class="zoom-fit-btn" @click="autoCenterAndFit">居中</button>
             </div>
+
+            <el-button size="small" @click="resetLayout">重新整理</el-button>
 
             <el-button size="small" @click="toggleSidePanel">
               {{ isSidePanelOpen ? '收起侧栏' : '展开侧栏' }}
@@ -828,10 +754,10 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- 智能自适应 SVG 连线层 -->
+              <!-- 智能自适应正交 SVG 连线层 -->
               <svg
-                :width="baseDisplay.width + 1000"
-                :height="baseDisplay.height + 1000"
+                :width="Math.max(1600, layoutResult.bounds.maxX + 200)"
+                :height="Math.max(1000, layoutResult.bounds.maxY + 200)"
                 class="svg-layer"
               >
                 <defs>
@@ -859,51 +785,37 @@ onBeforeUnmount(() => {
                   </marker>
                 </defs>
 
-                <!-- 1. 连线路径底层（确保全部连线绝不横穿、切断或压盖任何标签） -->
+                <!-- 连线路径层（无文字标签，页面清爽整洁） -->
                 <g class="edges-paths-layer">
-                  <path
+                  <g
                     v-for="edge in dynamicEdges"
-                    :key="`path-${edge.key}`"
-                    :d="edge.d"
-                    class="edge-line"
+                    :key="`edge-${edge.key}`"
+                    class="edge-group"
                     :class="{
                       'is-active': isEdgeActive(edge),
                       'is-history': edge.history,
-                    }"
-                    :marker-end="
-                      isEdgeActive(edge)
-                        ? 'url(#arrow-active)'
-                        : 'url(#arrow-normal)'
-                    "
-                  />
-                </g>
-
-                <!-- 2. 防遮挡白底背景胶囊与标签顶层（绝对处于全部连线上方，空间错位绝不遮挡） -->
-                <g class="edges-labels-layer">
-                  <g
-                    v-for="edge in dynamicEdges"
-                    :key="`label-${edge.key}`"
-                    :transform="`translate(${edge.labelX}, ${edge.labelY})`"
-                    class="edge-label-group"
-                    :class="{
-                      'is-active': isEdgeActive(edge),
+                      'is-dimmed': isEdgeDimmed(edge),
+                      'is-highlighted': isEdgeHighlighted(edge),
                     }"
                     @mouseenter="hoveredEdgeKey = edge.key"
                     @mouseleave="hoveredEdgeKey = ''"
                     @click.stop="handleEdgeClick(edge)"
                   >
-                    <rect
-                      :x="-edge.boxWidth / 2"
-                      y="-9"
-                      :width="edge.boxWidth"
-                      height="18"
-                      rx="4"
-                      ry="4"
-                      class="edge-label-rect"
+                    <!-- 宽感应路径，方便鼠标 hover 探测与点击聚焦 -->
+                    <path
+                      :d="edge.d"
+                      class="edge-hit-area"
                     />
-                    <text x="0" y="3.5" text-anchor="middle" class="edge-label-text">
-                      {{ edge.displayLabel }}
-                    </text>
+                    <!-- 实际可见正交避障连线 -->
+                    <path
+                      :d="edge.d"
+                      class="edge-line"
+                      :marker-end="
+                        isEdgeHighlighted(edge) || isEdgeActive(edge)
+                          ? 'url(#arrow-active)'
+                          : 'url(#arrow-normal)'
+                      "
+                    />
                   </g>
                 </g>
               </svg>
@@ -919,15 +831,19 @@ onBeforeUnmount(() => {
                     'is-selected': item.node?.key === selectedKey,
                     'is-group': !item.node,
                     'is-history': item.node?.history,
+                    'is-dimmed': isNodeDimmed(item),
+                    'is-highlighted': isNodeHighlighted(item),
                   }"
                   :style="{
                     left: `${getNodeCoords(item).x}px`,
                     top: `${getNodeCoords(item).y}px`,
                     width: `${CARD_WIDTH}px`,
                     height: `${CARD_HEIGHT}px`,
-                    opacity: isNodeMatchSearch(item) ? 1 : 0.2,
+                    opacity: isNodeDimmed(item) ? 0.18 : isNodeMatchSearch(item) ? 1 : 0.2,
                   }"
                   @pointerdown="onNodePointerDown($event, item)"
+                  @mouseenter="hoveredNodeKey = item.key"
+                  @mouseleave="hoveredNodeKey = ''"
                   @dblclick.stop="focus(item.node)"
                 >
                   <!-- 卡片顶部 -->
@@ -980,7 +896,9 @@ onBeforeUnmount(() => {
 
                   <!-- 卡片底栏 -->
                   <div class="node-card-footer">
-                    <span v-if="!item.node" class="node-group-hint">点击展开此分组</span>
+                    <span v-if="!item.node" class="node-group-hint">
+                      {{ unfolded.has(item.type) ? '点击收起分组' : '点击展开全部' }}
+                    </span>
                     <span v-else class="node-id-text">#{{ item.node.id }}</span>
 
                     <a
@@ -1015,8 +933,8 @@ onBeforeUnmount(() => {
                   class="minimap-dot"
                   :class="{ 'is-root': item.node?.key === graph.root }"
                   :style="{
-                    left: `${Math.min(115, Math.max(2, (getNodeCoords(item).x / (baseDisplay.width || 1200)) * 120))}px`,
-                    top: `${Math.min(65, Math.max(2, (getNodeCoords(item).y / (baseDisplay.height || 800)) * 68))}px`,
+                    left: `${Math.min(115, Math.max(2, ((getNodeCoords(item).x - layoutResult.bounds.minX) / (layoutResult.bounds.width || 1000)) * 120))}px`,
+                    top: `${Math.min(65, Math.max(2, ((getNodeCoords(item).y - layoutResult.bounds.minY) / (layoutResult.bounds.height || 800)) * 68))}px`,
                   }"
                 />
               </div>
@@ -1616,7 +1534,7 @@ onBeforeUnmount(() => {
   font-size: 9.5px;
 }
 
-/* SVG 连线层与分层防遮挡 */
+/* SVG 连线层 */
 .svg-layer {
   position: absolute;
   top: 0;
@@ -1627,46 +1545,37 @@ onBeforeUnmount(() => {
 .edges-paths-layer {
   pointer-events: stroke;
 }
-.edges-labels-layer {
-  pointer-events: auto;
+.edge-group {
+  cursor: pointer;
+}
+.edge-hit-area {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: stroke;
 }
 .edge-line {
   fill: none;
   stroke: #94a3b8;
   stroke-width: 1.3;
-  transition: stroke 0.15s, stroke-width 0.15s;
+  pointer-events: stroke;
+  transition: stroke 0.15s, stroke-width 0.15s, opacity 0.2s;
 }
-.edge-line.is-active {
+.edge-group:hover .edge-line,
+.edge-group.is-active .edge-line,
+.edge-group.is-highlighted .edge-line {
   stroke: #2563eb;
   stroke-width: 2.2;
 }
-.edge-line.is-history {
+.edge-group.is-dimmed {
+  opacity: 0.12 !important;
+}
+.edge-group.is-dimmed .edge-line {
+  stroke: #cbd5e1 !important;
+  stroke-width: 1 !important;
+}
+.edge-group.is-history .edge-line {
   stroke-dasharray: 4 3;
-}
-.edge-label-group {
-  cursor: pointer;
-  transition: transform 0.12s ease-out;
-}
-.edge-label-rect {
-  fill: #ffffff;
-  stroke: #cbd5e1;
-  stroke-width: 1;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.05));
-}
-.edge-label-group.is-active .edge-label-rect {
-  stroke: #2563eb;
-  fill: #eff6ff;
-  filter: drop-shadow(0 2px 4px rgba(37, 99, 235, 0.15));
-}
-.edge-label-text {
-  font-size: 10px;
-  font-weight: 500;
-  fill: #334155;
-  user-select: none;
-}
-.edge-label-group.is-active .edge-label-text {
-  font-weight: 700;
-  fill: #1d4ed8;
 }
 
 /* 节点卡片 */
@@ -1686,7 +1595,7 @@ onBeforeUnmount(() => {
   padding: 7px 10px;
   cursor: grab;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
-  transition: box-shadow 0.15s, border-color 0.15s;
+  transition: box-shadow 0.15s, border-color 0.15s, opacity 0.2s, filter 0.2s;
   user-select: none;
   display: flex;
   flex-direction: column;
@@ -1699,6 +1608,16 @@ onBeforeUnmount(() => {
 .node-card:hover {
   box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.08);
   border-color: #94a3b8;
+}
+.node-card.is-dimmed {
+  opacity: 0.18 !important;
+  filter: grayscale(60%);
+  box-shadow: none !important;
+  border-color: #e2e8f0 !important;
+}
+.node-card.is-highlighted {
+  opacity: 1 !important;
+  z-index: 10;
 }
 .node-card.is-root {
   border-color: #3b82f6 !important;

@@ -1,6 +1,14 @@
 import { auditObjectSql, auditStatement } from './audit-and-settings';
-import type { RequestOperationContext } from '../../lib/actor';
 import { ASSET_AUDIT_COLUMNS } from './asset-audit';
+
+/** Stock audit write context; the ip hash may be absent for audit-log undo flows. */
+export type StockAuditContext = {
+  actorAccountId: number;
+  requestId: string;
+  ipHash: string | null;
+  now: string;
+  operationId: string;
+};
 const STOCK_COLUMNS = {
   inventory_item: {
     id: 'id',
@@ -144,11 +152,7 @@ function snapshot(table: StockTable, changes: StockAuditChanges = {}) {
     ...changes,
   });
 }
-export function stockCreatedAudit(
-  db: D1Database,
-  context: RequestOperationContext,
-  table: StockTable,
-) {
+export function stockCreatedAudit(db: D1Database, context: StockAuditContext, table: StockTable) {
   const audit = auditStatement({
     accountId: context.actorAccountId,
     requestId: context.requestId,
@@ -169,7 +173,7 @@ export function stockCreatedAudit(
 /** Pass the same domain predicate and SQL expressions as the following UPDATE. */
 export function stockUpdateAudit(
   db: D1Database,
-  context: RequestOperationContext,
+  context: StockAuditContext,
   table: StockTable,
   where: string,
   params: unknown[],
@@ -193,7 +197,7 @@ export function stockUpdateAudit(
 
 export function allocationTakeStatements(
   db: D1Database,
-  context: RequestOperationContext,
+  context: StockAuditContext,
   allocationId: number,
   quantity: number,
   terminalStatus: 'consumed' | 'released',
