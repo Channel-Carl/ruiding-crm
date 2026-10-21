@@ -8,6 +8,13 @@ import { listArchivedRecords } from '../../api/system';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
+import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+
+const SYSTEM_TABS = [
+  { label: '账号管理', path: '/system/accounts' },
+  { label: '操作记录', path: '/system/audit' },
+  { label: '归档中心', path: '/system/archive' },
+];
 
 const route = useRoute();
 const router = useRouter();
@@ -93,6 +100,7 @@ watch([type, q, page, pageSize], load);
 
 <template>
   <div class="archive-center-page">
+    <ModuleNavTabs :tabs="SYSTEM_TABS" />
     <header class="archive-center-page__head">
       <div>
         <h1>归档中心</h1>

@@ -309,6 +309,17 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   archivedAt: '归档时间',
   archivedByAccountId: '归档人',
   assetId: '关联设备',
+  planId: '维护计划',
+  intervalMonths: '维护周期（月）',
+  sourceProductId: '来源产品型号 ID',
+  sourceConfigVersion: '来源型号配置版本',
+  completedCycles: '已完成轮次',
+  lastCompletedDate: '上次完成日期',
+  nextDueDate: '下次维护日期',
+  followupStatus: '跟进结果',
+  followupNote: '跟进备注',
+  deferredUntil: '暂缓至',
+  scheduleStatus: '维护提醒状态',
   brandSnapshot: '品牌快照',
   cancelReason: '取消原因',
   cancelledAt: '取消时间',
@@ -419,7 +430,6 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   mergedIntoContactId: '合并保留的联系人',
   removed: '已移除',
   errorCode: '失败原因码',
-
 };
 
 export const AUDIT_VALUE_LABELS: Record<string, string> = {
@@ -432,6 +442,8 @@ export const AUDIT_VALUE_LABELS: Record<string, string> = {
   shipped: '已发货',
   delivered: '已送达',
   received: '已签收',
+  reversed: '已冲销',
+  voided: '已作废',
   active: '有效 / 在用',
   released: '已释放',
   confirmed: '已确认',
@@ -533,12 +545,24 @@ export function formatAuditDiffValue(field: string, value: unknown): string {
   }
 
   // Cent amounts formatting: e.g. amountCents, total_amount_cents, itemTotalCents
-  const leafField=field.split('.').at(-1)!;
-  const lowerField=leafField.replaceAll('_','').toLowerCase();
-  if(typeof value==='number' && (/cents$/i.test(leafField)||new Set(['amount','total_amount','freight','rent','labor','cost']).has(leafField))){
-    return `¥${(value/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+  const leafField = field.split('.').at(-1)!;
+  const lowerField = leafField.replaceAll('_', '').toLowerCase();
+  if (
+    typeof value === 'number' &&
+    (/cents$/i.test(leafField) ||
+      new Set(['amount', 'total_amount', 'freight', 'rent', 'labor', 'cost']).has(leafField))
+  ) {
+    return `¥${(value / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
-  if(typeof value==='number'&&(value===0||value===1)&&(/^(is[A-Z]|can[A-Z])/.test(leafField)||new Set(['is_active','is_admin','is_primary','is_default','createsCustomerAsset']).has(leafField)))return value===1?'是':'否';
+  if (
+    typeof value === 'number' &&
+    (value === 0 || value === 1) &&
+    (/^(is[A-Z]|can[A-Z])/.test(leafField) ||
+      new Set(['is_active', 'is_admin', 'is_primary', 'is_default', 'createsCustomerAsset']).has(
+        leafField,
+      ))
+  )
+    return value === 1 ? '是' : '否';
 
   // Boolean formatting
   if (typeof value === 'boolean') {
@@ -589,16 +613,47 @@ export function formatAuditDiffValue(field: string, value: unknown): string {
       }
     }
 
-    const enumFields=new Set(['status','stage','lifecyclestatus','inventorymode','allocationsourcetype','movementtype','referencetype','ownership','custodystatus','qualitystatus','intendeduse','actiontype','eventtype','chargetype','priority','importance','role','type','sourcetype','source','warrantystartrule','influencelevel','attitude','parameterinfluence','mode','kind','outcome','order','fromstatus','tostatus']);
-    if(enumFields.has(lowerField)){
-    if (AUDIT_VALUE_LABELS[trimmed]) {
-      return AUDIT_VALUE_LABELS[trimmed];
-    }
-    if (OPPORTUNITY_STAGE_LABELS[trimmed]) return OPPORTUNITY_STAGE_LABELS[trimmed];
-    if (OPPORTUNITY_STATUS_LABELS[trimmed]) return OPPORTUNITY_STATUS_LABELS[trimmed];
-    if (CONTRACT_STATUS_LABELS[trimmed]) return CONTRACT_STATUS_LABELS[trimmed];
-    if (SERVICE_STATUS_LABELS[trimmed]) return SERVICE_STATUS_LABELS[trimmed];
-    if (INSTALLMENT_STATUS_LABELS[trimmed]) return INSTALLMENT_STATUS_LABELS[trimmed];
+    const enumFields = new Set([
+      'status',
+      'stage',
+      'lifecyclestatus',
+      'inventorymode',
+      'allocationsourcetype',
+      'movementtype',
+      'referencetype',
+      'ownership',
+      'custodystatus',
+      'qualitystatus',
+      'intendeduse',
+      'actiontype',
+      'eventtype',
+      'chargetype',
+      'priority',
+      'importance',
+      'role',
+      'type',
+      'sourcetype',
+      'source',
+      'warrantystartrule',
+      'influencelevel',
+      'attitude',
+      'parameterinfluence',
+      'mode',
+      'kind',
+      'outcome',
+      'order',
+      'fromstatus',
+      'tostatus',
+    ]);
+    if (enumFields.has(lowerField)) {
+      if (AUDIT_VALUE_LABELS[trimmed]) {
+        return AUDIT_VALUE_LABELS[trimmed];
+      }
+      if (OPPORTUNITY_STAGE_LABELS[trimmed]) return OPPORTUNITY_STAGE_LABELS[trimmed];
+      if (OPPORTUNITY_STATUS_LABELS[trimmed]) return OPPORTUNITY_STATUS_LABELS[trimmed];
+      if (CONTRACT_STATUS_LABELS[trimmed]) return CONTRACT_STATUS_LABELS[trimmed];
+      if (SERVICE_STATUS_LABELS[trimmed]) return SERVICE_STATUS_LABELS[trimmed];
+      if (INSTALLMENT_STATUS_LABELS[trimmed]) return INSTALLMENT_STATUS_LABELS[trimmed];
     }
   }
 

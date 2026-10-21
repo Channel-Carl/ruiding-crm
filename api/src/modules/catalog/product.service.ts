@@ -1,4 +1,8 @@
-import { normalizeProductPart, type ProductPublic } from '@ruiding/shared';
+import {
+  normalizeProductPart,
+  type ProductPublic,
+  type ProductMaintenanceItem,
+} from '@ruiding/shared';
 import { reviewProduct } from './product-review';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
@@ -7,6 +11,7 @@ import { isUniqueConstraintFailure, runGuardedBatch } from '../../db/transaction
 import { productSupplierStatements } from '../../db/transaction/product-suppliers';
 import { ProductRepository, type ProductRow } from '../../db/repositories/product.repository';
 import type { AccountRow } from '../../db/repositories/account.repository';
+import { ProductMaintenanceRepository } from '../../db/repositories/product-maintenance.repository';
 
 export function toPublicProduct(row: ProductRow) {
   return {
@@ -80,6 +85,7 @@ export class ProductService {
   }
 
   async create(input: {
+    maintenanceItems?: ProductMaintenanceItem[];
     actor: AccountRow;
     brand?: string;
     model?: string;
@@ -183,6 +189,17 @@ export class ProductService {
             actorAccountId: input.actor.id,
             operationId,
           }),
+          ...new ProductMaintenanceRepository(this.db).createStatements(
+            productId,
+            input.maintenanceItems,
+            {
+              accountId: input.actor.id,
+              createdAt: input.now,
+              requestId: input.requestId,
+              ipHash: input.ipHash,
+              metadata: { causedByOperationId: operationId },
+            },
+          ),
         ],
         '产品候选已变化，请重新保存并核对。',
       );

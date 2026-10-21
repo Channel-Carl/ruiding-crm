@@ -1,18 +1,10 @@
 import type { WarrantyStartRule, WarrantyViewStatus } from '@ruiding/shared';
 import { shanghaiToday } from './payment-status';
+import { addMonthsToBusinessDate } from '@ruiding/shared';
 
 /** Add calendar months; end-of-month clamps (e.g. Jan 31 + 1 month → Feb 28/29). */
 export function addCalendarMonths(startDate: string, months: number): string {
-  const parts = startDate.split('-').map(Number);
-  const year = parts[0] ?? 0;
-  const month = parts[1] ?? 1;
-  const day = parts[2] ?? 1;
-  const total = year * 12 + (month - 1) + months;
-  const newYear = Math.floor(total / 12);
-  const newMonth = (total % 12) + 1;
-  const lastDay = new Date(Date.UTC(newYear, newMonth, 0)).getUTCDate();
-  const newDay = Math.min(day, lastDay);
-  return `${newYear}-${String(newMonth).padStart(2, '0')}-${String(newDay).padStart(2, '0')}`;
+  return addMonthsToBusinessDate(startDate, months);
 }
 
 export function resolveWarrantyStartDate(input: {

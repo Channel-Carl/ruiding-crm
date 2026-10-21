@@ -1,5 +1,8 @@
 import type { ContractMargin } from '@ruiding/shared';
-import { ContractRepository } from '../../db/repositories/contract.repository';
+import {
+  ContractRepository,
+  type ContractItemRow,
+} from '../../db/repositories/contract.repository';
 import {
   ContractMarginRepository,
   type ContractCostSource,
@@ -25,6 +28,15 @@ export class ContractMarginService {
   constructor(private readonly db: D1Database) {}
 
   async get(contractId: number): Promise<ContractMargin> {
+    return (await this.getBreakdown(contractId)).margin;
+  }
+
+  /** 共用一次核算，产品成本在聚合前保留身份；销售口径由调用方决定。 */
+  async getBreakdown(contractId: number): Promise<{
+    margin: ContractMargin;
+    items: ContractItemRow[];
+    productCosts: Map<number, number | null>;
+  }> {
     const contracts = new ContractRepository(this.db);
     const contract = await contracts.findById(contractId);
     if (!contract) throw new AppError('NOT_FOUND', '找不到这份合同');
@@ -202,6 +214,7 @@ export class ContractMarginService {
     }
 
     const costs: number[] = [];
+    const costsByProduct = new Map<number, number[]>();
     for (const source of sources) {
       const owners =
         source.product_id === null ? undefined : accountsByProduct.get(source.product_id);
@@ -233,6 +246,9 @@ export class ContractMarginService {
         throw new AppError('VALIDATION_ERROR', '商品采购费用超出安全计算范围');
       }
       costs.push(Number(lineCost));
+      const productCosts = costsByProduct.get(source.product_id!) ?? [];
+      productCosts.push(Number(lineCost));
+      costsByProduct.set(source.product_id!, productCosts);
     }
 
     const fullyShipped =
@@ -244,7 +260,7 @@ export class ContractMarginService {
     const marginCents = complete
       ? sumProfitAmounts([contract.actual_amount_cents, -knownCostCents])
       : null;
-    return {
+    const margin: ContractMargin = {
       actualAmountCents: contract.actual_amount_cents,
       knownCostCents,
       procurementCostCents: complete ? knownCostCents : null,
@@ -264,6 +280,16 @@ export class ContractMarginService {
       fullyShipped,
       recognitionMonth: contract.status === 'cancelled' ? null : summary.recognition_month,
       problems: [...problems],
+    };
+    return {
+      margin,
+      items,
+      productCosts: new Map(
+        accounts.map((account) => [
+          account.productId,
+          complete ? sumProfitAmounts(costsByProduct.get(account.productId) ?? []) : null,
+        ]),
+      ),
     };
   }
 }

@@ -156,15 +156,23 @@ const PAGE_TITLES: Array<readonly [string, string]> = [
   ['/workbench', '跟进与待办'],
   ['/contracts', '合同'],
   ['/payments', '应收货款'],
+  ['/profit-contribution', '品牌与单品贡献'],
   ['/monthly-profit', '月度利润'],
   ['/assets', '设备台账'],
   ['/service-cases', '售后中心'],
+  ['/suppliers', '供应商'],
+  ['/purchase-orders', '采购管理'],
+  ['/inventory/movements', '库存流水'],
+  ['/inventory/opening-balances', '期初建账'],
+  ['/inventory', '库存台账'],
+  ['/deliveries', '交付履约'],
   ['/notifications', '通知'],
   ['/system/products', '产品型号'],
   ['/system/pricing-analysis', '价格分析'],
   ['/system/topics', '研究方向'],
-  ['/system/accounts', '账号管理'],
+  ['/system/accounts', '系统设置'],
   ['/system/audit', '操作记录'],
+  ['/system/archive', '归档中心'],
 ];
 
 const pageTitle = computed(() => {
@@ -223,6 +231,14 @@ const TYPE_LABELS: Record<string, string> = {
   task: '待办',
 };
 
+const SUB_ROUTE_TO_MENU: Record<string, string> = {
+  '/inventory/movements': '/inventory',
+  '/inventory/opening-balances': '/inventory',
+  '/system/topics': '/system/products',
+  '/system/audit': '/system/accounts',
+  '/system/archive': '/system/accounts',
+};
+
 const MENU_PREFIXES = [
   '/customer-map',
   '/contacts',
@@ -230,19 +246,28 @@ const MENU_PREFIXES = [
   '/workbench',
   '/contracts',
   '/payments',
+  '/profit-contribution',
   '/monthly-profit',
+  '/system/pricing-analysis',
   '/assets',
   '/service-cases',
+  '/suppliers',
+  '/purchase-orders',
+  '/inventory',
+  '/deliveries',
   '/notifications',
   '/system/products',
-  '/system/topics',
   '/system/accounts',
-  '/system/audit',
 ] as const;
 
 const activeMenu = computed(() => {
   const path = route.path;
   if (path === '/') return '/';
+  for (const [subRoute, menuTarget] of Object.entries(SUB_ROUTE_TO_MENU)) {
+    if (path === subRoute || path.startsWith(`${subRoute}/`)) {
+      return menuTarget;
+    }
+  }
   return (
     [...MENU_PREFIXES]
       .filter((prefix) => path === prefix || path.startsWith(`${prefix}/`))

@@ -54,6 +54,16 @@ export const auditFieldDiffSchema = z.object({
   after: z.unknown().optional(),
 });
 
+export const auditEntityFilterSchema = z
+  .object({
+    entityType: z.string().min(1).max(100).optional(),
+    entityId: z.coerce.number().int().positive().safe().optional(),
+  })
+  .refine((value) => value.entityId === undefined || !!value.entityType, {
+    message: '按对象编号查询时必须指定对象类型',
+    path: ['entityType'],
+  });
+
 export const auditLogPublicSchema = z.object({
   id: z.number().int().positive(),
   accountId: z.number().int().positive().nullable(),

@@ -49,6 +49,7 @@ const TYPE_LABELS: Record<string, string> = {
   payment_overdue: '回款逾期',
   task_due: '待办到期',
   warranty_expiry: '保修到期',
+  maintenance_due: '维护到期',
   service_schedule: '售后预约',
   opportunity_stale: '商机停滞',
   opportunity_no_next_action: '缺少下一步',
@@ -74,7 +75,7 @@ const activeCategory = computed(() => {
   if (categoryFilter.value) return categoryFilter.value;
   if (typeFilter.value === 'payment_overdue') return 'payment_overdue';
   if (typeFilter.value === 'task_due') return 'task_due';
-  if (['warranty_expiry', 'service_schedule'].includes(typeFilter.value)) return 'service';
+  if (['warranty_expiry', 'service_schedule', 'maintenance_due'].includes(typeFilter.value)) return 'service';
   if (!typeFilter.value) return 'all';
   return '';
 });
@@ -305,7 +306,7 @@ function entityLink(item: NotificationPublic): string | null {
   if (!item.entityId) return null;
   switch (item.entityType) {
     case 'asset':
-      return `/assets/${item.entityId}`;
+      return `/assets/${item.entityId}${item.type === 'maintenance_due' ? '?tab=maintenance' : ''}`;
     case 'service_case':
       return `/service-cases/${item.entityId}`;
     case 'opportunity':

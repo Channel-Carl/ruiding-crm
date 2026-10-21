@@ -78,7 +78,8 @@ test('F01-2: first login forces password change then customer map is reachable',
 
 test('F01-3: create university, college, group and a research topic', async ({ page }) => {
   await login(page, ADMIN.username, ADMIN.password);
-  await page.getByRole('menuitem', { name: '研究方向' }).click();
+  await page.getByRole('menuitem', { name: '产品型号' }).click();
+  await page.getByRole('button', { name: '研究方向' }).click();
   await page.getByTestId('topic-create').click();
   const topic = page.getByRole('dialog', { name: '新建研究方向' });
   await topic.getByTestId('topic-name').fill('E2E通量观测');
@@ -194,7 +195,8 @@ test('F01-7: admin previews and merges duplicate organizations', async ({ page }
 
 test('F01-8: admin can read matching audit logs', async ({ page }) => {
   await login(page, ADMIN.username, ADMIN.password);
-  await page.getByRole('menuitem', { name: '操作记录' }).click();
+  await page.getByRole('menuitem', { name: '系统设置' }).click();
+  await page.getByRole('button', { name: '操作记录' }).click();
   await page.getByTestId('audit-action').fill('organization.merge');
   await expect(page.getByTestId('audit-table').getByText('合并机构')).toBeVisible();
 });

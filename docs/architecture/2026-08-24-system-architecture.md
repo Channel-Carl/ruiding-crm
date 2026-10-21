@@ -419,6 +419,9 @@ Cloudflare Cron 使用 UTC，因此北京时间每日 07:00 配置为 `0 23 * * 
 4. `opportunity_stale`：达到当前阶段停滞阈值或缺少下一步。
 5. `service_schedule`：次日售后预约。
 6. `maintenance_cleanup`：清理过期会话和超过保留期的登录失败记录。
+7. `maintenance_due`（2026-10-19 用户授权扩展）：扫描可选设备维护计划，按质保起始日、周期和已完成轮次计算日期；提前 30 天及逾期提醒当前合同负责人和管理员，按 asset 查看权限生成及展示。详见 [实施基线](../implementation/2026-10-19-asset-maintenance-plan.md)。
+
+同日用户追加型号维护配置后，该任务先按真实产品 ID 为从无维护计划的存量设备分批初始化（每批 100 台），再运行原提醒计算；新设备在创建事务中立即带入。全部入口共用首次带入 SQL，不覆盖设备历史。型号配置、批量操作和权限边界见 [型号维护配置](../implementation/2026-10-19-product-maintenance-config.md)。
 
 每个 job：
 

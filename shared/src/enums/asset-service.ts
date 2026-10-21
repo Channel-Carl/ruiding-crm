@@ -80,6 +80,7 @@ export const NOTIFICATION_TYPES = [
   'opportunity_no_next_action',
   'service_schedule',
   'system',
+  'maintenance_due',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
@@ -100,6 +101,7 @@ export const JOB_NAMES = [
   'opportunity_no_next_action',
   'service_schedule',
   'maintenance_cleanup',
+  'maintenance_due',
 ] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 

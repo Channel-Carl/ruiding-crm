@@ -1,4 +1,9 @@
-import type { ProductListResponse, ProductPublic, ResearchTopicPublic } from '@ruiding/shared';
+import type {
+  ProductListResponse,
+  ProductPublic,
+  ResearchTopicPublic,
+  ProductMaintenanceItem,
+} from '@ruiding/shared';
 import { apiRequest } from './client';
 
 export async function listProducts(params: {
@@ -43,6 +48,7 @@ export async function getProduct(id: number): Promise<ProductPublic> {
 }
 
 export async function createProduct(input: {
+  maintenanceItems?: ProductMaintenanceItem[];
   brand: string;
   model: string;
   specification?: string;
@@ -113,7 +119,10 @@ export async function patchTopic(
   id: number,
   input: { name?: string; sortOrder?: number; rowVersion: number },
 ): Promise<void> {
-  await apiRequest(`/api/v1/research-topics/${id}`, { method: 'PATCH', body: JSON.stringify(input) });
+  await apiRequest(`/api/v1/research-topics/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
 }
 
 export async function activateTopic(id: number, rowVersion: number): Promise<void> {
@@ -130,7 +139,11 @@ export async function deactivateTopic(id: number, rowVersion: number): Promise<v
   });
 }
 
-export async function moveTopic(id: number, parentId: number | null, rowVersion: number): Promise<void> {
+export async function moveTopic(
+  id: number,
+  parentId: number | null,
+  rowVersion: number,
+): Promise<void> {
   await apiRequest(`/api/v1/research-topics/${id}/move`, {
     method: 'POST',
     body: JSON.stringify({ parentId, rowVersion }),

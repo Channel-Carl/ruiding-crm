@@ -15,9 +15,14 @@ import {
 import { getOrg } from '../../api/organization';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import {
+  contentEmptyDescription,
+  formatApiError,
+  parseContentLoadFailure,
+} from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import AssetMaintenancePlans from '../../components/AssetMaintenancePlans.vue';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
 
 const route = useRoute();
@@ -30,6 +35,7 @@ const canEdit = computed(() => auth.canEdit('asset'));
 type DisplayAsset = AssetPublic & { rowKey: string };
 
 const editorOpen = ref(false);
+const maintenanceOpen = ref(false);
 const aggregateTab = ref<'contract' | 'device'>('contract');
 const aggregateExpanded = ref(false);
 const form = ref({
@@ -137,9 +143,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 const contractFilterLabel = computed(() => {
   if (!contractId.value) return '';
-  const hit = aggregations.value?.byContract.find(
-    (c) => String(c.contractId) === contractId.value,
-  );
+  const hit = aggregations.value?.byContract.find((c) => String(c.contractId) === contractId.value);
   return hit ? hit.contractNo || hit.label : `合同 #${contractId.value}`;
 });
 
@@ -148,7 +152,9 @@ const deviceFilterLabel = computed(() => {
   return [brandFilter.value, modelFilter.value].filter(Boolean).join(' ');
 });
 
-const hasScopedFilter = computed(() => Boolean(contractId.value || brandFilter.value || modelFilter.value));
+const hasScopedFilter = computed(() =>
+  Boolean(contractId.value || brandFilter.value || modelFilter.value),
+);
 
 function clearScopedFilters() {
   setQuery({ contractId: undefined, brand: undefined, model: undefined, page: 1 });
@@ -214,7 +220,8 @@ function openCreate() {
   editorOpen.value = true;
 }
 
-function filterByContract(row: AssetAggregations['byContract'][number]) {  if (!row.contractId) return;
+function filterByContract(row: AssetAggregations['byContract'][number]) {
+  if (!row.contractId) return;
   setQuery({
     contractId: String(row.contractId),
     brand: undefined,
@@ -259,10 +266,22 @@ async function onCreate() {
         <h1>设备台账</h1>
         <p class="hint">统一管理设备生命周期、保修期与序列号追溯</p>
       </div>
-      <el-button v-if="canEdit" type="primary" @click="openCreate">
-        <el-icon class="btn-icon"><Plus /></el-icon>新建设备
-      </el-button>
+      <div>
+        <el-button @click="maintenanceOpen = true">维护到期跟进</el-button>
+        <el-button v-if="canEdit" type="primary" @click="openCreate">
+          <el-icon class="btn-icon"><Plus /></el-icon>新建设备
+        </el-button>
+      </div>
     </header>
+    <el-drawer
+      v-model="maintenanceOpen"
+      title="维护到期跟进"
+      size="90%"
+      append-to-body
+      destroy-on-close
+    >
+      <AssetMaintenancePlans v-if="maintenanceOpen" />
+    </el-drawer>
 
     <section v-if="aggregations" class="aggregate-panel" aria-label="设备聚合">
       <div class="aggregate-toolbar">
@@ -334,7 +353,9 @@ async function onCreate() {
             </template>
           </el-table-column>
           <el-table-column label="台数" width="80" align="right">
-            <template #default="{ row }"><span class="mono-num">{{ row.unitCount }}</span></template>
+            <template #default="{ row }"
+              ><span class="mono-num">{{ row.unitCount }}</span></template
+            >
           </el-table-column>
         </el-table>
         <el-table
@@ -349,7 +370,9 @@ async function onCreate() {
           <el-table-column label="品牌" width="120" prop="brand" />
           <el-table-column label="型号" min-width="140" prop="model" />
           <el-table-column label="台数" width="80" align="right">
-            <template #default="{ row }"><span class="mono-num">{{ row.unitCount }}</span></template>
+            <template #default="{ row }"
+              ><span class="mono-num">{{ row.unitCount }}</span></template
+            >
           </el-table-column>
         </el-table>
         <p
@@ -420,7 +443,13 @@ async function onCreate() {
         </el-tag>
       </div>
 
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+      <el-alert
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
+        :closable="false"
+        show-icon
+      />
 
       <MotionReveal :content-key="loading ? 'loading' : `${page}-${totalUnits}`">
         <el-skeleton v-if="loading" :rows="5" animated />
@@ -495,7 +524,7 @@ async function onCreate() {
               <span class="mono-num">{{ row.warrantyUntil ?? '未填写' }}</span>
             </template>
           </el-table-column>
-        <RelatedQueryColumn entity-type="asset" />
+          <RelatedQueryColumn entity-type="asset" />
         </el-table>
         <div v-if="displayItems.length > 0" class="table-foot">
           <span class="table-foot__total">共 {{ totalUnits }} 台设备</span>
@@ -511,7 +540,13 @@ async function onCreate() {
       </MotionReveal>
     </el-card>
 
-    <el-dialog v-model="editorOpen" title="新建设备（竞品/客户报告）" width="520px" append-to-body @closed="resetCreateForm">
+    <el-dialog
+      v-model="editorOpen"
+      title="新建设备（竞品/客户报告）"
+      width="520px"
+      append-to-body
+      @closed="resetCreateForm"
+    >
       <el-form label-position="top">
         <el-form-item label="来源">
           <el-select v-model="form.sourceType" style="width: 100%">

@@ -10,6 +10,11 @@ import {
   restoreAssetRequestSchema,
   splitAssetRequestSchema,
   transferAssetRequestSchema,
+  createMaintenancePlanSchema,
+  updateMaintenancePlanSchema,
+  completeMaintenancePlanSchema,
+  archiveMaintenancePlanSchema,
+  maintenanceListQuerySchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -19,11 +24,88 @@ import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { requireAuth, requireModule } from '../../middleware/session';
 import { AssetService } from './asset.service';
+import { AssetMaintenanceService } from './asset-maintenance.service';
 
 export const assetRoutes = new Hono<AppBindings>();
 const view = requireModule('asset', 'view');
 const edit = requireModule('asset', 'edit');
 const archivePerm = requireModule('asset', 'archive');
+
+assetRoutes.get('/asset-maintenance-plans', requireAuth, view, async (c) => {
+  const query = parseQuery(maintenanceListQuerySchema, c.req.query());
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const result = await new AssetMaintenanceService(c.env.DB).list({
+    ...query,
+    actor,
+    now: nowUtc(),
+  });
+  return c.json(success(result, c.get('requestId')));
+});
+
+assetRoutes.post('/assets/:id/maintenance-plans', requireAuth, edit, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const fields = await parseJson(c.req.raw, createMaintenancePlanSchema);
+  const data = await new AssetMaintenanceService(c.env.DB).create({
+    actor,
+    fields,
+    assetId: Number(c.req.param('id')),
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(data, c.get('requestId')), 201);
+});
+
+assetRoutes.put('/assets/:id/maintenance-plans/:planId', requireAuth, edit, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const { rowVersion, ...fields } = await parseJson(c.req.raw, updateMaintenancePlanSchema);
+  const data = await new AssetMaintenanceService(c.env.DB).update({
+    actor,
+    fields,
+    rowVersion,
+    assetId: Number(c.req.param('id')),
+    id: Number(c.req.param('planId')),
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+
+assetRoutes.post('/assets/:id/maintenance-plans/:planId/complete', requireAuth, edit, async (c) => {
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, completeMaintenancePlanSchema);
+  const data = await new AssetMaintenanceService(c.env.DB).complete({
+    actor,
+    ...body,
+    assetId: Number(c.req.param('id')),
+    id: Number(c.req.param('planId')),
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+
+assetRoutes.post(
+  '/assets/:id/maintenance-plans/:planId/archive',
+  requireAuth,
+  archivePerm,
+  async (c) => {
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const body = await parseJson(c.req.raw, archiveMaintenancePlanSchema);
+    const data = await new AssetMaintenanceService(c.env.DB).archive({
+      actor,
+      ...body,
+      assetId: Number(c.req.param('id')),
+      id: Number(c.req.param('planId')),
+      now: nowUtc(),
+      requestId: c.get('requestId'),
+      ipHash: await requestIpHash(c.req.raw, c.env),
+    });
+    return c.json(success(data, c.get('requestId')));
+  },
+);
 
 function listQuery(c: { req: { query: (key: string) => string | undefined } }) {
   return parseQuery(assetListQuerySchema, {

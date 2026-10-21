@@ -1,5 +1,6 @@
 import {
   RELATION_ENTITY_LABELS,
+  type RelationEdge,
   type RelationGraph,
   type RelationNode,
   type RelationEntityType,
@@ -142,6 +143,84 @@ export interface ComputeLayoutOptions {
   typeFilter?: RelationEntityType[];
   customPositions?: Map<string, Point>;
   viewMode?: 'backbone' | 'full';
+}
+
+/**
+ * 主干模式展示折叠：把“合同 → 合同明细 → 产品”收拢为合同到产品的聚合边。
+ * 明细上的设备、交付、库存等其他关联改为挂到所属合同，既减少中间卡，又保留全部真实关系。
+ */
+export function collapsePassThroughContractItems(
+  graph: RelationGraph | null,
+  enabled = true,
+): RelationGraph | null {
+  if (!graph || !enabled) return graph;
+
+  const nodesByKey = new Map(graph.nodes.map((node) => [node.key, node]));
+  const edgesByNodeKey = new Map<string, RelationEdge[]>();
+  for (const edge of graph.edges) {
+    for (const key of [edge.source, edge.target]) {
+      if (!edgesByNodeKey.has(key)) edgesByNodeKey.set(key, []);
+      edgesByNodeKey.get(key)!.push(edge);
+    }
+  }
+
+  const collapsedItems = graph.nodes.filter((node) => {
+    if (node.type !== 'contract_item' || node.key === graph.root) return false;
+    if (graph.more.some((item) => item.key === node.key)) return false;
+
+    const incidentEdges = edgesByNodeKey.get(node.key) ?? [];
+    const neighbors = incidentEdges.map((edge) =>
+      nodesByKey.get(edge.source === node.key ? edge.target : edge.source),
+    );
+    return (
+      new Set(neighbors.filter((neighbor) => neighbor?.type === 'contract')).size === 1 &&
+      new Set(neighbors.filter((neighbor) => neighbor?.type === 'product')).size === 1
+    );
+  });
+  if (!collapsedItems.length) return graph;
+
+  const collapsedKeys = new Set(collapsedItems.map((node) => node.key));
+  const derivedEdges: RelationEdge[] = [];
+  for (const item of collapsedItems) {
+    const incidentEdges = edgesByNodeKey.get(item.key) ?? [];
+    const neighbors = incidentEdges.map((edge) =>
+      nodesByKey.get(edge.source === item.key ? edge.target : edge.source),
+    );
+    const contract = neighbors.find((node) => node?.type === 'contract');
+    const product = neighbors.find((node) => node?.type === 'product');
+
+    derivedEdges.push({
+      key: `derived:contract_item:${item.id}:${contract!.key}->${product!.key}`,
+      source: contract!.key,
+      target: product!.key,
+      label: '合同产品',
+      history: item.history || incidentEdges.every((edge) => edge.history),
+      evidence: 'contract_item.product_id',
+    });
+
+    for (const edge of incidentEdges) {
+      const neighbor =
+        edge.source === item.key ? nodesByKey.get(edge.target) : nodesByKey.get(edge.source);
+      if (neighbor?.type === 'contract' || neighbor?.type === 'product') continue;
+
+      const itemIsSource = edge.source === item.key;
+      derivedEdges.push({
+        ...edge,
+        key: `derived:contract_item_link:${item.id}:${edge.key}`,
+        source: itemIsSource ? contract!.key : edge.source,
+        target: itemIsSource ? edge.target : contract!.key,
+        history: edge.history || item.history,
+      });
+    }
+  }
+
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((node) => !collapsedKeys.has(node.key)),
+    edges: graph.edges.filter(
+      (edge) => !collapsedKeys.has(edge.source) && !collapsedKeys.has(edge.target),
+    ).concat(derivedEdges),
+  };
 }
 
 /**
@@ -393,7 +472,17 @@ export function calculateRelationLayout(options: ComputeLayoutOptions): LayoutRe
     viewMode = 'full',
   } = options;
 
-  const { nodes, lanes } = computeBaseDisplayNodes(graph, unfolded, typeFilter, viewMode);
+  // 合同明细默认作为展示中转层折叠；用户明确筛选合同明细或将其设为中心时保留原始节点。
+  const displayGraph = collapsePassThroughContractItems(
+    graph,
+    !typeFilter.includes('contract_item'),
+  );
+  const { nodes, lanes } = computeBaseDisplayNodes(
+    displayGraph,
+    unfolded,
+    typeFilter,
+    viewMode,
+  );
 
   const getNodeCoords = (node: DisplayNode): Point => {
     const custom = customPositions.get(node.key);
@@ -401,7 +490,7 @@ export function calculateRelationLayout(options: ComputeLayoutOptions): LayoutRe
     return { x: node.initialX, y: node.initialY };
   };
 
-  const edges = buildDynamicEdges(graph?.edges ?? [], nodes, getNodeCoords);
+  const edges = buildDynamicEdges(displayGraph?.edges ?? [], nodes, getNodeCoords);
   const bounds = computeGraphBounds(nodes, lanes, edges, getNodeCoords);
 
   return {

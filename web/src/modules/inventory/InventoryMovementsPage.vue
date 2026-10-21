@@ -12,6 +12,13 @@ import {
 } from '@ruiding/shared';
 import { listInventoryMovements } from '../../api/inventory';
 import MotionReveal from '../../components/MotionReveal.vue';
+import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+
+const INVENTORY_TABS = [
+  { label: '库存台账', path: '/inventory' },
+  { label: '库存流水', path: '/inventory/movements' },
+  { label: '期初建账', path: '/inventory/opening-balances' },
+];
 
 const route = useRoute();
 const router = useRouter();
@@ -66,6 +73,7 @@ watch(
 
 <template>
   <div class="inventory-movements-page">
+    <ModuleNavTabs :tabs="INVENTORY_TABS" />
     <MotionReveal content-key="movements-head">
       <div class="page-head">
         <div>

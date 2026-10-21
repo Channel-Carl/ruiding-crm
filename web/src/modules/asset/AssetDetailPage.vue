@@ -22,6 +22,7 @@ import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { beijingToday } from '../../lib/beijing-time';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import AssetMaintenancePlans from '../../components/AssetMaintenancePlans.vue';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
@@ -59,7 +60,7 @@ const loading = ref(false);
 const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
 const notFound = ref(false);
-const activeTab = ref('info');
+const activeTab = ref(route.query.tab === 'maintenance' ? 'maintenance' : 'info');
 const ownerOrgLabel = ref('');
 const installedOrgLabel = ref('');
 const recordDateOpen = ref(false);
@@ -388,7 +389,8 @@ async function confirmTransfer() {
                     ? 'success'
                     : detail.lifecycleStatus === 'repairing'
                       ? 'danger'
-                      : detail.lifecycleStatus === 'delivering' || detail.lifecycleStatus === 'installing'
+                      : detail.lifecycleStatus === 'delivering' ||
+                          detail.lifecycleStatus === 'installing'
                         ? 'warning'
                         : 'info'
                 "
@@ -399,7 +401,10 @@ async function confirmTransfer() {
               <el-tag v-if="isArchived" type="info" effect="plain">已归档</el-tag>
             </div>
             <p class="asset-hero__sub">
-              序列号：<span class="mono-num">{{ detail.serialNo || '未填写' }}</span> · 数量：{{ detail.quantity }} 台
+              序列号：<span class="mono-num">{{ detail.serialNo || '未填写' }}</span> · 数量：{{
+                detail.quantity
+              }}
+              台
             </p>
           </div>
 
@@ -412,18 +417,20 @@ async function confirmTransfer() {
                 <el-button :icon="MoreFilled" title="更多操作" />
                 <template #dropdown>
                   <el-dropdown-menu>
-                    <el-dropdown-item @click="openRecordDate('delivery')">记录交付</el-dropdown-item>
-                    <el-dropdown-item @click="openRecordDate('installation')">记录安装</el-dropdown-item>
-                    <el-dropdown-item @click="openRecordDate('acceptance')">记录验收</el-dropdown-item>
+                    <el-dropdown-item @click="openRecordDate('delivery')"
+                      >记录交付</el-dropdown-item
+                    >
+                    <el-dropdown-item @click="openRecordDate('installation')"
+                      >记录安装</el-dropdown-item
+                    >
+                    <el-dropdown-item @click="openRecordDate('acceptance')"
+                      >记录验收</el-dropdown-item
+                    >
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
             </template>
-            <el-button
-              v-if="canArchive && !isArchived"
-              type="danger"
-              plain
-              @click="onArchive"
+            <el-button v-if="canArchive && !isArchived" type="danger" plain @click="onArchive"
               >归档</el-button
             >
             <el-button v-else-if="canArchive" @click="onRestore">恢复</el-button>
@@ -437,15 +444,21 @@ async function confirmTransfer() {
           </div>
           <div class="summary-card">
             <span class="summary-card__label">设备状态</span>
-            <strong class="summary-card__value">{{ STATUS_LABELS[detail.lifecycleStatus] ?? detail.lifecycleStatus }}</strong>
+            <strong class="summary-card__value">{{
+              STATUS_LABELS[detail.lifecycleStatus] ?? detail.lifecycleStatus
+            }}</strong>
           </div>
           <div class="summary-card">
             <span class="summary-card__label">产权单位</span>
-            <strong class="summary-card__value text-truncate">{{ ownerOrgLabel || '未关联' }}</strong>
+            <strong class="summary-card__value text-truncate">{{
+              ownerOrgLabel || '未关联'
+            }}</strong>
           </div>
           <div class="summary-card">
             <span class="summary-card__label">保修期至</span>
-            <strong class="summary-card__value mono-num">{{ detail.warrantyUntil || '未填写' }}</strong>
+            <strong class="summary-card__value mono-num">{{
+              detail.warrantyUntil || '未填写'
+            }}</strong>
           </div>
         </section>
 
@@ -517,6 +530,14 @@ async function confirmTransfer() {
                   detail.remark ?? '未填写'
                 }}</el-descriptions-item>
               </el-descriptions>
+            </el-tab-pane>
+            <el-tab-pane label="维护计划" name="maintenance">
+              <AssetMaintenancePlans
+                v-if="activeTab === 'maintenance'"
+                :asset-id="detail.id"
+                :warranty-start-date="detail.warrantyStartDate"
+                :readonly="isArchived"
+              />
             </el-tab-pane>
             <el-tab-pane label="历史记录" name="history">
               <el-empty v-if="!detail.history.length" description="暂无历史" />
@@ -605,7 +626,9 @@ async function confirmTransfer() {
       </el-form>
       <template #footer>
         <el-button @click="transferOpen = false">取消</el-button>
-        <el-button type="primary" :loading="transferSaving" @click="confirmTransfer">确认调拨</el-button>
+        <el-button type="primary" :loading="transferSaving" @click="confirmTransfer"
+          >确认调拨</el-button
+        >
       </template>
     </el-dialog>
   </div>

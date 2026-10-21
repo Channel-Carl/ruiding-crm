@@ -2,6 +2,7 @@ export { account, accountPermission, loginAttempt, session } from './account';
 export { contact, contactAffiliation, entityMergeMap } from './contact';
 export { organizationAlias, organizationUnit } from './organization';
 export { product } from './product';
+export { productMaintenanceConfig } from './product-maintenance';
 export { contactTopic, organizationTopic, researchTopic } from './research';
 export { auditLog, systemSetting } from './system';
 export { monthlyOperatingExpense } from './monthly-profit';
@@ -24,6 +25,7 @@ export {
   contractShipment,
 } from './contract';
 export { asset, assetHistory, jobRun } from './asset';
+export { assetMaintenancePlan } from './asset-maintenance';
 export { serviceAction, serviceCase, serviceCaseAsset, servicePart } from './service';
 export { notification } from './service';
 export { supplier, productSupplier } from './supplier';

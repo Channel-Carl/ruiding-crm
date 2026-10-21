@@ -13,12 +13,14 @@ import {
   Service,
   Tickets,
   TrendCharts,
+  Histogram,
   User,
   UserFilled,
   Van,
   Goods,
   ShoppingBag,
   Files,
+  Setting,
 } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
 import { prefetchRoute } from '../lib/prefetch';
@@ -133,10 +135,36 @@ function prefetchPath(path: string) {
         <template #title><span class="aside-label">应收货款</span></template>
       </el-menu-item>
     </el-menu-item-group>
-    <el-menu-item-group v-if="auth.canView('monthly_profit')" title="经营分析">
-      <el-menu-item index="/monthly-profit" title="月度利润" @mouseenter="prefetchPath('/monthly-profit')">
+    <el-menu-item-group
+      v-if="auth.canView('monthly_profit') || (auth.canView('contract') && auth.canViewContractField('canViewAmount'))"
+      title="经营分析"
+    >
+      <el-menu-item
+        v-if="auth.canView('monthly_profit')"
+        index="/profit-contribution"
+        title="品牌与单品贡献"
+        @mouseenter="prefetchPath('/profit-contribution')"
+      >
+        <el-icon><Histogram /></el-icon>
+        <template #title><span class="aside-label">品牌与单品贡献</span></template>
+      </el-menu-item>
+      <el-menu-item
+        v-if="auth.canView('monthly_profit')"
+        index="/monthly-profit"
+        title="月度利润"
+        @mouseenter="prefetchPath('/monthly-profit')"
+      >
         <el-icon><TrendCharts /></el-icon>
         <template #title><span class="aside-label">月度利润</span></template>
+      </el-menu-item>
+      <el-menu-item
+        v-if="auth.canView('contract') && auth.canViewContractField('canViewAmount')"
+        index="/system/pricing-analysis"
+        title="价格分析"
+        @mouseenter="prefetchPath('/system/pricing-analysis')"
+      >
+        <el-icon><TrendCharts /></el-icon>
+        <template #title><span class="aside-label">价格分析</span></template>
       </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group v-if="auth.canView('asset') || auth.canView('service')" title="设备与服务">
@@ -191,24 +219,6 @@ function prefetchPath(path: string) {
         <template #title><span class="aside-label">库存台账</span></template>
       </el-menu-item>
       <el-menu-item
-        v-if="auth.canView('inventory')"
-        index="/inventory/movements"
-        title="库存变动流水"
-        @mouseenter="prefetchPath('/inventory/movements')"
-      >
-        <el-icon><Tickets /></el-icon>
-        <template #title><span class="aside-label">库存流水</span></template>
-      </el-menu-item>
-      <el-menu-item
-        v-if="auth.canView('inventory')"
-        index="/inventory/opening-balances"
-        title="期初建账"
-        @mouseenter="prefetchPath('/inventory/opening-balances')"
-      >
-        <el-icon><Files /></el-icon>
-        <template #title><span class="aside-label">期初建账</span></template>
-      </el-menu-item>
-      <el-menu-item
         v-if="auth.canView('delivery')"
         index="/deliveries"
         title="交付单与履约"
@@ -218,15 +228,7 @@ function prefetchPath(path: string) {
         <template #title><span class="aside-label">交付履约</span></template>
       </el-menu-item>
     </el-menu-item-group>
-    <el-menu-item-group title="知识与产品">
-      <el-menu-item
-        index="/system/topics"
-        title="研究方向"
-        @mouseenter="prefetchPath('/system/topics')"
-      >
-        <el-icon><CollectionTag /></el-icon>
-        <template #title><span class="aside-label">研究方向</span></template>
-      </el-menu-item>
+    <el-menu-item-group title="产品中心">
       <el-menu-item
         index="/system/products"
         title="产品型号"
@@ -235,43 +237,16 @@ function prefetchPath(path: string) {
         <el-icon><Box /></el-icon>
         <template #title><span class="aside-label">产品型号</span></template>
       </el-menu-item>
-      <el-menu-item
-        v-if="auth.canView('contract') && auth.canViewContractField('canViewAmount')"
-        index="/system/pricing-analysis"
-        title="价格分析"
-        @mouseenter="prefetchPath('/system/pricing-analysis')"
-      >
-        <el-icon><TrendCharts /></el-icon>
-        <template #title><span class="aside-label">价格分析</span></template>
-      </el-menu-item>
     </el-menu-item-group>
     <el-menu-item-group v-if="auth.isAdmin" title="系统管理">
       <el-menu-item
         v-if="auth.isAdmin"
         index="/system/accounts"
-        title="账号管理"
+        title="系统设置"
         @mouseenter="prefetchPath('/system/accounts')"
       >
-        <el-icon><UserFilled /></el-icon>
-        <template #title><span class="aside-label">账号管理</span></template>
-      </el-menu-item>
-      <el-menu-item
-        v-if="auth.isAdmin"
-        index="/system/audit"
-        title="操作记录"
-        @mouseenter="prefetchPath('/system/audit')"
-      >
-        <el-icon><Tickets /></el-icon>
-        <template #title><span class="aside-label">操作记录</span></template>
-      </el-menu-item>
-      <el-menu-item
-        v-if="auth.isAdmin"
-        index="/system/archive"
-        title="归档中心"
-        @mouseenter="prefetchPath('/system/archive')"
-      >
-        <el-icon><FolderOpened /></el-icon>
-        <template #title><span class="aside-label">归档中心</span></template>
+        <el-icon><Setting /></el-icon>
+        <template #title><span class="aside-label">系统设置</span></template>
       </el-menu-item>
     </el-menu-item-group>
   </el-menu>

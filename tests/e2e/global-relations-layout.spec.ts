@@ -37,6 +37,9 @@ test.describe('全局联查默认布局桌面端与避障验收', () => {
     const cardCount = await cards.count();
     expect(cardCount).toBeGreaterThan(5);
 
+    // 主干模式仅保留核心业务对象，纯中转合同明细折叠为合同到产品的展示边
+    await expect(page.locator('.node-card', { hasText: '合同明细' })).toHaveCount(0);
+
     // 等待连线渲染
     const paths = page.locator('path.edge-line');
     await expect(paths.first()).toBeVisible({ timeout: 5_000 });
@@ -93,10 +96,23 @@ test.describe('全局联查默认布局桌面端与避障验收', () => {
     await expect(toggleSideBtn).toBeVisible();
     await toggleSideBtn.click();
     await expect(page.getByRole('button', { name: '展开侧栏' })).toBeVisible();
+    await page.waitForTimeout(150);
+
+    const zoomBeforeModeSwitch = await page.locator('.zoom-text').textContent();
+    const transformBeforeModeSwitch = await page
+      .locator('.transform-layer')
+      .getAttribute('style');
 
     // 2. 切换至“全景探索”并展开聚合卡片 (审计操作记录分组卡片)
     await page.locator('.el-radio-button', { hasText: '全景探索' }).click();
     await page.waitForTimeout(300);
+
+    // 全景探索同样折叠合同明细；切换模式不重置当前缩放与平移
+    await expect(page.locator('.node-card', { hasText: '合同明细' })).toHaveCount(0);
+    await expect(page.locator('.zoom-text')).toHaveText(zoomBeforeModeSwitch ?? '');
+    expect(await page.locator('.transform-layer').getAttribute('style')).toBe(
+      transformBeforeModeSwitch,
+    );
 
     const groupCard = page.locator('.node-card.is-group').first();
     await expect(groupCard).toBeVisible();

@@ -54,6 +54,76 @@ async function adminCookie(): Promise<string> {
 }
 
 describe('foundation dashboard and data quality', () => {
+  it('filters audit logs by exact entity identity, paginates, validates IDs and preserves admin access', async () => {
+    const cookie = await adminCookie();
+    for (const [type, id, action] of [
+      ['contract', 776655, 'contract.test'],
+      ['contract', 776655, 'contract.test'],
+      ['contract', 776656, 'contract.test'],
+      ['delivery_order', 776655, 'delivery_order.test'],
+    ] as const) {
+      await env.DB.prepare(
+        'INSERT INTO audit_log(action,entity_type,entity_id,request_id,created_at) VALUES(?,?,?,?,?)',
+      )
+        .bind(action, type, id, crypto.randomUUID(), '2026-10-19T00:00:00.000Z')
+        .run();
+    }
+    const path = '/api/v1/system/audit-logs?entityType=contract&entityId=776655&limit=1';
+    const first = await call(path, { headers: { Cookie: cookie } });
+    expect(first.status).toBe(200);
+    const body = (await first.json()) as {
+      data: {
+        items: { id: number; entityType: string; entityId: number }[];
+        page: { nextCursor: string };
+      };
+    };
+    expect(body.data.items).toHaveLength(1);
+    expect(body.data.items[0]).toMatchObject({ entityType: 'contract', entityId: 776655 });
+    expect(body.data.page.nextCursor).toBeTruthy();
+    const next = await call(`${path}&cursor=${encodeURIComponent(body.data.page.nextCursor)}`, {
+      headers: { Cookie: cookie },
+    });
+    const second = (await next.json()) as typeof body;
+    expect(second.data.items).toHaveLength(1);
+    expect(second.data.items[0]).toMatchObject({ entityType: 'contract', entityId: 776655 });
+    expect(second.data.items[0]!.id).not.toBe(body.data.items[0]!.id);
+    expect(second.data.page.nextCursor).toBeNull();
+    for (const query of [
+      'entityType=contract&entityId=0',
+      'entityType=contract&entityId=1.5',
+      'entityType=contract&entityId=nope',
+      'entityType=contract&entityId=9007199254740992',
+      'entityId=776655',
+    ]) {
+      expect(
+        (await call(`/api/v1/system/audit-logs?${query}`, { headers: { Cookie: cookie } })).status,
+      ).toBe(422);
+    }
+    expect((await call(path)).status).toBe(401);
+    const created = await call('/api/v1/system/accounts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({
+        username: 'audit.viewer',
+        displayName: '记录测试',
+        temporaryPassword: 'LocalDevPassw0rd!',
+      }),
+    });
+    expect(created.status).toBe(201);
+    await env.DB.prepare(
+      "UPDATE account SET must_change_password=0 WHERE username_normalized='audit.viewer'",
+    ).run();
+    const login = await call('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'audit.viewer', password: 'LocalDevPassw0rd!' }),
+    });
+    expect(login.status).toBe(200);
+    expect(
+      (await call(path, { headers: { Cookie: `${SESSION_COOKIE_NAME}=${cookieFrom(login)}` } }))
+        .status,
+    ).toBe(403);
+  });
+
   it('loads protected structured audit details and exact paginated causality without legacy credentials', async () => {
     const cookie = await adminCookie();
     const account = await env.DB.prepare(

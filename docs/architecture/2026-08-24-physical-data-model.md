@@ -800,6 +800,10 @@ CHECK：
 
 ## 9. 设备台账与售后
 
+2026-10-19 用户授权的可选维护计划扩展：增加 `asset_maintenance_plan` 一对多关联设备，定义见 [维护计划实施基线](../implementation/2026-10-19-asset-maintenance-plan.md) 和新增迁移 `0035_asset_maintenance_plan.sql`。不改现有字段、外键或设备/售后状态机；下一次维护日期由既有质保起始日及计划周期派生。
+
+2026-10-19 用户追加授权型号统一配置：新增 `product_maintenance_config`，通过真实 `asset.product_id` 首次带入从无计划的设备；设备计划新增可空来源产品/配置版本/操作标记，旧记录不变。详见 [型号维护配置实施基线](../implementation/2026-10-19-product-maintenance-config.md) 及 migration `0036_product_maintenance_config.sql`。型号与设备独立维护，不按文本猜关联、不覆盖任何已有/已归档计划。
+
 ### 9.1 asset
 
 | 列 | 类型/约束 |

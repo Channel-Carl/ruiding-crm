@@ -11,6 +11,12 @@ import { NotificationService } from '../modules/notification/notification.servic
 import { addUtcDays } from '../lib/constants';
 import { isMissingNextAction } from '../lib/opportunity-math';
 import { shanghaiToday } from '../lib/payment-status';
+import { AssetMaintenanceRepository } from '../db/repositories/asset-maintenance.repository';
+import { ProductMaintenanceService } from '../modules/catalog/product-maintenance.service';
+import {
+  publicMaintenancePlan,
+  maintenanceDedupKey,
+} from '../modules/asset/asset-maintenance.service';
 import {
   CONTRACT_RECEIVABLE_TARGET_SQL,
   EFFECTIVE_CONTRACT_RECEIVED_SQL,
@@ -867,6 +873,90 @@ async function runMaintenanceCleanupJob(ctx: CronContext): Promise<JobStats> {
   return stats;
 }
 
+async function runMaintenanceDueJob(ctx: CronContext): Promise<JobStats> {
+  const stats = emptyStats();
+  const defaults = new ProductMaintenanceService(ctx.db);
+  let afterAssetId = 0;
+  while (true) {
+    const batch = await defaults.applyBatch(ctx.auditSource, afterAssetId);
+    afterAssetId = batch.afterAssetId;
+    if (!batch.hasMore) break;
+  }
+  const repo = new AssetMaintenanceRepository(ctx.db);
+  const accounts = await ctx.db
+    .prepare(
+      `SELECT a.id, a.is_admin FROM account a
+    WHERE a.is_active=1 AND (a.is_admin=1 OR EXISTS(SELECT 1 FROM account_permission p
+      WHERE p.account_id=a.id AND p.module='asset' AND p.can_view=1))`,
+    )
+    .all<{ id: number; is_admin: number }>();
+  const permitted = new Set(accounts.results.map((a) => a.id));
+  const admins = accounts.results.filter((a) => a.is_admin === 1).map((a) => a.id);
+  const recipients = (owner: number | null) =>
+    new Set([...admins, ...(owner && permitted.has(owner) ? [owner] : [])]);
+  let after = 0;
+  while (true) {
+    const rows = await repo.scan(after, BATCH_SIZE);
+    if (!rows.length) break;
+    for (const row of rows) {
+      after = row.id;
+      stats.processedCount++;
+      try {
+        const plan = publicMaintenancePlan(row, ctx.today);
+        if (!['due', 'overdue'].includes(plan.scheduleStatus)) continue;
+        const dedupKey = maintenanceDedupKey(plan);
+        for (const recipient of recipients(plan.ownerAccountId)) {
+          const created = await ctx.notifications.createIfAbsent({
+            recipientAccountId: recipient,
+            type: 'maintenance_due',
+            title: '设备维护到期提醒',
+            message: `【${plan.organizationName}】${plan.brand} ${plan.model}${plan.serialNo ? `（${plan.serialNo}）` : ''}：${plan.title}，计划日期 ${plan.nextDueDate}。请按需联系客户。`,
+            entityType: 'asset',
+            entityId: plan.assetId,
+            dedupKey,
+            remindAt: ctx.nowIso,
+            now: ctx.nowIso,
+          });
+          if (created) stats.createdCount++;
+          else await ctx.notificationRepo.reopenMaintenance(recipient, dedupKey);
+        }
+      } catch (error) {
+        recordError(stats, `maintenance:${row.id}`, error);
+      }
+    }
+  }
+  let resolveAfter = 0;
+  while (true) {
+    const rows = await ctx.notificationRepo.listUnresolvedByType({
+      type: 'maintenance_due',
+      afterId: resolveAfter,
+      limit: BATCH_SIZE,
+    });
+    if (!rows.length) break;
+    for (const notification of rows) {
+      resolveAfter = notification.id;
+      try {
+        const planId = Number(/^maintenance_due:plan:(\d+):/.exec(notification.dedup_key)?.[1]);
+        const row = planId ? await repo.find(planId) : null;
+        const plan = row ? publicMaintenancePlan(row, ctx.today) : null;
+        const valid =
+          row &&
+          !row.archived_at &&
+          !row.asset_archived_at &&
+          plan &&
+          ['due', 'overdue'].includes(plan.scheduleStatus) &&
+          maintenanceDedupKey(plan) === notification.dedup_key &&
+          recipients(plan.ownerAccountId).has(notification.recipient_account_id);
+        if (!valid && (await ctx.notificationRepo.resolveById(notification.id, ctx.nowIso)))
+          stats.resolvedCount++;
+      } catch (error) {
+        recordError(stats, `maintenance_resolve:${notification.id}`, error);
+      }
+    }
+  }
+  return stats;
+}
+
 const JOB_RUNNERS: Record<JobName, (ctx: CronContext) => Promise<JobStats>> = {
   warranty_expiry: runWarrantyExpiryJob,
   payment_overdue: runPaymentOverdueJob,
@@ -874,6 +964,7 @@ const JOB_RUNNERS: Record<JobName, (ctx: CronContext) => Promise<JobStats>> = {
   opportunity_no_next_action: runOpportunityNoNextActionJob,
   service_schedule: runServiceScheduleJob,
   maintenance_cleanup: runMaintenanceCleanupJob,
+  maintenance_due: runMaintenanceDueJob,
 };
 
 export async function dispatchCronJobs(

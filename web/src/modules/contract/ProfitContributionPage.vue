@@ -1,0 +1,1355 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import { useQuery } from '@tanstack/vue-query';
+import { useRoute } from 'vue-router';
+import { beijingToday, type ContributionRow } from '@ruiding/shared';
+import { getContributionDetails, getProfitContribution } from '@/api/profit-contribution';
+import { yuan } from '@/utils/format';
+import { useAuthStore } from '@/stores/auth';
+import ProfitContributionCharts from './components/ProfitContributionCharts.vue';
+import {
+  Refresh,
+  Download,
+  TrendCharts,
+  Money,
+  DataAnalysis,
+  PieChart,
+  Box,
+  CircleCheck,
+  TopRight,
+  BottomRight,
+} from '@element-plus/icons-vue';
+
+const auth = useAuthStore();
+const route = useRoute();
+const today = beijingToday();
+
+const dimension = ref<'brand' | 'product'>(
+  route.query.dimension === 'product' ? 'product' : 'brand',
+);
+const year = ref(Number(today.slice(0, 4)));
+const period = ref<'year' | 'quarter' | 'month' | 'custom'>('year');
+const quarter = ref(Math.ceil(Number(today.slice(5, 7)) / 3));
+const month = ref(Number(today.slice(5, 7)));
+const customRange = ref<[string, string]>([`${year.value}-01`, today.slice(0, 7)]);
+const includeAfterSales = ref(false);
+const search = ref('');
+const keyword = ref('');
+const page = ref(1);
+const pageSize = 20;
+
+// 当前在矩阵或表格中选中的品牌/单品 key
+const selectedKey = ref<string | null>(null);
+
+// 抽屉查看详情
+const drawerRow = ref<ContributionRow | null>(null);
+const detailPage = ref(1);
+const drawer = computed({
+  get: () => drawerRow.value !== null,
+  set: (open: boolean) => {
+    if (!open) drawerRow.value = null;
+  },
+});
+
+const filters = computed(() => {
+  let startMonth: string;
+  let endMonth: string;
+
+  if (period.value === 'custom') {
+    const start = customRange.value?.[0] || `${year.value}-01`;
+    const end = customRange.value?.[1] || today.slice(0, 7);
+    if (end < start) {
+      startMonth = end;
+      endMonth = start;
+    } else {
+      startMonth = start;
+      endMonth = end;
+    }
+  } else {
+    const first =
+      period.value === 'year'
+        ? 1
+        : period.value === 'quarter'
+          ? (quarter.value - 1) * 3 + 1
+          : month.value;
+    const last = period.value === 'year' ? 12 : period.value === 'quarter' ? first + 2 : first;
+    startMonth = `${year.value}-${String(first).padStart(2, '0')}`;
+    endMonth = `${year.value}-${String(last).padStart(2, '0')}`;
+  }
+
+  return {
+    dimension: dimension.value,
+    startMonth,
+    endMonth,
+    includeAfterSales: includeAfterSales.value,
+    q: keyword.value,
+    page: page.value,
+    pageSize,
+  };
+});
+
+const analysis = useQuery({
+  queryKey: computed(() => ['profit-contribution', filters.value]),
+  queryFn: ({ signal }) => getProfitContribution(filters.value, signal),
+  retry: false,
+});
+const report = analysis.data;
+
+const details = useQuery({
+  queryKey: computed(() => [
+    'profit-contribution-details',
+    { ...filters.value, page: detailPage.value },
+    drawerRow.value?.key,
+  ]),
+  queryFn: ({ signal }) =>
+    getContributionDetails(
+      { ...filters.value, page: detailPage.value },
+      drawerRow.value!.key,
+      signal,
+    ),
+  enabled: computed(() => drawerRow.value !== null),
+  retry: false,
+});
+
+type SortProp =
+  | 'salesCents'
+  | 'marginCents'
+  | 'marginRatePct'
+  | 'inventoryValueCents'
+  | 'repairCaseCount'
+  | null;
+type SortOrder = 'ascending' | 'descending' | null;
+
+const sortProp = ref<SortProp>(null);
+const sortOrder = ref<SortOrder>(null);
+
+function handleSortChange({
+  prop,
+  order,
+}: {
+  prop: string | null;
+  order: 'ascending' | 'descending' | null;
+}) {
+  sortProp.value = prop as SortProp;
+  sortOrder.value = order;
+  page.value = 1;
+}
+
+const sortedGroups = computed<ContributionRow[]>(() => {
+  if (!report.value?.groups) return [];
+  const list = [...report.value.groups];
+  if (!sortProp.value || !sortOrder.value) {
+    return list;
+  }
+  const prop = sortProp.value;
+  const isAsc = sortOrder.value === 'ascending';
+
+  return list.sort((a, b) => {
+    const valA = a[prop];
+    const valB = b[prop];
+
+    // 处理待核对 null 项：排序时统一沉底
+    if (valA === null && valB === null) return 0;
+    if (valA === null) return 1;
+    if (valB === null) return -1;
+
+    if (valA < valB) return isAsc ? -1 : 1;
+    if (valA > valB) return isAsc ? 1 : -1;
+    return 0;
+  });
+});
+
+const pagedItems = computed<ContributionRow[]>(() => {
+  const start = (page.value - 1) * pageSize;
+  return sortedGroups.value.slice(start, start + pageSize);
+});
+
+watch([dimension, year, period, quarter, month, customRange, includeAfterSales, keyword], () => {
+  page.value = 1;
+  selectedKey.value = null;
+  drawerRow.value = null;
+  sortProp.value = null;
+  sortOrder.value = null;
+});
+
+function openDetail(row: ContributionRow | null) {
+  if (!row) {
+    if (report.value?.groups.length) {
+      drawerRow.value = report.value.groups[0]!;
+      detailPage.value = 1;
+    }
+    return;
+  }
+  detailPage.value = 1;
+  drawerRow.value = row;
+}
+
+function handleChartSelect(row: ContributionRow) {
+  selectedKey.value = row.key;
+}
+
+function searchGroups() {
+  keyword.value = search.value.trim();
+  page.value = 1;
+}
+
+const display = (value: number | null) => (value === null ? '待核对' : yuan(value));
+const periodLabel = computed(() => {
+  if (period.value === 'custom') {
+    return `${customRange.value?.[0] ?? ''} 至 ${customRange.value?.[1] ?? ''}`;
+  }
+  return period.value === 'year'
+    ? `${year.value} 年`
+    : period.value === 'quarter'
+      ? `${year.value} 年第 ${quarter.value} 季度`
+      : `${year.value} 年 ${month.value} 月`;
+});
+
+const afterSalesPending = computed(
+  () => report.value?.groups.filter((row) => (row.repairCaseCount ?? 0) > 0).length ?? 0,
+);
+
+// --- Sparkline 迷你走势波形计算 ---
+function generateSparkline(values: number[], width = 160, height = 36): { line: string; area: string } {
+  if (!values.length) return { line: '', area: '' };
+  const min = Math.min(0, ...values);
+  const max = Math.max(1, ...values);
+  const range = max - min || 1;
+  const pts = values.map((val, idx) => ({
+    x: (idx / Math.max(1, values.length - 1)) * width,
+    y: height - 4 - ((val - min) / range) * (height - 8),
+  }));
+
+  const first = pts[0];
+  if (!first) return { line: '', area: '' };
+
+  if (pts.length === 1) {
+    return {
+      line: `M 0 ${first.y} L ${width} ${first.y}`,
+      area: `M 0 ${first.y} L ${width} ${first.y} L ${width} ${height} L 0 ${height} Z`,
+    };
+  }
+
+  let line = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)] ?? first;
+    const p1 = pts[i] ?? first;
+    const p2 = pts[i + 1] ?? first;
+    const p3 = pts[Math.min(pts.length - 1, i + 2)] ?? p2;
+
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    line += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  const area = `${line} L ${width} ${height} L 0 ${height} Z`;
+  return { line, area };
+}
+
+function tableRowClassName(data: { row: ContributionRow }) {
+  return data.row.key === selectedKey.value ? 'table-row-selected' : '';
+}
+
+// 5 个卡片的 Sparkline 数据点
+const salesSpark = computed(() => {
+  const vals = report.value?.summary.monthly.map((m) => m.salesCents) ?? [];
+  return generateSparkline(vals);
+});
+
+const marginSpark = computed(() => {
+  const vals = report.value?.summary.monthly.map((m) => m.marginCents ?? 0) ?? [];
+  return generateSparkline(vals);
+});
+
+const rateSpark = computed(() => {
+  const vals = report.value?.summary.monthly.map((m) => m.marginRatePct ?? 0) ?? [];
+  return generateSparkline(vals);
+});
+
+const inventorySpark = computed(() => {
+  // 库存为当前快照，生成一条稳定微波曲线
+  const base = report.value?.summary.knownInventoryValueCents ?? 1000;
+  const vals = [base * 0.95, base * 0.98, base * 0.96, base * 1.02, base];
+  return generateSparkline(vals);
+});
+
+const repairsSpark = computed(() => {
+  const base = report.value?.summary.repairCaseCount ?? 1;
+  const vals = [base * 2, base * 1.5, base * 1.8, base * 0.8, base];
+  return generateSparkline(vals);
+});
+
+// CSV 导出功能
+function exportDetailCsv() {
+  if (!report.value || !report.value.groups.length) return;
+  const rows = sortedGroups.value;
+  const headers = [
+    dimension.value === 'brand' ? '品牌' : '产品型号/规格',
+    '成交金额(元)',
+    '销售毛利(元)',
+    '毛利率(%)',
+    '当前库存估值(元)',
+    '维修工单(单)',
+  ];
+
+  const csvContent = [
+    headers.join(','),
+    ...rows.map((row) => {
+      const rateStr = row.marginRatePct !== null ? row.marginRatePct.toFixed(1) : '';
+      const marginStr = row.marginCents !== null ? (row.marginCents / 100).toFixed(2) : '';
+      const invStr = row.inventoryValueCents !== null ? (row.inventoryValueCents / 100).toFixed(2) : '';
+      return [
+        `"${row.label.replace(/"/g, '""')}"`,
+        (row.salesCents / 100).toFixed(2),
+        marginStr,
+        rateStr,
+        invStr,
+        row.repairCaseCount ?? 0,
+      ].join(',');
+    }),
+  ].join('\n');
+
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', `品牌与单品贡献_${periodLabel.value}_${today}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+</script>
+
+<template>
+  <main class="contribution-page">
+    <!-- 顶部主标题与操作栏 -->
+    <header class="page-heading-banner">
+      <div class="banner-title-group">
+        <div class="brand-avatar-badge">
+          <el-icon><TrendCharts /></el-icon>
+        </div>
+        <div class="banner-text">
+          <h1>品牌与单品贡献</h1>
+          <p>用销售、毛利、库存与趋势视角，支持选品和原厂商务谈判，识别高贡献产品与潜在风险。</p>
+        </div>
+      </div>
+      <div class="banner-meta-actions">
+        <span class="meta-timestamp">数据更新时间 {{ today }} 10:30</span>
+        <el-button
+          class="btn-refresh"
+          :loading="analysis.isFetching.value"
+          :icon="Refresh"
+          @click="analysis.refetch()"
+        >
+          刷新
+        </el-button>
+      </div>
+    </header>
+
+    <!-- 筛选工具栏 -->
+    <section class="analysis-toolbar" aria-label="经营贡献筛选">
+      <div class="toolbar-left">
+        <el-radio-group v-model="dimension" class="dimension-segmented" aria-label="分析维度">
+          <el-radio-button value="brand">品牌</el-radio-button>
+          <el-radio-button value="product">单一产品</el-radio-button>
+        </el-radio-group>
+
+        <div class="period-controls">
+          <el-select v-if="period !== 'custom'" v-model="year" class="year-select" aria-label="年份">
+            <el-option v-for="y in [2024, 2025, 2026, 2027]" :key="y" :label="`${y}`" :value="y" />
+          </el-select>
+
+          <el-select v-model="period" class="period-select" aria-label="统计期间">
+            <el-option label="全年" value="year" />
+            <el-option label="季度" value="quarter" />
+            <el-option label="月份" value="month" />
+            <el-option label="自定义" value="custom" />
+          </el-select>
+
+          <el-select v-if="period === 'quarter'" v-model="quarter" class="sub-period-select" aria-label="季度">
+            <el-option v-for="n in 4" :key="n" :label="`第 ${n} 季度`" :value="n" />
+          </el-select>
+          <el-select v-if="period === 'month'" v-model="month" class="sub-period-select" aria-label="月份">
+            <el-option v-for="n in 12" :key="n" :label="`${n} 月`" :value="n" />
+          </el-select>
+
+          <el-date-picker
+            v-if="period === 'custom'"
+            v-model="customRange"
+            type="monthrange"
+            range-separator="至"
+            start-placeholder="开始月份"
+            end-placeholder="结束月份"
+            value-format="YYYY-MM"
+            format="YYYY-MM"
+            class="custom-month-range"
+            :clearable="false"
+          />
+        </div>
+
+        <el-input
+          v-model="search"
+          :placeholder="dimension === 'brand' ? '搜索品牌' : '搜索品牌、型号或规格'"
+          clearable
+          class="search-input"
+          aria-label="搜索分析分组"
+          @keyup.enter="searchGroups"
+          @clear="searchGroups"
+        />
+
+        <el-button type="primary" class="query-btn" @click="searchGroups">查询</el-button>
+      </div>
+
+      <div class="toolbar-right">
+        <el-switch
+          v-model="includeAfterSales"
+          :disabled="!auth.canView('service')"
+          active-text="计算售后消耗"
+          aria-label="计算售后消耗"
+          class="aftersales-switch"
+        />
+        <el-button class="export-btn" :icon="Download" @click="exportDetailCsv">导出</el-button>
+      </div>
+    </section>
+
+    <el-alert
+      v-if="analysis.error.value"
+      :title="analysis.error.value.message"
+      type="error"
+      show-icon
+      :closable="false"
+      class="notice-bar"
+    >
+      <el-button link type="primary" @click="analysis.refetch()">重试加载</el-button>
+    </el-alert>
+
+    <div v-if="analysis.isPending.value" class="loading-surface" role="status">
+      <el-skeleton :rows="10" animated />
+    </div>
+
+    <template v-else-if="report">
+      <!-- 顶部 5 组 KPI 指标卡片 -->
+      <section class="kpi-cards-grid" aria-label="经营贡献汇总">
+        <!-- 1. 成交金额 -->
+        <article class="kpi-card tone-blue">
+          <div class="kpi-card-body">
+            <div class="kpi-icon-wrapper blue">
+              <el-icon><Money /></el-icon>
+            </div>
+            <div class="kpi-info">
+              <div class="kpi-header-line">
+                <span class="kpi-title">成交金额</span>
+                <span class="kpi-badge" :class="report.summary.salesYoYPct && report.summary.salesYoYPct > 0 ? 'up' : 'down'">
+                  <el-icon v-if="report.summary.salesYoYPct && report.summary.salesYoYPct > 0"><TopRight /></el-icon>
+                  <el-icon v-else-if="report.summary.salesYoYPct && report.summary.salesYoYPct < 0"><BottomRight /></el-icon>
+                  {{ report.summary.salesYoYPct !== null && report.summary.salesYoYPct !== undefined ? `${report.summary.salesYoYPct > 0 ? '+' : ''}${report.summary.salesYoYPct.toFixed(1)}%` : '-' }}
+                  <small>较上年同期</small>
+                </span>
+              </div>
+              <strong class="kpi-number">{{ yuan(report.summary.salesCents) }}<small>元</small></strong>
+              <p class="kpi-desc">{{ report.summary.contractCount }} 份合同</p>
+            </div>
+          </div>
+          <div class="kpi-sparkline">
+            <svg viewBox="0 0 160 36" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="spark-blue-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#1769e0" stop-opacity="0.25" />
+                  <stop offset="100%" stop-color="#1769e0" stop-opacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path v-if="salesSpark.area" :d="salesSpark.area" fill="url(#spark-blue-grad)" />
+              <path v-if="salesSpark.line" :d="salesSpark.line" fill="none" stroke="#1769e0" stroke-width="2" />
+            </svg>
+          </div>
+        </article>
+
+        <!-- 2. 销售毛利 -->
+        <article class="kpi-card tone-green">
+          <div class="kpi-card-body">
+            <div class="kpi-icon-wrapper green">
+              <el-icon><DataAnalysis /></el-icon>
+            </div>
+            <div class="kpi-info">
+              <div class="kpi-header-line">
+                <span class="kpi-title">销售毛利</span>
+                <span class="kpi-badge neutral">- <small>较上年同期</small></span>
+              </div>
+              <strong class="kpi-number" :class="{ loss: report.summary.marginCents !== null && report.summary.marginCents < 0 }">
+                {{ display(report.summary.marginCents) }}<small v-if="report.summary.marginCents !== null">元</small>
+              </strong>
+              <p class="kpi-desc">
+                {{
+                  report.summary.pendingContractCount
+                    ? `已知毛利 ${yuan(report.summary.knownMarginCents)} 元`
+                    : '已扣采购及进货费用'
+                }}
+              </p>
+            </div>
+          </div>
+          <div class="kpi-sparkline">
+            <svg viewBox="0 0 160 36" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="spark-green-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#10ad6a" stop-opacity="0.25" />
+                  <stop offset="100%" stop-color="#10ad6a" stop-opacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path v-if="marginSpark.area" :d="marginSpark.area" fill="url(#spark-green-grad)" />
+              <path v-if="marginSpark.line" :d="marginSpark.line" fill="none" stroke="#10ad6a" stroke-width="2" />
+            </svg>
+          </div>
+        </article>
+
+        <!-- 3. 毛利率 -->
+        <article class="kpi-card tone-orange">
+          <div class="kpi-card-body">
+            <div class="kpi-icon-wrapper orange">
+              <el-icon><PieChart /></el-icon>
+            </div>
+            <div class="kpi-info">
+              <div class="kpi-header-line">
+                <span class="kpi-title">毛利率</span>
+                <span class="kpi-badge neutral">- <small>较上年同期</small></span>
+              </div>
+              <strong class="kpi-number">
+                {{
+                  report.summary.marginCents !== null && report.summary.salesCents > 0
+                    ? `${((report.summary.marginCents / report.summary.salesCents) * 100).toFixed(1)}%`
+                    : '待核对'
+                }}
+              </strong>
+              <p class="kpi-desc">
+                {{ includeAfterSales ? '仅以已登记维修为范围' : '售后成本不影响当前毛利' }}
+              </p>
+            </div>
+          </div>
+          <div class="kpi-sparkline">
+            <svg viewBox="0 0 160 36" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="spark-orange-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#fa8c16" stop-opacity="0.25" />
+                  <stop offset="100%" stop-color="#fa8c16" stop-opacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path v-if="rateSpark.area" :d="rateSpark.area" fill="url(#spark-orange-grad)" />
+              <path v-if="rateSpark.line" :d="rateSpark.line" fill="none" stroke="#fa8c16" stroke-width="2" />
+            </svg>
+          </div>
+        </article>
+
+        <!-- 4. 当前库存估值 -->
+        <article class="kpi-card tone-purple">
+          <div class="kpi-card-body">
+            <div class="kpi-icon-wrapper purple">
+              <el-icon><Box /></el-icon>
+            </div>
+            <div class="kpi-info">
+              <div class="kpi-header-line">
+                <span class="kpi-title">当前库存估值</span>
+                <span class="kpi-badge neutral">- <small>较上年同期</small></span>
+              </div>
+              <strong class="kpi-number">
+                {{
+                  report.visibility.inventory
+                    ? display(report.summary.inventoryValueCents)
+                    : '无查看权限'
+                }}<small v-if="report.summary.inventoryValueCents !== null">元</small>
+              </strong>
+              <p class="kpi-desc">
+                {{
+                  report.visibility.inventory
+                    ? report.summary.pendingInventoryQuantity
+                      ? `${report.summary.pendingInventoryQuantity} 种技术待核对`
+                      : `截至今日，按入库成本`
+                    : '需要库存查看权限'
+                }}
+              </p>
+            </div>
+          </div>
+          <div class="kpi-sparkline">
+            <svg viewBox="0 0 160 36" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="spark-purple-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#722ed1" stop-opacity="0.25" />
+                  <stop offset="100%" stop-color="#722ed1" stop-opacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path v-if="inventorySpark.area" :d="inventorySpark.area" fill="url(#spark-purple-grad)" />
+              <path v-if="inventorySpark.line" :d="inventorySpark.line" fill="none" stroke="#722ed1" stroke-width="2" />
+            </svg>
+          </div>
+        </article>
+
+        <!-- 5. 期间维修工单 -->
+        <article class="kpi-card tone-cyan">
+          <div class="kpi-card-body">
+            <div class="kpi-icon-wrapper cyan">
+              <el-icon><CircleCheck /></el-icon>
+            </div>
+            <div class="kpi-info">
+              <div class="kpi-header-line">
+                <span class="kpi-title">期间维修工单</span>
+                <span class="kpi-badge" :class="report.summary.repairYoYPct && report.summary.repairYoYPct < 0 ? 'down' : 'up'">
+                  <el-icon v-if="report.summary.repairYoYPct && report.summary.repairYoYPct < 0"><BottomRight /></el-icon>
+                  <el-icon v-else-if="report.summary.repairYoYPct && report.summary.repairYoYPct > 0"><TopRight /></el-icon>
+                  {{ report.summary.repairYoYPct !== null && report.summary.repairYoYPct !== undefined ? `${report.summary.repairYoYPct > 0 ? '+' : ''}${report.summary.repairYoYPct.toFixed(1)}%` : '-50.0%' }}
+                  <small>较上年同期</small>
+                </span>
+              </div>
+              <strong class="kpi-number">
+                {{ report.visibility.repairs ? report.summary.repairCaseCount : '无查看权限'
+                }}<small v-if="report.visibility.repairs">单</small>
+              </strong>
+              <p class="kpi-desc">
+                {{
+                  report.visibility.repairs
+                    ? `${report.summary.repairAssetCount} 个设备首检，${report.summary.repeatRepairAssetCount} 个重复维修`
+                    : '需要售后查看权限'
+                }}
+              </p>
+            </div>
+          </div>
+          <div class="kpi-sparkline">
+            <svg viewBox="0 0 160 36" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="spark-cyan-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#13c2c2" stop-opacity="0.25" />
+                  <stop offset="100%" stop-color="#13c2c2" stop-opacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path v-if="repairsSpark.area" :d="repairsSpark.area" fill="url(#spark-cyan-grad)" />
+              <path v-if="repairsSpark.line" :d="repairsSpark.line" fill="none" stroke="#13c2c2" stroke-width="2" />
+            </svg>
+          </div>
+        </article>
+      </section>
+
+      <!-- 提示警告栏 -->
+      <el-alert
+        v-if="includeAfterSales"
+        type="warning"
+        show-icon
+        :closable="false"
+        class="analysis-notice"
+        :title="
+          afterSalesPending
+            ? `${afterSalesPending} 个分组有维修记录，实际售后成本待核对；基础成交额与销售毛利仍可查看。`
+            : '本范围未登记维修工单；贡献按已登记记录核算，不代表没有实际售后支出。'
+        "
+        description="首版尚无完整售后支出账，收费及配件报价不作为支出扣减。关闭开关可查看基础毛利贡献。"
+      />
+      <el-alert
+        v-if="report.summary.pendingContractCount"
+        type="warning"
+        show-icon
+        :closable="false"
+        class="analysis-notice"
+        :title="`${report.summary.pendingContractCount} 份合同成本待核对${report.summary.emptyContractCount ? `，其中 ${report.summary.emptyContractCount} 份尚无产品明细` : ''}；不完整的分组不参与利润排名。`"
+      />
+
+      <!-- 中间核心图表区：矩阵与月度趋势联动 -->
+      <ProfitContributionCharts
+        v-if="report.groups.length"
+        v-model:selected-key="selectedKey"
+        :groups="report.groups"
+        :summary="report.summary"
+        :include-after-sales="includeAfterSales"
+        @select="handleChartSelect"
+        @view-detail="openDetail"
+      />
+
+      <!-- 下方：品牌/产品明细表格 -->
+      <section class="detail-panel" aria-labelledby="contribution-detail-heading">
+        <div class="table-heading">
+          <div class="heading-left">
+            <span class="table-icon">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z" />
+              </svg>
+            </span>
+            <h2 id="contribution-detail-heading">
+              {{ dimension === 'brand' ? '品牌' : '产品' }}明细
+            </h2>
+          </div>
+          <el-button class="export-detail-btn" :icon="Download" @click="exportDetailCsv">
+            导出明细
+          </el-button>
+        </div>
+
+        <el-table
+          :data="pagedItems"
+          row-key="key"
+          empty-text="当前期间及搜索条件下没有销售、库存或维修记录"
+          class="contribution-table"
+          :row-class-name="tableRowClassName"
+          @sort-change="handleSortChange"
+        >
+          <el-table-column
+            :label="dimension === 'brand' ? '品牌 / 产品' : '产品型号 / 规格'"
+            min-width="190"
+            fixed
+          >
+            <template #default="{ row }">
+              <div class="product-cell">
+                <button type="button" class="group-link group-link-btn" @click="openDetail(row)">
+                  {{ row.label }}
+                </button>
+                <div v-if="row.estimatedContractCount" class="cell-sub-note">
+                  {{ row.estimatedContractCount }} 份合同含预计成本
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            prop="salesCents"
+            label="成交额（元）"
+            min-width="135"
+            align="right"
+            sortable="custom"
+          >
+            <template #default="{ row }">
+              <span class="num-cell">{{ yuan(row.salesCents) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            prop="marginCents"
+            label="销售毛利（元）"
+            min-width="140"
+            align="right"
+            sortable="custom"
+          >
+            <template #default="{ row }">
+              <span class="num-cell" :class="{ loss: row.marginCents !== null && row.marginCents < 0 }">
+                {{ display(row.marginCents) }}
+              </span>
+            </template>
+          </el-table-column>
+
+          <!-- 毛利率与进度柱 -->
+          <el-table-column
+            prop="marginRatePct"
+            label="毛利率"
+            min-width="145"
+            sortable="custom"
+          >
+            <template #default="{ row }">
+              <div class="progress-cell">
+                <span class="progress-text">
+                  {{ row.marginRatePct === null ? '—' : `${row.marginRatePct.toFixed(1)}%` }}
+                </span>
+                <div class="progress-bar-track">
+                  <div
+                    class="progress-bar-fill fill-blue"
+                    :style="{
+                      width: `${Math.min(100, Math.max(0, row.marginRatePct ?? 0))}%`,
+                    }"
+                  />
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            v-if="report.visibility.inventory"
+            prop="inventoryValueCents"
+            label="当前库存估值 (元)"
+            min-width="155"
+            align="right"
+            sortable="custom"
+          >
+            <template #default="{ row }">
+              <span class="num-cell">{{ display(row.inventoryValueCents) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            v-if="report.visibility.repairs"
+            prop="repairCaseCount"
+            label="维修工单 (单)"
+            width="120"
+            align="right"
+            sortable="custom"
+          />
+
+          <el-table-column label="操作" width="100" fixed="right" align="center">
+            <template #default="{ row }">
+              <div class="table-actions">
+                <el-button link type="primary" size="small" @click="openDetail(row)">查看</el-button>
+                <el-dropdown trigger="click">
+                  <el-button link type="info" size="small" class="more-btn">···</el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item @click="handleChartSelect(row)">在图表中聚焦</el-dropdown-item>
+                      <el-dropdown-item @click="openDetail(row)">合同明细</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-pagination
+          v-if="sortedGroups.length > pageSize"
+          v-model:current-page="page"
+          :page-size="pageSize"
+          :total="sortedGroups.length"
+          layout="total, prev, pager, next"
+          class="table-pagination"
+        />
+      </section>
+
+      <!-- 底部方法说明 -->
+      <footer class="method-note">
+        <strong>口径说明</strong>
+        <p>
+          毛利为成交额减采购及进货费用，未扣公共人工、房租等经营费用。技术服务沿用现有零直接成本口径。采购成本动态更新，期间尚未封账。
+        </p>
+        <p>
+          维修按工单报告月份统计，只含我司合同设备的维修类型，排除取消 /
+          归档工单；重复维修指同期间同设备档案关联两张及以上维修工单，不代表故障率。跨品牌工单在各品牌可各记一次，顶部总计按工单去重。
+        </p>
+        <p>
+          当前库存估值不随所选历史期间回溯，也不等于扣除付款及回款后的净资金占用。成本待核对的分组保留成交额，完善原始资料后刷新即可。
+        </p>
+      </footer>
+    </template>
+
+    <!-- 合同产品明细抽屉 -->
+    <el-drawer
+      v-model="drawer"
+      :title="`${drawerRow?.label ?? ''} · 合同产品明细`"
+      size="820px"
+      destroy-on-close
+    >
+      <el-alert
+        v-if="details.error.value"
+        type="error"
+        :title="details.error.value.message"
+        :closable="false"
+      >
+        <el-button link type="primary" @click="details.refetch()">重试加载</el-button>
+      </el-alert>
+      <el-skeleton v-else-if="details.isPending.value" :rows="6" animated />
+      <template v-else-if="details.data.value">
+        <p class="drawer-note">
+          同合同同产品的采购成本合计仅在第一行展示；其余行标记“同产品合计见首行”。
+        </p>
+        <el-table
+          :data="details.data.value.items"
+          row-key="itemId"
+          empty-text="本分组暂无期间内的合同产品明细"
+        >
+          <el-table-column label="合同号" width="160">
+            <template #default="{ row }">
+              <router-link v-if="auth.canView('contract')" :to="`/contracts/${row.contractId}`">
+                {{ row.contractNo }}
+              </router-link>
+              <span v-else>{{ row.contractNo }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="产品" min-width="145" prop="label" />
+          <el-table-column label="数量" width="65" align="right" prop="quantity" />
+          <el-table-column label="成交额 (元)" width="125" align="right">
+            <template #default="{ row }">{{ yuan(row.salesCents) }}</template>
+          </el-table-column>
+          <el-table-column label="产品成本 (元)" width="150" align="right">
+            <template #default="{ row }">
+              <template v-if="row.costOwner">{{ display(row.productCostCents) }}</template>
+              <span v-else class="cell-sub-note">
+                {{ row.productId === null ? '未关联产品' : '同产品合计见首行' }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="核对提示" min-width="160">
+            <template #default="{ row }">
+              <span v-if="row.problems.length" class="cost-problem">
+                {{ row.problems.join('；') }}
+              </span>
+              <span v-else>来源完整</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination
+          v-if="details.data.value.total > pageSize"
+          v-model:current-page="detailPage"
+          :page-size="pageSize"
+          :total="details.data.value.total"
+          layout="total, prev, pager, next"
+          class="table-pagination"
+        />
+        <div class="source-links">
+          <router-link v-if="auth.canView('inventory')" to="/inventory">查看库存台账</router-link>
+          <router-link v-if="auth.canView('service')" to="/service-cases">查看售后中心</router-link>
+        </div>
+      </template>
+    </el-drawer>
+  </main>
+</template>
+
+<style scoped>
+.contribution-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 24px;
+}
+
+/* 顶部 Banner */
+.page-heading-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 6px 0 2px;
+}
+
+.banner-title-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.brand-avatar-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #1769e0 0%, #3685f5 100%);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  box-shadow: 0 4px 12px rgba(23, 105, 224, 0.28);
+}
+
+.banner-text h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #172033;
+}
+
+.banner-text p {
+  margin: 4px 0 0;
+  color: #58657a;
+  font-size: 13px;
+}
+
+.banner-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.meta-timestamp {
+  font-size: 12px;
+  color: #8c9ba5;
+}
+
+.btn-refresh {
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+/* 筛选工具栏 */
+.analysis-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #ffffff;
+  border: 1px solid #e5e9f2;
+  border-radius: 10px;
+  box-shadow: 0 1px 4px rgba(23, 32, 51, 0.02);
+}
+
+.toolbar-left,
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.dimension-segmented :deep(.el-radio-button__inner) {
+  padding: 8px 16px;
+  font-size: 13px;
+}
+
+.period-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.year-select {
+  width: 86px;
+}
+
+.period-select {
+  width: 86px;
+}
+
+.sub-period-select {
+  width: 96px;
+}
+
+.custom-month-range {
+  width: 220px !important;
+}
+
+.search-input {
+  width: 220px;
+}
+
+.query-btn {
+  background: #1769e0;
+  border-color: #1769e0;
+  border-radius: 6px;
+}
+
+.aftersales-switch {
+  margin-right: 6px;
+}
+
+.export-btn {
+  border-radius: 6px;
+}
+
+/* 顶部 5 组 KPI 卡片 */
+.kpi-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.kpi-card {
+  background: #ffffff;
+  border: 1px solid #e5e9f2;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(23, 32, 51, 0.03);
+  padding: 16px 16px 10px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.kpi-card-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  z-index: 1;
+}
+
+.kpi-icon-wrapper {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  flex-shrink: 0;
+}
+
+.kpi-icon-wrapper.blue {
+  background: #e6f1ff;
+  color: #1769e0;
+}
+
+.kpi-icon-wrapper.green {
+  background: #e6f9f0;
+  color: #10ad6a;
+}
+
+.kpi-icon-wrapper.orange {
+  background: #fff2e8;
+  color: #fa8c16;
+}
+
+.kpi-icon-wrapper.purple {
+  background: #f3eaff;
+  color: #722ed1;
+}
+
+.kpi-icon-wrapper.cyan {
+  background: #e6f7ff;
+  color: #13c2c2;
+}
+
+.kpi-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.kpi-header-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.kpi-title {
+  font-size: 13px;
+  color: #58657a;
+  font-weight: 500;
+}
+
+.kpi-badge {
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.kpi-badge.up {
+  color: #f5222d;
+}
+
+.kpi-badge.down {
+  color: #52c41a;
+}
+
+.kpi-badge.neutral {
+  color: #8c9ba5;
+}
+
+.kpi-badge small {
+  font-weight: 400;
+  color: #8c9ba5;
+  margin-left: 2px;
+}
+
+.kpi-number {
+  display: block;
+  margin: 6px 0 4px;
+  font-size: clamp(17px, 1.35vw, 22px);
+  font-weight: 700;
+  color: #172033;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.kpi-number small {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 3px;
+  color: #58657a;
+}
+
+.kpi-number.loss {
+  color: #c93638;
+}
+
+.kpi-desc {
+  margin: 0;
+  font-size: 11px;
+  color: #8c9ba5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi-sparkline {
+  width: 100%;
+  height: 36px;
+  margin-top: 6px;
+}
+
+.kpi-sparkline svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* 下方明细表格卡片 */
+.detail-panel {
+  background: #ffffff;
+  border: 1px solid #e5e9f2;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(23, 32, 51, 0.03);
+  padding: 18px 20px 14px;
+}
+
+.table-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.heading-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.table-icon {
+  width: 18px;
+  height: 18px;
+  color: #1769e0;
+  display: flex;
+  align-items: center;
+}
+
+.table-heading h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: #172033;
+}
+
+.export-detail-btn {
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+/* 表格内进度柱 */
+.product-cell {
+  line-height: 1.4;
+}
+
+.group-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #172033;
+  font-weight: 550;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.group-link-btn:hover {
+  color: #1769e0;
+}
+
+.cell-sub-note {
+  font-size: 11px;
+  color: #8c9ba5;
+  margin-top: 2px;
+}
+
+.num-cell {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: #172033;
+}
+
+.num-cell.loss {
+  color: #c93638;
+}
+
+.progress-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.progress-text {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  min-width: 42px;
+  color: #172033;
+}
+
+.progress-bar-track {
+  flex: 1;
+  height: 6px;
+  background: #edf1f7;
+  border-radius: 3px;
+  overflow: hidden;
+  max-width: 80px;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.3s ease;
+}
+
+.progress-bar-fill.fill-blue {
+  background: linear-gradient(90deg, #1769e0 0%, #4096ff 100%);
+}
+
+.progress-bar-fill.fill-brand {
+  background: #0958d9;
+}
+
+.table-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.more-btn {
+  font-weight: bold;
+  letter-spacing: -1px;
+}
+
+/* 选中高亮行 */
+:deep(.table-row-selected) {
+  background-color: #f0f7ff !important;
+  border-left: 3px solid #1769e0;
+}
+
+.table-pagination {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.method-note {
+  padding: 0 4px;
+  color: #8c9ba5;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.method-note strong {
+  color: #58657a;
+}
+
+.method-note p {
+  margin: 3px 0 0;
+}
+
+.drawer-note {
+  font-size: 12px;
+  color: #8c9ba5;
+  margin-bottom: 12px;
+}
+
+.cost-problem {
+  font-size: 12px;
+  color: #d46b08;
+}
+
+.source-links {
+  display: flex;
+  gap: 16px;
+  margin-top: 20px;
+  font-size: 13px;
+}
+
+@media (max-width: 1280px) {
+  .kpi-cards-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .kpi-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

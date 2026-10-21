@@ -47,6 +47,7 @@ export class RelationsService {
     const notifications = ['system'];
     for (const [kind, module] of [
       ['warranty_expiry', 'asset'],
+      ['maintenance_due', 'asset'],
       ['payment_overdue', 'payment'],
       ['task_due', 'work'],
       ['opportunity_stale', 'opportunity'],

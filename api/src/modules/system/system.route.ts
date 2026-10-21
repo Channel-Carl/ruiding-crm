@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import {
   auditRelationQuerySchema,
+  auditEntityFilterSchema,
   createAccountRequestSchema,
   deleteAccountRequestSchema,
   archiveCenterListQuerySchema,
@@ -187,6 +188,10 @@ systemRoutes.get('/system/audit-logs/:id/related', requireAdmin, async (c) => {
 });
 
 systemRoutes.get('/system/audit-logs', requireAdmin, async (c) => {
+  const entityFilter = parseQuery(auditEntityFilterSchema, {
+    entityType: c.req.query('entityType'),
+    entityId: c.req.query('entityId'),
+  });
   const cursorRaw = c.req.query('cursor');
   let cursorCreatedAt: string | undefined;
   let cursorId: number | undefined;
@@ -199,7 +204,7 @@ systemRoutes.get('/system/audit-logs', requireAdmin, async (c) => {
     }
   }
   const data = await new AuditService(c.env.DB).list({
-    entityType: c.req.query('entityType') || undefined,
+    ...entityFilter,
     accountId: c.req.query('accountId') ? Number(c.req.query('accountId')) : undefined,
     action: c.req.query('action') || undefined,
     from: c.req.query('from') || undefined,

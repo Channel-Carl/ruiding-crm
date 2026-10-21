@@ -33,6 +33,7 @@ import type { NotificationEntityType, NotificationType, PermissionModule } from 
 
 const NOTIFICATION_VIEW_MODULES: Record<NotificationType, readonly PermissionModule[]> = {
   warranty_expiry: ['asset'],
+  maintenance_due: ['asset'],
   payment_overdue: ['payment'],
   task_due: ['work'],
   opportunity_stale: ['opportunity', 'research'],
@@ -50,6 +51,7 @@ const VISIBLE_TO_RECIPIENT_SQL = `(
       AND notification_permission.can_view = 1
       AND (
         (notification.type = 'warranty_expiry' AND notification_permission.module = 'asset')
+        OR (notification.type = 'maintenance_due' AND notification_permission.module = 'asset')
         OR (notification.type = 'payment_overdue' AND notification_permission.module = 'payment')
         OR (notification.type = 'task_due' AND notification_permission.module = 'work')
         OR (
@@ -461,6 +463,14 @@ export class NotificationRepository {
         resolvedAt,
         'notification.resolve',
       )) > 0
+    );
+  }
+
+  /** Reactivate the same round after a deliberate pause; preserve the user's read state. */
+  async reopenMaintenance(recipientAccountId: number, dedupKey: string): Promise<number> {
+    return this.mutate(
+      "recipient_account_id=? AND dedup_key=? AND type='maintenance_due' AND resolved_at IS NOT NULL",
+      [recipientAccountId, dedupKey], 'resolved_at', null, 'notification.reopen',
     );
   }
 

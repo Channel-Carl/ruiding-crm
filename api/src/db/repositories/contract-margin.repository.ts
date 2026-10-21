@@ -32,13 +32,14 @@ export class ContractMarginRepository {
       WITH sources AS (
         SELECT 'shipped' AS phase, im.id AS source_id, im.quantity, im.inventory_item_id,
                im.inventory_batch_id, NULL AS purchase_order_item_id,
-               (SELECT di.contract_item_id
+               (SELECT CASE WHEN COUNT(DISTINCT di.contract_item_id) = 1
+                            THEN MIN(di.contract_item_id) ELSE NULL END
                 FROM delivery_item di
                 WHERE di.delivery_order_id = do.id
                   AND ((im.inventory_item_id IS NOT NULL AND di.inventory_item_id = im.inventory_item_id)
                     OR (im.inventory_item_id IS NULL AND im.inventory_batch_id IS NOT NULL
                         AND di.inventory_batch_id = im.inventory_batch_id))
-                LIMIT 1) AS contract_item_id
+                ) AS contract_item_id
         FROM inventory_movement im
         JOIN delivery_order do ON do.id = im.reference_id
         WHERE im.reference_type = 'delivery_order' AND im.movement_type = 'issue'
@@ -65,6 +66,8 @@ export class ContractMarginRepository {
                SELECT 1 FROM inventory_movement receipts
                JOIN goods_receipt_item other_receipt
                  ON other_receipt.goods_receipt_id = receipts.reference_id
+                AND (gri.id IS NULL OR receipts.reference_id <> gri.goods_receipt_id
+                     OR other_receipt.id = gri.id)
                JOIN purchase_order_item other_item ON other_item.id = other_receipt.purchase_order_item_id
                WHERE receipts.inventory_batch_id = ib.id
                  AND receipts.reference_type = 'goods_receipt'

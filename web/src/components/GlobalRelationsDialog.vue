@@ -19,11 +19,7 @@ import {
   type RelationEdge,
   type RelationEntityType,
 } from '@ruiding/shared';
-import {
-  CARD_WIDTH,
-  CARD_HEIGHT,
-  type DynamicEdgeItem,
-} from '../lib/relation-routing';
+import { CARD_WIDTH, CARD_HEIGHT, type DynamicEdgeItem } from '../lib/relation-routing';
 import {
   calculateRelationLayout,
   resolveCardDropOverlap,
@@ -33,6 +29,7 @@ import {
 import { getRelations } from '../api/relations';
 import { formatApiError } from '../lib/api-error';
 import { useAuthStore } from '../stores/auth';
+import EntityAuditRecords from './EntityAuditRecords.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -141,28 +138,28 @@ function status(node: RelationNode) {
 // 实体类型视觉色系
 const ENTITY_COLORS: Partial<Record<RelationEntityType, { bg: string; text: string }>> = {
   organization_unit: { bg: '#e0e7ff', text: '#3730a3' },
-  contact:           { bg: '#e0e7ff', text: '#3730a3' },
-  research_topic:    { bg: '#e0e7ff', text: '#3730a3' },
-  opportunity:       { bg: '#fef3c7', text: '#92400e' },
-  contract:          { bg: '#dbeafe', text: '#1e40af' },
-  contract_item:     { bg: '#dbeafe', text: '#1e40af' },
+  contact: { bg: '#e0e7ff', text: '#3730a3' },
+  research_topic: { bg: '#e0e7ff', text: '#3730a3' },
+  opportunity: { bg: '#fef3c7', text: '#92400e' },
+  contract: { bg: '#dbeafe', text: '#1e40af' },
+  contract_item: { bg: '#dbeafe', text: '#1e40af' },
   payment_installment: { bg: '#d1fae5', text: '#065f46' },
-  payment_receipt:   { bg: '#d1fae5', text: '#065f46' },
-  monthly_profit:    { bg: '#dbeafe', text: '#1e40af' },
-  product:           { bg: '#ccfbf1', text: '#115e59' },
-  supplier:          { bg: '#f3e8ff', text: '#6b21a8' },
-  purchase_order:    { bg: '#f3e8ff', text: '#6b21a8' },
+  payment_receipt: { bg: '#d1fae5', text: '#065f46' },
+  monthly_profit: { bg: '#dbeafe', text: '#1e40af' },
+  product: { bg: '#ccfbf1', text: '#115e59' },
+  supplier: { bg: '#f3e8ff', text: '#6b21a8' },
+  purchase_order: { bg: '#f3e8ff', text: '#6b21a8' },
   purchase_order_item: { bg: '#f3e8ff', text: '#6b21a8' },
-  goods_receipt:     { bg: '#f3e8ff', text: '#6b21a8' },
-  inventory_item:    { bg: '#ccfbf1', text: '#115e59' },
-  inventory_batch:   { bg: '#ccfbf1', text: '#115e59' },
-  delivery_order:    { bg: '#ffe4e6', text: '#9f1239' },
-  delivery_item:     { bg: '#ffe4e6', text: '#9f1239' },
-  delivery_receipt:  { bg: '#ffe4e6', text: '#9f1239' },
-  asset:             { bg: '#ccfbf1', text: '#115e59' },
-  service_case:      { bg: '#dbeafe', text: '#1e40af' },
-  service_action:    { bg: '#dbeafe', text: '#1e40af' },
-  service_part:      { bg: '#f1f5f9', text: '#334155' },
+  goods_receipt: { bg: '#f3e8ff', text: '#6b21a8' },
+  inventory_item: { bg: '#ccfbf1', text: '#115e59' },
+  inventory_batch: { bg: '#ccfbf1', text: '#115e59' },
+  delivery_order: { bg: '#ffe4e6', text: '#9f1239' },
+  delivery_item: { bg: '#ffe4e6', text: '#9f1239' },
+  delivery_receipt: { bg: '#ffe4e6', text: '#9f1239' },
+  asset: { bg: '#ccfbf1', text: '#115e59' },
+  service_case: { bg: '#dbeafe', text: '#1e40af' },
+  service_action: { bg: '#dbeafe', text: '#1e40af' },
+  service_part: { bg: '#f1f5f9', text: '#334155' },
 };
 
 const hoveredEdgeKey = ref('');
@@ -306,7 +303,10 @@ function onWheel(event: WheelEvent) {
 
 // 空白处拖动画布手势
 function onCanvasPointerDown(event: PointerEvent) {
-  if ((event.target as HTMLElement).closest('.relation-card') || (event.target as HTMLElement).closest('button')) {
+  if (
+    (event.target as HTMLElement).closest('.relation-card') ||
+    (event.target as HTMLElement).closest('button')
+  ) {
     return;
   }
   isDraggingCanvas.value = true;
@@ -403,8 +403,35 @@ function toggleSidePanel() {
   setTimeout(autoCenterAndFit, 80);
 }
 
+let expandedQueries: { node: RelationNode; page: number }[] = [];
+
+function mergeNeighbors(
+  current: RelationGraph,
+  data: RelationGraph,
+  nodeKey: string,
+): RelationGraph {
+  const nodes = new Map(current.nodes.map((node) => [node.key, node]));
+  const edges = new Map(current.edges.map((edge) => [edge.key, edge]));
+  const existing = new Set(nodes.keys());
+  data.nodes.forEach((node) => nodes.set(node.key, node));
+  data.edges.forEach((edge) => edges.set(edge.key, edge));
+  const continuation = new Map(current.more.map((item) => [item.key, item.page]));
+  continuation.delete(nodeKey);
+  data.more.forEach((item) => {
+    if (item.key === nodeKey || !existing.has(item.key)) continuation.set(item.key, item.page);
+  });
+  return {
+    ...current,
+    nodes: [...nodes.values()],
+    edges: [...edges.values()],
+    more: [...continuation].map(([key, page]) => ({ key, page })),
+  };
+}
+
 // 数据加载核心
-async function load() {
+async function load(preserveView = false) {
+  const previousSelected = selectedKey.value;
+  const expanded = preserveView ? [...expandedQueries] : [];
   controller?.abort();
   const request = ++requestNumber;
   if (!open.value) {
@@ -419,14 +446,17 @@ async function load() {
   controller = new AbortController();
   loading.value = true;
   error.value = '';
-  graph.value = null;
-  unfolded.value = new Set();
-  typeFilter.value = [];
-  searchQuery.value = '';
-  nodeCustomPositions.value = new Map();
+  if (!preserveView) {
+    graph.value = null;
+    unfolded.value = new Set();
+    typeFilter.value = [];
+    searchQuery.value = '';
+    nodeCustomPositions.value = new Map();
+    expandedQueries = [];
+  }
 
   try {
-    const data = await getRelations(
+    let data = await getRelations(
       query.value.data.type,
       query.value.data.id,
       history.value,
@@ -435,10 +465,31 @@ async function load() {
       controller.signal,
     );
     if (request !== requestNumber) return;
+    const refreshedQueries: typeof expandedQueries = [];
+    for (const entry of expanded) {
+      if (!data.nodes.some((node) => node.key === entry.node.key)) continue;
+      const neighbors = await getRelations(
+        entry.node.type,
+        entry.node.id,
+        history.value,
+        'neighbors',
+        entry.page,
+        controller.signal,
+      );
+      if (request !== requestNumber) return;
+      data = mergeNeighbors(data, neighbors, entry.node.key);
+      refreshedQueries.push(entry);
+    }
+    expandedQueries = refreshedQueries;
     graph.value = data;
-    selectedKey.value = data.root;
-    await nextTick();
-    autoCenterAndFit();
+    selectedKey.value =
+      preserveView && data.nodes.some((node) => node.key === previousSelected)
+        ? previousSelected
+        : data.root;
+    if (!preserveView) {
+      await nextTick();
+      autoCenterAndFit();
+    }
   } catch (err) {
     if (request === requestNumber && !controller.signal.aborted)
       error.value = formatApiError(err, '业务关系加载失败');
@@ -454,32 +505,19 @@ async function expand(node: RelationNode) {
   controller = new AbortController();
   loading.value = true;
   error.value = '';
+  const page = more.value.get(node.key) ?? 1;
   try {
     const data = await getRelations(
       node.type,
       node.id,
       history.value,
       'neighbors',
-      more.value.get(node.key) ?? 1,
+      page,
       controller.signal,
     );
     if (request !== requestNumber || !graph.value) return;
-    const nodes = new Map(graph.value.nodes.map((n) => [n.key, n]));
-    const edges = new Map(graph.value.edges.map((e) => [e.key, e]));
-    data.nodes.forEach((n) => nodes.set(n.key, n));
-    data.edges.forEach((e) => edges.set(e.key, e));
-    const continuation = new Map(more.value);
-    continuation.delete(node.key);
-    data.more.forEach((item) => {
-      if (item.key === node.key || !nodesByKey.value.has(item.key))
-        continuation.set(item.key, item.page);
-    });
-    graph.value = {
-      ...graph.value,
-      nodes: [...nodes.values()],
-      edges: [...edges.values()],
-      more: [...continuation].map(([key, page]) => ({ key, page })),
-    };
+    graph.value = mergeNeighbors(graph.value, data, node.key);
+    expandedQueries.push({ node, page });
   } catch (err) {
     if (request === requestNumber && !controller.signal.aborted)
       error.value = formatApiError(err, '更多关系加载失败');
@@ -541,14 +579,9 @@ function isNodeMatchSearch(item: DisplayNode) {
   if (!searchQuery.value) return true;
   const q = searchQuery.value.toLowerCase().trim();
   return (
-    item.label.toLowerCase().includes(q) ||
-    (item.node && item.node.id.toLowerCase().includes(q))
+    item.label.toLowerCase().includes(q) || (item.node && item.node.id.toLowerCase().includes(q))
   );
 }
-
-watch(viewMode, () => {
-  void nextTick(autoCenterAndFit);
-});
 
 watch(
   () => route.hash,
@@ -598,11 +631,16 @@ onBeforeUnmount(() => {
             <div class="relations-title-row">
               <strong class="relations-title">全局联查全景探索</strong>
               <span class="relations-subtitle-tag">
-                {{ viewMode === 'backbone' ? '核心主干模式 · 单向因果贯通' : '全景探索模式 · 全量发散拓扑' }}
+                {{
+                  viewMode === 'backbone'
+                    ? '核心主干模式 · 单向因果贯通'
+                    : '全景探索模式 · 全量发散拓扑'
+                }}
               </span>
             </div>
             <div class="relations-caption">
-              基于真实业务证据（Evidence）单向贯通，支持按住空白处拖动画布、自由挪动节点、连线自适应跟随。
+              基于真实业务证据（Evidence）单向贯通。主干模式会把合同明细折叠为“合同 → 产品”，
+              筛选合同明细时仍可查看原始节点。
             </div>
           </div>
         </div>
@@ -616,11 +654,7 @@ onBeforeUnmount(() => {
       <div class="relations-toolbar">
         <!-- 左侧：中心控制与路径回退 -->
         <div class="toolbar-group">
-          <el-button
-            size="small"
-            :disabled="!centers.length || loading"
-            @click="previous"
-          >
+          <el-button size="small" :disabled="!centers.length || loading" @click="previous">
             ← 上一中心
             <span v-if="centers.length" class="history-count-badge">{{ centers.length }}</span>
           </el-button>
@@ -636,7 +670,8 @@ onBeforeUnmount(() => {
           <span class="toolbar-divider">|</span>
 
           <span class="entity-count-summary" v-if="graph">
-            {{ viewMode === 'backbone' ? '主干' : '全景' }}已显 <strong class="text-dark">{{ baseDisplay.nodes.length }}</strong> 节点 /
+            {{ viewMode === 'backbone' ? '主干' : '全景' }}已显
+            <strong class="text-dark">{{ baseDisplay.nodes.length }}</strong> 节点 /
             <strong class="text-dark">{{ dynamicEdges.length }}</strong> 关系
             <span v-if="loading" class="text-muted">（正在加载…）</span>
           </span>
@@ -659,9 +694,7 @@ onBeforeUnmount(() => {
             style="width: 130px"
           />
 
-          <el-checkbox v-model="history" :disabled="loading">
-            包含历史
-          </el-checkbox>
+          <el-checkbox v-model="history" :disabled="loading"> 包含历史 </el-checkbox>
 
           <el-select
             v-model="typeFilter"
@@ -672,12 +705,7 @@ onBeforeUnmount(() => {
             clearable
             style="width: 130px"
           >
-            <el-option
-              v-for="t in types"
-              :key="t"
-              :label="RELATION_ENTITY_LABELS[t]"
-              :value="t"
-            />
+            <el-option v-for="t in types" :key="t" :label="RELATION_ENTITY_LABELS[t]" :value="t" />
           </el-select>
 
           <span class="toolbar-divider">|</span>
@@ -706,7 +734,7 @@ onBeforeUnmount(() => {
 
       <!-- 异常状态条 -->
       <div v-if="error" class="relations-error" role="alert">
-        {{ error }} <el-button link type="primary" @click="load">重新加载</el-button>
+        {{ error }} <el-button link type="primary" @click="load()">重新加载</el-button>
       </div>
 
       <!-- 加载状态 -->
@@ -802,10 +830,7 @@ onBeforeUnmount(() => {
                     @click.stop="handleEdgeClick(edge)"
                   >
                     <!-- 宽感应路径，方便鼠标 hover 探测与点击聚焦 -->
-                    <path
-                      :d="edge.d"
-                      class="edge-hit-area"
-                    />
+                    <path :d="edge.d" class="edge-hit-area" />
                     <!-- 实际可见正交避障连线 -->
                     <path
                       :d="edge.d"
@@ -832,6 +857,7 @@ onBeforeUnmount(() => {
                     'is-group': !item.node,
                     'is-history': item.node?.history,
                     'is-dimmed': isNodeDimmed(item),
+                    'is-search-muted': !!searchQuery && !isNodeMatchSearch(item),
                     'is-highlighted': isNodeHighlighted(item),
                   }"
                   :style="{
@@ -839,7 +865,6 @@ onBeforeUnmount(() => {
                     top: `${getNodeCoords(item).y}px`,
                     width: `${CARD_WIDTH}px`,
                     height: `${CARD_HEIGHT}px`,
-                    opacity: isNodeDimmed(item) ? 0.18 : isNodeMatchSearch(item) ? 1 : 0.2,
                   }"
                   @pointerdown="onNodePointerDown($event, item)"
                   @mouseenter="hoveredNodeKey = item.key"
@@ -860,7 +885,9 @@ onBeforeUnmount(() => {
 
                     <div class="node-top-right">
                       <span v-if="item.node?.key === graph.root" class="node-root-tag">中心</span>
-                      <span v-else-if="item.node" class="node-status-text">{{ status(item.node) }}</span>
+                      <span v-else-if="item.node" class="node-status-text">{{
+                        status(item.node)
+                      }}</span>
 
                       <!-- 三点快捷操作菜单 -->
                       <el-dropdown
@@ -871,7 +898,10 @@ onBeforeUnmount(() => {
                         <button class="node-menu-btn" @click.stop>•••</button>
                         <template #dropdown>
                           <el-dropdown-menu>
-                            <el-dropdown-item command="focus" :disabled="item.node.key === graph.root">
+                            <el-dropdown-item
+                              command="focus"
+                              :disabled="item.node.key === graph.root"
+                            >
                               设为新中心
                             </el-dropdown-item>
                             <el-dropdown-item command="expand" :disabled="!more.has(item.node.key)">
@@ -880,9 +910,7 @@ onBeforeUnmount(() => {
                             <el-dropdown-item command="original" :disabled="!item.node.href">
                               查看原业务记录
                             </el-dropdown-item>
-                            <el-dropdown-item command="copy">
-                              复制实体编号
-                            </el-dropdown-item>
+                            <el-dropdown-item command="copy"> 复制实体编号 </el-dropdown-item>
                           </el-dropdown-menu>
                         </template>
                       </el-dropdown>
@@ -915,13 +943,25 @@ onBeforeUnmount(() => {
 
             <!-- 底部左侧图例 -->
             <div class="bottom-legend">
-              <div class="legend-item"><span class="legend-dot dot-center" /><span>当前中心</span></div>
-              <div class="legend-item"><span class="legend-dot dot-upstream" /><span>上游输入</span></div>
-              <div class="legend-item"><span class="legend-dot dot-downstream" /><span>下游交付</span></div>
-              <div class="legend-item"><span class="legend-dot dot-detail" /><span>明细/双向</span></div>
+              <div class="legend-item">
+                <span class="legend-dot dot-center" /><span>当前中心</span>
+              </div>
+              <div class="legend-item">
+                <span class="legend-dot dot-upstream" /><span>上游输入</span>
+              </div>
+              <div class="legend-item">
+                <span class="legend-dot dot-downstream" /><span>下游交付</span>
+              </div>
+              <div class="legend-item">
+                <span class="legend-dot dot-detail" /><span>明细/双向</span>
+              </div>
               <span class="legend-divider">|</span>
-              <div class="legend-item"><span class="legend-line line-normal" /><span>业务关联</span></div>
-              <div class="legend-item"><span class="legend-line line-history" /><span>历史信息</span></div>
+              <div class="legend-item">
+                <span class="legend-line line-normal" /><span>业务关联</span>
+              </div>
+              <div class="legend-item">
+                <span class="legend-line line-history" /><span>历史信息</span>
+              </div>
             </div>
 
             <!-- 底部右侧鹰眼小地图 -->
@@ -959,7 +999,8 @@ onBeforeUnmount(() => {
               <el-table
                 :data="
                   graph.nodes.filter(
-                    (n) => !typeFilter.length || typeFilter.includes(n.type) || n.key === graph?.root,
+                    (n) =>
+                      !typeFilter.length || typeFilter.includes(n.type) || n.key === graph?.root,
                   )
                 "
                 max-height="600"
@@ -1015,11 +1056,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- 3. 右侧深度四 Tab 业务抽屉 -->
-          <aside
-            v-if="!listMode"
-            class="side-panel"
-            :class="{ 'is-collapsed': !isSidePanelOpen }"
-          >
+          <aside v-if="!listMode" class="side-panel" :class="{ 'is-collapsed': !isSidePanelOpen }">
             <!-- 抽屉头部卡片 -->
             <div class="side-header">
               <div class="side-header-top" v-if="selected">
@@ -1028,7 +1065,9 @@ onBeforeUnmount(() => {
                     {{ (RELATION_ENTITY_LABELS[selected.type] || '实').substring(0, 1) }}
                   </div>
                   <div>
-                    <span class="side-entity-type">{{ RELATION_ENTITY_LABELS[selected.type] }}</span>
+                    <span class="side-entity-type">{{
+                      RELATION_ENTITY_LABELS[selected.type]
+                    }}</span>
                     <div class="side-entity-title">{{ selected.label }}</div>
                   </div>
                 </div>
@@ -1045,17 +1084,9 @@ onBeforeUnmount(() => {
                 >
                   设为中心
                 </el-button>
-                <el-button
-                  v-else
-                  disabled
-                  class="flex-1"
-                >
-                  已是当前中心
-                </el-button>
+                <el-button v-else disabled class="flex-1"> 已是当前中心 </el-button>
 
-                <el-button v-if="selected.href" @click="original(selected)">
-                  查看原记录
-                </el-button>
+                <el-button v-if="selected.href" @click="original(selected)"> 查看原记录 </el-button>
               </div>
 
               <div v-if="selected && more.has(selected.key)" class="mt-2">
@@ -1122,7 +1153,9 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="info-row">
                     <span class="info-label">记录范围:</span>
-                    <span class="info-value">{{ selected.history ? '历史存档/冲销记录' : '当前有效业务' }}</span>
+                    <span class="info-value">{{
+                      selected.history ? '历史存档/冲销记录' : '当前有效业务'
+                    }}</span>
                   </div>
                 </div>
 
@@ -1175,7 +1208,10 @@ onBeforeUnmount(() => {
                   >
                     <div class="direct-relation-top">
                       <span class="direct-relation-title">
-                        {{ nodesByKey.get(edge.source === selectedKey ? edge.target : edge.source)?.label }}
+                        {{
+                          nodesByKey.get(edge.source === selectedKey ? edge.target : edge.source)
+                            ?.label
+                        }}
                       </span>
                       <span class="direct-relation-badge">{{ edge.label }}</span>
                     </div>
@@ -1224,25 +1260,8 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- Tab 4: 操作记录（占位骨架） -->
               <div v-else-if="activeDetailTab === 'audit'" class="tab-pane">
-                <div class="mock-data-banner">
-                  <span class="mock-badge">操作审计记录（待后端扩展）</span>
-                  <p class="mock-desc">首版展示原型骨架设计，后续需扩展统一操作记录联查端点。</p>
-                </div>
-
-                <div class="audit-timeline">
-                  <div class="audit-timeline-item">
-                    <span class="audit-dot dot-blue" />
-                    <span class="audit-time">当前查询时刻</span>
-                    <span class="audit-content">全系统业务对象关系实时追溯与关联检索</span>
-                  </div>
-                  <div class="audit-timeline-item">
-                    <span class="audit-dot dot-gray" />
-                    <span class="audit-time">状态变更点</span>
-                    <span class="audit-content">{{ selected?.label }} 状态登记生效</span>
-                  </div>
-                </div>
+                <EntityAuditRecords :node="selected" @changed="load(true)" />
               </div>
             </div>
           </aside>
@@ -1559,7 +1578,10 @@ onBeforeUnmount(() => {
   stroke: #94a3b8;
   stroke-width: 1.3;
   pointer-events: stroke;
-  transition: stroke 0.15s, stroke-width 0.15s, opacity 0.2s;
+  transition:
+    stroke 0.15s,
+    stroke-width 0.15s,
+    opacity 0.2s;
 }
 .edge-group:hover .edge-line,
 .edge-group.is-active .edge-line,
@@ -1568,11 +1590,11 @@ onBeforeUnmount(() => {
   stroke-width: 2.2;
 }
 .edge-group.is-dimmed {
-  opacity: 0.12 !important;
+  opacity: 0.34 !important;
 }
 .edge-group.is-dimmed .edge-line {
-  stroke: #cbd5e1 !important;
-  stroke-width: 1 !important;
+  stroke: #b8c4d4 !important;
+  stroke-width: 1.1 !important;
 }
 .edge-group.is-history .edge-line {
   stroke-dasharray: 4 3;
@@ -1595,7 +1617,11 @@ onBeforeUnmount(() => {
   padding: 7px 10px;
   cursor: grab;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
-  transition: box-shadow 0.15s, border-color 0.15s, opacity 0.2s, filter 0.2s;
+  transition:
+    box-shadow 0.15s,
+    border-color 0.15s,
+    opacity 0.2s,
+    filter 0.2s;
   user-select: none;
   display: flex;
   flex-direction: column;
@@ -1610,10 +1636,14 @@ onBeforeUnmount(() => {
   border-color: #94a3b8;
 }
 .node-card.is-dimmed {
-  opacity: 0.18 !important;
-  filter: grayscale(60%);
+  opacity: 0.58 !important;
+  filter: grayscale(25%);
   box-shadow: none !important;
   border-color: #e2e8f0 !important;
+}
+.node-card.is-search-muted {
+  opacity: 0.28 !important;
+  filter: grayscale(55%);
 }
 .node-card.is-highlighted {
   opacity: 1 !important;
@@ -1621,7 +1651,9 @@ onBeforeUnmount(() => {
 }
 .node-card.is-root {
   border-color: #3b82f6 !important;
-  box-shadow: 0 0 0 2px #2563eb, 0 6px 12px -2px rgba(37, 99, 235, 0.2) !important;
+  box-shadow:
+    0 0 0 2px #2563eb,
+    0 6px 12px -2px rgba(37, 99, 235, 0.2) !important;
   z-index: 20;
 }
 .node-card.is-selected {
@@ -1756,10 +1788,18 @@ onBeforeUnmount(() => {
   height: 7px;
   border-radius: 50%;
 }
-.dot-center { background: #2563eb; }
-.dot-upstream { background: #10b981; }
-.dot-downstream { background: #ef4444; }
-.dot-detail { background: #f59e0b; }
+.dot-center {
+  background: #2563eb;
+}
+.dot-upstream {
+  background: #10b981;
+}
+.dot-downstream {
+  background: #ef4444;
+}
+.dot-detail {
+  background: #f59e0b;
+}
 .legend-divider {
   color: #cbd5e1;
 }
@@ -1994,7 +2034,10 @@ onBeforeUnmount(() => {
   font-size: 10px;
   color: #64748b;
 }
-.text-blue { color: #2563eb; font-weight: 600; }
+.text-blue {
+  color: #2563eb;
+  font-weight: 600;
+}
 .direct-relations-list {
   display: flex;
   flex-direction: column;
@@ -2088,8 +2131,12 @@ onBeforeUnmount(() => {
   font-size: 9px;
   color: #94a3b8;
 }
-.text-green { color: #10b981; }
-.font-medium { font-weight: 600; }
+.text-green {
+  color: #10b981;
+}
+.font-medium {
+  font-weight: 600;
+}
 .audit-timeline {
   padding-left: 10px;
   border-left: 2px solid #e2e8f0;
@@ -2108,8 +2155,12 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 50%;
 }
-.dot-blue { background: #2563eb; }
-.dot-gray { background: #cbd5e1; }
+.dot-blue {
+  background: #2563eb;
+}
+.dot-gray {
+  background: #cbd5e1;
+}
 .audit-time {
   font-size: 9.5px;
   color: #94a3b8;
@@ -2161,12 +2212,24 @@ onBeforeUnmount(() => {
   color: #94a3b8;
   font-family: monospace;
 }
-.ml-1 { margin-left: 4px; }
-.mt-2 { margin-top: 8px; }
-.mb-1 { margin-bottom: 4px; }
-.block { display: block; }
-.font-mono { font-family: monospace; }
-.text-amber { color: #d97706; }
+.ml-1 {
+  margin-left: 4px;
+}
+.mt-2 {
+  margin-top: 8px;
+}
+.mb-1 {
+  margin-bottom: 4px;
+}
+.block {
+  display: block;
+}
+.font-mono {
+  font-family: monospace;
+}
+.text-amber {
+  color: #d97706;
+}
 
 /* 状态与加载 */
 .relations-loading {

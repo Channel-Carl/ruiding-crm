@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { productMaintenanceConfigSchema } from './asset-maintenance';
 
 export const INVENTORY_MODES = ['serial', 'batch', 'none'] as const;
 export type InventoryMode = (typeof INVENTORY_MODES)[number];
@@ -53,10 +54,14 @@ const productUnitSchema = z
   });
 
 export const createProductRequestSchema = z.object({
+  maintenanceItems: productMaintenanceConfigSchema.shape.items.optional(),
   brand: z.string().max(100).optional(),
   model: z.string().max(100).optional(),
   specification: z.string().trim().max(500).optional(),
-  reviewFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  reviewFingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   reviewReason: z.string().trim().min(1).max(1000).optional(),
   name: z.string().max(200).optional(),
   category: z.string().max(100).optional(),
@@ -72,7 +77,10 @@ export const patchProductRequestSchema = z.object({
   brand: z.string().min(1).max(100).optional(),
   model: z.string().min(1).max(100).optional(),
   specification: z.string().trim().max(500).optional(),
-  reviewFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  reviewFingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   reviewReason: z.string().trim().min(1).max(1000).optional(),
   name: z.string().min(1).max(200).optional(),
   category: z.string().min(1).max(100).optional(),

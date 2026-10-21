@@ -19,16 +19,7 @@ import {
   Box,
   Shop,
 } from '@element-plus/icons-vue';
-import type {
-  AuditLogDetail,
-  AuditLogPublic,
-  AuditUndoPreview,
-  AuditUndoResult,
-  ContractUndoRequest,
-  ContractUndoResult,
-  DeliveryUndoResult,
-  GoodsReceiptUndoResult,
-} from '@ruiding/shared';
+import type { AuditLogDetail, AuditLogPublic } from '@ruiding/shared';
 import {
   ENTITY_TYPE_LABELS,
   auditActionLabel,
@@ -39,28 +30,27 @@ import {
   formatBeijingDateTime,
   getActionEmptyDiffHint,
   labelOf,
-  CONTRACT_STATUS_LABELS,
-  DELIVERY_ORDER_STATUS_LABELS,
-  GOODS_RECEIPT_STATUS_LABELS,
   beijingCalendarDate,
   beijingDayStartUtc,
   beijingDayEndExclusiveUtc,
 } from '@ruiding/shared';
-import {
-  getAuditLogDetail,
-  getRelatedAuditLogs,
-  listAuditLogs,
-  previewAuditUndo,
-  executeAuditUndo,
-} from '../../api/foundation';
+import { getAuditLogDetail, getRelatedAuditLogs, listAuditLogs } from '../../api/foundation';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
-import { ApiClientError } from '../../api/client';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
+import AuditUndoDialog from '../../components/AuditUndoDialog.vue';
+import { undoActionLabel } from '../../lib/audit-undo';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { resolveAuditEntityLink } from '../../lib/entity-link';
 import { useAuthStore } from '../../stores/auth';
 import { yuan } from '../../utils/format';
+import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+
+const SYSTEM_TABS = [
+  { label: '账号管理', path: '/system/accounts' },
+  { label: '操作记录', path: '/system/audit' },
+  { label: '归档中心', path: '/system/archive' },
+];
 
 const route = useRoute();
 const router = useRouter();
@@ -174,167 +164,13 @@ let relatedRequest = 0;
 const detailTrail = ref<number[]>([]);
 const drawerOpen = ref(false);
 
-// 撤销弹窗
-const undoOpen = ref(false);
-const undoSourceId = ref(0);
-const undoSourceAction = ref('');
-const undoIsPayment = computed(() => undoSourceAction.value === 'payment_receipt.create');
-const undoIsDelivery = computed(() => undoSourceAction.value === 'delivery_order.created');
-const undoIsGoodsReceipt = computed(() => undoSourceAction.value === 'goods_receipt.confirm');
-const undoPreview = ref<AuditUndoPreview | null>(null);
-const undoResult = ref<AuditUndoResult | null>(null);
-
-function isContractUndoResult(result: AuditUndoResult): result is ContractUndoResult {
-  return result.applied.status === 'performing';
+const undoDialog = ref<InstanceType<typeof AuditUndoDialog> | null>(null);
+function openUndo(row: Pick<AuditLogPublic, 'id' | 'action'>) {
+  void undoDialog.value?.openUndo(row);
 }
-function isDeliveryUndoResult(result: AuditUndoResult): result is DeliveryUndoResult {
-  return result.applied.status === 'reversed' && 'deliveryId' in result.applied;
-}
-function isGoodsReceiptUndoResult(result: AuditUndoResult): result is GoodsReceiptUndoResult {
-  return result.applied.status === 'reversed' && 'goodsReceiptId' in result.applied;
-}
-const contractUndoResult = computed(() => {
-  const result = undoResult.value;
-  return result && isContractUndoResult(result) ? result : null;
-});
-const deliveryUndoResult = computed(() => {
-  const result = undoResult.value;
-  return result && isDeliveryUndoResult(result) ? result : null;
-});
-const goodsReceiptUndoResult = computed(() => {
-  const result = undoResult.value;
-  return result && isGoodsReceiptUndoResult(result) ? result : null;
-});
-const undoTitle = computed(() =>
-  undoIsPayment.value
-    ? '撤回到款'
-    : undoIsDelivery.value
-      ? '撤回发货'
-      : undoIsGoodsReceipt.value
-        ? '撤回收货'
-        : '撤销合同完成',
-);
-const undoSuccessTitle = computed(() =>
-  undoIsPayment.value
-    ? '该笔到款已作废'
-    : undoIsDelivery.value
-      ? '该次发货已撤回'
-      : undoIsGoodsReceipt.value
-        ? '该次收货已撤回'
-        : '该次合同完成已撤销',
-);
-const undoReasonPlaceholder = computed(() =>
-  undoIsPayment.value
-    ? '说明这笔到款误录的原因'
-    : undoIsDelivery.value
-      ? '说明这次发货误录的原因'
-      : undoIsGoodsReceipt.value
-        ? '说明这次收货误录的原因'
-        : '说明本次撤销合同完成的原因',
-);
-const undoConfirmLabel = computed(() =>
-  undoIsPayment.value
-    ? '确认撤回到款'
-    : undoIsDelivery.value
-      ? '确认撤回发货'
-      : undoIsGoodsReceipt.value
-        ? '确认撤回收货'
-        : '确认撤销完成',
-);
-function undoCheckLabel(action: string) {
-  if (action === 'payment_receipt.create') return '检查撤回到款';
-  if (action === 'delivery_order.created') return '检查撤回发货';
-  if (action === 'goods_receipt.confirm') return '检查撤回收货';
-  return '检查撤销完成';
-}
-const undoLoading = ref(false);
-const undoSubmitting = ref(false);
-const undoError = ref('');
-const undoReason = ref('');
-const undoKey = ref('');
-const undoAttempt = ref<ContractUndoRequest | null>(null);
-const undoReasonError = ref('');
-
-async function openUndo(row: Pick<AuditLogPublic, 'id' | 'action'>) {
-  const id = row.id;
-  if (undoSourceId.value !== id || undoResult.value) {
-    undoReason.value = '';
-    undoKey.value = crypto.randomUUID();
-    undoAttempt.value = null;
-  }
-  undoSourceId.value = id;
-  undoSourceAction.value = row.action;
-  undoOpen.value = true;
-  undoResult.value = null;
-  undoReasonError.value = '';
-  await checkUndo();
-}
-
-async function checkUndo() {
-  undoLoading.value = true;
-  undoPreview.value = null;
-  undoError.value = '';
-  try {
-    undoPreview.value = await previewAuditUndo(undoSourceId.value);
-  } catch (error) {
-    undoError.value = parseContentLoadFailure(error, '无法检查撤销资格').errorMessage;
-  } finally {
-    undoLoading.value = false;
-  }
-}
-
-function closeUndo(done: () => void) {
-  if (!undoSubmitting.value && !undoAttempt.value) done();
-}
-
-const undoContract = computed(() => {
-  const p = undoPreview.value;
-  return p && 'contract' in p && p.contract ? p.contract : null;
-});
-const undoSubmitRowVersion = computed<number | null>(() => {
-  const p = undoPreview.value;
-  if (!p) return null;
-  if ('delivery' in p) return p.delivery?.rowVersion ?? null;
-  if ('goodsReceipt' in p) return p.goodsReceipt?.rowVersion ?? null;
-  return p.contract?.rowVersion ?? null;
-});
-
-async function submitUndo() {
-  if (undoSubmitting.value) return;
-  undoReasonError.value = '';
-  if (!undoAttempt.value) {
-    if (!undoReason.value.trim()) {
-      undoReasonError.value = '请填写撤销原因';
-      return;
-    }
-    const rowVersion = undoSubmitRowVersion.value;
-    if (!undoPreview.value?.eligible || rowVersion == null) return;
-    undoAttempt.value = {
-      rowVersion,
-      reason: undoReason.value.trim(),
-      idempotencyKey: undoKey.value,
-    };
-  }
-  undoSubmitting.value = true;
-  undoError.value = '';
-  try {
-    undoResult.value = await executeAuditUndo(undoSourceId.value, undoAttempt.value);
-    undoAttempt.value = null;
-    void load();
-    if (activeDetail.value) void openDetail({ id: activeDetail.value.id }, false);
-  } catch (error) {
-    undoError.value = parseContentLoadFailure(
-      error,
-      '撤销结果暂未确认，请使用原请求重试',
-    ).errorMessage;
-    if (error instanceof ApiClientError && error.status < 500) {
-      undoAttempt.value = null;
-      await checkUndo();
-      undoError.value = error.message;
-    }
-  } finally {
-    undoSubmitting.value = false;
-  }
+function onUndoSuccess() {
+  void load();
+  if (activeDetail.value) void openDetail({ id: activeDetail.value.id }, false);
 }
 
 async function openDetail(row: Pick<AuditLogPublic, 'id'>, remember = true) {
@@ -872,6 +708,7 @@ onMounted(async () => {
 
 <template>
   <div class="audit-page">
+    <ModuleNavTabs :tabs="SYSTEM_TABS" />
     <!-- 1. 顶部 Header -->
     <header class="page-head">
       <div>
@@ -1198,7 +1035,7 @@ onMounted(async () => {
                           v-if="item.undo?.status === 'available'"
                           @click="openUndo(item)"
                         >
-                          {{ undoCheckLabel(item.action) }}
+                          {{ undoActionLabel(item.action) }}
                         </el-dropdown-item>
                         <el-dropdown-item v-if="item.entityId" @click="openRelatedQuery(item)">
                           全局关联联查
@@ -1256,7 +1093,7 @@ onMounted(async () => {
             type="warning"
             @click="openUndo(activeDetail)"
           >
-            {{ undoCheckLabel(activeDetail.action) }}
+            {{ undoActionLabel(activeDetail.action) }}
           </el-button>
           <el-button
             v-else-if="activeDetail.undo?.auditLogId"
@@ -1441,158 +1278,11 @@ onMounted(async () => {
       </div>
     </el-drawer>
 
-    <!-- 撤销弹窗 -->
-    <el-dialog
-      v-model="undoOpen"
-      :title="undoTitle"
-      width="560px"
-      :before-close="closeUndo"
-      :close-on-click-modal="false"
-      :close-on-press-escape="!undoSubmitting && !undoAttempt"
-    >
-      <p v-if="undoIsPayment">
-        来源操作记录 #{{ undoSourceId }}。作废这笔误录到款后，该笔金额不再计入有效到款。
-        原登记记录和撤回记录会保留；如需重录，请前往合同详情登记。
-      </p>
-      <p v-else-if="undoIsDelivery">
-        来源操作记录 #{{ undoSourceId }}。撤回这次误录发货会恢复本次发货的库存与设备状态。
-        只处理本次发货自身的效果；如果已有签收、安装、验收、售后等有效下游，会明确拒绝。
-      </p>
-      <p v-else-if="undoIsGoodsReceipt">
-        来源操作记录 #{{ undoSourceId }}。撤回这次收货确认会恢复本次入库的库存与采购单状态。
-        如果本次入库已被有效交付、占用、设备链接或后续库存使用，会明确拒绝。
-      </p>
-      <p v-else>
-        来源操作记录 #{{
-          undoSourceId
-        }}。本次仅将合同恢复为执行中，保留完成说明、回款、发货、库存、设备和明细。
-      </p>
-      <p v-if="!undoIsPayment && !undoIsDelivery && !undoIsGoodsReceipt" class="text-muted">
-        启用前的历史合同不支持撤销完成。
-      </p>
-      <el-skeleton v-if="undoLoading" :rows="3" animated />
-      <el-alert v-if="undoError" :title="undoError" type="error" :closable="false" show-icon />
-      <template v-if="undoResult">
-        <el-alert :title="undoSuccessTitle" type="success" :closable="false" show-icon />
-        <p v-if="contractUndoResult">
-          撤销时恢复为执行中（版本 {{ contractUndoResult.applied.rowVersion }}）；当前合同为{{
-            labelOf(CONTRACT_STATUS_LABELS, contractUndoResult.current.status)
-          }}（版本 {{ contractUndoResult.current.rowVersion }}）。
-        </p>
-        <p v-if="deliveryUndoResult">
-          发货单 {{ deliveryUndoResult.current.deliveryNo }}（版本
-          {{ deliveryUndoResult.current.rowVersion }}）已撤回，发货库存与设备状态已恢复。
-        </p>
-        <p v-if="goodsReceiptUndoResult">
-          收货单 {{ goodsReceiptUndoResult.current.receiptNo }}（版本
-          {{ goodsReceiptUndoResult.current.rowVersion }}）已撤回，本次入库库存与采购单状态已恢复。
-        </p>
-        <el-button
-          link
-          type="primary"
-          @click="
-            undoOpen = false;
-            openDetail({ id: undoResult.undoAuditLogId });
-          "
-        >
-          查看撤销记录 #{{ undoResult.undoAuditLogId }}
-        </el-button>
-      </template>
-      <template v-else>
-        <template v-if="undoPreview">
-          <p v-if="undoContract">
-            {{ undoContract.contractNo }} · {{ undoContract.title }}<br />当前{{
-              labelOf(CONTRACT_STATUS_LABELS, undoContract.status)
-            }}，版本 {{ undoContract.rowVersion }}
-          </p>
-          <p
-            v-if="
-              undoPreview.targetStatus === 'voided' &&
-              'receipt' in undoPreview &&
-              undoPreview.receipt
-            "
-          >
-            到款 #{{ undoPreview.receipt.id }} · {{ undoPreview.receipt.receivedDate }} · ¥{{
-              yuan(undoPreview.receipt.amountCents)
-            }}
-          </p>
-          <p v-if="'delivery' in undoPreview && undoPreview.delivery">
-            发货单 {{ undoPreview.delivery.deliveryNo }}
-            <template v-if="undoPreview.delivery.contractNo">
-              · {{ undoPreview.delivery.contractNo }}
-            </template>
-            <br />当前{{ labelOf(DELIVERY_ORDER_STATUS_LABELS, undoPreview.delivery.status) }}，版本
-            {{ undoPreview.delivery.rowVersion }}
-          </p>
-          <p v-if="'goodsReceipt' in undoPreview && undoPreview.goodsReceipt">
-            收货单 {{ undoPreview.goodsReceipt.receiptNo }}
-            <template v-if="undoPreview.goodsReceipt.purchaseOrderNo">
-              · {{ undoPreview.goodsReceipt.purchaseOrderNo }}
-            </template>
-            <br />当前{{
-              labelOf(GOODS_RECEIPT_STATUS_LABELS, undoPreview.goodsReceipt.status)
-            }}，版本 {{ undoPreview.goodsReceipt.rowVersion }}
-          </p>
-          <el-alert
-            v-for="blocker in undoPreview.blockers"
-            :key="blocker.code"
-            :title="blocker.message"
-            type="warning"
-            :closable="false"
-          />
-          <el-button
-            v-if="undoPreview.processedAuditLogId"
-            link
-            type="primary"
-            @click="
-              undoOpen = false;
-              openDetail({ id: undoPreview.processedAuditLogId });
-            "
-          >
-            查看已撤销记录 #{{ undoPreview.processedAuditLogId }}
-          </el-button>
-        </template>
-        <el-form label-position="top" @submit.prevent="submitUndo">
-          <el-form-item label="撤销原因" :error="undoReasonError">
-            <el-input
-              v-model="undoReason"
-              type="textarea"
-              :rows="3"
-              maxlength="500"
-              show-word-limit
-              :disabled="undoSubmitting || !!undoAttempt"
-              :placeholder="undoReasonPlaceholder"
-              data-testid="undo-reason"
-            />
-          </el-form-item>
-        </el-form>
-        <p v-if="undoAttempt" class="text-muted">
-          请求结果尚未确认，请重试确认结果；系统将使用相同请求编号，避免重复撤销。
-        </p>
-      </template>
-      <template #footer>
-        <el-button :disabled="undoSubmitting || !!undoAttempt" @click="undoOpen = false">
-          关闭
-        </el-button>
-        <el-button
-          v-if="!undoResult && !undoAttempt"
-          :loading="undoLoading"
-          :disabled="undoSubmitting"
-          @click="checkUndo"
-        >
-          重新检查
-        </el-button>
-        <el-button
-          v-if="!undoResult"
-          type="warning"
-          :loading="undoSubmitting"
-          :disabled="undoLoading || (!undoAttempt && !undoPreview?.eligible)"
-          @click="submitUndo"
-        >
-          {{ undoAttempt && !undoSubmitting ? '重试确认撤销结果' : undoConfirmLabel }}
-        </el-button>
-      </template>
-    </el-dialog>
+    <AuditUndoDialog
+      ref="undoDialog"
+      @success="onUndoSuccess"
+      @view-record="(id) => openDetail({ id })"
+    />
   </div>
 </template>
 

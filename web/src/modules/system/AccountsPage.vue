@@ -19,6 +19,13 @@ import {
 } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useAuthStore } from '../../stores/auth';
+import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+
+const SYSTEM_TABS = [
+  { label: '账号管理', path: '/system/accounts' },
+  { label: '操作记录', path: '/system/audit' },
+  { label: '归档中心', path: '/system/archive' },
+];
 
 const auth = useAuthStore();
 
@@ -191,6 +198,7 @@ async function savePermissions() {
 
 <template>
   <div class="accounts-page">
+    <ModuleNavTabs :tabs="SYSTEM_TABS" />
     <header class="page-head">
       <div>
         <h1>账号管理</h1>

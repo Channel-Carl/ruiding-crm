@@ -15,6 +15,12 @@ import {
 import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
+import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+
+const PRODUCT_TABS = [
+  { label: '产品型号', path: '/system/products' },
+  { label: '研究方向', path: '/system/topics' },
+];
 
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('system'));
@@ -143,6 +149,7 @@ async function onMove() {
 
 <template>
   <div class="topics-page">
+    <ModuleNavTabs :tabs="PRODUCT_TABS" />
     <header class="page-head">
       <div>
         <h1>研究方向</h1>

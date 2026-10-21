@@ -6,6 +6,8 @@ import {
   patchProductRequestSchema,
   patchResearchTopicRequestSchema,
   rowVersionRequestSchema,
+  productMaintenanceConfigSchema,
+  applyProductMaintenanceSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -17,11 +19,35 @@ import { requireAuth, requireModule } from '../../middleware/session';
 import { AppError } from '../../lib/errors';
 import { ProductService } from './product.service';
 import { ResearchTopicService } from './topic.service';
+import { ProductMaintenanceService } from './product-maintenance.service';
 
 export const catalogRoutes = new Hono<AppBindings>();
 
 const systemEdit = requireModule('system', 'edit');
 const PRODUCT_SORT = new Set(['brand', 'model', 'category', 'updated_at', 'id']);
+
+catalogRoutes.get('/products/:id/maintenance-config', requireAuth, async (c) => {
+  const data = await new ProductMaintenanceService(c.env.DB).get(Number(c.req.param('id')));
+  return c.json(success(data, c.get('requestId')));
+});
+catalogRoutes.put('/products/:id/maintenance-config', requireAuth, systemEdit, async (c) => {
+  const body = await parseJson(c.req.raw, productMaintenanceConfigSchema);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const data = await new ProductMaintenanceService(c.env.DB).save({
+    ...body, productId: Number(c.req.param('id')), actor, now: nowUtc(),
+    requestId: c.get('requestId'), ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(data, c.get('requestId')));
+});
+catalogRoutes.post('/products/:id/maintenance-config/apply', requireAuth, systemEdit, requireModule('asset', 'edit'), async (c) => {
+  const body = await parseJson(c.req.raw, applyProductMaintenanceSchema);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const data = await new ProductMaintenanceService(c.env.DB).applyBatch({
+    accountId: actor.id, createdAt: nowUtc(), requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  }, body.afterAssetId, Number(c.req.param('id')));
+  return c.json(success(data, c.get('requestId')));
+});
 
 catalogRoutes.get('/products', requireAuth, async (c) => {
   if ((c.req.query('q')?.length ?? 0) > 200) throw new AppError('VALIDATION_ERROR', '搜索词不能超过 200 个字符');

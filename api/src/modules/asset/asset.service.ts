@@ -38,6 +38,7 @@ import {
   type ContractRow,
 } from '../../db/repositories/contract.repository';
 import { OrganizationRepository } from '../../db/repositories/organization.repository';
+import { ProductMaintenanceRepository } from '../../db/repositories/product-maintenance.repository';
 
 export interface ServiceBase {
   actor: AccountRow;
@@ -114,6 +115,14 @@ function assetSnapshot(row: AssetRow) {
 }
 export class AssetService {
   constructor(private readonly db: D1Database) {}
+
+  private maintenanceDefaults(input: ServiceBase, operationId: string, generated: boolean) {
+    return new ProductMaintenanceRepository(this.db).initializeStatements({
+      sql: `a.id IN (SELECT entity_id FROM audit_log WHERE action='asset.create'
+        AND json_extract(after_json,'$._audit.${generated ? 'causedByOperationId' : 'operationId'}')=?)`,
+      params: [operationId],
+    }, { accountId: input.actor.id, createdAt: input.now, requestId: input.requestId, ipHash: input.ipHash });
+  }
 
   private repo(): AssetRepository {
     return new AssetRepository(this.db);
@@ -619,6 +628,7 @@ export class AssetService {
       this.db.prepare(audit.sql).bind(...audit.params),
       history,
       this.historyAudit(input, audit.operationId),
+      ...this.maintenanceDefaults(input, audit.operationId, false),
     ]);
     const id = Number(results[0]!.meta.last_row_id);
     return this.get(id, input.now);
@@ -1064,6 +1074,7 @@ export class AssetService {
       });
       statements.push(this.db.prepare(created.sql).bind(...created.params));
     }
+    statements.push(...this.maintenanceDefaults(input, guard.operationId, true));
     return {
       statements,
       insertIndexes: Array.from({ length: inserts }, (_, index) => 1 + index * 4),
@@ -1176,6 +1187,7 @@ export class AssetService {
       });
       statements.push(this.db.prepare(created.sql).bind(...created.params));
     }
+    statements.push(...this.maintenanceDefaults(input, audit.operationId, true));
     const results = await runGuardedBatch(this.db, statements);
     newIds.push(
       input.id,

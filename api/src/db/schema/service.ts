@@ -222,7 +222,7 @@ export const notification = sqliteTable(
     index('idx_notification_entity').on(table.entityType, table.entityId),
     check(
       'notification_type',
-      sql`${table.type} IN ('warranty_expiry','payment_overdue','task_due','opportunity_stale','opportunity_no_next_action','service_schedule','system')`,
+      sql`${table.type} IN ('warranty_expiry','payment_overdue','task_due','opportunity_stale','opportunity_no_next_action','service_schedule','system','maintenance_due')`,
     ),
     check(
       'notification_entity_type',

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ProductReviewPanel from '../../components/ProductReviewPanel.vue';
+import ProductMaintenanceConfig from '../../components/ProductMaintenanceConfig.vue';
 import { useProductReview } from '../../composables/useProductReview';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { ElMessage } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
-import type { ProductPublic } from '@ruiding/shared';
+import { productMaintenanceConfigSchema, type ProductPublic, type ProductMaintenanceItem } from '@ruiding/shared';
 import {
   activateProduct,
   createProduct,
@@ -21,6 +22,12 @@ import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import SupplierQuickCreateDialog from '../../components/SupplierQuickCreateDialog.vue';
+import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+
+const PRODUCT_TABS = [
+  { label: '产品型号', path: '/system/products' },
+  { label: '研究方向', path: '/system/topics' },
+];
 
 const route = useRoute();
 const router = useRouter();
@@ -45,6 +52,7 @@ const forbiddenEmpty = ref(false);
 const review=useProductReview();
 const editorOpen = ref(false);
 const editing = ref<ProductPublic | null>(null);
+const maintenanceItems = ref<ProductMaintenanceItem[]>([]);
 const suppliersList = ref<Array<{ id: number; name: string }>>([]);
 
 interface FormSupplierRow {
@@ -177,6 +185,7 @@ watch(
 
 function openCreate() {
   editing.value = null;
+  maintenanceItems.value = [];
   form.value = {
     brand: '',
     model: '',
@@ -282,7 +291,12 @@ async function onSave() {
         rowVersion: editing.value.rowVersion,
       });
     } else {
-      await createProduct(payload);
+      const parsed = productMaintenanceConfigSchema.shape.items.safeParse(maintenanceItems.value);
+      if (!parsed.success) {
+        ElMessage.warning(parsed.error.issues[0]?.message ?? '请检查维护配置');
+        return;
+      }
+      await createProduct({ ...payload, maintenanceItems: parsed.data });
     }
     editorOpen.value = false;
     await load();
@@ -316,6 +330,7 @@ async function openDetail(row: ProductPublic) {
 
 <template>
   <div class="products-page">
+    <ModuleNavTabs :tabs="PRODUCT_TABS" />
     <header class="page-head">
       <div>
         <h1>产品型号</h1>
@@ -480,7 +495,7 @@ async function openDetail(row: ProductPublic) {
       </MotionReveal>
     </el-card>
 
-    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body width="640px">
+    <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body :width="editing ? '640px' : '860px'">
       <el-alert v-if="errorMessage" type="error" :title="errorMessage" :closable="false" style="margin-bottom:12px" />
       <el-form label-position="top">
         <el-form-item label="品牌" required><el-input v-model="form.brand" /></el-form-item>
@@ -593,6 +608,7 @@ async function openDetail(row: ProductPublic) {
           <el-input v-model="form.description" type="textarea" />
         </el-form-item>
       </el-form>
+      <ProductMaintenanceConfig v-if="editorOpen && !editing" v-model="maintenanceItems" />
       <template #footer>
         <el-button @click="editorOpen = false">取消</el-button>
         <el-button type="primary" @click="onSave">保存</el-button>
@@ -602,6 +618,7 @@ async function openDetail(row: ProductPublic) {
     <el-dialog
       :model-value="detail !== null"
       title="产品详情"
+      width="860px"
       append-to-body
       @close="detail = null"
     >
@@ -627,6 +644,7 @@ async function openDetail(row: ProductPublic) {
           detail.description || '未填写'
         }}</el-descriptions-item>
       </el-descriptions>
+      <ProductMaintenanceConfig v-if="detail" :key="detail.id" :product-id="detail.id" />
 
       <div v-if="detail && detail.suppliers && detail.suppliers.length > 0" style="margin-top: 16px">
         <h4 style="margin: 0 0 8px; font-size: 14px; font-weight: 600">供货渠道与代理名录</h4>

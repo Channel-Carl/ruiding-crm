@@ -509,4 +509,87 @@ describe('relation-layout: 统一几何布局与正交避障验收', () => {
     expect(layout.getNodeCoords(contract).x).toBeLessThan(layout.getNodeCoords(product).x);
     expect(layout.getNodeCoords(product).x).toBeLessThan(layout.getNodeCoords(delivery).x);
   });
+
+  it('14. 主干模式将带发货侧支的合同明细折叠为合同到产品，原始明细仍可追溯', () => {
+    const graph = createScreenshotTopologyGraph();
+
+    const backbone = calculateRelationLayout({ graph, viewMode: 'backbone' });
+    expect(backbone.nodes.some((node) => node.type === 'contract_item')).toBe(false);
+
+    const derived = backbone.edges.filter(
+      (edge) => edge.evidence === 'contract_item.product_id',
+    );
+    expect(derived).toHaveLength(1);
+    expect(derived[0]?.source).toBe('contract:101');
+    expect(derived[0]?.target).toBe('product:401');
+    expect(derived[0]?.label).toBe('合同产品');
+
+    const filtered = calculateRelationLayout({
+      graph,
+      viewMode: 'backbone',
+      typeFilter: ['contract', 'contract_item', 'product'],
+    });
+    expect(filtered.nodes.some((node) => node.type === 'contract_item')).toBe(true);
+
+    const full = calculateRelationLayout({ graph, viewMode: 'full' });
+    expect(full.nodes.some((node) => node.type === 'contract_item')).toBe(false);
+    expect(
+      full.edges.some(
+        (edge) =>
+          edge.evidence === 'contract_item.product_id' &&
+          edge.source === 'contract:101' &&
+          edge.target === 'product:401',
+      ),
+    ).toBe(true);
+  });
+
+  it('15. 合同明细存在设备等其他真实关联时仍折叠，并将侧支汇总到合同', () => {
+    const graph = createScreenshotTopologyGraph();
+    graph.nodes.push({
+      key: 'asset:1001',
+      id: '1001',
+      type: 'asset',
+      label: '示波器 · SN-TEST',
+      status: 'in_service',
+      history: false,
+    });
+    graph.edges.push({
+      key: 'e:item-asset',
+      source: 'asset:1001',
+      target: 'contract_item:501',
+      label: '来源合同明细',
+      history: false,
+      evidence: 'asset.contract_item_id',
+    });
+
+    const layout = calculateRelationLayout({ graph, viewMode: 'backbone' });
+    expect(layout.nodes.some((node) => node.key === 'contract_item:501')).toBe(false);
+    expect(
+      layout.edges.some(
+        (edge) =>
+          edge.evidence === 'contract_item.product_id' &&
+          edge.source === 'contract:101' &&
+          edge.target === 'product:401',
+      ),
+    ).toBe(true);
+    expect(
+      layout.edges.some(
+        (edge) =>
+          edge.evidence === 'asset.contract_item_id' &&
+          edge.source === 'asset:1001' &&
+          edge.target === 'contract:101',
+      ),
+    ).toBe(true);
+
+    const full = calculateRelationLayout({ graph, viewMode: 'full' });
+    expect(full.nodes.some((node) => node.key === 'contract_item:501')).toBe(false);
+    expect(
+      full.edges.some(
+        (edge) =>
+          edge.evidence === 'asset.contract_item_id' &&
+          edge.source === 'asset:1001' &&
+          edge.target === 'contract:101',
+      ),
+    ).toBe(true);
+  });
 });

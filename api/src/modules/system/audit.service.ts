@@ -335,6 +335,7 @@ export class AuditService {
 
   async list(input: {
     entityType?: string;
+    entityId?: number;
     accountId?: number;
     action?: string;
     from?: string;
@@ -348,6 +349,10 @@ export class AuditService {
     if (input.entityType) {
       where.push('audit_log.entity_type = ?');
       params.push(input.entityType);
+    }
+    if (input.entityId !== undefined) {
+      where.push('audit_log.entity_id = ?');
+      params.push(input.entityId);
     }
     if (input.accountId) {
       where.push('audit_log.account_id = ?');

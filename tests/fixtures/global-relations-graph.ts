@@ -392,6 +392,15 @@ export function createScreenshotTopologyGraph(): RelationGraph {
       history: false,
       evidence: 'delivery_receipt_item',
     },
+    // 合同明细同时被发货明细引用：主干模式仍应折叠明细，不能因侧支而保留中间卡。
+    {
+      key: 'e:item-delivery-item',
+      source: 'delivery_item:901',
+      target: 'contract_item:501',
+      label: '合同交付明细',
+      history: false,
+      evidence: 'delivery_item.contract_item_id',
+    },
   ];
 
   return {

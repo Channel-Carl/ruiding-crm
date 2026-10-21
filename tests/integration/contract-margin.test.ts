@@ -561,6 +561,73 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
     });
   });
 
+  it('同单同批次多条相同产品明细不会任取首行造成数量错配，产品成本与合同合计守恒', async () => {
+    const { contractId, itemId, productId } = await seedContract(1, 40000);
+    const secondItem = await insert(
+      `INSERT INTO contract_item
+      (contract_id,seq_no,product_id,brand_snapshot,model_snapshot,description,quantity,unit_price_cents,amount_cents,created_at,updated_at)
+      VALUES (?,2,?,'TEST','同品第二行','测试',1,20000,20000,?,?)`,
+      contractId,
+      productId,
+      NOW,
+      NOW,
+    );
+    const batchId = await batch(productId, 10000);
+    const deliveryId = await ship(contractId, itemId, '2026-09-25', [{ batchId, quantity: 1 }]);
+    await insert(
+      `INSERT INTO delivery_item
+      (delivery_order_id,contract_item_id,inventory_batch_id,quantity,cost_cents,created_at,updated_at)
+      VALUES (?,?,?,1,0,?,?)`,
+      deliveryId,
+      secondItem,
+      batchId,
+      NOW,
+      NOW,
+    );
+    await insert(
+      `INSERT INTO inventory_movement
+      (movement_type,inventory_batch_id,quantity,from_custody_status,to_custody_status,reference_type,reference_id,created_by_account_id,created_at)
+      VALUES ('issue',?,1,'company','customer','delivery_order',?,?,?)`,
+      batchId,
+      deliveryId,
+      ADMIN,
+      NOW,
+    );
+    const result = await new ContractMarginService(env.DB).getBreakdown(contractId);
+    expect(result.margin).toMatchObject({
+      status: 'calculated',
+      procurementCostCents: 20000,
+      marginCents: 20000,
+      problems: [],
+    });
+    expect(result.productCosts.get(productId)).toBe(20000);
+  });
+
+  it('同收货单的同产品不同采购行分别入库时，不误判本批次混入另一行来源', async () => {
+    const { contractId, itemId, productId } = await seedContract();
+    const first = await purchase(productId);
+    const second = await purchase(productId, 20000);
+    await env.DB.prepare('UPDATE goods_receipt_item SET goods_receipt_id=? WHERE id=?')
+      .bind(first.receiptId, second.receiptItemId)
+      .run();
+    const batchId = await batch(productId, 10000, 10, first.receiptItemId);
+    await allocate(itemId, batchId, 3);
+    await insert(
+      `INSERT INTO inventory_movement
+      (movement_type,inventory_batch_id,quantity,from_custody_status,to_custody_status,reference_type,reference_id,created_by_account_id,created_at)
+      VALUES ('receipt',?,10,'supplier','company','goods_receipt',?,?,?)`,
+      batchId,
+      first.receiptId,
+      ADMIN,
+      NOW,
+    );
+    expect(await new ContractMarginService(env.DB).get(contractId)).toMatchObject({
+      status: 'estimated',
+      procurementCostCents: 33000,
+      problems: [],
+    });
+  });
+
   it('零实际合同额可显示亏损但不除零，取消合同不计毛利', async () => {
     const { contractId, itemId, productId } = await seedContract(1, 0);
     await allocate(itemId, await batch(productId, 10000), 1);

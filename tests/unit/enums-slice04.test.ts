@@ -84,7 +84,7 @@ describe('slice-04 shared enums match SQL CHECK lists', () => {
   });
 
   it('matches notification type and entity type', () => {
-    const section = tableSection('notification');
+    const section = readFileSync(path.join(process.cwd(), 'migrations', '0035_asset_maintenance_plan.sql'), 'utf8');
     expect(extractMultilineIn(section, 'type')).toEqual([...NOTIFICATION_TYPES]);
     expect(extractMultilineIn(section, 'entity_type')).toEqual([...NOTIFICATION_ENTITY_TYPES]);
   });
