@@ -23,8 +23,6 @@ pricingAnalysisRoutes.get(
       category: c.req.query('category') || undefined,
       q: c.req.query('q') || undefined,
       customerRole: c.req.query('customerRole') || undefined,
-      archiveScope: c.req.query('archiveScope') || undefined,
-      contractStatus: c.req.query('contractStatus') || undefined,
       customerTypes: c.req.query('customerTypes') || undefined,
       province: c.req.query('province') || undefined,
       city: c.req.query('city') || undefined,

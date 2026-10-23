@@ -11,27 +11,22 @@ import { parseQuery } from '../../lib/parse-query';
 import { success } from '../../lib/envelope';
 import { AppError } from '../../lib/errors';
 import { CustomerRfmService } from './customer-rfm.service';
-import { readBusinessParameters } from '../system/business-parameters.service';
 import { shanghaiToday } from '../../lib/payment-status';
 import { addMonthsToBusinessDate } from '@ruiding/shared';
 
 export const customerRfmRoutes = new Hono<AppBindings>();
 async function effectiveRfmQuery(c: Context<AppBindings>) {
-  const { values } = await readBusinessParameters(c.env.DB);
   const today = shanghaiToday(new Date().toISOString());
-  const start = addMonthsToBusinessDate(
-    `${today.slice(0, 7)}-01`,
-    1 - (values['analysis.rfm_period_months'] as number),
-  );
+  const start = addMonthsToBusinessDate(`${today.slice(0, 7)}-01`, -11);
   const query = {
-    partyRole: String(values['analysis.rfm_party_role']),
-    recentDays: String(values['analysis.rfm_recent_days']),
-    frequentCount: String(values['analysis.rfm_frequent_count']),
-    highAmountCents: String(values['analysis.rfm_high_amount_cents']),
+    partyRole: 'end_user',
+    recentDays: '365',
+    frequentCount: '2',
+    highAmountCents: '10000000',
     startDate: start,
     endDate: today,
-    pageSize: String(values['display.page_size']),
-    sortOrder: String(values['display.sort_order']),
+    pageSize: '20',
+    sortOrder: 'descending',
     ...c.req.query(),
   };
   if (

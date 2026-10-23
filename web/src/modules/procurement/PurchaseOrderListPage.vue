@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { effectiveParameters } from '../../stores/business-parameters';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
@@ -38,7 +37,7 @@ const loading = ref(false);
 const items = ref<PurchaseOrderListItem[]>([]);
 const total = ref(0);
 const page = ref(1);
-const pageSize = ref(Number(effectiveParameters['display.page_size']));
+const pageSize = ref(20);
 const searchQuery = ref('');
 const statusFilter = ref('');
 const includeArchived = ref(false);
@@ -141,7 +140,6 @@ async function handleRestore(row: PurchaseOrderListItem) {
 }
 
 async function openCreate() {
-  createForm.value.currency = effectiveParameters['procurement.default_currency'] as CurrencyCode;
   showCreateDialog.value = true;
   try {
     if (suppliersList.value.length === 0) {

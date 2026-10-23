@@ -2,7 +2,6 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import type { AccountPublic } from '@ruiding/shared';
 import { getMe, login as loginRequest, logout as logoutRequest } from '../api/auth';
-import { resetEffectiveParameters } from './business-parameters';
 import { queryClient } from '../api/query-client';
 import { invalidateOrgChildren } from '../api/organization';
 
@@ -36,7 +35,6 @@ export const useAuthStore = defineStore('auth', () => {
   async function clearSessionData(): Promise<void> {
     await queryClient.cancelQueries();
     queryClient.clear();
-    resetEffectiveParameters();
     invalidateOrgChildren();
   }
 

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { parameterLoadError, loadEffectiveParameters } from '../stores/business-parameters';
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useIsFetching, useQuery } from '@tanstack/vue-query';
 import { RouterView, useRoute, useRouter } from 'vue-router';
@@ -202,8 +201,6 @@ const PAGE_TITLES: Array<readonly [string, string]> = [
   ['/system/products', '产品型号'],
   ['/system/pricing-analysis', '价格分析'],
   ['/system/topics', '研究方向'],
-  ['/system/business-parameters', '业务参数'],
-  ['/business-risks', '业务风险'],
   ['/system/accounts', '系统设置'],
   ['/system/audit', '操作记录'],
   ['/system/archive', '归档中心'],
@@ -255,7 +252,6 @@ const SUB_ROUTE_TO_MENU: Record<string, string> = {
   '/inventory/movements': '/inventory',
   '/inventory/opening-balances': '/inventory',
   '/system/topics': '/system/products',
-  '/system/business-parameters': '/system/accounts',
   '/system/audit': '/system/accounts',
   '/system/archive': '/system/accounts',
 };
@@ -451,8 +447,7 @@ function onUserCommand(command: string) {
         </div>
       </el-header>
       <el-main class="stage-main">
-        <el-alert v-if="parameterLoadError" :title="parameterLoadError" type="error" :closable="false"><el-button @click="loadEffectiveParameters">重新读取业务参数</el-button></el-alert>
-        <RouterView v-else />
+        <RouterView />
         <GlobalRelationsDialog v-if="relationsOpen" />
       </el-main>
     </el-container>

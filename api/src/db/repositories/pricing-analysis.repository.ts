@@ -18,14 +18,10 @@ export class PricingAnalysisRepository {
   } {
     const whereClauses: string[] = [
       "c.status IN ('signed', 'performing', 'completed')",
+      'c.archived_at IS NULL',
       'ci.unit_price_cents > 0',
     ];
     const binds: unknown[] = [];
-    if (filters.archiveScope !== 'all') whereClauses.push('c.archived_at IS NULL');
-    if (filters.contractStatus && filters.contractStatus !== 'all') {
-      whereClauses.push('c.status = ?');
-      binds.push(filters.contractStatus);
-    }
 
     if (filters.productId) {
       whereClauses.push('ci.product_id = ?');
@@ -266,7 +262,8 @@ export class PricingAnalysisRepository {
       latestPriceCents = allRows[0].unit_price_cents;
       latestContractId = allRows[0].contract_id;
     }
-    const weightedAvgPriceCents = totalUnits > 0 ? Math.round(totalAmountCents / totalUnits) : 0;
+    const weightedAvgPriceCents =
+      totalUnits > 0 ? Math.round(totalAmountCents / totalUnits) : 0;
 
     // Median price calculation
     let medianPriceCents = 0;
@@ -274,7 +271,9 @@ export class PricingAnalysisRepository {
       if (n % 2 === 1) {
         medianPriceCents = sortedPrices[Math.floor(n / 2)]!;
       } else {
-        medianPriceCents = Math.round((sortedPrices[n / 2 - 1]! + sortedPrices[n / 2]!) / 2);
+        medianPriceCents = Math.round(
+          (sortedPrices[n / 2 - 1]! + sortedPrices[n / 2]!) / 2,
+        );
       }
     }
 
@@ -357,7 +356,8 @@ export class PricingAnalysisRepository {
         return {
           period,
           medianPriceCents: monthMedian,
-          weightedAvgPriceCents: data.units > 0 ? Math.round(data.amount / data.units) : 0,
+          weightedAvgPriceCents:
+            data.units > 0 ? Math.round(data.amount / data.units) : 0,
           totalUnits: data.units,
           contractCount: data.contracts.size,
         };
@@ -410,22 +410,14 @@ export class PricingAnalysisRepository {
     const byCustomerType: PricingFactorBarItem[] = Array.from(typeMap.entries())
       .map(([key, d]) => ({
         key,
-        label: key === 'multiple' ? '多方/跨类型' : ORGANIZATION_TYPE_LABELS[key] || key,
+        label: key === 'multiple' ? '多方/跨类型' : (ORGANIZATION_TYPE_LABELS[key] || key),
         avgPriceCents: d.units > 0 ? Math.round(d.amount / d.units) : 0,
         count: d.count,
       }))
       .sort((a, b) => b.count - a.count);
 
     const REGION_ORDER = [
-      '华北',
-      '华东',
-      '华南',
-      '华中',
-      '西南',
-      '西北',
-      '东北',
-      '多方/跨区域',
-      '其他',
+      '华北', '华东', '华南', '华中', '西南', '西北', '东北', '多方/跨区域', '其他',
     ];
     const byRegion: PricingFactorBarItem[] = Array.from(regionMap.entries())
       .map(([region, d]) => ({

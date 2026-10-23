@@ -1,4 +1,3 @@
-import { readBusinessParameters } from '../system/business-parameters.service';
 import {
   maintenanceSchedule,
   type MaintenanceFields,
@@ -23,7 +22,6 @@ import type { AccountRow } from '../../db/repositories/account.repository';
 export function publicMaintenancePlan(
   row: MaintenancePlanRow,
   today: string,
-  reminderDays = 30,
 ): MaintenancePlanPublic {
   const fields: MaintenanceFields = {
     title: row.title,
@@ -54,7 +52,6 @@ export function publicMaintenancePlan(
         completedCycles: row.completed_cycles,
       },
       today,
-      reminderDays,
     ),
     brand: row.brand,
     model: row.model,
@@ -98,20 +95,8 @@ export class AssetMaintenanceService {
     return plan;
   }
 
-  private async public(row: MaintenancePlanRow, actor: AccountRow, now: string) {
-    const { values } = await readBusinessParameters(this.db);
-    return this.visible(
-      publicMaintenancePlan(
-        row,
-        shanghaiToday(now),
-        values[
-          row.kind === 'calibration'
-            ? 'notification.calibration_days'
-            : 'notification.consumable_days'
-        ] as number,
-      ),
-      actor,
-    );
+  private public(row: MaintenancePlanRow, actor: AccountRow, now: string) {
+    return this.visible(publicMaintenancePlan(row, shanghaiToday(now)), actor);
   }
 
   async list(input: {
@@ -124,7 +109,6 @@ export class AssetMaintenanceService {
   }) {
     if (input.assetId) await this.asset(input.assetId);
     const today = shanghaiToday(input.now);
-    const { values } = await readBusinessParameters(this.db);
     const items: MaintenancePlanPublic[] = [];
     let after = 0;
     let total = 0;
@@ -134,15 +118,7 @@ export class AssetMaintenanceService {
       if (!rows.length) break;
       for (const row of rows) {
         after = row.id;
-        const plan = publicMaintenancePlan(
-          row,
-          today,
-          values[
-            row.kind === 'calibration'
-              ? 'notification.calibration_days'
-              : 'notification.consumable_days'
-          ] as number,
-        );
+        const plan = publicMaintenancePlan(row, today);
         if (input.dueOnly === 'true' && !['due', 'overdue'].includes(plan.scheduleStatus)) continue;
         if (total >= (input.page - 1) * input.pageSize && items.length < input.pageSize)
           items.push(plan);

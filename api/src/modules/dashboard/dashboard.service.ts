@@ -1,5 +1,3 @@
-import { readBusinessParameters } from '../system/business-parameters.service';
-import type { BusinessParameterSnapshot } from '@ruiding/shared';
 import {
   beijingDayBoundsFromUtc,
   weightedAmountCents,
@@ -55,7 +53,7 @@ type HomeOpportunityReads = {
   won: ReturnType<DashboardRepository['wonThisMonth']>;
 };
 
-function upcoming7DayEndUtc(nowIso: string, days: number): string {
+function upcoming7DayEndUtc(nowIso: string, days = 7): string {
   const offset = 8 * 60 * 60 * 1000;
   const localDay = Math.floor((Date.parse(nowIso) + offset) / 86_400_000);
   const endMs = (localDay + days + 1) * 86_400_000 - offset;
@@ -63,10 +61,6 @@ function upcoming7DayEndUtc(nowIso: string, days: number): string {
 }
 
 export class DashboardService {
-  private parameterSnapshot?: Promise<BusinessParameterSnapshot>;
-  private parameters() {
-    return (this.parameterSnapshot ??= readBusinessParameters(this.db));
-  }
   constructor(private readonly db: D1Database) {}
 
   private repo(): DashboardRepository {
@@ -305,17 +299,16 @@ export class DashboardService {
   ): Promise<HomeBoardSections> {
     const repo = this.repo();
     const sections: HomeBoardSections = {};
-    const { values } = await this.parameters();
     const [funnelRows, organizations, warrantyRows, paymentRows] = await Promise.all([
       sales ? repo.trackingStatusFunnel(ctx, sales.won) : Promise.resolve(null),
       perms.customer_map
         ? Promise.all([repo.keyOrganizationsByProvince(), repo.keyOrganizationRanking(5)])
         : Promise.resolve(null),
       perms.asset
-        ? repo.warrantyExpiringPreview(nowIso, 8, values['notification.warranty_days'] as number)
+        ? repo.warrantyExpiringPreview(nowIso, 8, 30)
         : Promise.resolve(null),
       perms.payment && canViewActualContractAmount
-        ? repo.paymentDuePreview(shanghaiToday(nowIso), 8, values['payment.due_days'] as number)
+        ? repo.paymentDuePreview(shanghaiToday(nowIso), 8, 7)
         : Promise.resolve(null),
     ]);
     if (funnelRows) {
@@ -434,10 +427,7 @@ export class DashboardService {
 
   private assetWidgets(nowIso: string): WidgetLoader {
     return async () => {
-      const count = await this.repo().warrantyExpiringCount(
-        nowIso,
-        (await this.parameters()).values['notification.warranty_days'] as number,
-      );
+      const count = await this.repo().warrantyExpiringCount(nowIso, 30);
       return {
         warrantyExpiring: {
           value: null,
@@ -500,10 +490,7 @@ export class DashboardService {
             nowIso,
             shanghaiDayStartUtc: bounds.startUtc,
             shanghaiDayEndUtc: bounds.endUtc,
-            upcomingEndUtc: upcoming7DayEndUtc(
-              nowIso,
-              (await this.parameters()).values['notification.due_window_days'] as number,
-            ),
+            upcomingEndUtc: upcoming7DayEndUtc(nowIso, 7),
           });
           return {
             myTasksToday: {
@@ -656,10 +643,7 @@ export class DashboardService {
               nowIso,
               shanghaiDayStartUtc: bounds.startUtc,
               shanghaiDayEndUtc: bounds.endUtc,
-              upcomingEndUtc: upcoming7DayEndUtc(
-                nowIso,
-                (await this.parameters()).values['notification.due_window_days'] as number,
-              ),
+              upcomingEndUtc: upcoming7DayEndUtc(nowIso, 7),
             });
             return {
               today: {

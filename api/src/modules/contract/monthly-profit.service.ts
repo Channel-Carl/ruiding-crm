@@ -12,7 +12,6 @@ import {
 } from '../../db/repositories/monthly-profit.repository';
 import { sumProfitAmounts } from '../../lib/profit-math';
 import { ContractMarginService } from './contract-margin.service';
-import { readBusinessParameters } from '../system/business-parameters.service';
 
 function toPublicExpense(row: MonthlyExpenseRow): MonthlyExpense {
   return {
@@ -86,8 +85,7 @@ export class MonthlyProfitService {
     q?: string;
   }): Promise<MonthlyProfit> {
     const repo = new MonthlyProfitRepository(this.db);
-    const parameters = await readBusinessParameters(this.db);
-    const months = recentMonths(input.month, parameters.values['analysis.trend_months'] as number);
+    const months = recentMonths(input.month, 6);
     const [expenseRows, candidates] = await Promise.all([
       repo.expenses(months[0]!, input.month),
       repo.contracts(months[0]!, input.month),
@@ -96,7 +94,6 @@ export class MonthlyProfitService {
     const marginService = new ContractMarginService(this.db);
     const margins = await marginService.getBreakdowns(
       candidates.map((row) => row.id),
-      parameters,
     );
     const contracts: MonthlyProfitContract[] = candidates
       .map((row) => ({

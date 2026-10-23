@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { effectiveParameters } from '../../stores/business-parameters';
 import { computed, reactive, ref, watch } from 'vue';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
@@ -18,6 +17,7 @@ import {
 import {
   beijingToday,
   RFM_SEGMENTS,
+  DEFAULT_RFM_THRESHOLDS,
   rfmThresholdsSchema,
   type CustomerRfmFilters,
   type RfmCustomer,
@@ -207,17 +207,15 @@ const canRead = computed(
 const canReadBuyer = computed(() => auth.canViewContractField('canViewBuyer'));
 const today = beijingToday();
 const start = new Date(`${today}T00:00:00Z`);
-start.setUTCMonth(start.getUTCMonth() - Number(effectiveParameters['analysis.rfm_period_months']));
+start.setUTCMonth(start.getUTCMonth() - 12);
 start.setUTCDate(start.getUTCDate() + 1);
 const defaultStart = start.toISOString().slice(0, 10);
 const range = ref<[string, string]>([defaultStart, today]);
-const partyRole = ref<'end_user' | 'buyer'>(
-  effectiveParameters['analysis.rfm_party_role'] as 'end_user' | 'buyer',
-);
+const partyRole = ref<'end_user' | 'buyer'>('end_user');
 const search = ref('');
 const keyword = ref('');
 const page = ref(1);
-const pageSize = Number(effectiveParameters['display.page_size']);
+const pageSize = 20;
 const settingsOpen = ref(false);
 
 const activeTab = ref<'recent' | 'long'>('recent');
@@ -225,9 +223,9 @@ const selectedSegments = ref<Set<RfmSegment>>(new Set());
 const isLeftCollapsed = ref(false);
 
 const platformThresholds = computed<RfmThresholds>(() => ({
-  recentDays: Number(effectiveParameters['analysis.rfm_recent_days']),
-  frequentCount: Number(effectiveParameters['analysis.rfm_frequent_count']),
-  highAmountCents: Number(effectiveParameters['analysis.rfm_high_amount_cents']),
+  recentDays: DEFAULT_RFM_THRESHOLDS.recentDays,
+  frequentCount: DEFAULT_RFM_THRESHOLDS.frequentCount,
+  highAmountCents: DEFAULT_RFM_THRESHOLDS.highAmountCents,
 }));
 const personalOverride = ref(false);
 const storageKey = `crm:rfm-thresholds:${auth.account?.id}`;
@@ -302,9 +300,7 @@ const segmentFilterParam = computed(() => {
 });
 
 const sortBy = ref<RfmSortBy | undefined>('monetaryCents');
-const sortOrder = ref<RfmSortOrder | undefined>(
-  effectiveParameters['display.sort_order'] as RfmSortOrder,
-);
+const sortOrder = ref<RfmSortOrder | undefined>('descending');
 
 function handleSortChange({
   prop,

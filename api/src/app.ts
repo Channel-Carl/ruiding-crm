@@ -7,7 +7,6 @@ import { sessionGuard } from './middleware/session';
 import { healthRoutes } from './modules/system/health.route';
 import { authRoutes } from './modules/auth/auth.route';
 import { systemRoutes } from './modules/system/system.route';
-import { businessRisksRoutes } from './modules/business-risks/business-risks.route';
 import { catalogRoutes } from './modules/catalog/catalog.route';
 import { organizationRoutes } from './modules/organization/organization.route';
 import { contactRoutes } from './modules/contact/contact.route';
@@ -47,7 +46,6 @@ export function createApp() {
   v1.route('/', healthRoutes);
   v1.route('/', authRoutes);
   v1.route('/', systemRoutes);
-  v1.route('/', businessRisksRoutes);
   v1.route('/', catalogRoutes);
   v1.route('/', pricingAnalysisRoutes);
   v1.route('/', procurementPricingAnalysisRoutes);

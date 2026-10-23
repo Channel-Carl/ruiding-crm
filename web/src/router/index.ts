@@ -1,7 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import type { AccountPublic } from '@ruiding/shared';
 import { useAuthStore } from '../stores/auth';
-import { loadEffectiveParameters } from '../stores/business-parameters';
 import { prefetchRoute } from '../lib/prefetch';
 
 export const router = createRouter({
@@ -39,17 +38,6 @@ export const router = createRouter({
           path: 'system/ui',
           name: 'ui-settings',
           component: () => import('../modules/system/UiSettingsPage.vue'),
-        },
-        {
-          path: 'system/business-parameters',
-          name: 'business-parameters',
-          component: () => import('../modules/system/BusinessParametersPage.vue'),
-          meta: { admin: true },
-        },
-        {
-          path: 'business-risks',
-          name: 'business-risks',
-          component: () => import('../modules/system/BusinessRisksPage.vue'),
         },
         {
           path: 'system/accounts',
@@ -294,7 +282,6 @@ router.beforeEach(async (to) => {
   ) {
     return { path: '/' };
   }
-  await loadEffectiveParameters();
   prefetchRoute(router, to.path);
   return true;
 });

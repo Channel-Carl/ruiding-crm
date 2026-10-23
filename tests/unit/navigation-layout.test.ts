@@ -32,15 +32,15 @@ describe('navigation-layout store', () => {
     globalThis.localStorage.clear();
   });
 
-  it('default layout covers all 18 registered sub-modules without duplicates', () => {
+  it('default layout covers all 17 registered sub-modules without duplicates', () => {
     const allRegisteredKeys = ALL_NAV_ITEMS.map((item) => item.key);
-    expect(allRegisteredKeys.length).toBe(18);
+    expect(allRegisteredKeys.length).toBe(17);
 
     const keysInDefaultGroups = DEFAULT_NAV_GROUPS.flatMap((g) => g.children);
-    expect(keysInDefaultGroups.length).toBe(18);
+    expect(keysInDefaultGroups.length).toBe(17);
 
     const uniqueKeys = new Set(keysInDefaultGroups);
-    expect(uniqueKeys.size).toBe(18);
+    expect(uniqueKeys.size).toBe(17);
 
     for (const key of allRegisteredKeys) {
       expect(uniqueKeys.has(key)).toBe(true);
@@ -131,10 +131,10 @@ describe('navigation-layout store', () => {
     const store = useNavigationLayoutStore();
     store.loadLayout();
 
-    // All 18 items must still be present across groups (missing ones recovered)
+    // All 17 items must still be present across groups (missing ones recovered)
     const totalItems = store.groups.flatMap((g) => g.children);
-    expect(totalItems.length).toBe(18);
+    expect(totalItems.length).toBe(17);
     const set = new Set(totalItems);
-    expect(set.size).toBe(18);
+    expect(set.size).toBe(17);
   });
 });

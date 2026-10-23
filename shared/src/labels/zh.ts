@@ -393,8 +393,6 @@ export function auditActionLabel(action: string): string {
     'notification.read': '标记通知已读',
     'notification.unread': '标记通知未读',
     'notification.resolve': '解除通知',
-    'business_parameters.update': '修改业务参数',
-    'notification.recalculate_resolve': '按规则解除通知',
     'cron.trigger': '人工触发定时任务',
     'job_run.start': '开始运行任务',
     'job_run.finish': '结束运行任务',

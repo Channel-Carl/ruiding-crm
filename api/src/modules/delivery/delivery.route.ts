@@ -23,18 +23,12 @@ deliveryRoutes.use('/deliveries/*', requireAuth);
 
 deliveryRoutes.post('/deliveries', requireModule('delivery', 'edit'), async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const operationContext = await requestOperationContext(
-    c.req.raw,
-    c.env,
-    actor.id,
-    c.get('requestId'),
-  );
   const body = await parseJson(c.req.raw, createDeliveryOrderSchema);
-  const result = await new DeliveryService(c.env.DB).createDeliveryOrder(body, operationContext);
-  return c.json(
-    success({ ...result, fieldWarnings: operationContext.fieldWarnings }, c.get('requestId')),
-    201,
+  const result = await new DeliveryService(c.env.DB).createDeliveryOrder(
+    body,
+    await requestOperationContext(c.req.raw, c.env, actor.id, c.get('requestId')),
   );
+  return c.json(success(result, c.get('requestId')), 201);
 });
 
 deliveryRoutes.get('/deliveries', requireModule('delivery', 'view'), async (c) => {
@@ -68,37 +62,25 @@ deliveryRoutes.get('/deliveries/:id', requireModule('delivery', 'view'), async (
 deliveryRoutes.patch('/deliveries/:id', requireModule('delivery', 'edit'), async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const id = Number(c.req.param('id'));
-  const operationContext = await requestOperationContext(
-    c.req.raw,
-    c.env,
-    actor.id,
-    c.get('requestId'),
-  );
   const body = await parseJson(c.req.raw, updateDeliveryOrderSchema);
   const result = await new DeliveryService(c.env.DB).updateDeliveryOrder(
     id,
     body,
-    operationContext,
+    await requestOperationContext(c.req.raw, c.env, actor.id, c.get('requestId')),
   );
-  return c.json(
-    success({ ...result, fieldWarnings: operationContext.fieldWarnings }, c.get('requestId')),
-  );
+  return c.json(success(result, c.get('requestId')));
 });
 
 deliveryRoutes.post('/deliveries/:id/receive', requireModule('delivery', 'edit'), async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const id = Number(c.req.param('id'));
-  const operationContext = await requestOperationContext(
-    c.req.raw,
-    c.env,
-    actor.id,
-    c.get('requestId'),
-  );
   const body = await parseJson(c.req.raw, receiveDeliveryOrderSchema);
-  await new DeliveryService(c.env.DB).receiveDeliveryOrder(id, body, operationContext);
-  return c.json(
-    success({ ok: true, fieldWarnings: operationContext.fieldWarnings }, c.get('requestId')),
+  await new DeliveryService(c.env.DB).receiveDeliveryOrder(
+    id,
+    body,
+    await requestOperationContext(c.req.raw, c.env, actor.id, c.get('requestId')),
   );
+  return c.json(success({ ok: true }, c.get('requestId')));
 });
 
 deliveryRoutes.post('/deliveries/:id/cancel', requireModule('delivery', 'edit'), async (c) => {

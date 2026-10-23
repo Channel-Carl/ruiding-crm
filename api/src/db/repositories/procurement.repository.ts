@@ -1,4 +1,3 @@
-import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import { stockCreatedAudit, stockUpdateAudit } from '../transaction/stock-audit';
 import type { RequestOperationContext } from '../../lib/actor';
 import { auditInputDigest } from '../../lib/audit-digest';
@@ -312,8 +311,6 @@ export class ProcurementRepository {
     input: CreatePurchaseOrderInput,
     context: RequestOperationContext,
   ): Promise<number> {
-    const fieldCheck = await prepareBusinessFields(this.db, 'procurement.create', input);
-    context.fieldWarnings = fieldCheck.warnings;
     const ownerAccountId = context.actorAccountId;
     const now = context.now;
     const supplier = await this.db
@@ -439,7 +436,6 @@ export class ProcurementRepository {
         this.db.prepare(itemsAudit.sql).bind(...itemsAudit.params),
       );
       try {
-        statements.push(fieldCheck.guard);
         await runGuardedBatch(this.db, statements);
         const created = await this.db
           .prepare(`SELECT id FROM purchase_order WHERE order_no = ?`)
@@ -490,9 +486,6 @@ export class ProcurementRepository {
     if (po.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '采购单已被其他人更新，请刷新后重试');
     }
-
-    const fieldCheck = await prepareBusinessFields(this.db, 'procurement.update', input, po);
-    context.fieldWarnings = fieldCheck.warnings;
     const existingItems = await this.db
       .prepare(
         `SELECT poi.id, poi.product_id, poi.ordered_quantity, poi.unit_price_cents, poi.total_price_cents,
@@ -818,7 +811,6 @@ export class ProcurementRepository {
           input.rowVersion,
         ),
     );
-    statements.push(fieldCheck.guard);
     await runGuardedBatch(this.db, statements);
   }
 

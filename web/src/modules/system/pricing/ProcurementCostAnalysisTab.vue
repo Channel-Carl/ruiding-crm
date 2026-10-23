@@ -1,7 +1,4 @@
 <script setup lang="ts">
-import { effectiveParameters } from '../../../stores/business-parameters';
-import { defaultReportRange } from '../../../lib/report-defaults';
-import { formatDisplayedAmount, amountUnit } from '../../../utils/format';
 import RelatedQueryColumn from '../../../components/RelatedQueryColumn.vue';
 import { useAuthStore } from '../../../stores/auth';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -70,10 +67,10 @@ const hoveredScatter = ref<{
 const { setQuery } = useListRouteQuery();
 
 const page = computed(() => Number(route.query.page ?? '1') || 1);
-const pageSize = computed(() => Number(route.query.pageSize ?? String(effectiveParameters['display.page_size'])) || 10);
+const pageSize = computed(() => Number(route.query.pageSize ?? '10') || 10);
 
 function formatIntYuan(cents: number): string {
-  return formatDisplayedAmount(cents);
+  return Math.round(cents / 100).toLocaleString('zh-CN');
 }
 
 const avgOtherCostPerUnitCents = computed(() => {
@@ -546,7 +543,7 @@ onMounted(() => {
   void loadProducts();
   void loadSuppliers();
   if (activeQuickDate.value === '1y' && !dateRange.value) {
-    dateRange.value = defaultReportRange();
+    dateRange.value = computeQuickDateRange('1y');
   }
   void loadData();
 });
@@ -728,7 +725,6 @@ watch(
         class="dashboard-content"
         element-loading-text="正在更新采购分析…"
       >
-        <el-alert v-if="result.sampleInfo && !result.sampleInfo.sufficient" type="warning" :closable="false" :title="`样本不足：当前 ${result.sampleInfo.observedSampleSize} 条，至少需要 ${result.sampleInfo.minimumSampleSize} 条。保留事实明细，不据此给出可靠区间结论。`" />
         <!-- 1. 采购成本带卡片 (Mirrors Price Band Card exactly) -->
         <section class="analysis-card price-band-card">
           <div class="card-header-bar">
@@ -736,7 +732,7 @@ watch(
               <span class="title-indicator" />
               <h2>采购成本带</h2>
               <span class="title-sub">
-                当前口径：{{ selectedCostMode === 'landed' ? '含杂费到岸综合成本' : '无杂费采购设备裸价' }}（单位：{{ amountUnit() }}）
+                当前口径：{{ selectedCostMode === 'landed' ? '含杂费到岸综合成本' : '无杂费采购设备裸价' }}（单位：元）
               </span>
             </div>
             <div class="cost-mode-switch">
@@ -892,7 +888,7 @@ watch(
             </div>
 
             <div class="chart-container">
-              <div class="y-axis-title">采购价格（{{ amountUnit() }}）</div>
+              <div class="y-axis-title">采购价格（元）</div>
 
               <div v-if="chartData.months.length === 0" class="empty-chart">
                 <el-empty description="暂无符合时间条件的采购成本走势" :image-size="80" />
@@ -1036,7 +1032,7 @@ watch(
                 <span class="title-indicator" />
                 <h2>影响因素概览</h2>
                 <span class="title-sub">
-                  不同维度下的采购成本对比（{{ selectedCostMode === 'landed' ? '到岸均价' : '采购裸价' }}，单位：{{ amountUnit() }}）
+                  不同维度下的采购成本对比（{{ selectedCostMode === 'landed' ? '到岸均价' : '采购裸价' }}，单位：元）
                 </span>
               </div>
             </div>

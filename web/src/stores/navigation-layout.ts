@@ -131,13 +131,6 @@ export const ALL_NAV_ITEMS: NavItemDef[] = [
     canView: (auth) => auth.canView('delivery'),
   },
   {
-    key: 'business-risks',
-    title: '业务风险',
-    route: '/business-risks',
-    icon: 'Warning',
-    canView: () => true,
-  },
-  {
     key: 'products',
     title: '产品型号',
     route: '/system/products',
@@ -180,12 +173,6 @@ export const DEFAULT_NAV_GROUPS: NavGroupConfig[] = [
     title: '供应链与履约',
     isCollapsible: false,
     children: ['suppliers', 'purchase-orders', 'inventory', 'deliveries'],
-  },
-  {
-    id: 'group-risk',
-    title: '风险管理',
-    isCollapsible: false,
-    children: ['business-risks'],
   },
   {
     id: 'group-product',

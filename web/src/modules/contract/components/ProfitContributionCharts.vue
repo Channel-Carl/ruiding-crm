@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { ContributionRow, ContributionTrendPoint, ProfitContribution } from '@ruiding/shared';
-import { yuan, formatDisplayedAmount, amountUnit } from '@/utils/format';
+import { yuan } from '@/utils/format';
 import { QuestionFilled, Close } from '@element-plus/icons-vue';
 
 const props = defineProps<{
@@ -125,7 +125,13 @@ function bubbleRadius(row: ContributionRow): number {
 }
 
 // 格式化金额辅助
-function formatAmount(cents: number): string { return formatDisplayedAmount(cents); }
+function formatAmount(cents: number): string {
+  const y = cents / 100;
+  if (Math.abs(y) >= 10000) {
+    return `${(y / 10000).toFixed(1)}万`;
+  }
+  return y.toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+}
 
 // 坐标模式：默认开方平滑拉伸（展开分布），亦可切回绝对金额（真实比例）
 type ScaleMode = 'sqrt' | 'linear';
@@ -184,7 +190,6 @@ const matrixXTicks = computed(() => {
 function formatTrendMonth(monthStr: string): string {
   const points = currentMonthlyTrend.value;
   if (!points.length) return monthStr;
-  if (/^\d{4}(-Q[1-4])?$/.test(monthStr)) return monthStr;
   const years = new Set(points.map((p) => p.month.slice(0, 4)));
   const m = Number(monthStr.slice(5));
   if (years.size > 1) {
@@ -442,7 +447,7 @@ const hoveredMonthData = computed(() =>
           <!-- 坐标轴标签 -->
           <text x="64" y="24" class="axis-name">毛利率</text>
           <text x="604" y="278" text-anchor="end" class="axis-name">
-            成交金额 ({{ amountUnit() }}){{ scaleMode === 'sqrt' ? ' · 展开分布' : '' }}
+            成交金额 (元){{ scaleMode === 'sqrt' ? ' · 展开分布' : '' }}
           </text>
 
           <!-- X 轴刻度文字 -->
@@ -517,13 +522,13 @@ const hoveredMonthData = computed(() =>
             <strong>{{ hoveredPoint.label }}</strong>
           </div>
           <div class="tooltip-grid">
-            <span>成交金额：{{ formatDisplayedAmount(hoveredPoint.salesCents) }} {{ amountUnit() }}</span>
-            <span>销售毛利：{{ hoveredPoint.marginCents !== null ? `${formatDisplayedAmount(hoveredPoint.marginCents)} ${amountUnit()}` : '待核对' }}</span>
+            <span>成交金额：{{ yuan(hoveredPoint.salesCents) }} 元</span>
+            <span>销售毛利：{{ hoveredPoint.marginCents !== null ? `${yuan(hoveredPoint.marginCents)} 元` : '待核对' }}</span>
             <span>
               毛利率：{{ hoveredPoint.marginRatePct !== null ? `${hoveredPoint.marginRatePct.toFixed(1)}%` : '待核对' }}
               <strong v-if="matrixBounds.hasOverflow && hoveredPoint.rateVal > matrixBounds.maxY" class="cutoff-hint">(服务类)</strong>
             </span>
-            <span>库存估值：{{ hoveredPoint.inventoryValueCents !== null ? `${formatDisplayedAmount(hoveredPoint.inventoryValueCents)} ${amountUnit()}` : '待核对' }}</span>
+            <span>库存估值：{{ hoveredPoint.inventoryValueCents !== null ? `${yuan(hoveredPoint.inventoryValueCents)} 元` : '待核对' }}</span>
           </div>
           <small class="tooltip-hint">点击可锁定联动右侧趋势</small>
         </div>
@@ -632,9 +637,9 @@ const hoveredMonthData = computed(() =>
           <!-- 图例标识 -->
           <g v-if="trendMetric !== 'rate'" class="trend-inline-legend">
             <circle cx="80" cy="18" r="4" fill="#1769e0" />
-            <text x="88" y="22" class="axis-tick-text">成交金额 ({{ amountUnit() }})</text>
+            <text x="88" y="22" class="axis-tick-text">成交金额 (元)</text>
             <circle cx="180" cy="18" r="4" fill="#10ad6a" />
-            <text x="188" y="22" class="axis-tick-text">毛利金额 ({{ amountUnit() }})</text>
+            <text x="188" y="22" class="axis-tick-text">毛利金额 (元)</text>
           </g>
           <g v-else class="trend-inline-legend">
             <circle cx="80" cy="18" r="4" fill="#fa8c16" />
@@ -771,12 +776,12 @@ const hoveredMonthData = computed(() =>
           <strong>{{ hoveredMonthData.month }}</strong>
           <div class="tooltip-row">
             <span class="label">成交额：</span>
-            <span class="value">{{ formatDisplayedAmount(hoveredMonthData.salesCents) }} {{ amountUnit() }}</span>
+            <span class="value">{{ yuan(hoveredMonthData.salesCents) }} 元</span>
           </div>
           <div class="tooltip-row">
             <span class="label">毛利额：</span>
             <span class="value">{{
-              hoveredMonthData.marginCents !== null ? `${formatDisplayedAmount(hoveredMonthData.marginCents)} ${amountUnit()}` : '待核对'
+              hoveredMonthData.marginCents !== null ? `${yuan(hoveredMonthData.marginCents)} 元` : '待核对'
             }}</span>
           </div>
           <div class="tooltip-row">

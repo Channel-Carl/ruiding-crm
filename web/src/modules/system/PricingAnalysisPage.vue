@@ -1,7 +1,4 @@
 <script setup lang="ts">
-import { effectiveParameters } from '../../stores/business-parameters';
-import { defaultReportRange } from '../../lib/report-defaults';
-import { formatDisplayedAmount, amountUnit } from '../../utils/format';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -27,7 +24,7 @@ import { fetchPricingAnalysis } from '../../api/pricing-analysis';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
-import { formatDisplayedAmount as yuan } from '../../utils/format';
+import { yuan } from '../../utils/format';
 import MotionReveal from '../../components/MotionReveal.vue';
 import ProcurementCostAnalysisTab from './pricing/ProcurementCostAnalysisTab.vue';
 
@@ -53,7 +50,7 @@ const canViewContractAmount = computed(
 // Filters
 const productsList = ref<ProductPublic[]>([]);
 const selectedProductId = ref<number | undefined>(undefined);
-const selectedCustomerRole = ref<PricingCustomerRole>(effectiveParameters['display.customer_role'] as PricingCustomerRole);
+const selectedCustomerRole = ref<PricingCustomerRole>('end_user');
 const selectedCustomerType = ref<string>('');
 const selectedProvince = ref<string>('');
 const keyword = ref<string>('');
@@ -80,7 +77,7 @@ const hoveredScatter = ref<{
 const { setQuery } = useListRouteQuery();
 
 const page = computed(() => Number(route.query.page ?? '1') || 1);
-const pageSize = computed(() => Number(route.query.pageSize ?? String(effectiveParameters['display.page_size'])) || 10);
+const pageSize = computed(() => Number(route.query.pageSize ?? '10') || 10);
 
 const PROVINCE_OPTIONS = [
   '北京', '上海', '江苏', '浙江', '广东', '山东', '湖北', '陕西', '四川', '安徽',
@@ -105,7 +102,7 @@ function customerTypeTag(customerType: string | null): 'primary' | 'success' | '
 }
 
 function formatIntYuan(cents: number): string {
-  return formatDisplayedAmount(cents);
+  return Math.round(cents / 100).toLocaleString('zh-CN');
 }
 
 function computeQuickDateRange(type: '1y' | '3y' | '5y' | 'all'): [string, string] | null {
@@ -166,8 +163,6 @@ async function loadData() {
       q: keyword.value.trim() || undefined,
       startDate: dateRange.value?.[0] || undefined,
       endDate: dateRange.value?.[1] || undefined,
-      archiveScope: effectiveParameters['display.archive_scope'] as 'active' | 'all',
-      contractStatus: effectiveParameters['display.contract_status'] as 'all' | 'signed' | 'performing' | 'completed',
       page: page.value,
       pageSize: pageSize.value,
     });
@@ -196,7 +191,6 @@ function onSearch() {
     customerType: selectedCustomerType.value || undefined,
     province: selectedProvince.value || undefined,
     q: keyword.value.trim() || undefined,
-    dateScope: activeQuickDate.value === 'all' ? 'all' : undefined,
     startDate: dateRange.value?.[0] || undefined,
     endDate: dateRange.value?.[1] || undefined,
     page: '1',
@@ -206,7 +200,7 @@ function onSearch() {
 
 function onReset() {
   selectedProductId.value = undefined;
-  selectedCustomerRole.value = effectiveParameters['display.customer_role'] as PricingCustomerRole;
+  selectedCustomerRole.value = 'end_user';
   selectedCustomerType.value = '';
   selectedProvince.value = '';
   keyword.value = '';
@@ -519,7 +513,7 @@ const maxTierPrice = computed(() => {
 
 function syncFiltersFromRoute() {
   selectedProductId.value = undefined;
-  selectedCustomerRole.value = effectiveParameters['display.customer_role'] as PricingCustomerRole;
+  selectedCustomerRole.value = 'end_user';
   selectedCustomerType.value = '';
   selectedProvince.value = '';
   keyword.value = '';
@@ -534,8 +528,8 @@ function syncFiltersFromRoute() {
     dateRange.value = [String(route.query.startDate), String(route.query.endDate)];
     activeQuickDate.value = 'custom';
   } else {
-    activeQuickDate.value = route.query.dateScope === 'all' ? 'all' : 'custom';
-    dateRange.value = route.query.dateScope === 'all' ? null : defaultReportRange();
+    activeQuickDate.value = 'all';
+    dateRange.value = null;
   }
 }
 
@@ -776,15 +770,13 @@ watch(
         element-loading-text="正在更新分析结果…"
         :aria-busy="loading"
       >
-        <el-alert v-if="result.sampleInfo && !result.sampleInfo.sufficient" type="warning" :closable="false" :title="`样本不足：当前 ${result.sampleInfo.observedSampleSize} 条，至少需要 ${result.sampleInfo.minimumSampleSize} 条。保留事实明细，不据此给出可靠区间结论。`" />
-        <p>统计范围：{{ dateRange ? dateRange.join(' 至 ') : '全部期间' }} · {{ effectiveParameters['display.archive_scope'] === 'all' ? '包含归档' : '未归档' }} · 合同状态：{{ ({ all:'全部',signed:'已签署',performing:'履行中',completed:'已完成' } as Record<string,string>)[String(effectiveParameters['display.contract_status'])] }}</p>
         <!-- 1. 价格成交带卡片 -->
         <section class="analysis-card price-band-card">
           <div class="card-header-bar">
             <div class="section-title">
               <span class="title-indicator" />
               <h2>价格成交带</h2>
-              <span class="title-sub">基于历史成交数据的价格参考范围（单位：{{ amountUnit() }}）</span>
+              <span class="title-sub">基于历史成交数据的价格参考范围（单位：元）</span>
             </div>
           </div>
 
@@ -905,7 +897,7 @@ watch(
             </div>
 
             <div class="chart-container">
-              <div class="y-axis-title">成交价格（{{ amountUnit() }}）</div>
+              <div class="y-axis-title">成交价格（元）</div>
 
               <div v-if="chartData.months.length === 0" class="empty-chart">
                 <el-empty description="暂无符合时间条件的成交价格走势" :image-size="80" />
@@ -966,7 +958,7 @@ watch(
                       class="scatter-dot"
                       role="button"
                       tabindex="0"
-                      :aria-label="`${pt.signDate}，${pt.customerName}，成交单价 ${formatIntYuan(pt.unitPriceCents)} ${amountUnit()}；打开合同 ${pt.contractNo}`"
+                      :aria-label="`${pt.signDate}，${pt.customerName}，成交单价 ${formatIntYuan(pt.unitPriceCents)} 元；打开合同 ${pt.contractNo}`"
                       @mouseenter="hoveredScatter = pt"
                       @mouseleave="hoveredScatter = null"
                       @focus="hoveredScatter = pt"
@@ -1034,7 +1026,7 @@ watch(
               <div class="section-title">
                 <span class="title-indicator" />
                 <h2>影响因素概览</h2>
-                <span class="title-sub">不同维度下的成交价格对比（柱状图为平均成交单价，单位：{{ amountUnit() }}）</span>
+                <span class="title-sub">不同维度下的成交价格对比（柱状图为平均成交单价，单位：元）</span>
               </div>
             </div>
 
@@ -1177,7 +1169,7 @@ watch(
               </template>
             </el-table-column>
 
-            <el-table-column prop="unitPriceCents" :label="`成交单价 （${amountUnit()}）`" width="140" align="right">
+            <el-table-column prop="unitPriceCents" label="成交单价 (元)" width="140" align="right">
               <template #default="{ row }">
                 <span class="cell-price">¥ {{ yuan(row.unitPriceCents) }}</span>
               </template>

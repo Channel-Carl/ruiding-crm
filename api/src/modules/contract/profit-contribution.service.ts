@@ -4,15 +4,12 @@ import {
   type ContributionLine,
   type ContributionRow,
   type ProfitContribution,
-  type ProfitContributionQuery,
-  type BusinessParameterSnapshot,
-} from '@ruiding/shared';
+  type ProfitContributionQuery,} from '@ruiding/shared';
 import { ProfitContributionRepository } from '../../db/repositories/profit-contribution.repository';
 import { AppError } from '../../lib/errors';
 import { sumProfitAmounts } from '../../lib/profit-math';
 import { ContractMarginService } from './contract-margin.service';
 import { contributionPeriods } from '../../lib/contribution-periods';
-import { readBusinessParameters } from '../system/business-parameters.service';
 
 interface Group {
   row: ContributionRow;
@@ -73,8 +70,7 @@ export class ProfitContributionService {
   private async analyze(
     query: ProfitContributionQuery,
     access: Access,
-    targetGroupKey?: string,
-    parameters?: BusinessParameterSnapshot,
+    targetGroupKey?: string
   ) {
     const repo = new ProfitContributionRepository(this.db);
     const [candidates, products, inventory, repairs] = await Promise.all([
@@ -159,10 +155,7 @@ export class ProfitContributionService {
     };
     const emptyContracts: number[] = [];
     const marginService = new ContractMarginService(this.db);
-    const breakdowns = await marginService.getBreakdowns(
-      contracts.map((contract) => contract.id),
-      parameters,
-    );
+    const breakdowns = await marginService.getBreakdowns(contracts.map((contract) => contract.id));
     for (const contract of contracts) {
       const result = breakdowns.get(contract.id)!;
 
@@ -290,9 +283,7 @@ export class ProfitContributionService {
     query: ProfitContributionQuery,
     access: Access = { inventory: true, repairs: true },
   ): Promise<ProfitContribution> {
-    const parameters = await readBusinessParameters(this.db);
-    const { values } = parameters;
-    const { selected, emptyContracts } = await this.analyze(query, access, undefined, parameters);
+    const { selected, emptyContracts } = await this.analyze(query, access);
     const groups = selected.map((group) => group.row);
     const ids = new Set(selected.flatMap((group) => [...group.contracts]));
     const pending = new Set(selected.flatMap((group) => [...group.pending]));
@@ -411,19 +402,10 @@ export class ProfitContributionService {
         report.summary.repeatRepairAssetCount =
           null;
     }
-    const granularity =
-      query.granularity ?? (values['display.granularity'] as 'month' | 'quarter' | 'year');
+    const granularity = query.granularity ?? 'month';
     report.summary.monthly = contributionPeriods(report.summary.monthly, granularity);
-    const thresholdPct = values['analysis.low_margin_percent'] as number | null;
     for (const row of groups) {
       row.monthly = contributionPeriods(row.monthly, granularity);
-      row.lowMarginRisk = {
-        thresholdPct,
-        belowThreshold:
-          thresholdPct === null || row.marginRatePct === null
-            ? null
-            : row.marginRatePct < thresholdPct,
-      };
     }
     return report;
   }

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { effectiveParameters } from '../stores/business-parameters';
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
@@ -58,7 +57,7 @@ const statusLabels = {
   unconfigured: '待配置',
   paused: '已暂停',
   upcoming: '未到提醒期',
-  due: '提醒期内到期',
+  due: '30 天内到期',
   overdue: '已逾期',
 };
 const editorOpen = ref(false);
@@ -77,7 +76,6 @@ const schedule = computed(() =>
       completedCycles: editing.value?.completedCycles ?? 0,
     },
     beijingToday(),
-    Number(effectiveParameters[form.value.kind === 'calibration' ? 'notification.calibration_days' : 'notification.consumable_days']),
   ),
 );
 const completionOpen = ref(false);

@@ -28,34 +28,24 @@ procurementRoutes.use('/goods-receipts/*', requireAuth);
 
 procurementRoutes.post('/purchase-orders', requireModule('procurement', 'edit'), async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const operationContext = await requestOperationContext(
-    c.req.raw,
-    c.env,
-    actor.id,
-    c.get('requestId'),
-  );
   const body = await parseJson(c.req.raw, createPurchaseOrderSchema);
-  const id = await new ProcurementService(c.env.DB).createPurchaseOrder(body, operationContext);
-  return c.json(
-    success({ id, fieldWarnings: operationContext.fieldWarnings }, c.get('requestId')),
-    201,
+  const id = await new ProcurementService(c.env.DB).createPurchaseOrder(
+    body,
+    await requestOperationContext(c.req.raw, c.env, actor.id, c.get('requestId')),
   );
+  return c.json(success({ id }, c.get('requestId')), 201);
 });
 
 procurementRoutes.put('/purchase-orders/:id', requireModule('procurement', 'edit'), async (c) => {
   const id = Number(c.req.param('id'));
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const operationContext = await requestOperationContext(
-    c.req.raw,
-    c.env,
-    actor.id,
-    c.get('requestId'),
-  );
   const body = await parseJson(c.req.raw, updatePurchaseOrderSchema);
-  await new ProcurementService(c.env.DB).updatePurchaseOrder(id, body, operationContext);
-  return c.json(
-    success({ ok: true, fieldWarnings: operationContext.fieldWarnings }, c.get('requestId')),
+  await new ProcurementService(c.env.DB).updatePurchaseOrder(
+    id,
+    body,
+    await requestOperationContext(c.req.raw, c.env, actor.id, c.get('requestId')),
   );
+  return c.json(success({ ok: true }, c.get('requestId')));
 });
 
 procurementRoutes.get('/purchase-orders', requireModule('procurement', 'view'), async (c) => {

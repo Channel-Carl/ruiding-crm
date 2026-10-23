@@ -1,4 +1,3 @@
-import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import { inspectMergeRelations, mergeRowAudit } from '../../db/transaction/merge-audit';
 import { normalizeEmail, normalizePhone } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
@@ -280,10 +279,6 @@ export class ContactService {
     requestId: string;
     ipHash: string | null;
   }) {
-    const fieldCheck = await prepareBusinessFields(this.db, 'contact.create', {
-      ...input,
-      ownerAccountId: input.ownerAccountId ?? input.actor.id,
-    });
     const displayName = defaultText(input.name, '未命名联系人');
     if (input.affiliation) {
       const org = await new OrganizationRepository(this.db).findById(
@@ -382,10 +377,9 @@ export class ContactService {
       });
       statements.push(this.db.prepare(affiliationAudit.sql).bind(...affiliationAudit.params));
     }
-    statements.push(fieldCheck.guard);
     const results = await runGuardedBatch(this.db, statements);
     const contactId = Number(results[0]!.meta.last_row_id);
-    return { ...(await this.get(contactId)), fieldWarnings: fieldCheck.warnings };
+    return { ...(await this.get(contactId)),  };
   }
 
   async patch(input: {
@@ -414,7 +408,6 @@ export class ContactService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
-    const fieldCheck = await prepareBusinessFields(this.db, 'contact.update', input, current);
     const phone = input.phone === undefined ? current.phone : input.phone?.trim() || null;
     const email = input.email === undefined ? current.email : input.email?.trim() || null;
     const wechat = input.wechat === undefined ? current.wechat : input.wechat?.trim() || null;
@@ -477,9 +470,8 @@ export class ContactService {
     await runGuardedBatch(this.db, [
       update,
       this.db.prepare(audit.sql).bind(...audit.params),
-      fieldCheck.guard,
     ]);
-    return { ...(await this.get(input.id)), fieldWarnings: fieldCheck.warnings };
+    return { ...(await this.get(input.id)),  };
   }
 
   async setArchived(input: {

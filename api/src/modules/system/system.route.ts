@@ -9,7 +9,6 @@ import {
   putPermissionsRequestSchema,
   resetPasswordRequestSchema,
   contractUndoRequestSchema,
-  saveBusinessParametersSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -31,33 +30,11 @@ import { queryInt } from '../../lib/query';
 import { JobRunRepository } from '../../db/repositories/job-run.repository';
 import { dispatchCronJobs, toPublicJobRun } from '../../jobs/cron-dispatcher';
 import { parseQuery } from '../../lib/parse-query';
-import { BusinessParametersService, readBusinessParameters } from './business-parameters.service';
 import { ArchiveService } from './archive.service';
 
 export const systemRoutes = new Hono<AppBindings>();
 
 systemRoutes.use('/system/*', requireAuth);
-systemRoutes.get('/system/business-parameters', requireAdmin, async (c) =>
-  c.json(success(await readBusinessParameters(c.env.DB), c.get('requestId'))),
-);
-systemRoutes.get('/business-parameters/effective', requireAuth, async (c) =>
-  c.json(
-    success(
-      await new BusinessParametersService(c.env.DB).effective(c.get('account')!),
-      c.get('requestId'),
-    ),
-  ),
-);
-systemRoutes.put('/system/business-parameters', requireAdmin, async (c) => {
-  const body = await parseJson(c.req.raw, saveBusinessParametersSchema);
-  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
-  const result = await new BusinessParametersService(c.env.DB).save(body, {
-    actor,
-    now: nowUtc(),
-    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
-  });
-  return c.json(success(result, c.get('requestId')));
-});
 
 systemRoutes.get('/system/accounts', requireAdmin, async (c) => {
   const data = await new AccountService(c.env.DB).list();

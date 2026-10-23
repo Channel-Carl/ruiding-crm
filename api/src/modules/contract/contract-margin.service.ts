@@ -1,4 +1,4 @@
-import type { ContractMargin, BusinessParameterSnapshot } from '@ruiding/shared';
+import type { ContractMargin } from '@ruiding/shared';
 import type { ContractItemRow } from '../../db/repositories/contract.repository';
 import {
   ContractMarginRepository,
@@ -9,7 +9,6 @@ import { ProcurementRepository } from '../../db/repositories/procurement.reposit
 import { AppError } from '../../lib/errors';
 import { fulfillmentMode, type FulfillmentMode } from '../../lib/fulfillment-mode';
 import { sumProfitAmounts } from '../../lib/profit-math';
-import { readBusinessParameters } from '../system/business-parameters.service';
 
 interface ItemAccount {
   id: number;
@@ -54,13 +53,9 @@ export class ContractMarginService {
 
   async getBreakdowns(
     contractIds: number[],
-    snapshot?: BusinessParameterSnapshot,
   ): Promise<Map<number, ContractMarginBreakdown>> {
     const ids = [...new Set(contractIds)];
-    const [inputs, parameters] = await Promise.all([
-      new ContractMarginRepository(this.db).inputs(ids),
-      snapshot ?? readBusinessParameters(this.db),
-    ]);
+    const inputs = await new ContractMarginRepository(this.db).inputs(ids);
     const contracts = new Map(inputs.contracts.map((row) => [row.id, row]));
     for (const id of ids) {
       if (!contracts.has(id)) throw new AppError('NOT_FOUND', '找不到这份合同');
@@ -75,7 +70,6 @@ export class ContractMarginService {
     const orders = await new ProcurementRepository(this.db).purchaseCostInputs(orderIds);
     const items = groupByContract(inputs.items);
     const sources = groupByContract(inputs.sources);
-    const thresholdPct = parameters.values['analysis.low_margin_percent'] as number | null;
     return new Map(
       ids.map((id) => {
         const result = this.calculate(
@@ -84,13 +78,6 @@ export class ContractMarginService {
           sources.get(id) ?? [],
           orders,
         );
-        result.margin.lowMarginRisk = {
-          thresholdPct,
-          belowThreshold:
-            thresholdPct === null || result.margin.marginRatePct === null
-              ? null
-              : result.margin.marginRatePct < thresholdPct,
-        };
         return [id, result];
       }),
     );
