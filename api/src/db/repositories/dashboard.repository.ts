@@ -351,16 +351,16 @@ export class DashboardRepository {
     };
   }
 
-  async warrantyExpiringCount(nowIso: string): Promise<number> {
+  async warrantyExpiringCount(nowIso: string, days = 30): Promise<number> {
     const today = shanghaiToday(nowIso);
     const row = await this.db
       .prepare(
         `SELECT COUNT(*) AS count FROM asset
          WHERE archived_at IS NULL AND lifecycle_status != 'retired'
            AND warranty_until IS NOT NULL
-           AND warranty_until >= ? AND warranty_until <= date(?, '+30 days')`,
+           AND warranty_until >= ? AND warranty_until <= date(?, ?)`,
       )
-      .bind(today, today)
+      .bind(today, today, `+${days} days`)
       .first<{ count: number }>();
     return row?.count ?? 0;
   }
@@ -478,10 +478,14 @@ export class DashboardRepository {
     return { count: row?.count ?? 0, amountCents: row?.amount ?? 0 };
   }
 
-  async trackingStatusFunnel(ctx: DashboardContext): Promise<TrackingFunnelRow[]> {
-    const openRows = await this.db
-      .prepare(
-        `SELECT
+  async trackingStatusFunnel(
+    ctx: DashboardContext,
+    wonResult: ReturnType<DashboardRepository['wonThisMonth']>,
+  ): Promise<TrackingFunnelRow[]> {
+    const [openRows, won, lost] = await Promise.all([
+      this.db
+        .prepare(
+          `SELECT
            CASE
              WHEN current_blocker = '跟进中' THEN 'tracking_active'
              WHEN current_blocker = '已报价' THEN 'tracking_quoted'
@@ -493,10 +497,12 @@ export class DashboardRepository {
          FROM opportunity
          WHERE archived_at IS NULL AND status = 'open'
          GROUP BY bucket`,
-      )
-      .all<{ bucket: string; count: number; amount: number }>();
+        )
+        .all<{ bucket: string; count: number; amount: number }>(),
+      wonResult,
+      this.lostThisMonth(ctx),
+    ]);
     const byBucket = new Map(openRows.results.map((row) => [row.bucket, row]));
-    const [won, lost] = await Promise.all([this.wonThisMonth(ctx), this.lostThisMonth(ctx)]);
     const stages: TrackingFunnelRow[] = [
       {
         key: 'tracking_active',
@@ -598,7 +604,11 @@ export class DashboardRepository {
     }));
   }
 
-  async warrantyExpiringPreview(nowIso: string, limit = 8): Promise<WarrantyPreviewRow[]> {
+  async warrantyExpiringPreview(
+    nowIso: string,
+    limit = 8,
+    days = 30,
+  ): Promise<WarrantyPreviewRow[]> {
     const today = shanghaiToday(nowIso);
     const rows = await this.db
       .prepare(
@@ -608,11 +618,11 @@ export class DashboardRepository {
          LEFT JOIN organization_unit ou ON ou.id = a.installed_organization_unit_id
          WHERE a.archived_at IS NULL AND a.lifecycle_status != 'retired'
            AND a.warranty_until IS NOT NULL
-           AND a.warranty_until >= ? AND a.warranty_until <= date(?, '+30 days')
+           AND a.warranty_until >= ? AND a.warranty_until <= date(?, ?)
          ORDER BY a.warranty_until ASC, a.id ASC
          LIMIT ?`,
       )
-      .bind(today, today, limit)
+      .bind(today, today, `+${days} days`, limit)
       .all<{
         id: number;
         brand: string;
@@ -629,10 +639,14 @@ export class DashboardRepository {
     }));
   }
 
-  async paymentDuePreview(todayShanghai: string, limit = 8): Promise<PaymentPreviewRow[]> {
-    const dueSoonEnd = new Date(`${todayShanghai}T00:00:00+08:00`);
-    dueSoonEnd.setDate(dueSoonEnd.getDate() + 7);
-    const dueSoonEndStr = dueSoonEnd.toISOString().slice(0, 10);
+  async paymentDuePreview(
+    todayShanghai: string,
+    limit = 8,
+    days = 0,
+  ): Promise<PaymentPreviewRow[]> {
+    const dueSoonEndStr = new Date(Date.parse(`${todayShanghai}T00:00:00Z`) + days * 86400000)
+      .toISOString()
+      .slice(0, 10);
     const rows = await this.db
       .prepare(
         `SELECT c.id AS contract_id,

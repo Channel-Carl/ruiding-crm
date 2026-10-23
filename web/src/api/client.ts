@@ -1,3 +1,4 @@
+import { ElMessage } from 'element-plus';
 import type { ErrorEnvelope, SuccessEnvelope } from '@ruiding/shared';
 
 /** Serialises list query params, skipping null, undefined and empty values. */
@@ -48,5 +49,10 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     throw new ApiClientError(response.status, envelope);
   }
 
-  return body.data;
+  const data = body.data;
+  if (data && typeof data === 'object' && 'fieldWarnings' in data && Array.isArray(data.fieldWarnings)) {
+    const warnings = data.fieldWarnings.filter((item): item is string => typeof item === 'string');
+    if (warnings.length) ElMessage({ type: 'warning', message: warnings.join('；'), duration: 8000, showClose: true });
+  }
+  return data;
 }

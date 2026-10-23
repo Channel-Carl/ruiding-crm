@@ -384,22 +384,33 @@ async function onRestore() {
   }
 }
 
-async function onReopenFollowUp() {
+const reopenOpen = ref(false);
+const reopenSaving = ref(false);
+const reopenError = ref('');
+const reopenForm = ref({ reason: '', expectedCloseDate: '', nextActionSummary: '', nextActionDueDate: '' });
+function onReopenFollowUp() {
+  reopenForm.value = { reason:'', expectedCloseDate:'', nextActionSummary:'', nextActionDueDate:'' };
+  reopenError.value = ''; reopenOpen.value = true;
+}
+async function submitReopenFollowUp() {
   if (!detail.value) return;
-  const reason = await promptReason('重新开启后续机会');
-  if (reason === null) return;
+  if (!reopenForm.value.reason.trim()) { reopenError.value='请填写重新开启原因'; return; }
+  reopenSaving.value=true; reopenError.value='';
   try {
     const created = await reopenOpp(detail.value.id, {
       rowVersion: detail.value.rowVersion,
-      reason,
+      reason: reopenForm.value.reason.trim(),
+      expectedCloseDate: reopenForm.value.expectedCloseDate || undefined,
+      nextActionSummary: reopenForm.value.nextActionSummary.trim() || undefined,
+      nextActionDueDate: reopenForm.value.nextActionDueDate || undefined,
     });
-    await invalidateOpportunityViews();
+    await invalidateOpportunityViews(); reopenOpen.value=false;
     ElMessage.success('已创建后续机会');
     void router.push(`/opportunities/${created.id}`);
-  } catch (error) {
-    ElMessage.error(formatApiError(error, '操作失败'));
-  }
+  } catch (error) { reopenError.value=formatApiError(error,'操作失败，请检查后重试'); }
+  finally { reopenSaving.value=false; }
 }
+
 </script>
 
 <template>
@@ -812,6 +823,17 @@ async function onReopenFollowUp() {
       </template>
     </MotionReveal>
   </div>
+<el-dialog v-model="reopenOpen" title="重新开启后续机会" width="520px" :close-on-click-modal="!reopenSaving">
+    <el-alert v-if="reopenError" :title="reopenError" type="error" :closable="false" />
+    <p>补充后续跟进安排，资料要求按当前平台规则检查。</p>
+    <el-form label-position="top">
+      <el-form-item label="重新开启原因"><el-input v-model="reopenForm.reason" type="textarea" maxlength="1000" /></el-form-item>
+      <el-form-item label="预计成交日期"><el-date-picker v-model="reopenForm.expectedCloseDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+      <el-form-item label="下一步内容"><el-input v-model="reopenForm.nextActionSummary" maxlength="500" /></el-form-item>
+      <el-form-item label="下一步日期"><el-date-picker v-model="reopenForm.nextActionDueDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+    </el-form>
+    <template #footer><el-button :disabled="reopenSaving" @click="reopenOpen=false">取消</el-button><el-button type="primary" :loading="reopenSaving" @click="submitReopenFollowUp">创建后续机会</el-button></template>
+  </el-dialog>
 </template>
 
 <style scoped>

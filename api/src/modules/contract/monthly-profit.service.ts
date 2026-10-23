@@ -12,6 +12,7 @@ import {
 } from '../../db/repositories/monthly-profit.repository';
 import { sumProfitAmounts } from '../../lib/profit-math';
 import { ContractMarginService } from './contract-margin.service';
+import { readBusinessParameters } from '../system/business-parameters.service';
 
 function toPublicExpense(row: MonthlyExpenseRow): MonthlyExpense {
   return {
@@ -65,11 +66,12 @@ function summarize(
 }
 
 /** 自然月份索引，不受时区及月底日期溢出影响。 */
-function recentMonths(month: string): string[] {
+function recentMonths(month: string, count: number): string[] {
   const [year, ordinal] = month.split('-').map(Number);
   const end = year! * 12 + ordinal! - 1;
-  return Array.from({ length: Math.min(6, end - 11) }, (_, index) => {
-    const value = end - Math.min(5, end - 12) + index;
+  const length = Math.min(count, end - 11);
+  return Array.from({ length }, (_, index) => {
+    const value = end - length + 1 + index;
     return `${String(Math.floor(value / 12)).padStart(4, '0')}-${String((value % 12) + 1).padStart(2, '0')}`;
   });
 }
@@ -84,27 +86,27 @@ export class MonthlyProfitService {
     q?: string;
   }): Promise<MonthlyProfit> {
     const repo = new MonthlyProfitRepository(this.db);
-    const months = recentMonths(input.month);
+    const parameters = await readBusinessParameters(this.db);
+    const months = recentMonths(input.month, parameters.values['analysis.trend_months'] as number);
     const [expenseRows, candidates] = await Promise.all([
       repo.expenses(months[0]!, input.month),
       repo.contracts(months[0]!, input.month),
     ]);
     const expenses = new Map(expenseRows.map((row) => [row.expense_month, toPublicExpense(row)]));
     const marginService = new ContractMarginService(this.db);
-    const contracts: MonthlyProfitContract[] = [];
-    // 限制并行数据库请求；同一计算服务用于合同页与月报。
-    for (let start = 0; start < candidates.length; start += 5) {
-      const group = await Promise.all(
-        candidates.slice(start, start + 5).map(async (row) => ({
-          id: row.id,
-          contractNo: row.contract_no,
-          title: row.title,
-          buyerName: null,
-          ...(await marginService.get(row.id)),
-        })),
-      );
-      contracts.push(...group.filter((row) => row.status !== 'cancelled'));
-    }
+    const margins = await marginService.getBreakdowns(
+      candidates.map((row) => row.id),
+      parameters,
+    );
+    const contracts: MonthlyProfitContract[] = candidates
+      .map((row) => ({
+        id: row.id,
+        contractNo: row.contract_no,
+        title: row.title,
+        buyerName: null,
+        ...margins.get(row.id)!.margin,
+      }))
+      .filter((row) => row.status !== 'cancelled');
     const byMonth = new Map(months.map((month) => [month, [] as MonthlyProfitContract[]]));
     for (const contract of contracts) byMonth.get(contract.recognitionMonth!)!.push(contract);
     const currentContracts = byMonth.get(input.month)!;

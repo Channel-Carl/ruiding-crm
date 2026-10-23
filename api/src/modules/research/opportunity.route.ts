@@ -196,9 +196,7 @@ opportunityRoutes.post('/opportunities/:id/reopen', requireAuth, edit, async (c)
   const created = await new OpportunityService(c.env.DB).reopen({
     actor,
     id: Number(c.req.param('id')),
-    rowVersion: body.rowVersion,
-    reason: body.reason,
-    title: body.title,
+    ...body,
     now: nowUtc(),
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),

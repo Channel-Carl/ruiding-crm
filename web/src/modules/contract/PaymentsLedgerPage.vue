@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
+import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import { Download, RefreshRight } from '@element-plus/icons-vue';
-import type { ContractReceivablePublic, ContractReceivableSummary } from '@ruiding/shared';
+import type { ContractReceivablePublic } from '@ruiding/shared';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { getContractReceivableSummary, listContractReceivables } from '../../api/contract';
@@ -24,12 +25,6 @@ const canViewPaymentStatus = computed(
 );
 /** 应收、未收、回款进度都派生自合同金额，须与合同金额同权限；到款笔数等归回款权限。 */
 const canViewReceivable = computed(() => canViewAmount.value && canViewPaymentStatus.value);
-const rows = ref<ContractReceivablePublic[]>([]);
-const total = ref(0);
-const summary = ref<ContractReceivableSummary | null>(null);
-const loading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
 const selectedCollectionPeriod = ref<'year' | 'month' | 'week'>('year');
 const hoveredMonth = ref<string | null>(null);
 const outstandingOnly = computed(
@@ -77,33 +72,33 @@ function selectView(next: 'all' | 'outstanding') {
 function resetFilters() {
   setQuery({ q: undefined, outstandingOnly: undefined, page: undefined });
 }
-async function load() {
-  loading.value = true;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    const [ledger, nextSummary] = await Promise.all([
-      listContractReceivables({
-        q: q.value || undefined,
-        outstandingOnly: outstandingOnly.value ? 'true' : 'false',
-        page: page.value,
-        pageSize: 20,
-      }),
-      getContractReceivableSummary(),
-    ]);
-    rows.value = ledger.items;
-    total.value = ledger.total;
-    summary.value = nextSummary;
-  } catch (error) {
-    const failure = parseContentLoadFailure(error, '无法加载应收货款');
-    errorMessage.value = failure.errorMessage;
-    forbiddenEmpty.value = failure.forbiddenEmpty;
-  } finally {
-    loading.value = false;
-  }
-}
-onMounted(load);
-watch([outstandingOnly, q, page], load);
+const listFilters = computed(() => ({
+  q: q.value || undefined,
+  outstandingOnly: outstandingOnly.value ? 'true' : 'false',
+  page: page.value,
+  pageSize: 20,
+}));
+const ledger = useQuery({
+  queryKey: computed(() => ['contracts', 'receivables', listFilters.value]),
+  queryFn: ({ signal }) => listContractReceivables(listFilters.value, signal),
+  placeholderData: keepPreviousData,
+});
+const summaryQuery = useQuery({
+  queryKey: ['contracts', 'receivables-summary'],
+  queryFn: ({ signal }) => getContractReceivableSummary(signal),
+});
+const rows = computed(() => ledger.data.value?.items ?? []);
+const total = computed(() => ledger.data.value?.total ?? 0);
+const summary = summaryQuery.data;
+const loading = ledger.isPending;
+const failure = computed(() => {
+  const error = ledger.error.value ?? summaryQuery.error.value;
+  return error
+    ? parseContentLoadFailure(error, '无法加载应收货款')
+    : { errorMessage: '', forbiddenEmpty: false };
+});
+const errorMessage = computed(() => failure.value.errorMessage);
+const forbiddenEmpty = computed(() => failure.value.forbiddenEmpty);
 function yuan(cents: number): string {
   return formatYuan(cents, { minimumFractionDigits: 0 });
 }
@@ -180,8 +175,10 @@ function exportCurrentRows() {
       </div>
     </header>
 
-    <MotionReveal :content-key="loading ? 'summary-loading' : `summary-${summary?.asOf}`">
-      <el-skeleton v-if="loading && !summary" :rows="7" animated />
+    <MotionReveal
+      :content-key="summaryQuery.isPending.value ? 'summary-loading' : `summary-${summary?.asOf}`"
+    >
+      <el-skeleton v-if="summaryQuery.isPending.value" :rows="7" animated />
       <div v-else-if="summary" class="analytics-grid">
         <section class="analytics-card trend-card">
           <div class="card-heading">
@@ -424,7 +421,7 @@ function exportCurrentRows() {
                 ></template
               ></el-table-column
             >
-          <RelatedQueryColumn entity-type="contract" />
+            <RelatedQueryColumn entity-type="contract" />
           </el-table>
           <footer class="ledger-footer">
             <span>共 {{ total }} 份合同</span

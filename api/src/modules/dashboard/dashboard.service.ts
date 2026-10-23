@@ -1,3 +1,5 @@
+import { readBusinessParameters } from '../system/business-parameters.service';
+import type { BusinessParameterSnapshot } from '@ruiding/shared';
 import {
   beijingDayBoundsFromUtc,
   weightedAmountCents,
@@ -48,14 +50,23 @@ type HomeBoardSections = {
 
 type WidgetLoader = () => Promise<Record<string, DashboardWidgetValue>>;
 
-function upcoming7DayEndUtc(nowIso: string): string {
+type HomeOpportunityReads = {
+  active: ReturnType<DashboardRepository['activeOpportunities']>;
+  won: ReturnType<DashboardRepository['wonThisMonth']>;
+};
+
+function upcoming7DayEndUtc(nowIso: string, days: number): string {
   const offset = 8 * 60 * 60 * 1000;
   const localDay = Math.floor((Date.parse(nowIso) + offset) / 86_400_000);
-  const endMs = (localDay + 8) * 86_400_000 - offset;
+  const endMs = (localDay + days + 1) * 86_400_000 - offset;
   return new Date(endMs).toISOString();
 }
 
 export class DashboardService {
+  private parameterSnapshot?: Promise<BusinessParameterSnapshot>;
+  private parameters() {
+    return (this.parameterSnapshot ??= readBusinessParameters(this.db));
+  }
   constructor(private readonly db: D1Database) {}
 
   private repo(): DashboardRepository {
@@ -178,14 +189,14 @@ export class DashboardService {
     };
   }
 
-  private homeOpportunityWidgets(ctx: DashboardContext): WidgetLoader {
+  private homeOpportunityWidgets(ctx: DashboardContext, sales: HomeOpportunityReads): WidgetLoader {
     return async () => {
       const repo = this.repo();
       const prevEnd = previousMonthRange(ctx.asOf).end;
       const [active, prevActive, won, missing, overdueNext] = await Promise.all([
-        repo.activeOpportunities(),
+        sales.active,
         repo.activeOpportunitiesAt(prevEnd),
-        repo.wonThisMonth(ctx),
+        sales.won,
         repo.missingNextActionCount(),
         repo.overdueNextActionCount(ctx.asOf),
       ]);
@@ -290,11 +301,24 @@ export class DashboardService {
     ctx: DashboardContext,
     nowIso: string,
     canViewActualContractAmount: boolean,
+    sales: HomeOpportunityReads | null,
   ): Promise<HomeBoardSections> {
     const repo = this.repo();
     const sections: HomeBoardSections = {};
-    if (perms.opportunity || perms.research) {
-      const funnelRows = await repo.trackingStatusFunnel(ctx);
+    const { values } = await this.parameters();
+    const [funnelRows, organizations, warrantyRows, paymentRows] = await Promise.all([
+      sales ? repo.trackingStatusFunnel(ctx, sales.won) : Promise.resolve(null),
+      perms.customer_map
+        ? Promise.all([repo.keyOrganizationsByProvince(), repo.keyOrganizationRanking(5)])
+        : Promise.resolve(null),
+      perms.asset
+        ? repo.warrantyExpiringPreview(nowIso, 8, values['notification.warranty_days'] as number)
+        : Promise.resolve(null),
+      perms.payment && canViewActualContractAmount
+        ? repo.paymentDuePreview(shanghaiToday(nowIso), 8, values['payment.due_days'] as number)
+        : Promise.resolve(null),
+    ]);
+    if (funnelRows) {
       sections.funnel = funnelRows.map((row) => ({
         key: row.key,
         label: row.label,
@@ -303,11 +327,8 @@ export class DashboardService {
         drillDown: this.funnelDrillDown(row.key),
       }));
     }
-    if (perms.customer_map) {
-      const [provinces, keyOrganizationRanking] = await Promise.all([
-        repo.keyOrganizationsByProvince(),
-        repo.keyOrganizationRanking(5),
-      ]);
+    if (organizations) {
+      const [provinces, keyOrganizationRanking] = organizations;
       sections.provinces = provinces.map((row) => ({
         province: row.province,
         count: row.count,
@@ -323,8 +344,7 @@ export class DashboardService {
         drillDown: { id: String(row.organizationId) },
       }));
     }
-    if (perms.asset) {
-      const warrantyRows = await repo.warrantyExpiringPreview(nowIso);
+    if (warrantyRows) {
       sections.warrantyPreview = warrantyRows.map((row) => ({
         id: row.id,
         brand: row.brand,
@@ -334,8 +354,7 @@ export class DashboardService {
         drillDown: { warrantyExpiring: 'true' },
       }));
     }
-    if (perms.payment && canViewActualContractAmount) {
-      const paymentRows = await repo.paymentDuePreview(shanghaiToday(nowIso));
+    if (paymentRows) {
       sections.paymentPreview = paymentRows.map((row) => ({
         contractId: row.contractId,
         contractNo: row.contractNo,
@@ -354,9 +373,9 @@ export class DashboardService {
   }
 
   /** slice-06: research module merged into opportunity; only the open-opportunity count remains. */
-  private salesWidgets(): WidgetLoader {
+  private salesWidgets(loadCount: () => Promise<number>): WidgetLoader {
     return async () => {
-      const count = await this.repo().activeNeeds();
+      const count = await loadCount();
       return {
         activeNeeds: {
           value: null,
@@ -415,7 +434,10 @@ export class DashboardService {
 
   private assetWidgets(nowIso: string): WidgetLoader {
     return async () => {
-      const count = await this.repo().warrantyExpiringCount(nowIso);
+      const count = await this.repo().warrantyExpiringCount(
+        nowIso,
+        (await this.parameters()).values['notification.warranty_days'] as number,
+      );
       return {
         warrantyExpiring: {
           value: null,
@@ -454,9 +476,16 @@ export class DashboardService {
     const loaders: Array<{ module: ModuleName | null; run: WidgetLoader }> = [];
     const canSales = perms.opportunity || perms.research;
     const salesModule: ModuleName = perms.opportunity ? 'opportunity' : 'research';
-    if (canSales) {
-      loaders.push({ module: salesModule, run: this.homeOpportunityWidgets(ctx) });
-      loaders.push({ module: salesModule, run: this.salesWidgets() });
+    const repo = this.repo();
+    const sales = canSales
+      ? { active: repo.activeOpportunities(), won: repo.wonThisMonth(ctx) }
+      : null;
+    if (sales) {
+      loaders.push({ module: salesModule, run: this.homeOpportunityWidgets(ctx, sales) });
+      loaders.push({
+        module: salesModule,
+        run: this.salesWidgets(() => sales.active.then((row) => row.count)),
+      });
     }
     if (perms.contract && canViewContractAmount) {
       loaders.push({ module: 'contract', run: this.homeContractWidgets(ctx) });
@@ -471,7 +500,10 @@ export class DashboardService {
             nowIso,
             shanghaiDayStartUtc: bounds.startUtc,
             shanghaiDayEndUtc: bounds.endUtc,
-            upcomingEndUtc: upcoming7DayEndUtc(nowIso),
+            upcomingEndUtc: upcoming7DayEndUtc(
+              nowIso,
+              (await this.parameters()).values['notification.due_window_days'] as number,
+            ),
           });
           return {
             myTasksToday: {
@@ -490,7 +522,9 @@ export class DashboardService {
     }
     const [{ widgets, partial }, sections] = await Promise.all([
       this.loadWidgets(loaders, perms, requestId),
-      this.loadHomeSections(perms, ctx, nowIso, canViewActualContractAmount).catch(() => ({})),
+      this.loadHomeSections(perms, ctx, nowIso, canViewActualContractAmount, sales).catch(
+        () => ({}),
+      ),
     ]);
     return this.envelope(asOf, nowIso, widgets, partial, undefined, sections);
   }
@@ -506,7 +540,8 @@ export class DashboardService {
     if (perms.customer_map)
       loaders.push({ module: 'customer_map', run: this.customerMapWidgets(asOf) });
     const salesPerm = perms.opportunity || perms.research;
-    if (salesPerm) loaders.push({ module: 'research', run: this.salesWidgets() });
+    if (salesPerm)
+      loaders.push({ module: 'research', run: this.salesWidgets(() => this.repo().activeNeeds()) });
     const { widgets, partial } = await this.loadWidgets(loaders, perms, requestId);
     return this.envelope(asOf, nowIso, widgets, partial);
   }
@@ -621,7 +656,10 @@ export class DashboardService {
               nowIso,
               shanghaiDayStartUtc: bounds.startUtc,
               shanghaiDayEndUtc: bounds.endUtc,
-              upcomingEndUtc: upcoming7DayEndUtc(nowIso),
+              upcomingEndUtc: upcoming7DayEndUtc(
+                nowIso,
+                (await this.parameters()).values['notification.due_window_days'] as number,
+              ),
             });
             return {
               today: {

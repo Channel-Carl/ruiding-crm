@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useQuery } from '@tanstack/vue-query';
+import { parameterLoadError, loadEffectiveParameters } from '../stores/business-parameters';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useIsFetching, useQuery } from '@tanstack/vue-query';
 import { RouterView, useRoute, useRouter } from 'vue-router';
 import { Bell, Expand, Fold, Menu as MenuIcon, Search } from '@element-plus/icons-vue';
 import { getUnreadNotificationCount } from '../api/notification';
@@ -9,11 +10,41 @@ import type { SearchHit } from '@ruiding/shared';
 import { ASIDE_COLLAPSED_PX, ASIDE_EXPANDED_PX, gsap, motionDuration } from '../lib/motion';
 import { useAuthStore } from '../stores/auth';
 import AppNavMenu from './AppNavMenu.vue';
-import GlobalRelationsDialog from '../components/GlobalRelationsDialog.vue';
+import { prefetchRoute, prefetchWhenIdle } from '../lib/prefetch';
+import { useDebouncedSearch } from '../composables/useDebouncedSearch';
+import { formatApiError } from '../lib/api-error';
+import GlobalRelationsLoading from '../components/GlobalRelationsLoading.vue';
+
+const GlobalRelationsDialog = defineAsyncComponent({
+  loader: () => import('../components/GlobalRelationsDialog.vue'),
+  loadingComponent: GlobalRelationsLoading,
+  errorComponent: GlobalRelationsLoading,
+  delay: 100,
+});
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+const relationsOpen = computed(() => route.hash.startsWith('#relations/'));
+const fetching = useIsFetching();
+let cancelIdlePrefetch: (() => void) | undefined;
+function warmCommonRoutes() {
+  cancelIdlePrefetch?.();
+  cancelIdlePrefetch = prefetchWhenIdle(() => {
+    if (fetching.value || !auth.account) return;
+    const candidates = [
+      ...(auth.canView('work') ? ['/workbench'] : []),
+      ...(auth.canView('contract') ? ['/contracts'] : []),
+      ...(auth.canView('customer_map') ? ['/contacts'] : []),
+    ];
+    for (const path of candidates.filter((path) => path !== route.path).slice(0, 2)) {
+      prefetchRoute(router, path);
+    }
+  });
+}
+watch(fetching, (count) => {
+  if (count === 0) warmCommonRoutes();
+});
 const displayName = computed(() => auth.account?.displayName ?? '');
 const userInitial = computed(() => displayName.value.trim().slice(0, 1) || '瑞');
 const drawerOpen = ref(false);
@@ -157,6 +188,7 @@ const PAGE_TITLES: Array<readonly [string, string]> = [
   ['/contracts', '合同'],
   ['/payments', '应收货款'],
   ['/profit-contribution', '品牌与单品贡献'],
+  ['/customer-rfm', 'RFM 客户分析'],
   ['/monthly-profit', '月度利润'],
   ['/assets', '设备台账'],
   ['/service-cases', '售后中心'],
@@ -170,6 +202,8 @@ const PAGE_TITLES: Array<readonly [string, string]> = [
   ['/system/products', '产品型号'],
   ['/system/pricing-analysis', '价格分析'],
   ['/system/topics', '研究方向'],
+  ['/system/business-parameters', '业务参数'],
+  ['/business-risks', '业务风险'],
   ['/system/accounts', '系统设置'],
   ['/system/audit', '操作记录'],
   ['/system/archive', '归档中心'],
@@ -186,28 +220,14 @@ const pageTitle = computed(() => {
 });
 
 const searchQuery = ref('');
-const searchHits = ref<SearchHit[]>([]);
+const search = useDebouncedSearch(searchQuery, globalSearch);
+const searchHits = computed(() => search.data.value?.items ?? []);
+const searchError = computed(() =>
+  search.error.value ? formatApiError(search.error.value, '搜索失败，请重试') : '',
+);
 const searchOpen = ref(false);
-let searchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-
-watch(searchQuery, (value) => {
-  if (searchTimer) globalThis.clearTimeout(searchTimer);
-  const trimmed = value.trim();
-  if (!trimmed) {
-    searchHits.value = [];
-    searchOpen.value = false;
-    return;
-  }
-  // 6C: debounce 300ms before hitting /api/v1/search.
-  searchTimer = globalThis.setTimeout(async () => {
-    try {
-      const result = await globalSearch(trimmed);
-      searchHits.value = result.items;
-      searchOpen.value = true;
-    } catch {
-      searchHits.value = [];
-    }
-  }, 300);
+watch([search.data, search.error], ([data, error]) => {
+  searchOpen.value = !!data || !!error;
 });
 
 function onHitClick(hit: SearchHit) {
@@ -235,6 +255,7 @@ const SUB_ROUTE_TO_MENU: Record<string, string> = {
   '/inventory/movements': '/inventory',
   '/inventory/opening-balances': '/inventory',
   '/system/topics': '/system/products',
+  '/system/business-parameters': '/system/accounts',
   '/system/audit': '/system/accounts',
   '/system/archive': '/system/accounts',
 };
@@ -247,6 +268,7 @@ const MENU_PREFIXES = [
   '/contracts',
   '/payments',
   '/profit-contribution',
+  '/customer-rfm',
   '/monthly-profit',
   '/system/pricing-analysis',
   '/assets',
@@ -263,6 +285,9 @@ const MENU_PREFIXES = [
 const activeMenu = computed(() => {
   const path = route.path;
   if (path === '/') return '/';
+  if (path === '/system/ui' || path.startsWith('/system/ui/')) {
+    return auth.isAdmin ? '/system/accounts' : '/system/ui';
+  }
   for (const [subRoute, menuTarget] of Object.entries(SUB_ROUTE_TO_MENU)) {
     if (path === subRoute || path.startsWith(`${subRoute}/`)) {
       return menuTarget;
@@ -290,6 +315,7 @@ watch(
 );
 
 onMounted(() => {
+  warmCommonRoutes();
   if (layoutEl.value) {
     layoutEl.value.style.setProperty('--rd-aside-width', asideWidth(collapsed.value));
     motionCtx = gsap.context(() => undefined, layoutEl.value);
@@ -299,6 +325,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  cancelIdlePrefetch?.();
   collapseTl?.kill();
   motionCtx?.revert();
 });
@@ -384,7 +411,9 @@ function onUserCommand(command: string) {
             v-else-if="searchOpen && searchQuery.trim() && !searchHits.length"
             class="search-dropdown"
           >
-            <p class="search-empty">没有匹配</p>
+            <p class="search-empty" :role="searchError ? 'alert' : undefined">
+              {{ searchError || '没有匹配' }}
+            </p>
           </div>
         </div>
         <div class="header-user">
@@ -422,8 +451,9 @@ function onUserCommand(command: string) {
         </div>
       </el-header>
       <el-main class="stage-main">
-        <RouterView />
-        <GlobalRelationsDialog />
+        <el-alert v-if="parameterLoadError" :title="parameterLoadError" type="error" :closable="false"><el-button @click="loadEffectiveParameters">重新读取业务参数</el-button></el-alert>
+        <RouterView v-else />
+        <GlobalRelationsDialog v-if="relationsOpen" />
       </el-main>
     </el-container>
   </div>

@@ -1,3 +1,4 @@
+import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import { CONTRACT_ITEM_REMAINING_QTY_SQL } from '../../lib/delivery-sql';
 import { opportunityStoredSnapshot } from '../../db/transaction/opportunity-audit';
 import { contractChildAudit } from '../../db/transaction/contract-audit';
@@ -600,6 +601,7 @@ export class ContractService {
       opportunityIds?: number[];
     },
   ) {
+    const fieldCheck = await prepareBusinessFields(this.db, 'contract.create', input);
     // Validate linked opportunities exist and are not closed.
     const uniqueOppIds = [...new Set(input.opportunityIds ?? [])];
     for (const oppId of uniqueOppIds) {
@@ -684,6 +686,7 @@ export class ContractService {
         [input.requestId, operationId],
       ),
     );
+    statements.push(fieldCheck.guard);
     let results: D1Result[];
     try {
       results = await runGuardedBatch(this.db, statements);
@@ -702,7 +705,7 @@ export class ContractService {
       throw error;
     }
     const id = Number(results[1]!.meta.last_row_id);
-    return this.get(id);
+    return { ...(await this.get(id)), fieldWarnings: fieldCheck.warnings };
   }
 
   private guardedContractAudit(
@@ -819,6 +822,7 @@ export class ContractService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
+    const fieldCheck = await prepareBusinessFields(this.db, 'contract.update', input, current);
     const terminal = current.status === 'completed' || current.status === 'cancelled';
     if (terminal) {
       throw new AppError(
@@ -891,8 +895,9 @@ export class ContractService {
         ),
       this.db.prepare(statement.sql).bind(...statement.params),
     ];
+    statements.push(fieldCheck.guard);
     await runGuardedBatch(this.db, statements);
-    return this.get(input.id);
+    return { ...(await this.get(input.id)), fieldWarnings: fieldCheck.warnings };
   }
 
   private async loadMutable(id: number, rowVersion: number): Promise<ContractRow> {
@@ -1528,6 +1533,11 @@ export class ContractService {
       );
     }
 
+    const fieldCheck = await prepareBusinessFields(
+      this.db,
+      'contract.sign',
+      toPublicContract(current),
+    );
     const items = await this.repo().items(current.id);
     if (current.amount_cents <= 0) {
       throw new AppError(
@@ -1728,7 +1738,7 @@ export class ContractService {
         causedByOperationId: operationId,
       },
     );
-    statements.push(...locks.statements);
+    statements.push(...locks.statements, fieldCheck.guard);
     try {
       await this.db.batch(statements);
     } catch (error) {
@@ -1753,7 +1763,7 @@ export class ContractService {
       }
       throw error;
     }
-    return this.get(input.id);
+    return { ...(await this.get(input.id)), fieldWarnings: fieldCheck.warnings };
   }
 
   async startPerformance(input: ServiceBase & { id: number; rowVersion: number }) {

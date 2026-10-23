@@ -53,11 +53,9 @@ export const createOrganizationRequestSchema = z.object({
   confirmSimilar: z.boolean().optional(),
 });
 
-export const patchOrganizationRequestSchema = createOrganizationRequestSchema
-  .partial()
-  .extend({
-    rowVersion: z.number().int().positive(),
-  });
+export const patchOrganizationRequestSchema = createOrganizationRequestSchema.partial().extend({
+  rowVersion: z.number().int().positive(),
+});
 
 export const moveOrganizationRequestSchema = z.object({
   parentId: z.number().int().positive().nullable(),
@@ -93,6 +91,7 @@ export const mergeOrganizationRequestSchema = z.object({
 export const overviewContactSchema = z.object({
   id: z.number().int().positive(),
   name: z.string(),
+  title: z.string().nullable(),
 });
 
 export const overviewOpportunitySchema = z.object({
@@ -124,6 +123,22 @@ export const overviewServiceCaseSchema = z.object({
   scheduledAt: z.string().nullable(),
 });
 
+export const overviewRfmSchema = z.object({
+  forbidden: z.boolean().optional(),
+  hasContract: z.boolean(),
+  lastSignDate: z.string().nullable(),
+  recencyDays: z.number().int().nullable(),
+  recent1YearCount: z.number().int(),
+  recent1YearAmountCents: z.number().int().nullable(),
+  totalCount: z.number().int(),
+  totalAmountCents: z.number().int().nullable(),
+  segment: z.string().nullable(),
+  segmentLabel: z.string().nullable(),
+  strategyAdvice: z.string().nullable(),
+  expiringAssetsCount: z.number().int().optional(),
+  outstandingCents: z.number().int().nullable().optional(),
+});
+
 function overviewBlock<T extends { id: number }>(itemSchema: z.ZodType<T>) {
   return z.object({
     items: z.array(itemSchema),
@@ -139,6 +154,7 @@ export const organizationOverviewSchema = z.object({
   contracts: overviewBlock(overviewContractSchema),
   assets: overviewBlock(overviewAssetSchema),
   serviceCases: overviewBlock(overviewServiceCaseSchema),
+  rfm: overviewRfmSchema.optional(),
 });
 
 export type OrganizationOverviewContact = z.infer<typeof overviewContactSchema>;
@@ -146,4 +162,5 @@ export type OrganizationOverviewOpportunity = z.infer<typeof overviewOpportunity
 export type OrganizationOverviewContract = z.infer<typeof overviewContractSchema>;
 export type OrganizationOverviewAsset = z.infer<typeof overviewAssetSchema>;
 export type OrganizationOverviewServiceCase = z.infer<typeof overviewServiceCaseSchema>;
+export type OrganizationOverviewRfm = z.infer<typeof overviewRfmSchema>;
 export type OrganizationOverview = z.infer<typeof organizationOverviewSchema>;

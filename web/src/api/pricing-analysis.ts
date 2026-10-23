@@ -2,6 +2,8 @@ import type { PricingAnalysisResult } from '@ruiding/shared';
 import { apiRequest, buildQuery } from './client';
 
 export interface PricingAnalysisRequestParams {
+  archiveScope?: 'active' | 'all';
+  contractStatus?: 'all' | 'signed' | 'performing' | 'completed';
   productId?: number;
   brand?: string;
   category?: string;

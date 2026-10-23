@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { useQueryClient } from '@tanstack/vue-query';
 import type {
   AuditLogPublic,
   AuditUndoPreview,
@@ -19,6 +20,7 @@ import { previewAuditUndo, executeAuditUndo } from '../api/foundation';
 import { ApiClientError } from '../api/client';
 import { parseContentLoadFailure } from '../lib/api-error';
 import { yuan } from '../utils/format';
+const queryClient = useQueryClient();
 
 const emit = defineEmits<{
   success: [result: AuditUndoResult];
@@ -164,6 +166,8 @@ async function submitUndo() {
   try {
     undoResult.value = await executeAuditUndo(undoSourceId.value, undoAttempt.value);
     undoAttempt.value = null;
+    await queryClient.cancelQueries();
+    void queryClient.invalidateQueries();
     emit('success', undoResult.value);
   } catch (error) {
     undoError.value = parseContentLoadFailure(

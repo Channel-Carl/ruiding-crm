@@ -10,7 +10,12 @@ import {
   STAKEHOLDER_ATTITUDES,
   STAKEHOLDER_ROLES,
 } from '../enums/sales';
-import { businessDateSchema, nonNegativeCentsSchema, positiveCentsSchema, rowVersionSchema } from './common';
+import {
+  businessDateSchema,
+  nonNegativeCentsSchema,
+  positiveCentsSchema,
+  rowVersionSchema,
+} from './common';
 
 export const opportunityStageSchema = z.enum(OPPORTUNITY_STAGES);
 export const opportunityOutcomeSchema = z.enum(OPPORTUNITY_OUTCOMES);
@@ -218,6 +223,9 @@ export const reopenOpportunityRequestSchema = z.object({
   rowVersion: rowVersionSchema,
   reason: z.string().min(1).max(500),
   title: z.string().min(1).max(200).optional(),
+  expectedCloseDate: businessDateSchema.nullable().optional(),
+  nextActionSummary: z.string().max(1000).nullable().optional(),
+  nextActionDueDate: businessDateSchema.nullable().optional(),
 });
 
 export const archiveOpportunityRequestSchema = z.object({

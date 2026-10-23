@@ -794,7 +794,7 @@ describe('trusted audit evidence', () => {
     const trigger = rows.results.find((r) => r.action === 'cron.trigger')!;
     const triggerOperation = JSON.parse(trigger.after_json)._audit.operationId;
     const starts = rows.results.filter((r) => r.action === 'job_run.start');
-    expect(starts).toHaveLength(6);
+    expect(starts).toHaveLength(7); // Includes the existing equipment maintenance reminder job.
     for (const start of starts) {
       const meta = JSON.parse(start.after_json)._audit;
       expect(meta.actor).toEqual({ kind: 'account', accountId: root.id });
@@ -825,7 +825,7 @@ describe('trusted audit evidence', () => {
       )
         .bind(runAt)
         .first<{ n: number }>())!.n,
-    ).toBe(6);
+    ).toBe(starts.length);
   });
 
   it('keeps service creation, linked devices, automatic task and part evidence atomic', async () => {

@@ -106,6 +106,10 @@ const forbiddenEmpty = ref(false);
 const notFound = ref(false);
 
 const editTitle = ref('');
+const editPaymentTerms = ref('');
+const editDeliveryRequirement = ref('');
+const editAcceptanceRequirement = ref('');
+
 const editAmountYuan = ref('');
 const editActualAmountYuan = ref('');
 const buyerOrgId = ref(0);
@@ -190,6 +194,10 @@ function syncFromDetail() {
   if (!detail.value) return;
   endUserSelection.invalidate();
   editTitle.value = detail.value.title;
+  editPaymentTerms.value = detail.value.paymentTerms ?? '';
+  editDeliveryRequirement.value = detail.value.deliveryRequirement ?? '';
+  editAcceptanceRequirement.value = detail.value.acceptanceRequirement ?? '';
+
   editAmountYuan.value = detail.value.amountCents ? String(detail.value.amountCents / 100) : '';
   editActualAmountYuan.value = String(detail.value.actualAmountCents / 100);
   const buyer = detail.value.parties.find((p) => p.role === 'buyer');
@@ -523,6 +531,10 @@ async function persistDraft() {
     }
     detail.value = await patchContract(detail.value!.id, {
       title: editTitle.value.trim() || '未命名合同',
+      paymentTerms: editPaymentTerms.value.trim() || null,
+      deliveryRequirement: editDeliveryRequirement.value.trim() || null,
+      acceptanceRequirement: editAcceptanceRequirement.value.trim() || null,
+
       ...(canViewAmount.value
         ? {
             amountCents: editAmountYuan.value.trim()
@@ -1172,6 +1184,18 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                     <div v-else class="static-field static-field--read-only amount-field">
                       {{ yuan(detail.actualAmountCents) }} 元
                     </div>
+                  </el-form-item>
+                  <el-form-item label="付款条款" class="span-2">
+                    <el-input v-if="isEditable" v-model="editPaymentTerms" type="textarea" :rows="2" maxlength="2000" />
+                    <div v-else class="static-field static-field--read-only">{{ detail.paymentTerms || '未填写' }}</div>
+                  </el-form-item>
+                  <el-form-item label="交付要求" class="span-2">
+                    <el-input v-if="isEditable" v-model="editDeliveryRequirement" type="textarea" :rows="2" maxlength="2000" />
+                    <div v-else class="static-field static-field--read-only">{{ detail.deliveryRequirement || '未填写' }}</div>
+                  </el-form-item>
+                  <el-form-item label="验收要求" class="span-2">
+                    <el-input v-if="isEditable" v-model="editAcceptanceRequirement" type="textarea" :rows="2" maxlength="2000" />
+                    <div v-else class="static-field static-field--read-only">{{ detail.acceptanceRequirement || '未填写' }}</div>
                   </el-form-item>
                   <el-form-item label="币种" class="span-2">
                     <div class="static-field static-field--currency">人民币（CNY）</div>

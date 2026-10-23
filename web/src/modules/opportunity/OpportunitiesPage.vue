@@ -10,7 +10,11 @@ import { createOpp, listOpps, oppStats } from '../../api/opportunity';
 import { listAccountOptions, type AccountOption } from '../../api/auth';
 import { getContact } from '../../api/contact';
 import { getOrg, searchOrgs } from '../../api/organization';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import {
+  contentEmptyDescription,
+  formatApiError,
+  parseContentLoadFailure,
+} from '../../lib/api-error';
 import { beijingToday } from '../../lib/beijing-time';
 import { yuan as formatYuan } from '../../utils/format';
 import { useAuthStore } from '../../stores/auth';
@@ -42,6 +46,8 @@ const form = ref({
   customSourceLabel: '',
   amountYuan: '',
   expectedCloseDate: '',
+  nextActionSummary: '',
+  nextActionDueDate: '',
 });
 
 const SOURCE_FILTER_OPTIONS: Array<{ label: string; value: string }> = [
@@ -144,10 +150,7 @@ watch([listResult, page], () => {
   }
 });
 
-const {
-  data: stats,
-  isError: statsIsError,
-} = useQuery({
+const { data: stats, isError: statsIsError } = useQuery({
   queryKey: ['opportunities', 'stats'],
   queryFn: ({ signal }) => oppStats(signal),
 });
@@ -360,6 +363,8 @@ async function onCreate() {
       ...sourcePayload(form.value.sourceChoice, form.value.customSourceLabel),
       amountCents: yuanToCents(form.value.amountYuan),
       expectedCloseDate: form.value.expectedCloseDate || null,
+      nextActionSummary: form.value.nextActionSummary.trim() || null,
+      nextActionDueDate: form.value.nextActionDueDate || null,
     });
     editorOpen.value = false;
     await invalidateOpportunities();
@@ -402,11 +407,7 @@ async function onCreate() {
         <strong class="kpi-value">{{ card.value }}</strong>
         <div class="kpi-foot">
           <span class="kpi-sub">{{ card.sub }}</span>
-          <span
-            v-if="card.delta !== null"
-            class="kpi-delta"
-            :class="deltaTone(card.delta)"
-          >
+          <span v-if="card.delta !== null" class="kpi-delta" :class="deltaTone(card.delta)">
             环比 {{ formatDelta(card.delta) }}
           </span>
         </div>
@@ -595,7 +596,7 @@ async function onCreate() {
                 </el-link>
               </template>
             </el-table-column>
-          <RelatedQueryColumn entity-type="opportunity" />
+            <RelatedQueryColumn entity-type="opportunity" />
           </el-table>
           <div class="pager">
             <el-pagination
@@ -673,6 +674,18 @@ async function onCreate() {
             value-format="YYYY-MM-DD"
             placeholder="选择日期（可空）"
             popper-class="rd-date-popper"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="下一步行动">
+          <el-input v-model="form.nextActionSummary" maxlength="500" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="下一步日期">
+          <el-date-picker
+            v-model="form.nextActionDueDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            clearable
             style="width: 100%"
           />
         </el-form-item>

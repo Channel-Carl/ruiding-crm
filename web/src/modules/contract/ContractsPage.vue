@@ -84,6 +84,9 @@ const orgFilterLabel = ref('');
 const editorOpen = ref(false);
 const form = ref({
   title: '',
+  paymentTerms: '',
+  deliveryRequirement: '',
+  acceptanceRequirement: '',
   amountCentsYuan: '',
   actualAmountCentsYuan: '',
   buyerOrgId: 0,
@@ -487,6 +490,10 @@ async function onCreate() {
 
     let created = await createContract({
       title: form.value.title.trim() || undefined,
+      paymentTerms: form.value.paymentTerms.trim() || null,
+      deliveryRequirement: form.value.deliveryRequirement.trim() || null,
+      acceptanceRequirement: form.value.acceptanceRequirement.trim() || null,
+
       ...(canViewAmount.value ? { amountCents } : {}),
       ...(canViewActualAmount.value ? { actualAmountCents } : {}),
       opportunityIds,
@@ -560,6 +567,9 @@ function openCreate() {
   endUserSelection.invalidate();
   form.value = {
     title: '',
+    paymentTerms: '',
+    deliveryRequirement: '',
+    acceptanceRequirement: '',
     amountCentsYuan: '',
     actualAmountCentsYuan: '',
     buyerOrgId: 0,
@@ -996,6 +1006,12 @@ function openDetail(row: ContractPublic) {
               placeholder="可空；不填则与合同总金额一致"
             />
           </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-item"><label>付款条款</label><el-input v-model="form.paymentTerms" type="textarea" :rows="2" maxlength="2000" /></div>
+          <div class="form-item"><label>交付要求</label><el-input v-model="form.deliveryRequirement" type="textarea" :rows="2" maxlength="2000" /></div>
+          <div class="form-item"><label>验收要求</label><el-input v-model="form.acceptanceRequirement" type="textarea" :rows="2" maxlength="2000" /></div>
         </div>
 
         <template v-if="canViewAmount">

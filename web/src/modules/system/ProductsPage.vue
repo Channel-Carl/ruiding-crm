@@ -453,6 +453,17 @@ async function openDetail(row: ProductPublic) {
           <el-table-column prop="unit" label="单位" width="70">
             <template #default="{ row }">{{ row.unit || '-' }}</template>
           </el-table-column>
+          <el-table-column label="签约表现" min-width="140">
+            <template #default="{ row }">
+              <div v-if="row.salesMetrics && row.salesMetrics.contractCount > 0" class="product-sales-cell">
+                <span class="product-sales-qty">已签 <strong>{{ row.salesMetrics.totalSoldQuantity }}</strong> {{ row.unit || '件' }}</span>
+                <span v-if="row.salesMetrics.avgPriceCents" class="product-sales-price">
+                  均价 ¥{{ Math.round(row.salesMetrics.avgPriceCents / 100).toLocaleString() }}
+                </span>
+              </div>
+              <span v-else style="color: var(--rd-muted); font-size: 13px;">暂无成交</span>
+            </template>
+          </el-table-column>
           <el-table-column label="状态" width="80">
             <template #default="{ row }">
               <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
@@ -646,6 +657,46 @@ async function openDetail(row: ProductPublic) {
       </el-descriptions>
       <ProductMaintenanceConfig v-if="detail" :key="detail.id" :product-id="detail.id" />
 
+      <div v-if="detail && detail.salesMetrics" style="margin-top: 16px">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px">
+          <h4 style="margin: 0; font-size: 14px; font-weight: 600">签约表现与价格看板</h4>
+          <el-button
+            v-if="canViewContractAmount"
+            type="primary"
+            size="small"
+            plain
+            @click="goToPricingAnalysis(detail.id)"
+          >
+            深入定价与采购成本分析 &gt;
+          </el-button>
+        </div>
+        <el-descriptions :column="3" border size="small">
+          <el-descriptions-item label="累计签约销量">
+            <strong>{{ detail.salesMetrics.totalSoldQuantity }}</strong> {{ detail.unit || '件' }}
+            <span style="color: var(--rd-muted); font-size: 12px; margin-left: 4px;">({{ detail.salesMetrics.contractCount }} 份合同)</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="历史成交均价">
+            <span v-if="detail.salesMetrics.avgPriceCents">¥{{ Math.round(detail.salesMetrics.avgPriceCents / 100).toLocaleString() }}</span>
+            <span v-else style="color: var(--rd-muted)">-</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="最近签约日">
+            {{ detail.salesMetrics.lastSoldDate || '暂无成交' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="成交价格区间" :span="2">
+            <span v-if="detail.salesMetrics.minPriceCents && detail.salesMetrics.maxPriceCents">
+              ¥{{ Math.round(detail.salesMetrics.minPriceCents / 100).toLocaleString() }} ~ ¥{{ Math.round(detail.salesMetrics.maxPriceCents / 100).toLocaleString() }}
+            </span>
+            <span v-else style="color: var(--rd-muted)">-</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="累计签约总额">
+            <span v-if="detail.salesMetrics.totalSalesCents">
+              ¥{{ Math.round(detail.salesMetrics.totalSalesCents / 100).toLocaleString() }}
+            </span>
+            <span v-else style="color: var(--rd-muted)">-</span>
+          </el-descriptions-item>
+        </el-descriptions>
+      </div>
+
       <div v-if="detail && detail.suppliers && detail.suppliers.length > 0" style="margin-top: 16px">
         <h4 style="margin: 0 0 8px; font-size: 14px; font-weight: 600">供货渠道与代理名录</h4>
         <el-table :data="detail.suppliers" size="small" border>
@@ -821,5 +872,25 @@ async function openDetail(row: ProductPublic) {
   display: flex;
   gap: 10px;
   margin-top: 4px;
+}
+.product-sales-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.product-sales-qty {
+  font-size: 13px;
+  color: var(--rd-text);
+}
+
+.product-sales-qty strong {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.product-sales-price {
+  font-size: 12px;
+  color: var(--rd-muted);
 }
 </style>

@@ -119,6 +119,13 @@ export const procurementCostItemSchema = z.object({
 export type ProcurementCostItem = z.infer<typeof procurementCostItemSchema>;
 
 export const procurementCostAnalysisResultSchema = z.object({
+  sampleInfo: z
+    .object({
+      minimumSampleSize: z.number().int().positive(),
+      observedSampleSize: z.number().int().nonnegative(),
+      sufficient: z.boolean(),
+    })
+    .optional(),
   summary: procurementCostSummarySchema,
   trend: z.array(procurementCostTrendPointSchema),
   scatterPoints: z.array(procurementCostScatterPointSchema),

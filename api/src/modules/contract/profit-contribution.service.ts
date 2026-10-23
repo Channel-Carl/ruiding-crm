@@ -5,11 +5,14 @@ import {
   type ContributionRow,
   type ProfitContribution,
   type ProfitContributionQuery,
+  type BusinessParameterSnapshot,
 } from '@ruiding/shared';
 import { ProfitContributionRepository } from '../../db/repositories/profit-contribution.repository';
 import { AppError } from '../../lib/errors';
 import { sumProfitAmounts } from '../../lib/profit-math';
 import { ContractMarginService } from './contract-margin.service';
+import { contributionPeriods } from '../../lib/contribution-periods';
+import { readBusinessParameters } from '../system/business-parameters.service';
 
 interface Group {
   row: ContributionRow;
@@ -51,18 +54,53 @@ function generateMonthRange(startMonth: string, endMonth: string): string[] {
   return result;
 }
 
+function groupKey(
+  dimension: ProfitContributionQuery['dimension'],
+  product: { id: number; brand: string; brand_normalized: string } | undefined,
+  missingBrand: string,
+): string {
+  const brandKey = product?.brand_normalized ?? `unlinked:${missingBrand.trim().toLowerCase()}`;
+  return dimension === 'brand'
+    ? `brand:${brandKey}`
+    : product
+      ? `product:${product.id}`
+      : `unlinked:${brandKey}`;
+}
+
 export class ProfitContributionService {
   constructor(private readonly db: D1Database) {}
 
-  private async analyze(query: ProfitContributionQuery, access: Access) {
+  private async analyze(
+    query: ProfitContributionQuery,
+    access: Access,
+    targetGroupKey?: string,
+    parameters?: BusinessParameterSnapshot,
+  ) {
     const repo = new ProfitContributionRepository(this.db);
-    const [contracts, products, inventory, repairs] = await Promise.all([
+    const [candidates, products, inventory, repairs] = await Promise.all([
       repo.contracts(query.startMonth, query.endMonth),
       repo.products(),
       access.inventory ? repo.inventory() : Promise.resolve([]),
       access.repairs ? repo.repairs(query.startMonth, query.endMonth) : Promise.resolve([]),
     ]);
     const catalog = new Map(products.map((product) => [product.id, product]));
+    let contracts = candidates;
+    if (targetGroupKey) {
+      const items = await repo.groupItems(candidates.map((contract) => contract.id));
+      const related = new Set(
+        items
+          .filter(
+            (item) =>
+              groupKey(
+                query.dimension,
+                item.product_id === null ? undefined : catalog.get(item.product_id),
+                item.brand_snapshot,
+              ) === targetGroupKey,
+          )
+          .map((item) => item.contract_id),
+      );
+      contracts = candidates.filter((contract) => related.has(contract.id));
+    }
     const groups = new Map<string, Group>();
     const monthRange = generateMonthRange(query.startMonth, query.endMonth);
     const groupFor = (productId: number | null, missingBrand = '未关联产品') => {
@@ -70,13 +108,7 @@ export class ProfitContributionService {
       if (productId !== null && !product)
         throw new AppError('VALIDATION_ERROR', '产品关联已失效，请核对原始资料');
       const brand = product?.brand ?? missingBrand;
-      const brandKey = product?.brand_normalized ?? `unlinked:${brand.trim().toLowerCase()}`;
-      const key =
-        query.dimension === 'brand'
-          ? `brand:${brandKey}`
-          : product
-            ? `product:${product.id}`
-            : `unlinked:${brandKey}`;
+      const key = groupKey(query.dimension, product, missingBrand);
       let group = groups.get(key);
       if (!group) {
         const label =
@@ -127,54 +159,51 @@ export class ProfitContributionService {
     };
     const emptyContracts: number[] = [];
     const marginService = new ContractMarginService(this.db);
-    // 同月报限制 D1 并发；复用共同成本核算，不在看板复制采购算法。
-    for (let start = 0; start < contracts.length; start += 5) {
-      const batch = await Promise.all(
-        contracts.slice(start, start + 5).map(async (contract) => ({
-          contract,
-          result: await marginService.getBreakdown(contract.id),
-        })),
-      );
-      for (const { contract, result } of batch) {
-        if (!result.items.length) emptyContracts.push(contract.id);
-        const seenProducts = new Set<number>();
-        for (const item of result.items) {
-          const group = groupFor(item.product_id, item.brand_snapshot);
-          const sales = sum([Number(BigInt(item.unit_price_cents) * BigInt(item.quantity))]);
-          const costOwner = item.product_id !== null && !seenProducts.has(item.product_id);
-          const cost = item.product_id === null ? null : result.productCosts.get(item.product_id);
-          if (item.product_id !== null && cost === undefined)
-            throw new AppError('VALIDATION_ERROR', '商品缺少核算结果，请核对合同');
-          group.row.salesCents = sum([group.row.salesCents, sales]);
-          group.row.quantity += item.quantity;
-          group.contracts.add(contract.id);
-          if (cost === null || result.margin.status === 'pending') group.pending.add(contract.id);
-          if (result.margin.status === 'estimated') group.estimated.add(contract.id);
-          if (costOwner) {
-            group.row.procurementCostCents = sum([group.row.procurementCostCents!, cost ?? 0]);
-            seenProducts.add(item.product_id!);
-          }
-          const mKey = contract.month;
-          group.monthlySales.set(mKey, (group.monthlySales.get(mKey) ?? 0) + sales);
-          if (cost === null || result.margin.status === 'pending') {
-            group.monthlyPending.set(mKey, true);
-          }
-          if (costOwner) {
-            group.monthlyCost.set(mKey, (group.monthlyCost.get(mKey) ?? 0) + (cost ?? 0));
-          }
-          group.lines.push({
-            contractId: contract.id,
-            contractNo: contract.contract_no,
-            itemId: item.id,
-            productId: item.product_id,
-            label: `${item.brand_snapshot} ${item.model_snapshot}`,
-            quantity: item.quantity,
-            salesCents: sales,
-            productCostCents: costOwner ? cost! : null,
-            costOwner,
-            problems: result.margin.problems,
-          });
+    const breakdowns = await marginService.getBreakdowns(
+      contracts.map((contract) => contract.id),
+      parameters,
+    );
+    for (const contract of contracts) {
+      const result = breakdowns.get(contract.id)!;
+
+      if (!result.items.length) emptyContracts.push(contract.id);
+      const seenProducts = new Set<number>();
+      for (const item of result.items) {
+        const group = groupFor(item.product_id, item.brand_snapshot);
+        const sales = sum([Number(BigInt(item.unit_price_cents) * BigInt(item.quantity))]);
+        const costOwner = item.product_id !== null && !seenProducts.has(item.product_id);
+        const cost = item.product_id === null ? null : result.productCosts.get(item.product_id);
+        if (item.product_id !== null && cost === undefined)
+          throw new AppError('VALIDATION_ERROR', '商品缺少核算结果，请核对合同');
+        group.row.salesCents = sum([group.row.salesCents, sales]);
+        group.row.quantity += item.quantity;
+        group.contracts.add(contract.id);
+        if (cost === null || result.margin.status === 'pending') group.pending.add(contract.id);
+        if (result.margin.status === 'estimated') group.estimated.add(contract.id);
+        if (costOwner) {
+          group.row.procurementCostCents = sum([group.row.procurementCostCents!, cost ?? 0]);
+          seenProducts.add(item.product_id!);
         }
+        const mKey = contract.month;
+        group.monthlySales.set(mKey, (group.monthlySales.get(mKey) ?? 0) + sales);
+        if (cost === null || result.margin.status === 'pending') {
+          group.monthlyPending.set(mKey, true);
+        }
+        if (costOwner) {
+          group.monthlyCost.set(mKey, (group.monthlyCost.get(mKey) ?? 0) + (cost ?? 0));
+        }
+        group.lines.push({
+          contractId: contract.id,
+          contractNo: contract.contract_no,
+          itemId: item.id,
+          productId: item.product_id,
+          label: `${item.brand_snapshot} ${item.model_snapshot}`,
+          quantity: item.quantity,
+          salesCents: sales,
+          productCostCents: costOwner ? cost! : null,
+          costOwner,
+          problems: result.margin.problems,
+        });
       }
     }
     for (const stock of inventory) {
@@ -261,7 +290,9 @@ export class ProfitContributionService {
     query: ProfitContributionQuery,
     access: Access = { inventory: true, repairs: true },
   ): Promise<ProfitContribution> {
-    const { selected, emptyContracts } = await this.analyze(query, access);
+    const parameters = await readBusinessParameters(this.db);
+    const { values } = parameters;
+    const { selected, emptyContracts } = await this.analyze(query, access, undefined, parameters);
     const groups = selected.map((group) => group.row);
     const ids = new Set(selected.flatMap((group) => [...group.contracts]));
     const pending = new Set(selected.flatMap((group) => [...group.pending]));
@@ -380,6 +411,20 @@ export class ProfitContributionService {
         report.summary.repeatRepairAssetCount =
           null;
     }
+    const granularity =
+      query.granularity ?? (values['display.granularity'] as 'month' | 'quarter' | 'year');
+    report.summary.monthly = contributionPeriods(report.summary.monthly, granularity);
+    const thresholdPct = values['analysis.low_margin_percent'] as number | null;
+    for (const row of groups) {
+      row.monthly = contributionPeriods(row.monthly, granularity);
+      row.lowMarginRisk = {
+        thresholdPct,
+        belowThreshold:
+          thresholdPct === null || row.marginRatePct === null
+            ? null
+            : row.marginRatePct < thresholdPct,
+      };
+    }
     return report;
   }
 
@@ -387,7 +432,7 @@ export class ProfitContributionService {
     query: ProfitContributionQuery,
     access: Access = { inventory: true, repairs: true },
   ): Promise<ContributionDetails> {
-    const { selected } = await this.analyze(query, access);
+    const { selected } = await this.analyze(query, access, query.groupKey);
     const group = selected.find((item) => item.row.key === query.groupKey);
     if (!group) throw new AppError('NOT_FOUND', '该分组已不存在，请刷新看板');
     return {

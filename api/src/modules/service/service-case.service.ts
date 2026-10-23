@@ -1,3 +1,4 @@
+import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import { assetStoredSnapshot, assetHistoryAudit } from '../../db/transaction/asset-audit';
 import { taskStoredSnapshot, TASK_AUDIT_COLUMNS } from '../../db/transaction/work-audit';
 import {
@@ -416,6 +417,7 @@ export class ServiceCaseService {
       isOnline?: boolean | null;
     },
   ) {
+    const fieldCheck = await prepareBusinessFields(this.db, 'service.create', input);
     const assetIds = [...new Set(input.assetIds?.length ? input.assetIds : [input.assetId!])];
     await this.assertAssets(assetIds);
     const assetId = assetIds[0]!;
@@ -537,6 +539,7 @@ export class ServiceCaseService {
       rowSource: { sql: 'FROM task t WHERE t.id = last_insert_rowid()', params: [] },
     });
     statements.push(this.db.prepare(taskAudit.sql).bind(...taskAudit.params));
+    statements.push(fieldCheck.guard);
     let results: D1Result[];
     try {
       results = await runGuardedBatch(this.db, statements);
@@ -555,7 +558,11 @@ export class ServiceCaseService {
     }
     const id = Number(results[1]!.meta.last_row_id);
     const warnings = await this.schedulingWarnings(owner, input.scheduledAt ?? null);
-    return { ...(await this.get(id)), schedulingWarnings: warnings.length ? warnings : undefined };
+    return {
+      ...(await this.get(id)),
+      schedulingWarnings: warnings.length ? warnings : undefined,
+      fieldWarnings: fieldCheck.warnings,
+    };
   }
 
   async patch(
@@ -579,6 +586,7 @@ export class ServiceCaseService {
   ) {
     const current = await this.loadMutable(input.id, input.rowVersion);
     this.assertEditable(current);
+    const fieldCheck = await prepareBusinessFields(this.db, 'service.update', input, current);
     const update = this.db
       .prepare(
         `UPDATE service_case SET
@@ -635,7 +643,11 @@ export class ServiceCaseService {
         params: [input.id],
       },
     });
-    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
+    await runGuardedBatch(this.db, [
+      update,
+      this.db.prepare(audit.sql).bind(...audit.params),
+      fieldCheck.guard,
+    ]);
     const nextOwner = input.ownerAccountId ?? current.owner_account_id;
     const nextScheduled =
       input.scheduledAt === undefined ? current.scheduled_at : input.scheduledAt;
@@ -643,6 +655,7 @@ export class ServiceCaseService {
     return {
       ...(await this.get(input.id)),
       schedulingWarnings: warnings.length ? warnings : undefined,
+      fieldWarnings: fieldCheck.warnings,
     };
   }
 
@@ -985,6 +998,8 @@ export class ServiceCaseService {
       rowVersion: number;
       subject: string;
       problemDescription: string;
+      reportedByContactId?: number | null;
+      scheduledAt?: string | null;
     },
   ) {
     const current = await this.loadMutable(input.id, input.rowVersion);
@@ -1109,6 +1124,7 @@ export class ServiceCaseService {
   ) {
     const current = await this.loadMutable(input.serviceCaseId, input.rowVersion);
     this.assertEditable(current);
+    const fieldCheck = await prepareBusinessFields(this.db, 'service.action', input);
     const operationId = crypto.randomUUID();
     const parent = guardedAuditStatement({
       accountId: input.actor.id,
@@ -1209,8 +1225,9 @@ export class ServiceCaseService {
       });
       statements.push(this.db.prepare(task.sql).bind(...task.params));
     }
+    statements.push(fieldCheck.guard);
     await runGuardedBatch(this.db, statements);
-    return this.listActions(input.serviceCaseId);
+    return { ...(await this.listActions(input.serviceCaseId)), fieldWarnings: fieldCheck.warnings };
   }
 
   async voidAction(input: ServiceBase & { actionId: number; rowVersion: number; reason: string }) {

@@ -26,7 +26,7 @@ import {
   type MonthlyProfit,
 } from '@ruiding/shared';
 import { getMonthlyProfit, saveMonthlyExpense } from '@/api/monthly-profit';
-import { yuan } from '@/utils/format';
+import { yuan, formatDisplayedAmount, amountUnit } from '@/utils/format';
 import { useAuthStore } from '@/stores/auth';
 import MonthlyProfitTrend from './components/MonthlyProfitTrend.vue';
 import MonthlyProfitComposition from './components/MonthlyProfitComposition.vue';
@@ -145,7 +145,7 @@ const metrics = computed(() => {
       changeText: !change
         ? '暂无可比数据'
         : change.percent === null
-          ? `${difference > 0 ? '+' : ''}${yuan(difference)} 元`
+          ? `${difference > 0 ? '+' : ''}${formatDisplayedAmount(difference)} ${amountUnit()}`
           : `${change.percent > 0 ? '+' : ''}${change.percent.toFixed(1)}%`,
     };
   });
@@ -162,7 +162,7 @@ function expenseShare(key: ExpenseKey) {
     : (value / total) * 100;
 }
 function displayAmount(value: number | null | undefined) {
-  return value === null || value === undefined ? '—' : yuan(value);
+  return value === null || value === undefined ? '—' : formatDisplayedAmount(value);
 }
 
 async function load() {
@@ -282,7 +282,7 @@ async function save(status: MonthlyExpenseInput['status']) {
           <div class="metric-content">
             <span class="metric-label">{{ metric.label }}</span>
             <strong :class="{ loss: metric.value !== null && metric.value < 0 }"
-              >{{ displayAmount(metric.value) }}<small> 元</small></strong
+              >{{ displayAmount(metric.value) }}<small>{{ amountUnit() }}</small></strong
             >
             <p class="metric-change">
               <span>较上月</span>
@@ -309,7 +309,7 @@ async function save(status: MonthlyExpenseInput['status']) {
       <el-alert
         v-if="report.summary.pendingCostCount"
         class="pending-notice"
-        :title="`${report.summary.pendingCostCount} 份合同成本待核对，已核算部分毛利 ${yuan(report.summary.knownMarginCents)} 元；全月毛利及经营利润暂不出数。`"
+        :title="`${report.summary.pendingCostCount} 份合同成本待核对，已核算部分毛利 ${formatDisplayedAmount(report.summary.knownMarginCents)} ${amountUnit()}；全月毛利及经营利润暂不出数。`"
         type="warning"
         :closable="false"
         show-icon
@@ -361,14 +361,13 @@ async function save(status: MonthlyExpenseInput['status']) {
                     report.expense?.[field.key] === null ||
                     report.expense?.[field.key] === undefined
                       ? '待补'
-                      : yuan(report.expense[field.key]!)
+                      : formatDisplayedAmount(report.expense[field.key]!)
                   }}<small
                     v-if="
                       report.expense?.[field.key] !== null &&
                       report.expense?.[field.key] !== undefined
                     "
-                  >
-                    元</small
+                  >{{ amountUnit() }}</small
                   ></strong
                 >
                 <div class="expense-track" aria-hidden="true">
@@ -432,19 +431,19 @@ async function save(status: MonthlyExpenseInput['status']) {
             ><template #default="{ row }">{{ row.buyerName ?? '—' }}</template></el-table-column
           >
           <el-table-column prop="recognitionMonth" label="合同号月份" width="125" />
-          <el-table-column label="实际合同额（元）" min-width="145" align="right"
+          <el-table-column :label="`实际合同额（${amountUnit()}）`" min-width="145" align="right"
             ><template #default="{ row }"
-              ><span class="table-amount">{{ yuan(row.actualAmountCents) }}</span></template
+              ><span class="table-amount">{{ formatDisplayedAmount(row.actualAmountCents) }}</span></template
             ></el-table-column
           >
-          <el-table-column label="采购成本（元）" min-width="135" align="right"
+          <el-table-column :label="`采购成本（${amountUnit()}）`" min-width="135" align="right"
             ><template #default="{ row }"
               ><span class="table-amount">{{
                 displayAmount(row.procurementCostCents)
               }}</span></template
             ></el-table-column
           >
-          <el-table-column label="毛利（元）" min-width="115" align="right"
+          <el-table-column :label="`毛利（${amountUnit()}）`" min-width="115" align="right"
             ><template #default="{ row }"
               ><span
                 class="table-amount"

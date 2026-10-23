@@ -10,6 +10,7 @@ export type RequestOperationContext = {
   ipHash: string;
   now: string;
   operationId: string;
+  fieldWarnings?: string[];
 };
 
 export async function requestOperationContext(

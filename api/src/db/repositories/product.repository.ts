@@ -1,4 +1,4 @@
-import { normalizeProductPart } from '@ruiding/shared';
+import { normalizeProductPart, type ProductSalesMetrics } from '@ruiding/shared';
 import { escapeLike } from '../../lib/query';
 
 export type ProductRow = {
@@ -30,6 +30,7 @@ export type ProductRow = {
     supplier_product_code: string | null;
     remark: string | null;
   }>;
+  sales_metrics?: ProductSalesMetrics | null;
 };
 
 const PRODUCT_SORT: Record<string, string> = {
@@ -42,6 +43,67 @@ const PRODUCT_SORT: Record<string, string> = {
 
 export class ProductRepository {
   constructor(private readonly db: D1Database) {}
+
+  async attachSalesMetrics(rows: ProductRow[], hasAmountAccess: boolean): Promise<void> {
+    if (rows.length === 0) return;
+    const ids = rows.map((r) => r.id);
+    const placeholders = ids.map(() => '?').join(',');
+    const statsRows = await this.db
+      .prepare(
+        `SELECT
+           ci.product_id,
+           COUNT(DISTINCT c.id) AS contract_count,
+           COALESCE(SUM(ci.quantity), 0) AS total_sold_quantity,
+           COALESCE(SUM(ci.amount_cents), 0) AS total_sales_cents,
+           COALESCE(ROUND(AVG(ci.unit_price_cents)), 0) AS avg_price_cents,
+           MIN(ci.unit_price_cents) AS min_price_cents,
+           MAX(ci.unit_price_cents) AS max_price_cents,
+           MAX(c.sign_date) AS last_sold_date
+         FROM contract_item ci
+         JOIN contract c ON c.id = ci.contract_id
+         WHERE ci.product_id IN (${placeholders})
+           AND c.archived_at IS NULL
+           AND c.status IN ('signed', 'performing', 'completed')
+           AND ci.unit_price_cents > 0
+         GROUP BY ci.product_id`,
+      )
+      .bind(...ids)
+      .all<{
+        product_id: number;
+        contract_count: number;
+        total_sold_quantity: number;
+        total_sales_cents: number;
+        avg_price_cents: number;
+        min_price_cents: number;
+        max_price_cents: number;
+        last_sold_date: string | null;
+      }>();
+
+    const statsMap = new Map<number, ProductSalesMetrics>();
+    for (const item of statsRows.results) {
+      statsMap.set(item.product_id, {
+        contractCount: item.contract_count,
+        totalSoldQuantity: item.total_sold_quantity,
+        totalSalesCents: hasAmountAccess ? item.total_sales_cents : null,
+        avgPriceCents: hasAmountAccess ? item.avg_price_cents : null,
+        minPriceCents: hasAmountAccess ? item.min_price_cents : null,
+        maxPriceCents: hasAmountAccess ? item.max_price_cents : null,
+        lastSoldDate: item.last_sold_date,
+      });
+    }
+
+    for (const row of rows) {
+      row.sales_metrics = statsMap.get(row.id) ?? {
+        contractCount: 0,
+        totalSoldQuantity: 0,
+        totalSalesCents: hasAmountAccess ? 0 : null,
+        avgPriceCents: hasAmountAccess ? null : null,
+        minPriceCents: hasAmountAccess ? null : null,
+        maxPriceCents: hasAmountAccess ? null : null,
+        lastSoldDate: null,
+      };
+    }
+  }
 
   private async attachSuppliers(rows: ProductRow[]): Promise<void> {
     if (rows.length === 0) return;

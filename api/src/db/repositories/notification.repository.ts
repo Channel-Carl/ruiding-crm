@@ -438,10 +438,21 @@ export class NotificationRepository {
   }
 
   async resolveById(id: number, resolvedAt: string, reason?: string): Promise<boolean> {
+    const row = await this.findById(id);
+    if (!row) return false;
+    if (row.resolved_at !== null) {
+      const latest = await this.db
+        .prepare(
+          `SELECT action FROM audit_log WHERE entity_type='notification' AND entity_id=? AND action IN ('notification.resolve','notification.recalculate_resolve') ORDER BY id DESC LIMIT 1`,
+        )
+        .bind(id)
+        .first<{ action: string }>();
+      if (latest?.action !== 'notification.recalculate_resolve') return false;
+    }
     return (
       (await this.mutate(
-        'id = ? AND resolved_at IS NULL',
-        [id],
+        'id=? AND resolved_at IS ?',
+        [id, row.resolved_at],
         'resolved_at',
         resolvedAt,
         'notification.resolve',
@@ -466,11 +477,39 @@ export class NotificationRepository {
     );
   }
 
-  /** Reactivate the same round after a deliberate pause; preserve the user's read state. */
+  async resolveAfterRecalculation(id: number, resolvedAt: string): Promise<boolean> {
+    return (
+      (await this.mutate(
+        'id=? AND resolved_at IS NULL',
+        [id],
+        'resolved_at',
+        resolvedAt,
+        'notification.recalculate_resolve',
+        '提醒条件或接收范围已变化',
+      )) > 0
+    );
+  }
+
+  /** Only the latest processing action may reopen an automatically retired event. */
+  async reopenAfterRecalculation(recipientAccountId: number, dedupKey: string): Promise<number> {
+    return this.mutate(
+      `recipient_account_id=? AND dedup_key=? AND resolved_at IS NOT NULL
+      AND (SELECT a.action FROM audit_log a WHERE a.entity_type='notification' AND a.entity_id=notification.id AND a.action IN ('notification.resolve','notification.recalculate_resolve') ORDER BY a.id DESC LIMIT 1)='notification.recalculate_resolve'`,
+      [recipientAccountId, dedupKey],
+      'resolved_at',
+      null,
+      'notification.reopen',
+    );
+  }
+
+  /** Existing maintenance pause/resume behavior; keep the read state. */
   async reopenMaintenance(recipientAccountId: number, dedupKey: string): Promise<number> {
     return this.mutate(
       "recipient_account_id=? AND dedup_key=? AND type='maintenance_due' AND resolved_at IS NOT NULL",
-      [recipientAccountId, dedupKey], 'resolved_at', null, 'notification.reopen',
+      [recipientAccountId, dedupKey],
+      'resolved_at',
+      null,
+      'notification.reopen',
     );
   }
 

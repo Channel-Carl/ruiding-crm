@@ -1,5 +1,5 @@
 import type { MonthlyExpenseInput } from '@ruiding/shared';
-import { CONTRACT_RECOGNITION_MONTH_SQL } from '../../lib/profit-math';
+import { contractNumberMonthRange } from '../../lib/contract-month-range';
 import { AppError } from '../../lib/errors';
 import { guardedAuditStatement } from '../transaction/audit-and-settings';
 import { runGuardedBatch } from '../transaction/guarded-batch';
@@ -35,17 +35,18 @@ export class MonthlyProfitRepository {
   }
 
   async contracts(startMonth: string, endMonth: string) {
+    const range = contractNumberMonthRange(startMonth, endMonth);
     const rows = await this.db
       .prepare(
         `
       SELECT c.id, c.contract_no, c.title
       FROM contract c
       WHERE c.status IN ('signed', 'performing', 'completed')
-        AND (${CONTRACT_RECOGNITION_MONTH_SQL}) BETWEEN ? AND ?
+        AND c.contract_no BETWEEN ? AND ?
       ORDER BY c.contract_no DESC, c.id DESC
     `,
       )
-      .bind(startMonth, endMonth)
+      .bind(range.start, range.end)
       .all<{ id: number; contract_no: string; title: string }>();
     return rows.results;
   }

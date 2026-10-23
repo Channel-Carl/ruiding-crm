@@ -49,6 +49,7 @@ async function api<T>(
 }
 
 async function loginAdmin(page: Page) {
+  await ensureBootstrap(page);
   await login(page, ADMIN.username, ADMIN.password);
 }
 
@@ -147,7 +148,6 @@ async function seedWorld(page: Page): Promise<{
 test('3D-1/2/5: draft preserves explicit amounts, reports mismatches, then signs after correction', async ({
   page,
 }) => {
-  await ensureBootstrap(page);
   await loginAdmin(page);
   const world = await seedWorld(page);
 
@@ -309,12 +309,20 @@ test('3D-6: signing saves locally added product lines before the status transiti
   await expect(page.getByRole('heading', { name: '产品明细' })).toBeVisible();
   // 明细行只能从产品库选：打开选择弹窗并挑中本轮的仪器产品。
   await page.getByRole('button', { name: '从产品库添加产品' }).click();
-  const picker = page.getByRole('dialog').filter({ hasText: '从产品库选择' });
-  await picker.getByPlaceholder('搜索品牌/型号/名称').fill(world.instrumentBrand);
-  await picker.locator('.el-table__body tbody tr').first().click();
-  const productInputs = page.locator('#contract-products input');
-  await productInputs.nth(0).fill('2');
-  await productInputs.nth(1).fill('1500');
+  const picker = page.getByRole('dialog', { name: '从产品库选择', exact: true });
+  await picker.getByRole('combobox').fill(world.instrumentBrand);
+  await page
+    .getByRole('option')
+    .filter({ hasText: world.instrumentBrand })
+    .filter({ hasText: world.instrumentModel })
+    .click();
+  await expect(picker).toBeHidden();
+  const productRow = page
+    .locator('#contract-products')
+    .getByRole('row')
+    .filter({ hasText: world.instrumentModel });
+  await productRow.getByRole('spinbutton').fill('2');
+  await productRow.getByRole('textbox').fill('1500');
 
   await page.getByRole('button', { name: '签署' }).click();
   await page.getByRole('dialog').last().getByRole('button', { name: '确认签署' }).click();

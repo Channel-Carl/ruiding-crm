@@ -1,3 +1,4 @@
+import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import { opportunityStoredSnapshot } from '../../db/transaction/opportunity-audit';
 import {
   isBackwardStageMove,
@@ -481,6 +482,7 @@ export class OpportunityService {
       remark?: string | null;
     },
   ) {
+    const fieldCheck = await prepareBusinessFields(this.db, 'opportunity.create', input);
     const organizationUnitId = input.organizationUnitId ?? (await firstOrganizationUnitId(this.db));
     const title = defaultText(input.title, '未命名销售机会');
     const source = input.source ?? 'other';
@@ -580,7 +582,7 @@ export class OpportunityService {
       VALUES ((SELECT entity_id FROM audit_log WHERE id = last_insert_rowid() AND action = 'opportunity.create'), NULL, ?, ?, ?)`,
       )
       .bind(stage, input.actor.id, input.now);
-    const results = await this.db.batch([
+    const results = await runGuardedBatch(this.db, [
       insert,
       this.db.prepare(createAudit.sql).bind(...createAudit.params),
       historyInsert,
@@ -592,9 +594,10 @@ export class OpportunityService {
         'r.id = last_insert_rowid() AND changes()=1',
         [],
       ),
+      fieldCheck.guard,
     ]);
     const id = Number(results[0]!.meta.last_row_id);
-    return this.get(id, input.now);
+    return { ...(await this.get(id, input.now)), fieldWarnings: fieldCheck.warnings };
   }
 
   async patch(
@@ -631,6 +634,7 @@ export class OpportunityService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
+    const fieldCheck = await prepareBusinessFields(this.db, 'opportunity.update', input, current);
     const terminal = current.status !== 'open';
     const coreFieldsTouched =
       input.organizationUnitId !== undefined ||
@@ -837,8 +841,12 @@ export class OpportunityService {
         params: [input.id],
       },
     });
-    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
-    return this.get(input.id, input.now);
+    await runGuardedBatch(this.db, [
+      update,
+      this.db.prepare(audit.sql).bind(...audit.params),
+      fieldCheck.guard,
+    ]);
+    return { ...(await this.get(input.id, input.now)), fieldWarnings: fieldCheck.warnings };
   }
 
   private relationAudit(
@@ -1145,7 +1153,15 @@ export class OpportunityService {
   }
 
   async reopen(
-    input: ServiceBase & { id: number; rowVersion: number; reason: string; title?: string },
+    input: ServiceBase & {
+      id: number;
+      rowVersion: number;
+      reason: string;
+      title?: string;
+      expectedCloseDate?: string | null;
+      nextActionSummary?: string | null;
+      nextActionDueDate?: string | null;
+    },
   ) {
     const original = await this.repo().findById(input.id);
     if (!original) {
@@ -1160,6 +1176,7 @@ export class OpportunityService {
         '只有已成交或已丢单的销售机会可以重新开启后续机会。请刷新后查看当前状态。',
       );
     }
+    const fieldCheck = await prepareBusinessFields(this.db, 'opportunity.create', input);
     const newTitle = (input.title ?? `${original.title}（后续机会）`).trim();
     const insertNew = this.db
       .prepare(
@@ -1167,8 +1184,8 @@ export class OpportunityService {
            previous_opportunity_id, organization_unit_id, primary_contact_id, title,
            owner_account_id, status, stage, amount_cents, win_probability, parameter_influence,
            project_name, project_code, funding_source, source_label,
-           source, remark, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, 'open', 'lead', 0, 5, 'none', ?, ?, ?, ?, ?, NULL, ?, ?)`,
+           source, remark, created_at, updated_at, expected_close_date, next_action_summary, next_action_due_date
+         ) VALUES (?, ?, ?, ?, ?, 'open', 'lead', 0, 5, 'none', ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
       )
       .bind(
         original.id,
@@ -1183,6 +1200,9 @@ export class OpportunityService {
         original.source,
         input.now,
         input.now,
+        input.expectedCloseDate ?? null,
+        input.nextActionSummary?.trim() || null,
+        input.nextActionDueDate ?? null,
       );
     const audit = guardedAuditStatement({
       accountId: input.actor.id,
@@ -1222,9 +1242,10 @@ export class OpportunityService {
         'r.id=last_insert_rowid() AND changes()=1',
         [],
       ),
+      fieldCheck.guard,
     ]);
     const newId = Number(results[0]!.meta.last_row_id);
-    return this.get(newId, input.now);
+    return { ...(await this.get(newId, input.now)), fieldWarnings: fieldCheck.warnings };
   }
 
   async archive(

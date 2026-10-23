@@ -15,6 +15,18 @@ export const productSupplierItemSchema = z.object({
 
 export type ProductSupplierItem = z.infer<typeof productSupplierItemSchema>;
 
+export const productSalesMetricsSchema = z.object({
+  contractCount: z.number().int().nonnegative(),
+  totalSoldQuantity: z.number().int().nonnegative(),
+  totalSalesCents: z.number().int().nonnegative().nullable().optional(),
+  avgPriceCents: z.number().int().nonnegative().nullable().optional(),
+  minPriceCents: z.number().int().nonnegative().nullable().optional(),
+  maxPriceCents: z.number().int().nonnegative().nullable().optional(),
+  lastSoldDate: z.string().nullable().optional(),
+});
+
+export type ProductSalesMetrics = z.infer<typeof productSalesMetricsSchema>;
+
 export const productPublicSchema = z.object({
   id: z.number().int().positive(),
   brand: z.string(),
@@ -29,6 +41,7 @@ export const productPublicSchema = z.object({
   supplierId: z.number().int().positive().nullable().optional(),
   supplierName: z.string().nullable().optional(),
   suppliers: z.array(productSupplierItemSchema).default([]),
+  salesMetrics: productSalesMetricsSchema.nullable().optional(),
   isActive: z.boolean(),
   rowVersion: z.number().int().positive(),
   createdAt: z.string(),

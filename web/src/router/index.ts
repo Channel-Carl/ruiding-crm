@@ -1,6 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import type { AccountPublic } from '@ruiding/shared';
 import { useAuthStore } from '../stores/auth';
+import { loadEffectiveParameters } from '../stores/business-parameters';
+import { prefetchRoute } from '../lib/prefetch';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -32,6 +34,22 @@ export const router = createRouter({
           path: '',
           name: 'home',
           component: () => import('../modules/foundation/FoundationHomePage.vue'),
+        },
+        {
+          path: 'system/ui',
+          name: 'ui-settings',
+          component: () => import('../modules/system/UiSettingsPage.vue'),
+        },
+        {
+          path: 'system/business-parameters',
+          name: 'business-parameters',
+          component: () => import('../modules/system/BusinessParametersPage.vue'),
+          meta: { admin: true },
+        },
+        {
+          path: 'business-risks',
+          name: 'business-risks',
+          component: () => import('../modules/system/BusinessRisksPage.vue'),
         },
         {
           path: 'system/accounts',
@@ -141,6 +159,12 @@ export const router = createRouter({
           meta: { module: 'monthly_profit' },
         },
         {
+          path: 'customer-rfm',
+          name: 'customer-rfm',
+          component: () => import('../modules/contract/CustomerRfmPage.vue'),
+          meta: { module: 'contract' },
+        },
+        {
           path: 'assets',
           name: 'assets',
           component: () => import('../modules/asset/AssetsPage.vue'),
@@ -243,11 +267,10 @@ export const router = createRouter({
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore();
+  // Rendering a public form must not wait on a private /auth/me request.
+  if (to.meta.public) return true;
   if (!auth.loaded) {
     await auth.hydrate();
-  }
-  if (to.meta.public) {
-    return true;
   }
   if (!auth.account) {
     return { path: '/login', query: { redirect: to.fullPath } };
@@ -271,5 +294,7 @@ router.beforeEach(async (to) => {
   ) {
     return { path: '/' };
   }
+  await loadEffectiveParameters();
+  prefetchRoute(router, to.path);
   return true;
 });

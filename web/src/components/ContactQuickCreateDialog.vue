@@ -30,6 +30,8 @@ const saving = ref(false);
 const errorMessage = ref('');
 const form = ref({
   name: '',
+  title: '',
+  wechat: '',
   phone: '',
   email: '',
   organizationUnitId: null as number | null,
@@ -44,6 +46,8 @@ const organizationSelection = createAutocompleteSelection(() => {
 function reset() {
   form.value = {
     name: props.initialName?.trim() || '',
+    title: '',
+    wechat: '',
     phone: '',
     email: '',
     organizationUnitId: props.defaultOrgId ?? null,
@@ -74,6 +78,8 @@ function onPickOrganization(item: { value: string; id: number }) {
 async function doCreate(confirmDuplicate = false) {
   return createContact({
     name: form.value.name.trim(),
+    title: form.value.title.trim() || null,
+    wechat: form.value.wechat.trim() || null,
     phone: form.value.phone.trim() || null,
     email: form.value.email.trim() || null,
     remark: form.value.remark.trim() || null,
@@ -170,6 +176,8 @@ async function onSubmit() {
           <el-input v-model="form.email" placeholder="业务邮箱" maxlength="100" />
         </el-form-item>
       </div>
+      <el-form-item label="职称"><el-input v-model="form.title" maxlength="100" /></el-form-item>
+      <el-form-item label="微信"><el-input v-model="form.wechat" maxlength="100" /></el-form-item>
       <el-form-item label="备注">
         <el-input
           v-model="form.remark"

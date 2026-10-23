@@ -10,11 +10,7 @@ import MotionReveal from '../../components/MotionReveal.vue';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
 
-const SYSTEM_TABS = [
-  { label: '账号管理', path: '/system/accounts' },
-  { label: '操作记录', path: '/system/audit' },
-  { label: '归档中心', path: '/system/archive' },
-];
+import { SYSTEM_TABS } from './system-tabs';
 
 const route = useRoute();
 const router = useRouter();

@@ -14,6 +14,7 @@ import {
   SLICE04_INDEXES,
   SLICE04_TABLES,
   SUPPLY_CHAIN_TABLES,
+  MAINTENANCE_TABLES,
 } from '../fixtures/slice01-schema';
 
 interface TableInfoRow {
@@ -84,6 +85,7 @@ describe('slice 1 schema', () => {
       ...SLICE03_TABLES,
       ...SLICE04_TABLES,
       ...SUPPLY_CHAIN_TABLES,
+      ...MAINTENANCE_TABLES,
     ];
     expect(rows.results.map((row) => row.name).sort()).toEqual(expected.sort());
   });

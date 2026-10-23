@@ -4,7 +4,15 @@ import { getTableColumns } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import * as schema from '../../api/src/db/schema';
-import { SLICE01_TABLES, SLICE02_INDEXES, SLICE02_TABLES, SLICE03_TABLES, SLICE04_TABLES, SUPPLY_CHAIN_TABLES } from '../fixtures/slice01-schema';
+import {
+  SLICE01_TABLES,
+  SLICE02_INDEXES,
+  SLICE02_TABLES,
+  SLICE03_TABLES,
+  SLICE04_TABLES,
+  SUPPLY_CHAIN_TABLES,
+  MAINTENANCE_TABLES,
+} from '../fixtures/slice01-schema';
 
 interface TableInfoRow {
   name: string;
@@ -97,7 +105,10 @@ const SLICE02_COLUMNS: Record<string, string[]> = {
   ],
 };
 
-const SLICE02_FOREIGN_KEYS: Record<string, Array<{ table: string; from: string; to: string; on_delete: string }>> = {
+const SLICE02_FOREIGN_KEYS: Record<
+  string,
+  Array<{ table: string; from: string; to: string; on_delete: string }>
+> = {
   task: [
     { table: 'account', from: 'assignee_account_id', to: 'id', on_delete: 'RESTRICT' },
     { table: 'organization_unit', from: 'organization_unit_id', to: 'id', on_delete: 'RESTRICT' },
@@ -148,7 +159,14 @@ describe('slice-02 migration verification (2A01/2A03)', () => {
 
     const tables = await listTables(env.MIGRATION_FRESH);
     expect(tables.sort()).toEqual(
-      [...SLICE01_TABLES, ...SLICE02_TABLES, ...SLICE03_TABLES, ...SLICE04_TABLES, ...SUPPLY_CHAIN_TABLES].sort(),
+      [
+        ...SLICE01_TABLES,
+        ...SLICE02_TABLES,
+        ...SLICE03_TABLES,
+        ...SLICE04_TABLES,
+        ...SUPPLY_CHAIN_TABLES,
+        ...MAINTENANCE_TABLES,
+      ].sort(),
     );
 
     const indexes = await listIndexes(env.MIGRATION_FRESH);
@@ -216,7 +234,10 @@ describe('slice-02 schema conformance (2A02/2A03)', () => {
   it('matches physical-model column order for every new main table', async () => {
     for (const [tableName, expectedColumns] of Object.entries(SLICE02_COLUMNS)) {
       const info = await env.DB.prepare(`PRAGMA table_info(${tableName})`).all<TableInfoRow>();
-      expect(info.results.map((row) => row.name), tableName).toEqual(expectedColumns);
+      expect(
+        info.results.map((row) => row.name),
+        tableName,
+      ).toEqual(expectedColumns);
     }
   });
 
@@ -257,7 +278,9 @@ describe('slice-02 schema conformance (2A02/2A03)', () => {
       const config = getTableConfig(table as never);
       const drizzleIndexNames = config.indexes.map((index) => index.config.name).filter(Boolean);
       if (drizzleIndexNames.length > 0) {
-        const dbIndexes = await env.DB.prepare(`PRAGMA index_list(${tableName})`).all<IndexListRow>();
+        const dbIndexes = await env.DB.prepare(
+          `PRAGMA index_list(${tableName})`,
+        ).all<IndexListRow>();
         const dbIndexNames = dbIndexes.results.map((row) => row.name);
         for (const indexName of drizzleIndexNames) {
           expect(dbIndexNames, tableName).toContain(indexName);

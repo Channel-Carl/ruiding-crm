@@ -183,6 +183,8 @@ export const cancelServiceCaseRequestSchema = z.object({
 export const followUpServiceCaseRequestSchema = z.object({
   subject: z.string().min(1).max(200),
   problemDescription: z.string().min(1).max(10000),
+  reportedByContactId: z.number().int().positive().nullable().optional(),
+  scheduledAt: utcDateTimeSchema.nullable().optional(),
   rowVersion: rowVersionSchema,
 });
 

@@ -10,4 +10,5 @@ export interface ContractMargin {
   /** 合同号中的年月（20YY-MM），取消合同不计入。 */
   recognitionMonth: string | null;
   problems: string[];
+  lowMarginRisk?: { thresholdPct: number | null; belowThreshold: boolean | null };
 }

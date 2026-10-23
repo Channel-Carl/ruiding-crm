@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { formatAmount } from '../utils/format';
+import { amountUnit, displayPrecision, formatDisplayedAmount } from '../utils/format';
 
 const props = withDefaults(
   defineProps<{
@@ -16,7 +16,7 @@ const props = withDefaults(
     isCents: true,
     unit: '',
     symbol: '¥',
-    precision: 2,
+
     showSymbol: true,
     showZeroDecimal: true,
   },
@@ -34,7 +34,7 @@ const formatted = computed(() => {
   const isNegative = yuanValue < 0;
   const absValue = Math.abs(yuanValue);
 
-  const parts = formatAmount(absValue, { precision: props.precision }).split('.');
+  const parts = formatDisplayedAmount(absValue * 100, props.precision ?? displayPrecision()).split('.');
 
   return {
     isNegative,
@@ -50,7 +50,7 @@ const formatted = computed(() => {
     <span v-if="showSymbol && !formatted.isNull" class="rd-money__symbol" aria-hidden="true">{{ symbol }}</span>
     <span class="rd-money__integer">{{ formatted.integer }}</span>
     <span v-if="formatted.decimal" class="rd-money__decimal">.{{ formatted.decimal }}</span>
-    <span v-if="unit && !formatted.isNull" class="rd-money__unit">{{ unit }}</span>
+    <span v-if="!formatted.isNull" class="rd-money__unit">{{ unit || amountUnit() }}</span>
   </span>
 </template>
 

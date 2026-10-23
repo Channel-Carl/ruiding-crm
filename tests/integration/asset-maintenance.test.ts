@@ -149,12 +149,12 @@ async function loginUser(name: string) {
   );
   return userCookie;
 }
-async function cron(date: string) {
+async function cron(date: string, db = env.DB) {
   // Synthetic future schedules must not let the unrelated cleanup job expire test login sessions.
   await env.DB.prepare(
     "UPDATE session SET expires_at='2031-01-01T00:00:00.000Z',absolute_expires_at='2031-01-01T00:00:00.000Z'",
   ).run();
-  await dispatchCronJobs(env, Date.parse(`${date}T23:00:00Z`));
+  await dispatchCronJobs({ ...env, DB: db }, Date.parse(`${date}T23:00:00Z`));
 }
 
 async function product(maintenanceItems?: ProductMaintenanceItem[]) {
@@ -679,7 +679,21 @@ describe('optional per-device maintenance', () => {
     const other = await account('maintenance-other', true);
     const a = await asset('2030-01-31', owner);
     const p = await plan(a.id, { intervalMonths: 1 });
-    await cron('2030-01-28'); // Beijing Jan 29: exactly 30 days before Feb 28.
+    const queries: string[] = [];
+    const measuredDb = {
+      prepare(sql: string) {
+        queries.push(sql);
+        return env.DB.prepare(sql);
+      },
+      batch: (statements: D1PreparedStatement[]) => env.DB.batch(statements),
+    } as D1Database;
+    await cron('2030-01-28', measuredDb); // Beijing Jan 29: exactly 30 days before Feb 28.
+    // Plan reconciliation batches all recipients; it must not fetch the same plan per notice.
+    expect(queries.filter((sql) => sql.includes('WHERE p.id = ?'))).toHaveLength(0);
+    expect(queries.filter((sql) => sql.includes('WHERE p.id IN'))).toHaveLength(1);
+    expect(
+      queries.filter((sql) => sql.startsWith('SELECT kind FROM asset_maintenance_plan')),
+    ).toHaveLength(0);
     const notices = await env.DB.prepare(
       "SELECT * FROM notification WHERE type='maintenance_due' AND entity_id=?",
     )

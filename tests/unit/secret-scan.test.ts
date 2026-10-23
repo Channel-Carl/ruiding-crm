@@ -1,19 +1,9 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = process.cwd();
-const SKIP_DIRS = new Set([
-  '.git',
-  'node_modules',
-  '.pnpm-store',
-  '.wrangler',
-  'dist',
-  'coverage',
-  'playwright-report',
-  'test-results',
-  'drizzle',
-]);
 
 const SECRET_PATTERNS = [
   /CLOUDFLARE_API_TOKEN\s*=\s*['"][^'"]+['"]/,
@@ -22,28 +12,24 @@ const SECRET_PATTERNS = [
   /sk_live_[A-Za-z0-9]+/,
 ];
 
-function walk(dir: string, files: string[]): void {
-  for (const entry of readdirSync(dir)) {
-    if (SKIP_DIRS.has(entry) || entry.endsWith('.sqlite') || entry.endsWith('.sqlite3')) {
-      continue;
-    }
-    const full = path.join(dir, entry);
-    const stats = statSync(full);
-    if (stats.isDirectory()) {
-      walk(full, files);
-    } else if (stats.isFile()) {
-      files.push(full);
-    }
-  }
-}
-
 describe('repository secret scan', () => {
   it('does not commit secrets, real D1 ids, or customer-looking emails', () => {
-    const files: string[] = [];
-    walk(ROOT, files);
-    const tracked = files.filter((file) => !file.includes(`${path.sep}.generated-seed.sql`));
+    // Include new source files, while excluding ignored databases, backups and build artifacts.
+    const files = execFileSync(
+      'git',
+      ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024,
+      },
+    )
+      .split('\0')
+      .filter(Boolean)
+      .map((file) => path.join(ROOT, file))
+      .filter((file) => existsSync(file) && !file.includes(`${path.sep}.generated-seed.sql`));
 
-    for (const file of tracked) {
+    for (const file of files) {
       const relative = path.relative(ROOT, file);
       if (relative === path.join('wrangler.jsonc')) {
         const source = readFileSync(file, 'utf8');

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { getSetupStatus } from '../../api/auth';
 import { formatApiError } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
+import { prefetchRoute, prefetchWhenIdle } from '../../lib/prefetch';
 
 const router = useRouter();
 const route = useRoute();
@@ -12,6 +13,13 @@ const username = ref('');
 const password = ref('');
 const errorMessage = ref('');
 const loading = ref(false);
+let cancelPrefetch: (() => void) | undefined;
+function warmDestination() {
+  const destination = typeof route.query.redirect === 'string' ? route.query.redirect : '/';
+  // Code only: protected data is fetched after login and permission checks.
+  cancelPrefetch = prefetchWhenIdle(() => prefetchRoute(router, destination));
+}
+onUnmounted(() => cancelPrefetch?.());
 
 onMounted(async () => {
   const status = await getSetupStatus();
@@ -33,8 +41,7 @@ async function onSubmit() {
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/';
     await router.replace(redirect);
   } catch (error) {
-    errorMessage.value =
-      formatApiError(error, '登录失败');
+    errorMessage.value = formatApiError(error, '登录失败');
   } finally {
     loading.value = false;
   }
@@ -58,7 +65,7 @@ async function onSubmit() {
         >
       </div>
     </section>
-    <main class="login-entry">
+    <main class="login-entry" @focusin.once="warmDestination">
       <section class="auth-panel">
         <p class="auth-panel-mark">欢迎回来</p>
         <p class="auth-panel-line">登录瑞顶科研仪器销售作战台</p>

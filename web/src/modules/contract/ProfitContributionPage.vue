@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { effectiveParameters } from '../../stores/business-parameters';
+import { defaultReportRange } from '../../lib/report-defaults';
 import { computed, ref, watch } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
 import { useRoute } from 'vue-router';
 import { beijingToday, type ContributionRow } from '@ruiding/shared';
 import { getContributionDetails, getProfitContribution } from '@/api/profit-contribution';
-import { yuan } from '@/utils/format';
+import { yuan, formatDisplayedAmount, amountUnit } from '@/utils/format';
 import { useAuthStore } from '@/stores/auth';
 import ProfitContributionCharts from './components/ProfitContributionCharts.vue';
 import {
@@ -28,15 +30,16 @@ const dimension = ref<'brand' | 'product'>(
   route.query.dimension === 'product' ? 'product' : 'brand',
 );
 const year = ref(Number(today.slice(0, 4)));
-const period = ref<'year' | 'quarter' | 'month' | 'custom'>('year');
+const initialPeriod = String(effectiveParameters['display.default_period']);
+const period = ref<'year' | 'quarter' | 'month' | 'custom'>(initialPeriod === 'last12months' ? 'custom' : initialPeriod as 'year' | 'quarter' | 'month');
 const quarter = ref(Math.ceil(Number(today.slice(5, 7)) / 3));
 const month = ref(Number(today.slice(5, 7)));
-const customRange = ref<[string, string]>([`${year.value}-01`, today.slice(0, 7)]);
+const customRange = ref<[string, string]>(defaultReportRange().map(d=>d.slice(0,7)) as [string,string]);
 const includeAfterSales = ref(false);
 const search = ref('');
 const keyword = ref('');
 const page = ref(1);
-const pageSize = 20;
+const pageSize = Number(effectiveParameters['display.page_size']);
 
 // 当前在矩阵或表格中选中的品牌/单品 key
 const selectedKey = ref<string | null>(null);
@@ -78,12 +81,14 @@ const filters = computed(() => {
   }
 
   return {
+    granularity: effectiveParameters['display.granularity'] as 'month' | 'quarter' | 'year',
     dimension: dimension.value,
     startMonth,
     endMonth,
     includeAfterSales: includeAfterSales.value,
     q: keyword.value,
-    page: page.value,
+    // The API returns all groups for charts and sorting; table pagination is local.
+    page: 1,
     pageSize,
   };
 });
@@ -112,16 +117,11 @@ const details = useQuery({
 });
 
 type SortProp =
-  | 'salesCents'
-  | 'marginCents'
-  | 'marginRatePct'
-  | 'inventoryValueCents'
-  | 'repairCaseCount'
-  | null;
+  'salesCents' | 'marginCents' | 'marginRatePct' | 'inventoryValueCents' | 'repairCaseCount' | null;
 type SortOrder = 'ascending' | 'descending' | null;
 
-const sortProp = ref<SortProp>(null);
-const sortOrder = ref<SortOrder>(null);
+const sortProp = ref<SortProp>('salesCents');
+const sortOrder = ref<SortOrder>(effectiveParameters['display.sort_order'] as SortOrder);
 
 function handleSortChange({
   prop,
@@ -193,7 +193,7 @@ function searchGroups() {
   page.value = 1;
 }
 
-const display = (value: number | null) => (value === null ? '待核对' : yuan(value));
+const display = (value: number | null) => (value === null ? '待核对' : formatDisplayedAmount(value));
 const periodLabel = computed(() => {
   if (period.value === 'custom') {
     return `${customRange.value?.[0] ?? ''} 至 ${customRange.value?.[1] ?? ''}`;
@@ -210,7 +210,11 @@ const afterSalesPending = computed(
 );
 
 // --- Sparkline 迷你走势波形计算 ---
-function generateSparkline(values: number[], width = 160, height = 36): { line: string; area: string } {
+function generateSparkline(
+  values: number[],
+  width = 160,
+  height = 36,
+): { line: string; area: string } {
   if (!values.length) return { line: '', area: '' };
   const min = Math.min(0, ...values);
   const max = Math.max(1, ...values);
@@ -298,7 +302,8 @@ function exportDetailCsv() {
     ...rows.map((row) => {
       const rateStr = row.marginRatePct !== null ? row.marginRatePct.toFixed(1) : '';
       const marginStr = row.marginCents !== null ? (row.marginCents / 100).toFixed(2) : '';
-      const invStr = row.inventoryValueCents !== null ? (row.inventoryValueCents / 100).toFixed(2) : '';
+      const invStr =
+        row.inventoryValueCents !== null ? (row.inventoryValueCents / 100).toFixed(2) : '';
       return [
         `"${row.label.replace(/"/g, '""')}"`,
         (row.salesCents / 100).toFixed(2),
@@ -356,7 +361,12 @@ function exportDetailCsv() {
         </el-radio-group>
 
         <div class="period-controls">
-          <el-select v-if="period !== 'custom'" v-model="year" class="year-select" aria-label="年份">
+          <el-select
+            v-if="period !== 'custom'"
+            v-model="year"
+            class="year-select"
+            aria-label="年份"
+          >
             <el-option v-for="y in [2024, 2025, 2026, 2027]" :key="y" :label="`${y}`" :value="y" />
           </el-select>
 
@@ -367,10 +377,20 @@ function exportDetailCsv() {
             <el-option label="自定义" value="custom" />
           </el-select>
 
-          <el-select v-if="period === 'quarter'" v-model="quarter" class="sub-period-select" aria-label="季度">
+          <el-select
+            v-if="period === 'quarter'"
+            v-model="quarter"
+            class="sub-period-select"
+            aria-label="季度"
+          >
             <el-option v-for="n in 4" :key="n" :label="`第 ${n} 季度`" :value="n" />
           </el-select>
-          <el-select v-if="period === 'month'" v-model="month" class="sub-period-select" aria-label="月份">
+          <el-select
+            v-if="period === 'month'"
+            v-model="month"
+            class="sub-period-select"
+            aria-label="月份"
+          >
             <el-option v-for="n in 12" :key="n" :label="`${n} 月`" :value="n" />
           </el-select>
 
@@ -440,14 +460,29 @@ function exportDetailCsv() {
             <div class="kpi-info">
               <div class="kpi-header-line">
                 <span class="kpi-title">成交金额</span>
-                <span class="kpi-badge" :class="report.summary.salesYoYPct && report.summary.salesYoYPct > 0 ? 'up' : 'down'">
-                  <el-icon v-if="report.summary.salesYoYPct && report.summary.salesYoYPct > 0"><TopRight /></el-icon>
-                  <el-icon v-else-if="report.summary.salesYoYPct && report.summary.salesYoYPct < 0"><BottomRight /></el-icon>
-                  {{ report.summary.salesYoYPct !== null && report.summary.salesYoYPct !== undefined ? `${report.summary.salesYoYPct > 0 ? '+' : ''}${report.summary.salesYoYPct.toFixed(1)}%` : '-' }}
+                <span
+                  class="kpi-badge"
+                  :class="
+                    report.summary.salesYoYPct && report.summary.salesYoYPct > 0 ? 'up' : 'down'
+                  "
+                >
+                  <el-icon v-if="report.summary.salesYoYPct && report.summary.salesYoYPct > 0"
+                    ><TopRight
+                  /></el-icon>
+                  <el-icon v-else-if="report.summary.salesYoYPct && report.summary.salesYoYPct < 0"
+                    ><BottomRight
+                  /></el-icon>
+                  {{
+                    report.summary.salesYoYPct !== null && report.summary.salesYoYPct !== undefined
+                      ? `${report.summary.salesYoYPct > 0 ? '+' : ''}${report.summary.salesYoYPct.toFixed(1)}%`
+                      : '-'
+                  }}
                   <small>较上年同期</small>
                 </span>
               </div>
-              <strong class="kpi-number">{{ yuan(report.summary.salesCents) }}<small>元</small></strong>
+              <strong class="kpi-number"
+                >{{ formatDisplayedAmount(report.summary.salesCents) }}<small>{{ amountUnit() }}</small></strong
+              >
               <p class="kpi-desc">{{ report.summary.contractCount }} 份合同</p>
             </div>
           </div>
@@ -460,7 +495,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="salesSpark.area" :d="salesSpark.area" fill="url(#spark-blue-grad)" />
-              <path v-if="salesSpark.line" :d="salesSpark.line" fill="none" stroke="#1769e0" stroke-width="2" />
+              <path
+                v-if="salesSpark.line"
+                :d="salesSpark.line"
+                fill="none"
+                stroke="#1769e0"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -476,13 +517,19 @@ function exportDetailCsv() {
                 <span class="kpi-title">销售毛利</span>
                 <span class="kpi-badge neutral">- <small>较上年同期</small></span>
               </div>
-              <strong class="kpi-number" :class="{ loss: report.summary.marginCents !== null && report.summary.marginCents < 0 }">
-                {{ display(report.summary.marginCents) }}<small v-if="report.summary.marginCents !== null">元</small>
+              <strong
+                class="kpi-number"
+                :class="{
+                  loss: report.summary.marginCents !== null && report.summary.marginCents < 0,
+                }"
+              >
+                {{ display(report.summary.marginCents)
+                }}<small v-if="report.summary.marginCents !== null">{{ amountUnit() }}</small>
               </strong>
               <p class="kpi-desc">
                 {{
                   report.summary.pendingContractCount
-                    ? `已知毛利 ${yuan(report.summary.knownMarginCents)} 元`
+                    ? `已知毛利 ${formatDisplayedAmount(report.summary.knownMarginCents)} ${amountUnit()}`
                     : '已扣采购及进货费用'
                 }}
               </p>
@@ -497,7 +544,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="marginSpark.area" :d="marginSpark.area" fill="url(#spark-green-grad)" />
-              <path v-if="marginSpark.line" :d="marginSpark.line" fill="none" stroke="#10ad6a" stroke-width="2" />
+              <path
+                v-if="marginSpark.line"
+                :d="marginSpark.line"
+                fill="none"
+                stroke="#10ad6a"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -534,7 +587,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="rateSpark.area" :d="rateSpark.area" fill="url(#spark-orange-grad)" />
-              <path v-if="rateSpark.line" :d="rateSpark.line" fill="none" stroke="#fa8c16" stroke-width="2" />
+              <path
+                v-if="rateSpark.line"
+                :d="rateSpark.line"
+                fill="none"
+                stroke="#fa8c16"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -555,7 +614,7 @@ function exportDetailCsv() {
                   report.visibility.inventory
                     ? display(report.summary.inventoryValueCents)
                     : '无查看权限'
-                }}<small v-if="report.summary.inventoryValueCents !== null">元</small>
+                }}<small v-if="report.summary.inventoryValueCents !== null">{{ amountUnit() }}</small>
               </strong>
               <p class="kpi-desc">
                 {{
@@ -576,8 +635,18 @@ function exportDetailCsv() {
                   <stop offset="100%" stop-color="#722ed1" stop-opacity="0.0" />
                 </linearGradient>
               </defs>
-              <path v-if="inventorySpark.area" :d="inventorySpark.area" fill="url(#spark-purple-grad)" />
-              <path v-if="inventorySpark.line" :d="inventorySpark.line" fill="none" stroke="#722ed1" stroke-width="2" />
+              <path
+                v-if="inventorySpark.area"
+                :d="inventorySpark.area"
+                fill="url(#spark-purple-grad)"
+              />
+              <path
+                v-if="inventorySpark.line"
+                :d="inventorySpark.line"
+                fill="none"
+                stroke="#722ed1"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -591,10 +660,25 @@ function exportDetailCsv() {
             <div class="kpi-info">
               <div class="kpi-header-line">
                 <span class="kpi-title">期间维修工单</span>
-                <span class="kpi-badge" :class="report.summary.repairYoYPct && report.summary.repairYoYPct < 0 ? 'down' : 'up'">
-                  <el-icon v-if="report.summary.repairYoYPct && report.summary.repairYoYPct < 0"><BottomRight /></el-icon>
-                  <el-icon v-else-if="report.summary.repairYoYPct && report.summary.repairYoYPct > 0"><TopRight /></el-icon>
-                  {{ report.summary.repairYoYPct !== null && report.summary.repairYoYPct !== undefined ? `${report.summary.repairYoYPct > 0 ? '+' : ''}${report.summary.repairYoYPct.toFixed(1)}%` : '-50.0%' }}
+                <span
+                  class="kpi-badge"
+                  :class="
+                    report.summary.repairYoYPct && report.summary.repairYoYPct < 0 ? 'down' : 'up'
+                  "
+                >
+                  <el-icon v-if="report.summary.repairYoYPct && report.summary.repairYoYPct < 0"
+                    ><BottomRight
+                  /></el-icon>
+                  <el-icon
+                    v-else-if="report.summary.repairYoYPct && report.summary.repairYoYPct > 0"
+                    ><TopRight
+                  /></el-icon>
+                  {{
+                    report.summary.repairYoYPct !== null &&
+                    report.summary.repairYoYPct !== undefined
+                      ? `${report.summary.repairYoYPct > 0 ? '+' : ''}${report.summary.repairYoYPct.toFixed(1)}%`
+                      : '-50.0%'
+                  }}
                   <small>较上年同期</small>
                 </span>
               </div>
@@ -620,7 +704,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="repairsSpark.area" :d="repairsSpark.area" fill="url(#spark-cyan-grad)" />
-              <path v-if="repairsSpark.line" :d="repairsSpark.line" fill="none" stroke="#13c2c2" stroke-width="2" />
+              <path
+                v-if="repairsSpark.line"
+                :d="repairsSpark.line"
+                fill="none"
+                stroke="#13c2c2"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -705,38 +795,37 @@ function exportDetailCsv() {
 
           <el-table-column
             prop="salesCents"
-            label="成交额（元）"
+            :label="`成交额（${amountUnit()}）`"
             min-width="135"
             align="right"
             sortable="custom"
           >
             <template #default="{ row }">
-              <span class="num-cell">{{ yuan(row.salesCents) }}</span>
+              <span class="num-cell">{{ formatDisplayedAmount(row.salesCents) }}</span>
             </template>
           </el-table-column>
 
           <el-table-column
             prop="marginCents"
-            label="销售毛利（元）"
+            :label="`销售毛利（${amountUnit()}）`"
             min-width="140"
             align="right"
             sortable="custom"
           >
             <template #default="{ row }">
-              <span class="num-cell" :class="{ loss: row.marginCents !== null && row.marginCents < 0 }">
+              <span
+                class="num-cell"
+                :class="{ loss: row.marginCents !== null && row.marginCents < 0 }"
+              >
                 {{ display(row.marginCents) }}
               </span>
             </template>
           </el-table-column>
 
           <!-- 毛利率与进度柱 -->
-          <el-table-column
-            prop="marginRatePct"
-            label="毛利率"
-            min-width="145"
-            sortable="custom"
-          >
+          <el-table-column prop="marginRatePct" label="毛利率" min-width="145" sortable="custom">
             <template #default="{ row }">
+              <el-tag v-if="row.lowMarginRisk?.belowThreshold === true" type="warning" size="small">低于 {{ row.lowMarginRisk.thresholdPct }}%</el-tag>
               <div class="progress-cell">
                 <span class="progress-text">
                   {{ row.marginRatePct === null ? '—' : `${row.marginRatePct.toFixed(1)}%` }}
@@ -756,7 +845,7 @@ function exportDetailCsv() {
           <el-table-column
             v-if="report.visibility.inventory"
             prop="inventoryValueCents"
-            label="当前库存估值 (元)"
+            :label="`当前库存估值 （${amountUnit()}）`"
             min-width="155"
             align="right"
             sortable="custom"
@@ -778,12 +867,16 @@ function exportDetailCsv() {
           <el-table-column label="操作" width="100" fixed="right" align="center">
             <template #default="{ row }">
               <div class="table-actions">
-                <el-button link type="primary" size="small" @click="openDetail(row)">查看</el-button>
+                <el-button link type="primary" size="small" @click="openDetail(row)"
+                  >查看</el-button
+                >
                 <el-dropdown trigger="click">
                   <el-button link type="info" size="small" class="more-btn">···</el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
-                      <el-dropdown-item @click="handleChartSelect(row)">在图表中聚焦</el-dropdown-item>
+                      <el-dropdown-item @click="handleChartSelect(row)"
+                        >在图表中聚焦</el-dropdown-item
+                      >
                       <el-dropdown-item @click="openDetail(row)">合同明细</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -854,10 +947,10 @@ function exportDetailCsv() {
           </el-table-column>
           <el-table-column label="产品" min-width="145" prop="label" />
           <el-table-column label="数量" width="65" align="right" prop="quantity" />
-          <el-table-column label="成交额 (元)" width="125" align="right">
-            <template #default="{ row }">{{ yuan(row.salesCents) }}</template>
+          <el-table-column :label="`成交额 （${amountUnit()}）`" width="125" align="right">
+            <template #default="{ row }">{{ formatDisplayedAmount(row.salesCents) }}</template>
           </el-table-column>
-          <el-table-column label="产品成本 (元)" width="150" align="right">
+          <el-table-column :label="`产品成本 （${amountUnit()}）`" width="150" align="right">
             <template #default="{ row }">
               <template v-if="row.costOwner">{{ display(row.productCostCents) }}</template>
               <span v-else class="cell-sub-note">

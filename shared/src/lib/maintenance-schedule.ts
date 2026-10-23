@@ -11,6 +11,7 @@ export function maintenanceSchedule(
     deferredUntil: string | null;
   },
   today: string,
+  reminderDays = 30,
 ) {
   const nextDueDate =
     input.warrantyStartDate && input.intervalMonths !== null
@@ -23,7 +24,7 @@ export function maintenanceSchedule(
     !input.enabled ||
     input.followupStatus === 'not_needed' ||
     (input.followupStatus === 'deferred' && (!input.deferredUntil || input.deferredUntil > today));
-  const horizon = new Date(Date.parse(`${today}T00:00:00Z`) + 30 * 86400000)
+  const horizon = new Date(Date.parse(`${today}T00:00:00Z`) + reminderDays * 86400000)
     .toISOString()
     .slice(0, 10);
   const status = !nextDueDate

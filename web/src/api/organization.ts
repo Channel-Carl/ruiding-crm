@@ -31,8 +31,8 @@ export function prefetchOrgChildren(ids: number[]): void {
   }
 }
 
-export async function getOrgOverview(id: number) {
-  return apiRequest<OrganizationOverview>(`/api/v1/organization-units/${id}/overview`);
+export async function getOrgOverview(id: number, signal?: AbortSignal) {
+  return apiRequest<OrganizationOverview>(`/api/v1/organization-units/${id}/overview`, { signal });
 }
 
 export async function listOrgRoots(includeArchived = false) {
@@ -55,18 +55,19 @@ export async function listOrgChildren(id: number, includeArchived = false) {
   return pending;
 }
 
-export async function searchOrgs(params: Record<string, string | undefined>) {
+export async function searchOrgs(params: Record<string, string | undefined>, signal?: AbortSignal) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value) search.set(key, value);
   }
   const query = search.toString();
-  return apiRequest<{ items: OrganizationUnitPublic[]; page: { nextCursor: string | null; limit: number } }>(
-    `/api/v1/organization-units/search${query ? `?${query}` : ''}`,
-  );
+  return apiRequest<{
+    items: OrganizationUnitPublic[];
+    page: { nextCursor: string | null; limit: number };
+  }>(`/api/v1/organization-units/search${query ? `?${query}` : ''}`, { signal });
 }
 
-export async function getOrg(id: number) {
+export async function getOrg(id: number, signal?: AbortSignal) {
   return apiRequest<
     OrganizationUnitPublic & {
       aliases: Array<{ id: number; alias: string }>;
@@ -74,7 +75,7 @@ export async function getOrg(id: number) {
       children: OrganizationUnitPublic[];
       ancestors: OrganizationUnitPublic[];
     }
-  >(`/api/v1/organization-units/${id}`);
+  >(`/api/v1/organization-units/${id}`, { signal });
 }
 
 export async function createOrg(input: Record<string, unknown>) {
@@ -146,4 +147,3 @@ export async function putOrgTopics(id: number, topicIds: number[], rowVersion: n
     body: JSON.stringify({ topicIds, rowVersion }),
   });
 }
-

@@ -60,6 +60,15 @@ export class AssetMaintenanceRepository {
     return this.db.prepare(`${SELECT} WHERE p.id = ?`).bind(id).first<MaintenancePlanRow>();
   }
 
+  async findMany(ids: number[]) {
+    if (!ids.length) return new Map<number, MaintenancePlanRow>();
+    const rows = await this.db
+      .prepare(`${SELECT} WHERE p.id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify([...new Set(ids)]))
+      .all<MaintenancePlanRow>();
+    return new Map(rows.results.map((row) => [row.id, row]));
+  }
+
   async scan(afterId: number, limit: number, assetId?: number) {
     const rows = await this.db
       .prepare(

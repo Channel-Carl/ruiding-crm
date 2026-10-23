@@ -35,6 +35,7 @@ export function toPublicProduct(row: ProductRow) {
       supplierProductCode: s.supplier_product_code,
       remark: s.remark,
     })),
+    salesMetrics: row.sales_metrics ?? null,
     isActive: row.is_active === 1,
     rowVersion: row.row_version,
     createdAt: row.created_at,
@@ -55,9 +56,11 @@ export class ProductService {
     sort: string;
     page: number;
     pageSize: number;
+    hasAmountAccess?: boolean;
   }) {
     const offset = (input.page - 1) * input.pageSize;
-    const { rows, total } = await new ProductRepository(this.db).list({
+    const repo = new ProductRepository(this.db);
+    const { rows, total } = await repo.list({
       q: input.q,
       brand: input.brand,
       category: input.category,
@@ -68,6 +71,7 @@ export class ProductService {
       limit: input.pageSize,
       offset,
     });
+    await repo.attachSalesMetrics(rows, Boolean(input.hasAmountAccess));
     return {
       items: rows.map(toPublicProduct),
       page: input.page,
@@ -76,11 +80,13 @@ export class ProductService {
     };
   }
 
-  async get(id: number) {
-    const row = await new ProductRepository(this.db).findById(id);
+  async get(id: number, hasAmountAccess = false) {
+    const repo = new ProductRepository(this.db);
+    const row = await repo.findById(id);
     if (!row) {
       throw new AppError('NOT_FOUND', '找不到这个产品。请返回列表刷新后再打开。');
     }
+    await repo.attachSalesMetrics([row], hasAmountAccess);
     return toPublicProduct(row);
   }
 

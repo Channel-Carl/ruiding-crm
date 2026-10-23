@@ -15,7 +15,7 @@ import { parseJson } from '../../lib/parse-json';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { queryFlag, queryInt } from '../../lib/query';
-import { requireAuth, requireModule } from '../../middleware/session';
+import { loadContractFieldAccess, requireAuth, requireModule } from '../../middleware/session';
 import { AppError } from '../../lib/errors';
 import { ProductService } from './product.service';
 import { ResearchTopicService } from './topic.service';
@@ -54,6 +54,11 @@ catalogRoutes.get('/products', requireAuth, async (c) => {
   const sort = c.req.query('sort') ?? 'brand';
   const supplierIdStr = c.req.query('supplierId');
   const supplierId = supplierIdStr ? queryInt(supplierIdStr, 0, 1, 100000000) : undefined;
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const access = await loadContractFieldAccess(c.env.DB, {
+    id: actor.id,
+    isAdmin: actor.is_admin,
+  });
   const data = await new ProductService(c.env.DB).list({
     q: c.req.query('q')?.trim() || undefined,
     brand: c.req.query('brand')?.trim() || undefined,
@@ -64,12 +69,18 @@ catalogRoutes.get('/products', requireAuth, async (c) => {
     sort: PRODUCT_SORT.has(sort) ? sort : 'brand',
     page: queryInt(c.req.query('page'), 1, 1, 10000),
     pageSize: queryInt(c.req.query('pageSize'), 20, 1, 100),
+    hasAmountAccess: access.amount,
   });
   return c.json(success(data, c.get('requestId')));
 });
 
 catalogRoutes.get('/products/:id', requireAuth, async (c) => {
-  const data = await new ProductService(c.env.DB).get(Number(c.req.param('id')));
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const access = await loadContractFieldAccess(c.env.DB, {
+    id: actor.id,
+    isAdmin: actor.is_admin,
+  });
+  const data = await new ProductService(c.env.DB).get(Number(c.req.param('id')), access.amount);
   return c.json(success(data, c.get('requestId')));
 });
 

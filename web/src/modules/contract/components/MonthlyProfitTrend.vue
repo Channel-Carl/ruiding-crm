@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { MonthlyProfitTrendPoint } from '@ruiding/shared';
-import { yuan } from '@/utils/format';
+import { yuan, formatDisplayedAmount, amountUnit } from '@/utils/format';
 import { trendLinePath } from '../monthly-profit-presentation';
 
 const props = defineProps<{ points: MonthlyProfitTrendPoint[] }>();
@@ -57,14 +57,9 @@ const paths = computed(() =>
     ),
   })),
 );
-function axisLabel(cents: number) {
-  const amount = cents / 100;
-  return Math.abs(amount) >= 10000
-    ? `${Number((amount / 10000).toFixed(1))}万`
-    : amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
-}
+function axisLabel(cents: number) { return formatDisplayedAmount(cents); }
 function display(value: number | null) {
-  return value === null ? '待核算' : `${yuan(value)} 元`;
+  return value === null ? '待核算' : `${formatDisplayedAmount(value)} ${amountUnit()}`;
 }
 function describe(point: MonthlyProfitTrendPoint) {
   return `${point.month}，实际合同额 ${display(point.summary.actualAmountCents)}，合同毛利 ${display(point.summary.marginCents)}，经营利润 ${display(point.summary.profitCents)}`;
@@ -116,7 +111,7 @@ onBeforeUnmount(() => {
         >
       </div>
     </div>
-    <p class="axis-caption">金额（元） · 最近 {{ points.length }} 个月</p>
+    <p class="axis-caption">金额（{{ amountUnit() }}） · 最近 {{ points.length }} 个月</p>
     <div class="trend-canvas">
       <svg
         viewBox="0 0 710 220"

@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
 import { getContractMargin } from '@/api/contract';
-import { yuan } from '@/utils/format';
+import { formatDisplayedAmount as yuan, amountUnit } from '@/utils/format';
 
 const props = defineProps<{ contractId: number }>();
 // Save actions invalidate the contracts cache once after all writes settle.
@@ -31,17 +31,17 @@ const {
       <div class="margin-values">
         <div>
           <span>实际合同额</span
-          ><strong>{{ yuan(margin.actualAmountCents) }}<small> 元</small></strong>
+          ><strong>{{ yuan(margin.actualAmountCents) }}<small> {{ amountUnit() }}</small></strong>
         </div>
         <div>
           <span>{{ margin.status === 'pending' ? '已知采购费用' : '采购费用（含进货运费）' }}</span>
-          <strong>{{ yuan(margin.knownCostCents) }}<small> 元</small></strong>
+          <strong>{{ yuan(margin.knownCostCents) }}<small> {{ amountUnit() }}</small></strong>
         </div>
         <div>
           <span>{{ margin.status === 'estimated' ? '预计毛利' : '合同毛利' }}</span>
           <strong :class="{ loss: margin.marginCents !== null && margin.marginCents < 0 }">
             {{ margin.marginCents === null ? '—' : yuan(margin.marginCents)
-            }}<small v-if="margin.marginCents !== null"> 元</small>
+            }}<small v-if="margin.marginCents !== null"> {{ amountUnit() }}</small>
           </strong>
         </div>
         <div>
@@ -51,6 +51,7 @@ const {
           }}</strong>
         </div>
       </div>
+      <el-alert v-if="margin.lowMarginRisk?.belowThreshold === true" :title="`低毛利提示：低于平台 ${margin.lowMarginRisk.thresholdPct}% 的提示线`" type="warning" :closable="false" />
       <p class="margin-note">
         <template v-if="margin.status === 'cancelled'">合同已取消，不计入经营利润。</template>
         <template v-else-if="margin.status === 'pending'"

@@ -86,6 +86,20 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
             打开联系人
           </el-button>
         </div>
+        <div v-if="mode === 'org' && overview?.rfm && !overview.rfm.forbidden" class="inspector-rfm-bar">
+          <el-tag
+            v-if="overview.rfm.segmentLabel"
+            size="small"
+            effect="plain"
+            :type="overview.rfm.segment?.startsWith('1') ? 'success' : (overview.rfm.segment === 'no_period_orders' ? 'info' : 'warning')"
+          >
+            {{ overview.rfm.segmentLabel }}
+          </el-tag>
+          <span v-if="overview.rfm.recencyDays !== null" class="inspector-rfm-time">
+            最近签约：{{ overview.rfm.recencyDays }} 天前
+          </span>
+          <span v-else class="inspector-rfm-time">尚未签约</span>
+        </div>
       </header>
 
       <template v-if="mode === 'contact' && contactDetail">
@@ -374,6 +388,22 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
 
 .inspector-feed :deep(.feed-list li:nth-child(n + 5)) {
   display: none;
+}
+
+.inspector-rfm-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 6px 10px;
+  background: #f8fafc;
+  border-radius: 4px;
+  border: 1px solid #e2e8f0;
+}
+
+.inspector-rfm-time {
+  font-size: 12px;
+  color: #64748b;
 }
 
 @media (max-width: 1100px) {

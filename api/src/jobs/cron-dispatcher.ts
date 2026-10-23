@@ -4,7 +4,9 @@ import {
   type AuditSource,
 } from '../db/transaction/audit-and-settings';
 import type { JobName, JobRunStatus } from '@ruiding/shared';
-import { JOB_NAMES } from '@ruiding/shared';
+import { JOB_NAMES, type BusinessParameterSnapshot, type NotificationType } from '@ruiding/shared';
+import { readBusinessParameters } from '../modules/system/business-parameters.service';
+import type { CreateNotificationInput } from '../db/repositories/notification.repository';
 import { JobRunRepository } from '../db/repositories/job-run.repository';
 import { NotificationRepository } from '../db/repositories/notification.repository';
 import { NotificationService } from '../modules/notification/notification.service';
@@ -47,6 +49,8 @@ type CronContext = {
   auditSource: AuditSource;
   nowIso: string;
   today: string;
+  parameters: BusinessParameterSnapshot;
+  permissions: Map<number, { admin: boolean; modules: Set<string> }>;
   warrantyDays: number;
   taskDueDays: number;
   notifications: NotificationService;
@@ -77,29 +81,6 @@ function errorSummary(stats: JobStats): string | null {
   return stats.errors.join('; ').slice(0, ERROR_SUMMARY_MAX);
 }
 
-async function readSetting(db: D1Database, key: string): Promise<string | null> {
-  const row = await db
-    .prepare('SELECT value_json FROM system_setting WHERE key = ?')
-    .bind(key)
-    .first<{ value_json: string }>();
-  return row?.value_json ?? null;
-}
-
-function parsePositiveInt(raw: string | null, fallback: number): number {
-  if (raw === null) {
-    return fallback;
-  }
-  try {
-    const value = JSON.parse(raw) as unknown;
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 365) {
-      return Math.trunc(value);
-    }
-  } catch {
-    // fall through
-  }
-  return fallback;
-}
-
 function addCalendarDays(date: string, days: number): string {
   const ms = Date.parse(`${date}T00:00:00Z`) + days * 86_400_000;
   return new Date(ms).toISOString().slice(0, 10);
@@ -118,33 +99,180 @@ async function loadActiveAccountIds(db: D1Database): Promise<Set<number>> {
   return new Set(rows.results.map((row) => row.id));
 }
 
-async function loadPaymentRecipients(db: D1Database): Promise<Set<number>> {
-  const rows = await db
-    .prepare(
-      `SELECT DISTINCT a.id FROM account a
-       LEFT JOIN account_permission p ON p.account_id = a.id AND p.module = 'payment'
-       WHERE a.is_active = 1 AND (a.is_admin = 1 OR p.can_view = 1)`,
-    )
-    .all<{ id: number }>();
-  return new Set(rows.results.map((row) => row.id));
+const reminderRules: Partial<Record<NotificationType, { enabled: string; modules: string[] }>> = {
+  warranty_expiry: { enabled: 'warranty_expiring', modules: ['asset'] },
+  task_due: { enabled: 'task_due', modules: ['work'] },
+  payment_overdue: { enabled: 'shipped_unpaid', modules: ['payment'] },
+  service_schedule: { enabled: 'service_scheduled', modules: ['service'] },
+  opportunity_no_next_action: {
+    enabled: 'missing_next_action',
+    modules: ['opportunity', 'research'],
+  },
+  maintenance_due: { enabled: 'consumable_due', modules: ['asset'] },
+};
+function eventKey(key: string) {
+  return key.replace(/:repeat:\d+$/, '');
+}
+function maintenanceDays(ctx: CronContext, kind: string) {
+  return ctx.parameters.values[
+    kind === 'calibration' ? 'notification.calibration_days' : 'notification.consumable_days'
+  ] as number;
+}
+function permittedRecipient(ctx: CronContext, id: number, type: NotificationType) {
+  const p = ctx.permissions.get(id);
+  const rule = reminderRules[type];
+  return !!p && (p.admin || !!rule?.modules.some((m) => p.modules.has(m)));
+}
+function matchesRecipientMode(ctx: CronContext, id: number, owner: number | null, key: string) {
+  const mode = ctx.parameters.values[`notification.recipient.${key}`];
+  const access = ctx.permissions.get(id);
+  return (
+    mode === 'permitted' ||
+    (mode === 'admin'
+      ? !!access?.admin
+      : mode === 'responsible'
+        ? owner === id
+        : !!access?.admin || owner === id)
+  );
+}
+async function createConfiguredNotification(
+  ctx: CronContext,
+  input: Omit<CreateNotificationInput, 'createdAt' | 'recipientAccountId'> & {
+    now: string;
+    recipientAccountId: number | null;
+  },
+  overrideKey?: string,
+) {
+  const rule =
+    input.type === 'payment_overdue' && input.dedupKey.startsWith('payment_due:')
+      ? { enabled: 'payment_due', modules: ['payment'] }
+      : reminderRules[input.type];
+  if (
+    input.type !== 'maintenance_due' &&
+    rule &&
+    ctx.parameters.values[`notification.enabled.${rule.enabled}`] === false
+  )
+    return false;
+
+  const mode = ctx.parameters.values[`notification.recipient.${overrideKey ?? rule?.enabled}`];
+  const recipients = new Set<number>();
+  if (
+    mode !== 'admin' &&
+    input.recipientAccountId !== null &&
+    permittedRecipient(ctx, input.recipientAccountId, input.type)
+  )
+    recipients.add(input.recipientAccountId);
+  if (mode !== 'responsible')
+    for (const [id, p] of ctx.permissions)
+      if (p.admin || (mode === 'permitted' && permittedRecipient(ctx, id, input.type)))
+        recipients.add(id);
+  const repeat = ctx.parameters.values['notification.repeat_days'];
+  let created = false;
+  for (const id of recipients) {
+    let key = input.dedupKey;
+    if (typeof repeat === 'number') {
+      const prefix = `${input.dedupKey}:repeat:`;
+      const latest = await ctx.db
+        .prepare(
+          `SELECT dedup_key,created_at FROM notification WHERE recipient_account_id=? AND (dedup_key=? OR substr(dedup_key,1,?)=?) ORDER BY created_at DESC,id DESC LIMIT 1`,
+        )
+        .bind(id, input.dedupKey, prefix.length, prefix)
+        .first<{ dedup_key: string; created_at: string }>();
+      key =
+        latest && Date.parse(ctx.nowIso) - Date.parse(latest.created_at) >= repeat * 86400000
+          ? `${prefix}${Math.floor(Date.parse(ctx.nowIso) / 86400000)}`
+          : (latest?.dedup_key ?? input.dedupKey);
+    }
+    const inserted = await ctx.notifications.createIfAbsent({
+      ...input,
+      recipientAccountId: id,
+      dedupKey: key,
+    });
+    if (!inserted) {
+      if (input.type === 'maintenance_due') await ctx.notificationRepo.reopenMaintenance(id, key);
+      else await ctx.notificationRepo.reopenAfterRecalculation(id, key);
+    }
+    created = inserted || created;
+  }
+  return created;
+}
+async function reconcileConfiguredNotifications(ctx: CronContext, job: string, stats: JobStats) {
+  const rule = reminderRules[job as NotificationType];
+  if (!rule) return;
+  let afterId = 0;
+  while (true) {
+    const rows = await ctx.notificationRepo.listUnresolvedByType({
+      type: job as NotificationType,
+      afterId,
+      limit: BATCH_SIZE,
+    });
+    for (const row of rows) {
+      afterId = row.id;
+      const ownerSql: Record<string, string> = {
+        warranty_expiry: 'SELECT service_owner_account_id AS owner FROM asset WHERE id=?',
+        task_due: 'SELECT assignee_account_id AS owner FROM task WHERE id=?',
+        opportunity_no_next_action: 'SELECT owner_account_id AS owner FROM opportunity WHERE id=?',
+        service_schedule: 'SELECT owner_account_id AS owner FROM service_case WHERE id=?',
+        payment_overdue:
+          'SELECT c.owner_account_id AS owner FROM payment_installment i JOIN contract c ON c.id=i.contract_id WHERE i.id=?',
+      };
+      const owner = await ctx.db
+        .prepare(ownerSql[job]!)
+        .bind(row.entity_id)
+        .first<{ owner: number | null }>();
+      const enabledKey =
+        job === 'payment_overdue' && row.dedup_key.startsWith('payment_due:')
+          ? 'payment_due'
+          : rule.enabled;
+      const disabled =
+        job !== 'maintenance_due' &&
+        ctx.parameters.values[`notification.enabled.${enabledKey}`] === false;
+      const eligible = matchesRecipientMode(
+        ctx,
+        row.recipient_account_id,
+        owner?.owner ?? null,
+        enabledKey,
+      );
+      const excluded =
+        disabled ||
+        !eligible ||
+        !permittedRecipient(ctx, row.recipient_account_id, job as NotificationType);
+      if (excluded && (await ctx.notificationRepo.resolveAfterRecalculation(row.id, ctx.nowIso)))
+        stats.resolvedCount++;
+    }
+    if (rows.length < BATCH_SIZE) break;
+  }
 }
 
 async function buildContext(
   db: D1Database,
   nowIso: string,
   auditSource: AuditSource,
+  parameters: BusinessParameterSnapshot,
 ): Promise<CronContext> {
-  const [warrantyRaw, taskDueRaw] = await Promise.all([
-    readSetting(db, 'notification.warranty_days'),
-    readSetting(db, 'notification.task_due_days'),
-  ]);
+  const rows = await db
+    .prepare(
+      `SELECT a.id,a.is_admin,p.module FROM account a LEFT JOIN account_permission p ON p.account_id=a.id AND p.can_view=1 WHERE a.is_active=1`,
+    )
+    .all<{ id: number; is_admin: number; module: string | null }>();
+  const permissions = new Map<number, { admin: boolean; modules: Set<string> }>();
+  for (const row of rows.results) {
+    const access = permissions.get(row.id) ?? {
+      admin: row.is_admin === 1,
+      modules: new Set<string>(),
+    };
+    if (row.module) access.modules.add(row.module);
+    permissions.set(row.id, access);
+  }
   return {
     db,
     auditSource,
     nowIso,
     today: shanghaiToday(nowIso),
-    warrantyDays: parsePositiveInt(warrantyRaw, 30),
-    taskDueDays: parsePositiveInt(taskDueRaw, 0),
+    parameters,
+    permissions,
+    warrantyDays: parameters.values['notification.warranty_days'] as number,
+    taskDueDays: parameters.values['notification.task_due_days'] as number,
     notifications: new NotificationService(db, auditSource),
     notificationRepo: new NotificationRepository(db, auditSource),
   };
@@ -152,7 +280,6 @@ async function buildContext(
 
 async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
-  const activeAccountIds = await loadActiveAccountIds(ctx.db);
   const horizon = addCalendarDays(ctx.today, ctx.warrantyDays);
   let afterId = 0;
 
@@ -191,12 +318,9 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
       stats.processedCount += 1;
       afterId = asset.id;
       try {
-        if (!activeAccountIds.has(asset.service_owner_account_id)) {
-          continue;
-        }
         const dedupKey = `warranty_expiry:asset:${asset.id}:until:${asset.warranty_until}`;
         const orgPrefix = asset.organization_name ? `【${asset.organization_name}】` : '';
-        const created = await ctx.notifications.createIfAbsent({
+        const created = await createConfiguredNotification(ctx, {
           recipientAccountId: asset.service_owner_account_id,
           type: 'warranty_expiry',
           title: '设备保修即将到期',
@@ -259,10 +383,9 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
           asset.warranty_until >= ctx.today &&
           asset.warranty_until <= horizon &&
           asset.service_owner_account_id !== null &&
-          activeAccountIds.has(asset.service_owner_account_id) &&
-          row.dedup_key === expectedKey;
+          eventKey(row.dedup_key) === expectedKey;
         if (!stillValid) {
-          const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
+          const resolved = await ctx.notificationRepo.resolveAfterRecalculation(row.id, ctx.nowIso);
           if (resolved) {
             stats.resolvedCount += 1;
           }
@@ -281,11 +404,11 @@ async function runWarrantyExpiryJob(ctx: CronContext): Promise<JobStats> {
 
 async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
-  const [contractManagers, activeAccountIds] = await Promise.all([
-    loadPaymentRecipients(ctx.db),
-    loadActiveAccountIds(ctx.db),
-  ]);
-  const shipmentCutoff = addCalendarDays(ctx.today, -90);
+  const activeAccountIds = await loadActiveAccountIds(ctx.db);
+  const shipmentCutoff = addCalendarDays(
+    ctx.today,
+    -(ctx.parameters.values['payment.shipped_unpaid_days'] as number),
+  );
   let afterId = 0;
 
   while (true) {
@@ -331,18 +454,18 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
       stats.processedCount += 1;
       afterId = row.contract_id;
       try {
-        const recipients = new Set<number>(contractManagers);
+        const recipients = new Set<number>();
         if (activeAccountIds.has(row.owner_account_id)) {
           recipients.add(row.owner_account_id);
         }
         const dedupKey = `payment_overdue:contract:${row.contract_id}:shipment:${row.latest_shipped_at}`;
         const orgPrefix = row.customer_name ? `【${row.customer_name}】` : '';
         for (const recipientId of recipients) {
-          const created = await ctx.notifications.createIfAbsent({
+          const created = await createConfiguredNotification(ctx, {
             recipientAccountId: recipientId,
             type: 'payment_overdue',
             title: '回款逾期提醒',
-            message: `${orgPrefix}合同 ${row.contract_no} 最近一次发货于 ${row.latest_shipped_at}，满 90 天仍未全额回款`,
+            message: `${orgPrefix}合同 ${row.contract_no} 最近一次发货于 ${row.latest_shipped_at}，满 ${ctx.parameters.values['payment.shipped_unpaid_days']} 天仍未全额回款`,
             entityType: 'payment_installment',
             entityId: row.installment_id,
             dedupKey,
@@ -377,6 +500,7 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
       resolveAfterId = row.id;
       stats.processedCount += 1;
       try {
+        if (eventKey(row.dedup_key).startsWith('payment_due:')) continue;
         const contract = await ctx.db
           .prepare(
             `SELECT c.id, c.status, c.amount_cents, c.archived_at,
@@ -410,9 +534,9 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
           contract.latest_shipped_at <= shipmentCutoff &&
           contract.installment_id !== null &&
           contract.received < contract.amount_cents &&
-          row.dedup_key === expectedKey;
+          eventKey(row.dedup_key) === expectedKey;
         if (!stillOverdue) {
-          const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
+          const resolved = await ctx.notificationRepo.resolveAfterRecalculation(row.id, ctx.nowIso);
           if (resolved) {
             stats.resolvedCount += 1;
           }
@@ -429,9 +553,68 @@ async function runPaymentOverdueJob(ctx: CronContext): Promise<JobStats> {
   return stats;
 }
 
+async function reconcilePaymentDue(ctx: CronContext, stats: JobStats) {
+  const horizon = addCalendarDays(ctx.today, ctx.parameters.values['payment.due_days'] as number);
+  const rows = await ctx.db
+    .prepare(
+      `SELECT i.id,i.due_date,c.contract_no,c.owner_account_id
+  FROM payment_installment i JOIN contract c ON c.id=i.contract_id
+  WHERE i.cancelled_at IS NULL AND c.archived_at IS NULL AND c.status IN ('signed','performing','completed')
+  AND i.due_date<=? AND i.amount_cents>COALESCE((SELECT SUM(r.amount_cents) FROM payment_receipt r WHERE r.payment_installment_id=i.id AND r.voided_at IS NULL AND r.reversal_of_receipt_id IS NULL AND NOT EXISTS(SELECT 1 FROM payment_receipt rev WHERE rev.reversal_of_receipt_id=r.id AND rev.voided_at IS NULL)),0)`,
+    )
+    .bind(horizon)
+    .all<{ id: number; due_date: string; contract_no: string; owner_account_id: number }>();
+  const keys = new Set(
+    rows.results.map((r) => `payment_due:installment:${r.id}:date:${r.due_date}`),
+  );
+  for (const row of rows.results) {
+    stats.processedCount++;
+    if (
+      await createConfiguredNotification(ctx, {
+        recipientAccountId: row.owner_account_id,
+        type: 'payment_overdue',
+        title: row.due_date < ctx.today ? '回款计划逾期' : '回款计划临近到期',
+        message: `合同 ${row.contract_no} 回款计划日期 ${row.due_date}，尚未收足`,
+        entityType: 'payment_installment',
+        entityId: row.id,
+        dedupKey: `payment_due:installment:${row.id}:date:${row.due_date}`,
+        remindAt: ctx.nowIso,
+        now: ctx.nowIso,
+      })
+    )
+      stats.createdCount++;
+  }
+  let afterId = 0;
+  while (true) {
+    const pending = await ctx.notificationRepo.listUnresolvedByType({
+      type: 'payment_overdue',
+      afterId,
+      limit: BATCH_SIZE,
+    });
+    for (const row of pending) {
+      afterId = row.id;
+      if (
+        row.dedup_key.startsWith('payment_due:') &&
+        !keys.has(eventKey(row.dedup_key)) &&
+        (await ctx.notificationRepo.resolveAfterRecalculation(row.id, ctx.nowIso))
+      )
+        stats.resolvedCount++;
+    }
+    if (pending.length < BATCH_SIZE) break;
+  }
+}
+
+function taskEscalated(ctx: CronContext, dueAt: string) {
+  const days = ctx.parameters.values['notification.escalation_days'];
+  const date = shanghaiToday(dueAt);
+  return typeof days === 'number' && date < ctx.today && date <= addCalendarDays(ctx.today, -days);
+}
+function taskReminderKey(ctx: CronContext, id: number, dueAt: string) {
+  return `task_due:task:${id}:due:${dueAt}${taskEscalated(ctx, dueAt) ? ':escalated' : ''}`;
+}
+
 async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
-  const activeAccountIds = await loadActiveAccountIds(ctx.db);
   const dueThrough = addCalendarDays(ctx.today, ctx.taskDueDays);
   let afterId = 0;
 
@@ -471,15 +654,12 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
         if (dueDate > dueThrough) {
           continue;
         }
-        if (!activeAccountIds.has(task.assignee_account_id)) {
-          continue;
-        }
-        const dedupKey = `task_due:task:${task.id}:due:${task.due_at}`;
+        const dedupKey = taskReminderKey(ctx, task.id, task.due_at);
         const orgPrefix = task.organization_name ? `【${task.organization_name}】` : '';
-        const created = await ctx.notifications.createIfAbsent({
+        const created = await createConfiguredNotification(ctx, {
           recipientAccountId: task.assignee_account_id,
           type: 'task_due',
-          title: '待办到期提醒',
+          title: taskEscalated(ctx, task.due_at) ? '待办逾期升级提醒' : '待办到期提醒',
           message: `${orgPrefix}待办「${task.title}」已到期或即将到期`,
           entityType: 'task',
           entityId: task.id,
@@ -526,7 +706,7 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
             due_at: string;
             assignee_account_id: number;
           }>();
-        const expectedKey = task ? `task_due:task:${task.id}:due:${task.due_at}` : null;
+        const expectedKey = task ? taskReminderKey(ctx, task.id, task.due_at) : null;
         const dueDate = task ? shanghaiToday(task.due_at) : null;
         const stillDue =
           task &&
@@ -534,10 +714,9 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
           task.status === 'pending' &&
           dueDate !== null &&
           dueDate <= dueThrough &&
-          activeAccountIds.has(task.assignee_account_id) &&
-          row.dedup_key === expectedKey;
+          eventKey(row.dedup_key) === expectedKey;
         if (!stillDue) {
-          const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
+          const resolved = await ctx.notificationRepo.resolveAfterRecalculation(row.id, ctx.nowIso);
           if (resolved) {
             stats.resolvedCount += 1;
           }
@@ -556,7 +735,6 @@ async function runTaskDueJob(ctx: CronContext): Promise<JobStats> {
 
 async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
-  const activeAccountIds = await loadActiveAccountIds(ctx.db);
 
   try {
     const retiredStale = await ctx.notificationRepo.resolveAllUnresolvedByType(
@@ -604,14 +782,10 @@ async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats
       stats.processedCount += 1;
       afterId = opp.id;
       try {
-        if (!activeAccountIds.has(opp.owner_account_id)) {
-          continue;
-        }
-
         if (isMissingNextAction(opp.next_action_summary, opp.next_action_due_date)) {
           const dedupKey = `opportunity_no_next_action:opportunity:${opp.id}`;
           const orgPrefix = opp.organization_name ? `【${opp.organization_name}】` : '';
-          const created = await ctx.notifications.createIfAbsent({
+          const created = await createConfiguredNotification(ctx, {
             recipientAccountId: opp.owner_account_id,
             type: 'opportunity_no_next_action',
             title: '商机缺少下一步',
@@ -669,11 +843,10 @@ async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats
           opp &&
           opp.archived_at === null &&
           opp.status === 'open' &&
-          activeAccountIds.has(opp.owner_account_id) &&
           isMissingNextAction(opp.next_action_summary, opp.next_action_due_date) &&
-          row.dedup_key === `opportunity_no_next_action:opportunity:${opp.id}`;
+          eventKey(row.dedup_key) === `opportunity_no_next_action:opportunity:${opp.id}`;
         if (!stillValid) {
-          const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
+          const resolved = await ctx.notificationRepo.resolveAfterRecalculation(row.id, ctx.nowIso);
           if (resolved) {
             stats.resolvedCount += 1;
           }
@@ -692,8 +865,13 @@ async function runOpportunityNoNextActionJob(ctx: CronContext): Promise<JobStats
 
 async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
-  const activeAccountIds = await loadActiveAccountIds(ctx.db);
   const tomorrow = shanghaiTomorrowBounds(ctx.nowIso);
+  if (ctx.parameters.values['service.appointment_days'] === 0)
+    tomorrow.start = new Date(Date.parse(tomorrow.start) - 86400000).toISOString();
+  tomorrow.end = new Date(
+    Date.parse(tomorrow.start) +
+      Math.max(1, ctx.parameters.values['service.appointment_days'] as number) * 86400000,
+  ).toISOString();
   let afterId = 0;
 
   while (true) {
@@ -731,16 +909,13 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
       stats.processedCount += 1;
       afterId = row.id;
       try {
-        if (!activeAccountIds.has(row.owner_account_id)) {
-          continue;
-        }
         const dedupKey = `service_schedule:case:${row.id}:at:${row.scheduled_at}`;
         const orgPrefix = row.organization_name ? `【${row.organization_name}】` : '';
-        const created = await ctx.notifications.createIfAbsent({
+        const created = await createConfiguredNotification(ctx, {
           recipientAccountId: row.owner_account_id,
           type: 'service_schedule',
           title: '售后预约提醒',
-          message: `${orgPrefix}售后事件 ${row.case_no}「${row.subject}」将于明日预约处理`,
+          message: `${orgPrefix}售后事件 ${row.case_no}「${row.subject}」预约时间 ${row.scheduled_at}，已进入提前 ${ctx.parameters.values['service.appointment_days']} 天提醒窗口`,
           entityType: 'service_case',
           entityId: row.id,
           dedupKey,
@@ -797,10 +972,9 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
           !['closed', 'cancelled'].includes(serviceCase.status) &&
           serviceCase.scheduled_at >= tomorrow.start &&
           serviceCase.scheduled_at < tomorrow.end &&
-          activeAccountIds.has(serviceCase.owner_account_id) &&
-          row.dedup_key === expectedKey;
+          eventKey(row.dedup_key) === expectedKey;
         if (!stillValid) {
-          const resolved = await ctx.notificationRepo.resolveById(row.id, ctx.nowIso);
+          const resolved = await ctx.notificationRepo.resolveAfterRecalculation(row.id, ctx.nowIso);
           if (resolved) {
             stats.resolvedCount += 1;
           }
@@ -883,17 +1057,6 @@ async function runMaintenanceDueJob(ctx: CronContext): Promise<JobStats> {
     if (!batch.hasMore) break;
   }
   const repo = new AssetMaintenanceRepository(ctx.db);
-  const accounts = await ctx.db
-    .prepare(
-      `SELECT a.id, a.is_admin FROM account a
-    WHERE a.is_active=1 AND (a.is_admin=1 OR EXISTS(SELECT 1 FROM account_permission p
-      WHERE p.account_id=a.id AND p.module='asset' AND p.can_view=1))`,
-    )
-    .all<{ id: number; is_admin: number }>();
-  const permitted = new Set(accounts.results.map((a) => a.id));
-  const admins = accounts.results.filter((a) => a.is_admin === 1).map((a) => a.id);
-  const recipients = (owner: number | null) =>
-    new Set([...admins, ...(owner && permitted.has(owner) ? [owner] : [])]);
   let after = 0;
   while (true) {
     const rows = await repo.scan(after, BATCH_SIZE);
@@ -902,12 +1065,19 @@ async function runMaintenanceDueJob(ctx: CronContext): Promise<JobStats> {
       after = row.id;
       stats.processedCount++;
       try {
-        const plan = publicMaintenancePlan(row, ctx.today);
-        if (!['due', 'overdue'].includes(plan.scheduleStatus)) continue;
+        const plan = publicMaintenancePlan(row, ctx.today, maintenanceDays(ctx, row.kind));
+        if (
+          !['due', 'overdue'].includes(plan.scheduleStatus) ||
+          ctx.parameters.values[
+            `notification.enabled.${row.kind === 'calibration' ? 'calibration_due' : 'consumable_due'}`
+          ] === false
+        )
+          continue;
         const dedupKey = maintenanceDedupKey(plan);
-        for (const recipient of recipients(plan.ownerAccountId)) {
-          const created = await ctx.notifications.createIfAbsent({
-            recipientAccountId: recipient,
+        const created = await createConfiguredNotification(
+          ctx,
+          {
+            recipientAccountId: plan.ownerAccountId,
             type: 'maintenance_due',
             title: '设备维护到期提醒',
             message: `【${plan.organizationName}】${plan.brand} ${plan.model}${plan.serialNo ? `（${plan.serialNo}）` : ''}：${plan.title}，计划日期 ${plan.nextDueDate}。请按需联系客户。`,
@@ -916,10 +1086,10 @@ async function runMaintenanceDueJob(ctx: CronContext): Promise<JobStats> {
             dedupKey,
             remindAt: ctx.nowIso,
             now: ctx.nowIso,
-          });
-          if (created) stats.createdCount++;
-          else await ctx.notificationRepo.reopenMaintenance(recipient, dedupKey);
-        }
+          },
+          row.kind === 'calibration' ? 'calibration_due' : 'consumable_due',
+        );
+        if (created) stats.createdCount++;
       } catch (error) {
         recordError(stats, `maintenance:${row.id}`, error);
       }
@@ -933,21 +1103,38 @@ async function runMaintenanceDueJob(ctx: CronContext): Promise<JobStats> {
       limit: BATCH_SIZE,
     });
     if (!rows.length) break;
+    const planIdFor = (key: string) => Number(/^maintenance_due:plan:(\d+):/.exec(key)?.[1]);
+    const plans = await repo.findMany(
+      rows.map((notification) => planIdFor(notification.dedup_key)).filter(Number.isFinite),
+    );
     for (const notification of rows) {
       resolveAfter = notification.id;
       try {
-        const planId = Number(/^maintenance_due:plan:(\d+):/.exec(notification.dedup_key)?.[1]);
-        const row = planId ? await repo.find(planId) : null;
-        const plan = row ? publicMaintenancePlan(row, ctx.today) : null;
+        const row = plans.get(planIdFor(notification.dedup_key));
+        const plan = row
+          ? publicMaintenancePlan(row, ctx.today, maintenanceDays(ctx, row.kind))
+          : null;
         const valid =
           row &&
           !row.archived_at &&
           !row.asset_archived_at &&
           plan &&
           ['due', 'overdue'].includes(plan.scheduleStatus) &&
-          maintenanceDedupKey(plan) === notification.dedup_key &&
-          recipients(plan.ownerAccountId).has(notification.recipient_account_id);
-        if (!valid && (await ctx.notificationRepo.resolveById(notification.id, ctx.nowIso)))
+          ctx.parameters.values[
+            `notification.enabled.${row.kind === 'calibration' ? 'calibration_due' : 'consumable_due'}`
+          ] !== false &&
+          maintenanceDedupKey(plan) === eventKey(notification.dedup_key) &&
+          matchesRecipientMode(
+            ctx,
+            notification.recipient_account_id,
+            plan.ownerAccountId,
+            row.kind === 'calibration' ? 'calibration_due' : 'consumable_due',
+          ) &&
+          permittedRecipient(ctx, notification.recipient_account_id, 'maintenance_due');
+        if (
+          !valid &&
+          (await ctx.notificationRepo.resolveAfterRecalculation(notification.id, ctx.nowIso))
+        )
           stats.resolvedCount++;
       } catch (error) {
         recordError(stats, `maintenance_resolve:${notification.id}`, error);
@@ -989,6 +1176,7 @@ export async function dispatchCronJobs(
     triggerOperationId = trigger.operationId;
   }
 
+  const parameters = await readBusinessParameters(env.DB);
   for (const jobName of JOB_NAMES) {
     const startedAt = new Date().toISOString();
     const operationId = crypto.randomUUID();
@@ -1016,19 +1204,28 @@ export async function dispatchCronJobs(
     let stats = emptyStats();
     let status: JobRunStatus = 'success';
     try {
-      const ctx = await buildContext(env.DB, nowIso, {
-        ...source,
-        createdAt: nowIso,
-        metadata: {
-          causedByOperationId: operationId,
-          jobRunId: jobId,
-          actor:
-            source.accountId === null
-              ? { kind: 'system', jobRunId: jobId }
-              : { kind: 'account', accountId: source.accountId },
+      const ctx = await buildContext(
+        env.DB,
+        nowIso,
+        {
+          ...source,
+          createdAt: nowIso,
+          metadata: {
+            causedByOperationId: operationId,
+            jobRunId: jobId,
+            actor:
+              source.accountId === null
+                ? { kind: 'system', jobRunId: jobId }
+                : { kind: 'account', accountId: source.accountId },
+          },
         },
-      });
+        parameters,
+      );
       stats = await JOB_RUNNERS[jobName](ctx);
+      if (jobName === 'payment_overdue') await reconcilePaymentDue(ctx, stats);
+      // Maintenance reconciles both the plan and recipients in one batch above.
+      if (jobName !== 'maintenance_due')
+        await reconcileConfiguredNotifications(ctx, jobName, stats);
       status = finalizeStatus(stats);
     } catch (error) {
       status = 'failed';

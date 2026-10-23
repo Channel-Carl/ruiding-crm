@@ -63,7 +63,7 @@ export interface MonthlyProfit {
   month: string;
   expense: MonthlyExpense | null;
   summary: MonthlyProfitSummary;
-  /** 所选月及之前五个自然月，沿用同一毛利及费用确认口径。 */
+  /** 所选月向前的平台配置窗口，沿用同一毛利及费用确认口径。 */
   trend: MonthlyProfitTrendPoint[];
   items: MonthlyProfitContract[];
   total: number;

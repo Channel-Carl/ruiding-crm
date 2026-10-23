@@ -81,18 +81,22 @@ export async function getContractStats(signal?: AbortSignal) {
   return apiRequest<ContractStats>('/api/v1/contracts/stats', { signal });
 }
 
-export async function listContractReceivables(params: Record<string, unknown>) {
+export async function listContractReceivables(
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+) {
   return apiRequest<{
     items: import('@ruiding/shared').ContractReceivablePublic[];
     page: number;
     pageSize: number;
     total: number;
-  }>(`/api/v1/contracts/receivables${buildQuery(params)}`);
+  }>(`/api/v1/contracts/receivables${buildQuery(params)}`, { signal });
 }
 
-export async function getContractReceivableSummary() {
+export async function getContractReceivableSummary(signal?: AbortSignal) {
   return apiRequest<import('@ruiding/shared').ContractReceivableSummary>(
     '/api/v1/contracts/receivables/summary',
+    { signal },
   );
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox, type TreeInstance } from 'element-plus';
 import { OfficeBuilding, Plus, Search } from '@element-plus/icons-vue';
@@ -33,7 +33,12 @@ import { getOrgOverview } from '../../api/organization';
 import type { OrganizationOverview } from '@ruiding/shared';
 import { listContacts, getContact } from '../../api/contact';
 import { ApiClientError } from '../../api/client';
-import { contentEmptyDescription, formatApiError, isForbiddenApiError, parseContentLoadFailure } from '../../lib/api-error';
+import {
+  contentEmptyDescription,
+  formatApiError,
+  isForbiddenApiError,
+  parseContentLoadFailure,
+} from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import OrgEditDialog from './OrgEditDialog.vue';
 import Org360Panel from './Org360Panel.vue';
@@ -48,6 +53,7 @@ import {
 } from './organization-tree';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
+import { useDebouncedSearch } from '../../composables/useDebouncedSearch';
 
 const route = useRoute();
 const router = useRouter();
@@ -102,7 +108,11 @@ const mergeTargetSelection = createAutocompleteSelection(() => {
 });
 const selectedId = computed(() => Number(route.query.id || 0) || null);
 const q = computed(() => String(route.query.q ?? ''));
-const searchHits = ref<OrganizationUnitPublic[]>([]);
+const search = useDebouncedSearch(q, (value, signal) => searchOrgs({ q: value }, signal));
+const searchHits = computed(() => search.data.value?.items ?? []);
+const searchFailure = computed(() =>
+  search.error.value ? formatApiError(search.error.value, '机构搜索失败') : '',
+);
 const topics = ref<ResearchTopicPublic[]>([]);
 const topicsEditing = ref(false);
 
@@ -121,6 +131,11 @@ const contactInspector = ref<{
   position: string | null;
 } | null>(null);
 let detailRequestEpoch = 0;
+let detailController: AbortController | undefined;
+onBeforeUnmount(() => {
+  detailRequestEpoch += 1;
+  detailController?.abort();
+});
 
 const view360 = computed(() => route.query.view === '360');
 
@@ -413,6 +428,9 @@ async function onExpand(node: TreeNode) {
 
 async function openDetail(id: number, options?: { keepMap?: boolean }) {
   const requestEpoch = ++detailRequestEpoch;
+  detailController?.abort();
+  detailController = new AbortController();
+  const signal = detailController.signal;
   const isLatestRequest = () => requestEpoch === detailRequestEpoch;
   selectedContactId.value = null;
   contactInspector.value = null;
@@ -425,7 +443,7 @@ async function openDetail(id: number, options?: { keepMap?: boolean }) {
   }
   void router.replace({ query });
   try {
-    const org = await getOrg(id);
+    const [org, data] = await Promise.all([getOrg(id, signal), getOrgOverview(id, signal)]);
     if (!isLatestRequest()) return;
     detail.value = org;
     rememberOrgChildren(id, org.children);
@@ -437,17 +455,12 @@ async function openDetail(id: number, options?: { keepMap?: boolean }) {
       await Promise.all([ensureMapPath(org), ensureTreePath(org)]);
     }
     if (!isLatestRequest()) return;
-    const [data, contactsResult] = await Promise.all([
-      getOrgOverview(id),
-      listContacts({ organizationUnitId: String(id), includeDescendants: 'true', pageSize: '20' }),
-    ]);
     if (!isLatestRequest()) return;
     overview.value = data;
-    const titleById = new Map(contactsResult.items.map((contact) => [contact.id, contact.title]));
     orgContacts.value = data.contacts.items.map((contact) => ({
       id: contact.id,
       name: contact.name,
-      title: titleById.get(contact.id) ?? null,
+      title: contact.title,
     }));
     const selectedMapNode = mapData.value[id];
     if ((selectedMapNode?.contactCount ?? 0) > 0) {
@@ -558,24 +571,19 @@ function moreContacts(orgId: number) {
 }
 
 onMounted(async () => {
-  try {
-    topics.value = await getTopicTree();
-  } catch {
-    topics.value = [];
-  }
-  await loadRoots();
+  await Promise.all([
+    getTopicTree()
+      .then((items) => {
+        topics.value = items;
+      })
+      .catch((error) => {
+        errorMessage.value = formatApiError(error, '无法加载研究方向');
+      }),
+    loadRoots(),
+  ]);
   if (selectedId.value) {
     await openDetail(selectedId.value);
   }
-});
-
-watch(q, async (value) => {
-  if (!value) {
-    searchHits.value = [];
-    return;
-  }
-  const result = await searchOrgs({ q: value });
-  searchHits.value = result.items;
 });
 
 async function refreshTreeAfterChange(parentId: number | null) {
@@ -796,8 +804,8 @@ function onCreateOpportunity() {
         ></template>
       </el-input>
       <el-alert
-        v-if="errorMessage"
-        :title="errorMessage"
+        v-if="errorMessage || searchFailure"
+        :title="errorMessage || searchFailure"
         type="error"
         :closable="false"
         show-icon
@@ -830,7 +838,7 @@ function onCreateOpportunity() {
               <el-icon><OfficeBuilding /></el-icon>
             </span>
             <span class="tree-node-label">{{ data.name }}</span>
-<RelatedQueryButton entity-type="organization_unit" :entity-id="data.id" />
+            <RelatedQueryButton entity-type="organization_unit" :entity-id="data.id" />
             <span v-if="treeNodeCount(data)" class="tree-node-count">{{
               treeNodeCount(data)
             }}</span>

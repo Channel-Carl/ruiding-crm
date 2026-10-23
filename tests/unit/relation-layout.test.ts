@@ -381,28 +381,79 @@ describe('relation-layout: 统一几何布局与正交避障验收', () => {
     }
   });
 
-  it('10. 性能预算验证：100节点/300边单次计算耗时 p95 严格在 500ms 内', () => {
+  it('10. 全展开100节点/300边拖动时保留所有连线，单次路由p95在80ms内', () => {
     const graph100 = createBenchmarkGraph(100, 300);
+    const unfolded = new Set(graph100.nodes.map((node) => node.type));
 
-    // 预热 3 次
     for (let i = 0; i < 3; i++) {
-      calculateRelationLayout({ graph: graph100 });
+      calculateRelationLayout({ graph: graph100, unfolded, viewMode: 'full' });
     }
 
     const times: number[] = [];
-    const RUNS = 20;
+    const RUNS = 12;
 
     for (let i = 0; i < RUNS; i++) {
       const start = performance.now();
-      calculateRelationLayout({ graph: graph100 });
+      const layout = calculateRelationLayout({
+        graph: graph100,
+        unfolded,
+        viewMode: 'full',
+        customPositions: new Map([['node:0', { x: 40 + i * 3, y: 60 + i * 2 }]]),
+      });
       times.push(performance.now() - start);
+      expect(layout.nodes).toHaveLength(100);
+      expect(layout.edges).toHaveLength(300);
     }
 
     times.sort((a, b) => a - b);
     const p95 = times[Math.floor(RUNS * 0.95)]!;
 
-    // 验证性能预算
-    expect(p95).toBeLessThan(500);
+    // 此预算防止回退到每帧约250ms的全量队列排序，不代表已通过浏览器帧率验收。
+    expect(p95).toBeLessThan(80);
+  });
+
+  it('移动无连线的第三方卡片进入既有通道时重新避障，移走后不残留过期障碍', () => {
+    const graph: RelationGraph = {
+      root: 'a',
+      nodes: [
+        {
+          key: 'a',
+          id: '1',
+          type: 'organization_unit',
+          label: 'A',
+          status: 'active',
+          history: false,
+        },
+        { key: 'b', id: '2', type: 'opportunity', label: 'B', status: 'active', history: false },
+        { key: 'c', id: '3', type: 'contract', label: 'C', status: 'active', history: false },
+      ],
+      edges: [
+        { key: 'ac', source: 'a', target: 'c', label: '关联', history: false, evidence: 'test' },
+      ],
+      more: [],
+    };
+    const positions = new Map([
+      ['a', { x: 30, y: 60 }],
+      ['b', { x: 360, y: 300 }],
+      ['c', { x: 690, y: 60 }],
+    ]);
+    const initial = calculateRelationLayout({ graph, customPositions: positions });
+    const movedBox: Rect = {
+      left: 360,
+      top: 60,
+      right: 360 + CARD_WIDTH,
+      bottom: 60 + CARD_HEIGHT,
+    };
+    expect(polylineIntersectsBox(initial.edges[0]!.points, movedBox, CARD_MARGIN)).toBe(true);
+
+    positions.set('b', { x: 360, y: 60 });
+    const blocked = calculateRelationLayout({ graph, customPositions: positions });
+    expect(blocked.edges).toHaveLength(1);
+    expect(polylineIntersectsBox(blocked.edges[0]!.points, movedBox, CARD_MARGIN)).toBe(false);
+
+    positions.set('b', { x: 360, y: 300 });
+    const restored = calculateRelationLayout({ graph, customPositions: positions });
+    expect(restored.edges[0]!.points).toEqual(initial.edges[0]!.points);
   });
 
   it('11. 核心主干模式 (viewMode: backbone) 能有效剔除边缘流水，仅保留商业主干，且根节点不受过滤影响', () => {

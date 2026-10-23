@@ -2,6 +2,7 @@ import type { ContributionDetails, ProfitContribution } from '@ruiding/shared';
 import { apiRequest, buildQuery } from './client';
 
 export interface ContributionFilters {
+  granularity?: 'month' | 'quarter' | 'year';
   dimension: 'brand' | 'product';
   startMonth: string;
   endMonth: string;

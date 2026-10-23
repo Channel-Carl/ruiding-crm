@@ -28,11 +28,16 @@ import {
   restoreContact,
   type ContactDetail,
 } from '../../api/contact';
+import { listAccountOptions, type AccountOption } from '../../api/auth';
 import { getOrg } from '../../api/organization';
 import { listOpps } from '../../api/opportunity';
 import { createActivity } from '../../api/work';
 import { ApiClientError } from '../../api/client';
-import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from '../../lib/api-error';
+import {
+  contentEmptyDescription,
+  formatApiError,
+  parseContentLoadFailure,
+} from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
@@ -53,8 +58,20 @@ const canArchive = computed(() =>
 );
 const detailDrawerOpen = ref(false);
 const createOpen = ref(false);
+const contactOwners = ref<AccountOption[]>([]);
+watch(createOpen, async (open) => {
+  if (!open) return;
+  try {
+    contactOwners.value = await listAccountOptions();
+  } catch (error) {
+    ElMessage.error(formatApiError(error, '无法加载负责人'));
+  }
+});
 const form = ref({
   name: '',
+  title: '',
+  wechat: '',
+  ownerAccountId: null as number | null,
   phone: '',
   email: '',
   remark: '',
@@ -94,7 +111,9 @@ const {
   placeholderData: keepPreviousData,
 });
 
-const { stableTotal: total } = useStablePageMeta(() => listResult.value?.page.total ?? listResult.value?.items.length);
+const { stableTotal: total } = useStablePageMeta(
+  () => listResult.value?.page.total ?? listResult.value?.items.length,
+);
 
 const items = computed(() => listResult.value?.items ?? []);
 const loading = computed(() => listPending.value);
@@ -120,10 +139,7 @@ const { data: stats } = useQuery({
   queryFn: ({ signal }) => getContactStats(signal),
 });
 
-const {
-  data: detail,
-  isPending: detailLoading,
-} = useQuery({
+const { data: detail, isPending: detailLoading } = useQuery({
   queryKey: computed(() => ['contacts', 'detail', openContactId.value]),
   queryFn: ({ signal }) => getContact(openContactId.value!, signal),
   enabled: computed(() => openContactId.value !== null),
@@ -225,6 +241,9 @@ function onOrgCreated(org: OrganizationUnitPublic) {
 async function createWithConfirm(confirmDuplicate = false) {
   return createContact({
     name: form.value.name || undefined,
+    title: form.value.title || null,
+    wechat: form.value.wechat || null,
+    ownerAccountId: form.value.ownerAccountId ?? undefined,
     phone: form.value.phone || null,
     email: form.value.email || null,
     remark: form.value.remark || null,
@@ -244,6 +263,9 @@ async function onCreate() {
     createOpen.value = false;
     form.value = {
       name: '',
+      title: '',
+      wechat: '',
+      ownerAccountId: null,
       phone: '',
       email: '',
       remark: '',
@@ -446,8 +468,22 @@ const statCards = computed<StatCardView[]>(() => {
   };
   return [
     build('total', '联系人总数', s?.total, User, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
-    build('active', '活跃联系人', s?.active, UserFilled, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
-    build('archived', '已归档联系人', s?.archived, Box, 'var(--rd-ink-soft)', 'var(--rd-surface-subtle)'),
+    build(
+      'active',
+      '活跃联系人',
+      s?.active,
+      UserFilled,
+      'var(--rd-ink-soft)',
+      'var(--rd-surface-subtle)',
+    ),
+    build(
+      'archived',
+      '已归档联系人',
+      s?.archived,
+      Box,
+      'var(--rd-ink-soft)',
+      'var(--rd-surface-subtle)',
+    ),
   ];
 });
 
@@ -615,56 +651,56 @@ function resetFilters() {
             v-else-if="items.length === 0"
             :description="contentEmptyDescription(forbiddenEmpty, '暂无联系人')"
           />
-        <template v-else>
-          <el-table
-            :data="items"
-            v-loading="listFetching"
-            data-testid="contact-table"
-            row-key="id"
-            :current-row-key="detail?.id"
-            highlight-current-row
-            class="table-card__table"
-            @row-click="(row: ContactPublic) => selectContact(row.id)"
-          >
-            <el-table-column label="姓名" min-width="140">
-              <template #default="{ row }">
-                <span class="cell-name">
-                  <span class="avatar" :style="{ background: avatarColor(row.name) }">{{
-                    row.name.charAt(0)
-                  }}</span>
-                  <span class="cell-name__text">{{ row.name }}</span>
-                  <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column label="所属机构" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">{{ primaryOrgPath(row) || '未填写' }}</template>
-            </el-table-column>
-            <el-table-column prop="phone" label="电话" min-width="120">
-              <template #default="{ row }">{{ row.phone || '未填写' }}</template>
-            </el-table-column>
-            <el-table-column prop="email" label="邮箱" min-width="180" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.email || '未填写' }}</template>
-            </el-table-column>
-            <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.remark || '未填写' }}</template>
-            </el-table-column>
-          <RelatedQueryColumn entity-type="contact" />
-          </el-table>
-          <div class="table-card__foot">
-            <span class="table-card__total">共 {{ total }} 条</span>
-            <el-pagination
-              :current-page="page"
-              :page-size="pageSize"
-              :page-sizes="[10, 20, 50]"
-              :total="total"
-              background
-              layout="sizes, prev, pager, next, jumper"
-              @current-change="onPageChange"
-              @size-change="onSizeChange"
-            />
-          </div>
-        </template>
+          <template v-else>
+            <el-table
+              :data="items"
+              v-loading="listFetching"
+              data-testid="contact-table"
+              row-key="id"
+              :current-row-key="detail?.id"
+              highlight-current-row
+              class="table-card__table"
+              @row-click="(row: ContactPublic) => selectContact(row.id)"
+            >
+              <el-table-column label="姓名" min-width="140">
+                <template #default="{ row }">
+                  <span class="cell-name">
+                    <span class="avatar" :style="{ background: avatarColor(row.name) }">{{
+                      row.name.charAt(0)
+                    }}</span>
+                    <span class="cell-name__text">{{ row.name }}</span>
+                    <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column label="所属机构" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">{{ primaryOrgPath(row) || '未填写' }}</template>
+              </el-table-column>
+              <el-table-column prop="phone" label="电话" min-width="120">
+                <template #default="{ row }">{{ row.phone || '未填写' }}</template>
+              </el-table-column>
+              <el-table-column prop="email" label="邮箱" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.email || '未填写' }}</template>
+              </el-table-column>
+              <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.remark || '未填写' }}</template>
+              </el-table-column>
+              <RelatedQueryColumn entity-type="contact" />
+            </el-table>
+            <div class="table-card__foot">
+              <span class="table-card__total">共 {{ total }} 条</span>
+              <el-pagination
+                :current-page="page"
+                :page-size="pageSize"
+                :page-sizes="[10, 20, 50]"
+                :total="total"
+                background
+                layout="sizes, prev, pager, next, jumper"
+                @current-change="onPageChange"
+                @size-change="onSizeChange"
+              />
+            </div>
+          </template>
         </MotionReveal>
       </section>
     </div>
@@ -781,10 +817,7 @@ function resetFilters() {
           </ul>
         </div>
 
-        <div
-          v-if="canEdit"
-          class="detail-card__follow-actions"
-        >
+        <div v-if="canEdit" class="detail-card__follow-actions">
           <el-button data-testid="contact-log-followup" @click="onOpenFollowUp()">记跟进</el-button>
           <el-button
             v-if="auth.canEdit('opportunity') || auth.canEdit('research')"
@@ -876,7 +909,24 @@ function resetFilters() {
             <el-button link type="primary" @click="quickOrgOpen = true">新建机构</el-button>
           </div>
         </el-form-item>
+        <el-form-item label="职称"><el-input v-model="form.title" /></el-form-item>
+        <el-form-item label="负责人">
+          <el-select
+            v-model="form.ownerAccountId"
+            clearable
+            placeholder="默认当前登录账号"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="owner in contactOwners"
+              :key="owner.id"
+              :label="owner.displayName"
+              :value="owner.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="电话"><el-input v-model="form.phone" /></el-form-item>
+        <el-form-item label="微信"><el-input v-model="form.wechat" /></el-form-item>
         <el-form-item label="邮箱"><el-input v-model="form.email" /></el-form-item>
         <el-form-item label="备注"
           ><el-input v-model="form.remark" type="textarea" :rows="2"
@@ -963,7 +1013,9 @@ function resetFilters() {
   width: 36px;
   height: 36px;
   border-radius: var(--rd-radius);
-  transition: background-color 160ms ease, color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
 }
 
 .stat-card__body {

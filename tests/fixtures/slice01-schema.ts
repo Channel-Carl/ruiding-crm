@@ -188,3 +188,6 @@ export const SUPPLY_CHAIN_TABLES = [
   'inventory_adjustment',
   'inventory_opening_balance',
 ] as const;
+
+// Existing migrations 0035/0036 extend the current full-migration schema.
+export const MAINTENANCE_TABLES = ['asset_maintenance_plan', 'product_maintenance_config'] as const;

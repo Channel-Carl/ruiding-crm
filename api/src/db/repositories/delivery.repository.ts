@@ -1,3 +1,4 @@
+import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import {
   allocationTakeStatements,
   stockCreatedAudit,
@@ -633,6 +634,8 @@ export class DeliveryRepository {
       if (existing) return { id: existing.id, deliveryNo: existing.delivery_no };
     }
 
+    const fieldCheck = await prepareBusinessFields(this.db, 'delivery.create', input);
+    context.fieldWarnings = fieldCheck.warnings;
     const contract = await this.loadContract(input.contractId);
     await this.assertDirectPurchaseOrder({
       contract_id: input.contractId,
@@ -1237,6 +1240,7 @@ export class DeliveryRepository {
       }
 
       try {
+        statements.push(fieldCheck.guard);
         await runGuardedBatch(this.db, statements, '发货记录创建条件已变化，请刷新后重试');
         const created = await this.db
           .prepare(`SELECT id FROM delivery_order WHERE delivery_no = ?`)
@@ -1289,6 +1293,8 @@ export class DeliveryRepository {
     if (order.row_version !== input.rowVersion)
       throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
 
+    const fieldCheck = await prepareBusinessFields(this.db, 'delivery.receive', input);
+    context.fieldWarnings = fieldCheck.warnings;
     const receiptItems: Array<{
       deliveryItemId: number;
       receivedQuantity: number;
@@ -1436,6 +1442,7 @@ export class DeliveryRepository {
         .bind(becomesDelivered ? 'delivered' : 'shipped', now, id, input.rowVersion),
     );
     try {
+      statements.push(fieldCheck.guard);
       await runGuardedBatch(this.db, statements, '签收数量或发货记录版本已变化，请刷新后重试');
       return true;
     } catch (error) {
@@ -1469,6 +1476,8 @@ export class DeliveryRepository {
       throw new AppError('STALE_WRITE', '发货记录已被他人修改，请刷新后重试');
     }
 
+    const fieldCheck = await prepareBusinessFields(this.db, 'delivery.update', input, order);
+    context.fieldWarnings = fieldCheck.warnings;
     const now = context.now;
     const newShippedDate = input.shippedDate !== undefined ? input.shippedDate : order.shipped_date;
     const newCarrierName =
@@ -1569,6 +1578,7 @@ export class DeliveryRepository {
       );
     }
 
+    statements.push(fieldCheck.guard);
     await runGuardedBatch(this.db, statements);
     return { ok: true, rowVersion: order.row_version + 1 };
   }

@@ -4,6 +4,7 @@ import { profitMonthSchema } from './monthly-profit';
 export const profitContributionQuerySchema = z
   .object({
     dimension: z.enum(['brand', 'product']).default('brand'),
+    granularity: z.enum(['month', 'quarter', 'year']).optional(),
     startMonth: profitMonthSchema,
     endMonth: profitMonthSchema,
     includeAfterSales: z
@@ -52,6 +53,7 @@ export interface ContributionTrendPoint {
 }
 
 export interface ContributionRow {
+  lowMarginRisk?: { thresholdPct: number | null; belowThreshold: boolean | null };
   key: string;
   label: string;
   brand: string;

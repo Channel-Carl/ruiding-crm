@@ -1,26 +1,47 @@
 import { CONTRACT_RECOGNITION_MONTH_SQL } from '../../lib/profit-math';
+import { contractNumberMonthRange } from '../../lib/contract-month-range';
 
 export class ProfitContributionRepository {
   constructor(private readonly db: D1Database) {}
 
   async contracts(startMonth: string, endMonth: string) {
+    const range = contractNumberMonthRange(startMonth, endMonth);
     const rows = await this.db
       .prepare(
         `
       SELECT c.id, c.contract_no, (${CONTRACT_RECOGNITION_MONTH_SQL}) AS month FROM contract c
       WHERE c.status IN ('signed','performing','completed')
-        AND (${CONTRACT_RECOGNITION_MONTH_SQL}) BETWEEN ? AND ?
+        AND c.contract_no BETWEEN ? AND ?
       ORDER BY c.contract_no, c.id
     `,
       )
-      .bind(startMonth, endMonth)
+      .bind(range.start, range.end)
       .all<{ id: number; contract_no: string; month: string }>();
     return rows.results;
+  }
+
+  async groupItems(contractIds: number[]) {
+    const rows: Array<{ contract_id: number; product_id: number | null; brand_snapshot: string }> =
+      [];
+    for (let start = 0; start < contractIds.length; start += 80) {
+      const group = contractIds.slice(start, start + 80);
+      const placeholders = group.map(() => '?').join(',');
+      const result = await this.db
+        .prepare(
+          `SELECT contract_id, product_id, brand_snapshot
+        FROM contract_item WHERE contract_id IN (${placeholders})`,
+        )
+        .bind(...group)
+        .all<(typeof rows)[number]>();
+      rows.push(...result.results);
+    }
+    return rows;
   }
 
   async priorYearSummary(startMonth: string, endMonth: string) {
     const priorStart = `${Number(startMonth.slice(0, 4)) - 1}${startMonth.slice(4)}`;
     const priorEnd = `${Number(endMonth.slice(0, 4)) - 1}${endMonth.slice(4)}`;
+    const range = contractNumberMonthRange(priorStart, priorEnd);
     const salesRow = await this.db
       .prepare(
         `
@@ -28,10 +49,10 @@ export class ProfitContributionRepository {
       FROM contract c
       JOIN contract_item ci ON ci.contract_id = c.id
       WHERE c.status IN ('signed','performing','completed')
-        AND (${CONTRACT_RECOGNITION_MONTH_SQL}) BETWEEN ? AND ?
+        AND c.contract_no BETWEEN ? AND ?
     `,
       )
-      .bind(priorStart, priorEnd)
+      .bind(range.start, range.end)
       .first<{ sales_cents: number }>();
     const repairRow = await this.db
       .prepare(

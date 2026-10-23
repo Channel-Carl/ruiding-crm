@@ -12,6 +12,8 @@ export const pricingAnalysisQuerySchema = z
     category: z.string().max(100).optional(),
     q: z.string().max(100).optional(),
     customerRole: pricingCustomerRoleSchema.default('end_user'),
+    archiveScope: z.enum(['active', 'all']).default('active'),
+    contractStatus: z.enum(['all', 'signed', 'performing', 'completed']).default('all'),
     customerTypes: z
       .string()
       .transform((value) => value.split(',').filter(Boolean))
@@ -45,8 +47,8 @@ export const pricingAnalysisSummarySchema = z.object({
   minPriceCents: nonNegativeCentsSchema,
   latestPriceCents: nonNegativeCentsSchema,
   latestSignDate: z.string().nullable(),
-  suggestedMinPriceCents: nonNegativeCentsSchema,
-  suggestedMaxPriceCents: nonNegativeCentsSchema,
+  suggestedMinPriceCents: nonNegativeCentsSchema.nullable(),
+  suggestedMaxPriceCents: nonNegativeCentsSchema.nullable(),
   contractCount: z.number().int().nonnegative(),
   minPriceContractId: z.number().int().positive().nullable().optional(),
   maxPriceContractId: z.number().int().positive().nullable().optional(),
@@ -120,6 +122,13 @@ export const pricingAnalysisItemSchema = z.object({
 export type PricingAnalysisItem = z.infer<typeof pricingAnalysisItemSchema>;
 
 export const pricingAnalysisResultSchema = z.object({
+  sampleInfo: z
+    .object({
+      minimumSampleSize: z.number().int().positive(),
+      observedSampleSize: z.number().int().nonnegative(),
+      sufficient: z.boolean(),
+    })
+    .optional(),
   summary: pricingAnalysisSummarySchema,
   trend: z.array(pricingAnalysisTrendPointSchema),
   scatterPoints: z.array(pricingScatterPointSchema),

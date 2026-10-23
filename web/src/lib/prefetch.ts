@@ -1,7 +1,5 @@
 import type { Router } from 'vue-router';
-import chinaMapUrl from '../modules/foundation/home/china.svg?url';
-
-const loaded = new Set<string>();
+const routeLoads = new Map<string, Promise<void>>();
 
 type NetworkInformation = {
   saveData?: boolean;
@@ -22,7 +20,8 @@ export function canIdlePrefetch(): boolean {
   return true;
 }
 
-export function prefetchWhenIdle(task: () => void): void {
+export function prefetchWhenIdle(task: () => void): () => void {
+  if (!canIdlePrefetch()) return () => undefined;
   const run = () => {
     try {
       task();
@@ -31,77 +30,33 @@ export function prefetchWhenIdle(task: () => void): void {
     }
   };
   if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(run, { timeout: 2500 });
-    return;
+    const id = window.requestIdleCallback(run, { timeout: 2500 });
+    return () => window.cancelIdleCallback(id);
   }
-  window.setTimeout(run, 200);
-}
-
-function loadLazy(component: unknown): void {
-  if (typeof component !== 'function') {
-    return;
-  }
-  try {
-    const result = (component as () => unknown)();
-    if (result && typeof result === 'object' && 'then' in result) {
-      void (result as Promise<unknown>).catch(() => undefined);
-    }
-  } catch {
-    // ignore synchronous functional components
-  }
+  const id = window.setTimeout(run, 200);
+  return () => window.clearTimeout(id);
 }
 
 export function prefetchRoute(router: Router, path: string): void {
-  if (loaded.has(path)) {
-    return;
-  }
-  loaded.add(path);
+  if (!canIdlePrefetch() || routeLoads.has(path)) return;
   const resolved = router.resolve(path);
-  for (const record of resolved.matched) {
-    const views = record.components;
-    if (!views) {
-      continue;
-    }
-    for (const component of Object.values(views)) {
-      loadLazy(component);
-    }
-  }
+  const components = new Set(
+    resolved.matched.flatMap((record) => Object.values(record.components ?? {})),
+  );
+  const pending = Promise.all(
+    [...components]
+      .filter((component) => typeof component === 'function')
+      .map((component) => Promise.resolve().then(() => (component as () => unknown)())),
+  )
+    .then(() => undefined)
+    .catch(() => {
+      // Prefetch is optional; navigation still reports its own loading errors.
+      routeLoads.delete(path);
+    });
+  routeLoads.set(path, pending);
 }
 
-export function prefetchFetch(url: string): void {
-  if (loaded.has(url) || typeof document === 'undefined') {
-    return;
-  }
-  loaded.add(url);
-  const link = document.createElement('link');
-  link.rel = 'prefetch';
-  link.as = 'fetch';
-  link.crossOrigin = 'anonymous';
-  link.href = url;
-  document.head.appendChild(link);
-}
-
-export function prefetchChinaMap(): void {
-  prefetchFetch(chinaMapUrl);
-}
-
-/** Start the landing chunk while auth hydrate is still in flight. */
-export function prefetchBoot(pathname: string): void {
-  if (pathname === '/setup') {
-    void import('../modules/auth/SetupPage.vue');
-    return;
-  }
-  if (pathname === '/login') {
-    void import('../modules/auth/LoginPage.vue');
-    return;
-  }
-  if (pathname === '/change-password') {
-    void import('../modules/auth/ChangePasswordPage.vue');
-    return;
-  }
-  void import('../layouts/AppLayout.vue');
-  if (pathname === '/' || pathname === '') {
-    void import('../modules/foundation/FoundationHomePage.vue');
-    prefetchChinaMap();
-  }
+/** Public entrypoints can load before identity is known. Private routes warm after the guard. */
+export function prefetchBoot(router: Router, pathname: string): void {
+  if (router.resolve(pathname).meta.public) prefetchRoute(router, pathname);
 }

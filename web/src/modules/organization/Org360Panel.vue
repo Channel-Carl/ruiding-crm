@@ -122,6 +122,21 @@ function formatYuan(cents: number): string {
   return `¥${(cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`;
 }
 
+function rfmTagType(segment: string | null | undefined): '' | 'success' | 'warning' | 'info' {
+  if (!segment) return 'info';
+  if (segment === '111') return '';
+  if (segment.startsWith('1')) return 'success';
+  if (segment.startsWith('0') && segment.includes('1')) return 'warning';
+  return 'info';
+}
+
+function goToCustomerRfm() {
+  void router.push({
+    path: '/customer-rfm',
+    query: { q: props.detail.name },
+  });
+}
+
 function contractPaymentLabel(outstandingCents: number): string {
   if (outstandingCents > 0) return `未收 ${formatYuan(outstandingCents)}`;
   return '已收清';
@@ -282,6 +297,112 @@ function createServiceCase() {
           <span class="kpi-card__delta">较上月 <em class="flat">暂无对比</em></span>
         </div>
       </article>
+    </section>
+
+    <!-- RFM 客户价值分析看板 -->
+    <section v-if="overview?.rfm && !overview.rfm.forbidden" class="org-360-rfm" aria-label="RFM 客户价值画像">
+      <div class="rfm-card">
+        <header class="rfm-card__header">
+          <div class="rfm-card__title-group">
+            <span class="rfm-card__badge-icon">
+              <el-icon><TrendCharts /></el-icon>
+            </span>
+            <div class="rfm-card__titles">
+              <div class="rfm-card__heading">
+                <h3>RFM 客户价值画像</h3>
+                <el-tag
+                  v-if="overview.rfm.segmentLabel"
+                  :type="rfmTagType(overview.rfm.segment)"
+                  effect="dark"
+                  round
+                  size="small"
+                  class="rfm-tag"
+                >
+                  {{ overview.rfm.segmentLabel }}
+                </el-tag>
+                <el-tag v-else type="info" effect="plain" round size="small">尚未签约</el-tag>
+              </div>
+              <p v-if="overview.rfm.strategyAdvice" class="rfm-card__advice">
+                <span>{{ overview.rfm.strategyAdvice }}</span>
+              </p>
+            </div>
+          </div>
+          <el-button
+            link
+            type="primary"
+            class="rfm-card__link"
+            @click="goToCustomerRfm"
+          >
+            在 RFM 象限中查看 &gt;
+          </el-button>
+        </header>
+
+        <div class="rfm-card__grid">
+          <div class="rfm-metric">
+            <span class="rfm-metric__label">最近签约距今 (R)</span>
+            <div class="rfm-metric__main">
+              <strong v-if="overview.rfm.recencyDays !== null" class="rfm-metric__value">
+                {{ overview.rfm.recencyDays }}<small>天前</small>
+              </strong>
+              <strong v-else class="rfm-metric__value rfm-metric__value--empty">暂无</strong>
+            </div>
+            <span class="rfm-metric__sub">
+              {{ overview.rfm.lastSignDate ? `签约日：${overview.rfm.lastSignDate}` : '无历史有效合同' }}
+            </span>
+          </div>
+
+          <div class="rfm-metric">
+            <span class="rfm-metric__label">近1年签单频次 (F)</span>
+            <div class="rfm-metric__main">
+              <strong class="rfm-metric__value">
+                {{ overview.rfm.recent1YearCount }}<small>单</small>
+              </strong>
+            </div>
+            <span class="rfm-metric__sub">
+              近1年 / 累计 {{ overview.rfm.totalCount }} 份合同
+            </span>
+          </div>
+
+          <div class="rfm-metric">
+            <span class="rfm-metric__label">近1年成交总额 (M)</span>
+            <div class="rfm-metric__main">
+              <strong v-if="overview.rfm.recent1YearAmountCents !== null" class="rfm-metric__value">
+                {{ formatYuan(overview.rfm.recent1YearAmountCents) }}
+              </strong>
+              <strong v-else class="rfm-metric__value rfm-metric__value--empty">保密/无权限</strong>
+            </div>
+            <span v-if="overview.rfm.totalAmountCents !== null" class="rfm-metric__sub">
+              近1年 / 累计 {{ formatYuan(overview.rfm.totalAmountCents) }}
+            </span>
+            <span v-else class="rfm-metric__sub">受金额权限保护</span>
+          </div>
+        </div>
+
+        <div class="rfm-card__footer">
+          <div class="rfm-touchpoint">
+            <span class="rfm-touchpoint__item">
+              <el-icon><Monitor /></el-icon>
+              在运设备 <strong>{{ overview.assets.total }}</strong> 台
+              <span v-if="(overview.rfm.expiringAssetsCount ?? 0) > 0" class="rfm-warn-text">
+                (<strong>{{ overview.rfm.expiringAssetsCount }}</strong> 台将在60天内过保)
+              </span>
+            </span>
+            <span class="rfm-touchpoint__sep">·</span>
+            <span class="rfm-touchpoint__item">
+              <el-icon><Document /></el-icon>
+              <template v-if="overview.rfm.outstandingCents !== null && overview.rfm.outstandingCents !== undefined">
+                <span v-if="overview.rfm.outstandingCents > 0" class="rfm-debt-text">
+                  待收尾款 <strong>{{ formatYuan(overview.rfm.outstandingCents) }}</strong>
+                </span>
+                <span v-else class="rfm-safe-text">款项已全部收清</span>
+              </template>
+              <template v-else>
+                <span>款项状态正常</span>
+              </template>
+            </span>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section v-if="overview" class="org-360-blocks" aria-label="经营关系概览">
@@ -1083,5 +1204,157 @@ function createServiceCase() {
   .org-360-blocks {
     grid-template-columns: 1fr;
   }
+}
+.org-360-rfm {
+  margin-top: 16px;
+}
+
+.rfm-card {
+  background: linear-gradient(135deg, #f0f7ff 0%, #fcfdfe 100%);
+  border: 1px solid #d0e3ff;
+  border-radius: 8px;
+  padding: 16px 20px;
+  box-shadow: 0 2px 6px rgba(32, 90, 167, 0.05);
+}
+
+.rfm-card__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.rfm-card__title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.rfm-card__badge-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.rfm-card__heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.rfm-card__heading h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.rfm-card__advice {
+  margin: 0;
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.rfm-card__link {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0;
+}
+
+.rfm-card__grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 12px 16px;
+}
+
+.rfm-metric {
+  display: flex;
+  flex-direction: column;
+}
+
+.rfm-metric__label {
+  font-size: 12px;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+.rfm-metric__main {
+  display: flex;
+  align-items: baseline;
+}
+
+.rfm-metric__value {
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.rfm-metric__value small {
+  font-size: 12px;
+  font-weight: normal;
+  color: #64748b;
+  margin-left: 2px;
+}
+
+.rfm-metric__value--empty {
+  color: #94a3b8;
+  font-size: 15px;
+}
+
+.rfm-metric__sub {
+  font-size: 11px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.rfm-card__footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #dbeafe;
+}
+
+.rfm-touchpoint {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: #475569;
+}
+
+.rfm-touchpoint__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rfm-touchpoint__sep {
+  margin: 0 8px;
+  color: #cbd5e1;
+}
+
+.rfm-warn-text {
+  color: #d97706;
+  font-weight: 500;
+}
+
+.rfm-debt-text {
+  color: #dc2626;
+  font-weight: 500;
+}
+
+.rfm-safe-text {
+  color: #16a34a;
 }
 </style>

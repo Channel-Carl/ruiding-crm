@@ -1,3 +1,4 @@
+import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import { stockCreatedAudit, stockUpdateAudit } from '../transaction/stock-audit';
 import type { RequestOperationContext } from '../../lib/actor';
 import { auditInputDigest } from '../../lib/audit-digest';
@@ -150,6 +151,30 @@ function purchaseItemSnapshot(next?: Record<string, unknown>) {
   );
 }
 
+/** 采购详情与利润批读共用同一人民币单价和整单杂费分摊。 */
+function withLandedUnitCosts(order: PurchaseOrderRow, rawItems: PurchaseOrderItemRow[]) {
+  const landedOutputs = calculateLandedCosts(
+    rawItems.map((it) => {
+      const fxRate = it.fx_rate ?? order.fx_rate ?? 100_000_000;
+      const rmbUnitPriceCents =
+        it.currency === 'CNY'
+          ? (it.unit_price_cents ?? 0)
+          : Math.round(((it.unit_price_cents ?? 0) * fxRate) / 100_000_000);
+      return {
+        id: it.id,
+        quantity: it.ordered_quantity,
+        rmbUnitPriceCents,
+      };
+    }),
+    order.other_cost_cents ?? 0,
+  );
+  const landedMap = new Map(landedOutputs.map((lo) => [lo.id, lo.landedUnitPriceCents]));
+  return rawItems.map((it) => ({
+    ...it,
+    landed_unit_cost_cents: landedMap.get(it.id) ?? it.unit_price_cents,
+  }));
+}
+
 export class ProcurementRepository {
   constructor(private readonly db: D1Database) {}
 
@@ -287,6 +312,8 @@ export class ProcurementRepository {
     input: CreatePurchaseOrderInput,
     context: RequestOperationContext,
   ): Promise<number> {
+    const fieldCheck = await prepareBusinessFields(this.db, 'procurement.create', input);
+    context.fieldWarnings = fieldCheck.warnings;
     const ownerAccountId = context.actorAccountId;
     const now = context.now;
     const supplier = await this.db
@@ -412,7 +439,8 @@ export class ProcurementRepository {
         this.db.prepare(itemsAudit.sql).bind(...itemsAudit.params),
       );
       try {
-        await this.db.batch(statements);
+        statements.push(fieldCheck.guard);
+        await runGuardedBatch(this.db, statements);
         const created = await this.db
           .prepare(`SELECT id FROM purchase_order WHERE order_no = ?`)
           .bind(orderNo)
@@ -463,6 +491,8 @@ export class ProcurementRepository {
       throw new AppError('STALE_WRITE', '采购单已被其他人更新，请刷新后重试');
     }
 
+    const fieldCheck = await prepareBusinessFields(this.db, 'procurement.update', input, po);
+    context.fieldWarnings = fieldCheck.warnings;
     const existingItems = await this.db
       .prepare(
         `SELECT poi.id, poi.product_id, poi.ordered_quantity, poi.unit_price_cents, poi.total_price_cents,
@@ -788,7 +818,49 @@ export class ProcurementRepository {
           input.rowVersion,
         ),
     );
+    statements.push(fieldCheck.guard);
     await runGuardedBatch(this.db, statements);
+  }
+
+  /** 核算只读单头及全部商品明细；不读取收货、序列号或批次展示数据。 */
+  async purchaseCostInputs(orderIds: number[]) {
+    const result = new Map<number, { order: PurchaseOrderRow; items: PurchaseOrderItemRow[] }>();
+    const ids = [...new Set(orderIds)];
+    for (let start = 0; start < ids.length; start += 80) {
+      const group = ids.slice(start, start + 80);
+      const placeholders = group.map(() => '?').join(',');
+      const [orders, items] = await Promise.all([
+        this.db
+          .prepare(
+            `SELECT po.* FROM purchase_order po
+          JOIN supplier s ON s.id = po.supplier_id JOIN account a ON a.id = po.owner_account_id
+          WHERE po.id IN (${placeholders})`,
+          )
+          .bind(...group)
+          .all<PurchaseOrderRow>(),
+        this.db
+          .prepare(
+            `SELECT poi.* FROM purchase_order_item poi
+          JOIN product p ON p.id = poi.product_id WHERE poi.purchase_order_id IN (${placeholders})
+          ORDER BY poi.purchase_order_id, poi.id`,
+          )
+          .bind(...group)
+          .all<PurchaseOrderItemRow>(),
+      ]);
+      const byOrder = new Map<number, PurchaseOrderItemRow[]>();
+      for (const item of items.results) {
+        const rows = byOrder.get(item.purchase_order_id) ?? [];
+        rows.push(item);
+        byOrder.set(item.purchase_order_id, rows);
+      }
+      for (const order of orders.results) {
+        result.set(order.id, {
+          order,
+          items: withLandedUnitCosts(order, byOrder.get(order.id) ?? []),
+        });
+      }
+    }
+    return result;
   }
 
   async findPurchaseOrderById(id: number): Promise<{
@@ -929,25 +1001,8 @@ export class ProcurementRepository {
     }
 
     const rawItems = itemsRes.results ?? [];
-    const landedOutputs = calculateLandedCosts(
-      rawItems.map((it) => {
-        const fxRate = it.fx_rate ?? order.fx_rate ?? 100_000_000;
-        const rmbUnitPriceCents =
-          it.currency === 'CNY'
-            ? (it.unit_price_cents ?? 0)
-            : Math.round(((it.unit_price_cents ?? 0) * fxRate) / 100_000_000);
-        return {
-          id: it.id,
-          quantity: it.ordered_quantity,
-          rmbUnitPriceCents,
-        };
-      }),
-      order.other_cost_cents ?? 0,
-    );
-    const landedMap = new Map(landedOutputs.map((lo) => [lo.id, lo.landedUnitPriceCents]));
-    const items = rawItems.map((it) => ({
+    const items = withLandedUnitCosts(order, rawItems).map((it) => ({
       ...it,
-      landed_unit_cost_cents: landedMap.get(it.id) ?? it.unit_price_cents,
       serials: serialsByPoItem.get(it.id) ?? [],
       batches: batchesByPoItem.get(it.id) ?? [],
     }));

@@ -46,11 +46,7 @@ import { useAuthStore } from '../../stores/auth';
 import { yuan } from '../../utils/format';
 import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
 
-const SYSTEM_TABS = [
-  { label: '账号管理', path: '/system/accounts' },
-  { label: '操作记录', path: '/system/audit' },
-  { label: '归档中心', path: '/system/archive' },
-];
+import { SYSTEM_TABS } from './system-tabs';
 
 const route = useRoute();
 const router = useRouter();
@@ -113,6 +109,7 @@ const ENTITY_OPTIONS = [
 
 const ACTION_PRESETS = [
   { label: '全部操作动作', value: '' },
+  { label: '修改业务参数', value: 'business_parameters.update' },
   { label: '签署合同 (contract.sign)', value: 'contract.sign' },
   { label: '开始履行合同 (contract.start_performance)', value: 'contract.start_performance' },
   { label: '完成合同履行 (contract.complete)', value: 'contract.complete' },

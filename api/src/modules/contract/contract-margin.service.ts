@@ -1,16 +1,15 @@
-import type { ContractMargin } from '@ruiding/shared';
-import {
-  ContractRepository,
-  type ContractItemRow,
-} from '../../db/repositories/contract.repository';
+import type { ContractMargin, BusinessParameterSnapshot } from '@ruiding/shared';
+import type { ContractItemRow } from '../../db/repositories/contract.repository';
 import {
   ContractMarginRepository,
   type ContractCostSource,
+  type MarginContractRow,
 } from '../../db/repositories/contract-margin.repository';
 import { ProcurementRepository } from '../../db/repositories/procurement.repository';
 import { AppError } from '../../lib/errors';
 import { fulfillmentMode, type FulfillmentMode } from '../../lib/fulfillment-mode';
 import { sumProfitAmounts } from '../../lib/profit-math';
+import { readBusinessParameters } from '../system/business-parameters.service';
 
 interface ItemAccount {
   id: number;
@@ -23,6 +22,22 @@ interface ItemAccount {
   issued: number;
 }
 
+export interface ContractMarginBreakdown {
+  margin: ContractMargin;
+  items: ContractItemRow[];
+  productCosts: Map<number, number | null>;
+}
+
+function groupByContract<T extends { contract_id: number }>(rows: T[]): Map<number, T[]> {
+  const result = new Map<number, T[]>();
+  for (const row of rows) {
+    const group = result.get(row.contract_id) ?? [];
+    group.push(row);
+    result.set(row.contract_id, group);
+  }
+  return result;
+}
+
 /** 当前采购核算价；合同详情和后续月报共用，不把出库快照视为最终采购结算价。 */
 export class ContractMarginService {
   constructor(private readonly db: D1Database) {}
@@ -31,25 +46,65 @@ export class ContractMarginService {
     return (await this.getBreakdown(contractId)).margin;
   }
 
-  /** 共用一次核算，产品成本在聚合前保留身份；销售口径由调用方决定。 */
-  async getBreakdown(contractId: number): Promise<{
-    margin: ContractMargin;
-    items: ContractItemRow[];
-    productCosts: Map<number, number | null>;
-  }> {
-    const contracts = new ContractRepository(this.db);
-    const contract = await contracts.findById(contractId);
-    if (!contract) throw new AppError('NOT_FOUND', '找不到这份合同');
-    const repo = new ContractMarginRepository(this.db);
-    const [items, sources, summary] = await Promise.all([
-      contracts.items(contractId),
-      repo.sources(contractId),
-      repo.summary(contractId),
+  /** 单合同和报表使用相同批读及核算，不维护另一套成本算法。 */
+  async getBreakdown(contractId: number): Promise<ContractMarginBreakdown> {
+    const results = await this.getBreakdowns([contractId]);
+    return results.get(contractId)!;
+  }
+
+  async getBreakdowns(
+    contractIds: number[],
+    snapshot?: BusinessParameterSnapshot,
+  ): Promise<Map<number, ContractMarginBreakdown>> {
+    const ids = [...new Set(contractIds)];
+    const [inputs, parameters] = await Promise.all([
+      new ContractMarginRepository(this.db).inputs(ids),
+      snapshot ?? readBusinessParameters(this.db),
     ]);
-    if (!summary) throw new AppError('NOT_FOUND', '找不到这份合同');
+    const contracts = new Map(inputs.contracts.map((row) => [row.id, row]));
+    for (const id of ids) {
+      if (!contracts.has(id)) throw new AppError('NOT_FOUND', '找不到这份合同');
+    }
+    const orderIds = [
+      ...new Set(
+        inputs.sources.flatMap((source) =>
+          source.purchase_order_id === null ? [] : [source.purchase_order_id],
+        ),
+      ),
+    ];
+    const orders = await new ProcurementRepository(this.db).purchaseCostInputs(orderIds);
+    const items = groupByContract(inputs.items);
+    const sources = groupByContract(inputs.sources);
+    const thresholdPct = parameters.values['analysis.low_margin_percent'] as number | null;
+    return new Map(
+      ids.map((id) => {
+        const result = this.calculate(
+          contracts.get(id)!,
+          items.get(id) ?? [],
+          sources.get(id) ?? [],
+          orders,
+        );
+        result.margin.lowMarginRisk = {
+          thresholdPct,
+          belowThreshold:
+            thresholdPct === null || result.margin.marginRatePct === null
+              ? null
+              : result.margin.marginRatePct < thresholdPct,
+        };
+        return [id, result];
+      }),
+    );
+  }
+
+  private calculate(
+    contract: MarginContractRow,
+    items: ContractItemRow[],
+    sources: ContractCostSource[],
+    purchaseOrders: Awaited<ReturnType<ProcurementRepository['purchaseCostInputs']>>,
+  ): ContractMarginBreakdown {
     const problems = new Set<string>();
     if (items.length === 0) problems.add('尚无合同商品明细，无法核算采购费用');
-    if (summary.missing_items) problems.add('部分历史发货缺少商品明细，需补齐成本来源');
+    if (contract.missing_items) problems.add('部分历史发货缺少商品明细，需补齐成本来源');
 
     // 发货、出库来源与未发需求都按合同明细对账：同一商品的多条明细不会互相掩盖错配，
     // 每条提示也能定位到具体行。
@@ -193,15 +248,14 @@ export class ContractMarginService {
         ),
       ),
     ];
-    const procurement = new ProcurementRepository(this.db);
-    const orders = await Promise.all(orderIds.map((id) => procurement.findPurchaseOrderById(id)));
+    const orders = orderIds.map((id) => purchaseOrders.get(id));
     const purchaseCosts = new Map<number, number>();
-    for (const { order, items: purchaseItems } of orders) {
-      if (!order || order.status === 'cancelled') {
+    for (const input of orders) {
+      if (!input || input.order.status === 'cancelled') {
         problems.add('采购来源不存在或已取消，需核对费用');
         continue;
       }
-      for (const item of purchaseItems) {
+      for (const item of input.items) {
         // 不将历史零价解释为已确认的零成本。
         if (
           item.unit_price_cents !== undefined &&
@@ -254,7 +308,7 @@ export class ContractMarginService {
     const fullyShipped =
       items.length > 0 &&
       items.every((item) => item.shipped_quantity === item.quantity) &&
-      !summary.missing_items;
+      !contract.missing_items;
     const knownCostCents = sumProfitAmounts(costs);
     const complete = problems.size === 0 && contract.status !== 'cancelled';
     const marginCents = complete
@@ -278,7 +332,7 @@ export class ContractMarginService {
               ? 'calculated'
               : 'estimated',
       fullyShipped,
-      recognitionMonth: contract.status === 'cancelled' ? null : summary.recognition_month,
+      recognitionMonth: contract.status === 'cancelled' ? null : contract.recognition_month,
       problems: [...problems],
     };
     return {

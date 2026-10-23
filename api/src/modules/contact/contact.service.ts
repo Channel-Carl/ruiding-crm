@@ -1,10 +1,10 @@
+import { prepareBusinessFields } from '../../lib/business-field-requirements';
 import { inspectMergeRelations, mergeRowAudit } from '../../db/transaction/merge-audit';
 import { normalizeEmail, normalizePhone } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
 import { computeDeltaPct } from '../../lib/dashboard-math';
 import { shanghaiToday } from '../../lib/payment-status';
-import { ancestorPath } from '../../lib/tree';
 import { sha256Hex } from '../../lib/crypto';
 import {
   auditStatement,
@@ -71,14 +71,6 @@ function affiliationSnapshot(isPrimary?: number) {
 export class ContactService {
   constructor(private readonly db: D1Database) {}
 
-  private async orgMaps() {
-    const rows = await new OrganizationRepository(this.db).listParents();
-    return {
-      parentOf: new Map(rows.map((row) => [row.id, row.parent_id])),
-      nameOf: new Map(rows.map((row) => [row.id, row.name])),
-    };
-  }
-
   private toPublic(row: ContactRow, extras?: Record<string, unknown>) {
     return {
       id: row.id,
@@ -100,12 +92,11 @@ export class ContactService {
     };
   }
 
-  private async affiliationPublic(row: AffiliationRow) {
-    const { parentOf, nameOf } = await this.orgMaps();
+  private affiliationPublic(row: AffiliationRow, paths: ReadonlyMap<number, string[]>) {
     return {
       id: row.id,
       organizationUnitId: row.organization_unit_id,
-      organizationPath: ancestorPath(row.organization_unit_id, parentOf, nameOf),
+      organizationPath: paths.get(row.organization_unit_id) ?? [],
       position: row.position,
       isPrimary: row.is_primary === 1,
       startDate: row.start_date,
@@ -156,12 +147,16 @@ export class ContactService {
     const hasMore = rows.length > pageSize;
     const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
     const contactIds = pageRows.map((row) => row.id);
-    const [{ parentOf, nameOf }, affiliations, topicRows, total] = await Promise.all([
-      this.orgMaps(),
+    const [affiliations, topicRows, total] = await Promise.all([
       repo.affiliationsForContacts(contactIds),
       repo.topicIdsForContacts(contactIds),
       totalPromise,
     ]);
+    const paths = await new OrganizationRepository(this.db).pathsFor(
+      affiliations
+        .filter((row) => row.is_primary === 1 && !row.end_date)
+        .map((row) => row.organization_unit_id),
+    );
     const affiliationsByContact = new Map<number, AffiliationRow[]>();
     for (const affiliation of affiliations) {
       const list = affiliationsByContact.get(affiliation.contact_id) ?? [];
@@ -178,9 +173,7 @@ export class ContactService {
       const contactAffiliations = affiliationsByContact.get(row.id) ?? [];
       const primary = contactAffiliations.find((item) => item.is_primary === 1 && !item.end_date);
       return this.toPublic(row, {
-        primaryOrganizationPath: primary
-          ? ancestorPath(primary.organization_unit_id, parentOf, nameOf)
-          : [],
+        primaryOrganizationPath: primary ? (paths.get(primary.organization_unit_id) ?? []) : [],
         topicIds: topicIdsByContact.get(row.id) ?? [],
       });
     });
@@ -232,10 +225,13 @@ export class ContactService {
     if (!row) {
       throw new AppError('NOT_FOUND', '找不到这个联系人。请返回列表刷新后再打开。');
     }
-    const affiliations = await repo.affiliations(id);
+    const [affiliations, topicIds] = await Promise.all([repo.affiliations(id), repo.topicIds(id)]);
+    const paths = await new OrganizationRepository(this.db).pathsFor(
+      affiliations.map((item) => item.organization_unit_id),
+    );
     return {
-      ...this.toPublic(row, { topicIds: await repo.topicIds(id) }),
-      affiliations: await Promise.all(affiliations.map((item) => this.affiliationPublic(item))),
+      ...this.toPublic(row, { topicIds }),
+      affiliations: affiliations.map((item) => this.affiliationPublic(item, paths)),
     };
   }
 
@@ -284,6 +280,10 @@ export class ContactService {
     requestId: string;
     ipHash: string | null;
   }) {
+    const fieldCheck = await prepareBusinessFields(this.db, 'contact.create', {
+      ...input,
+      ownerAccountId: input.ownerAccountId ?? input.actor.id,
+    });
     const displayName = defaultText(input.name, '未命名联系人');
     if (input.affiliation) {
       const org = await new OrganizationRepository(this.db).findById(
@@ -382,9 +382,10 @@ export class ContactService {
       });
       statements.push(this.db.prepare(affiliationAudit.sql).bind(...affiliationAudit.params));
     }
-    const results = await this.db.batch(statements);
+    statements.push(fieldCheck.guard);
+    const results = await runGuardedBatch(this.db, statements);
     const contactId = Number(results[0]!.meta.last_row_id);
-    return this.get(contactId);
+    return { ...(await this.get(contactId)), fieldWarnings: fieldCheck.warnings };
   }
 
   async patch(input: {
@@ -413,6 +414,7 @@ export class ContactService {
     if (current.row_version !== input.rowVersion) {
       throw new AppError('STALE_WRITE', '数据已被其他人更新，请刷新后重试');
     }
+    const fieldCheck = await prepareBusinessFields(this.db, 'contact.update', input, current);
     const phone = input.phone === undefined ? current.phone : input.phone?.trim() || null;
     const email = input.email === undefined ? current.email : input.email?.trim() || null;
     const wechat = input.wechat === undefined ? current.wechat : input.wechat?.trim() || null;
@@ -472,8 +474,12 @@ export class ContactService {
         params: [input.id],
       },
     });
-    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
-    return this.get(input.id);
+    await runGuardedBatch(this.db, [
+      update,
+      this.db.prepare(audit.sql).bind(...audit.params),
+      fieldCheck.guard,
+    ]);
+    return { ...(await this.get(input.id)), fieldWarnings: fieldCheck.warnings };
   }
 
   async setArchived(input: {

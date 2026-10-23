@@ -39,6 +39,89 @@ export interface DynamicEdgeItem {
   boxHeight: number;
 }
 
+/** One obstacle index per layout; all edges reuse the same horizontal/vertical lanes. */
+class RoutingObstacles {
+  private readonly horizontal = new Map<number, Rect[]>();
+  private readonly vertical = new Map<number, Rect[]>();
+
+  constructor(readonly cards: Rect[]) {}
+
+  intersects(p1: Point, p2: Point, from: Rect, to: Rect): boolean {
+    const horizontal = p1.y === p2.y;
+    const cache = horizontal ? this.horizontal : this.vertical;
+    const coordinate = horizontal ? p1.y : p1.x;
+    let candidates = cache.get(coordinate);
+    if (!candidates) {
+      candidates = this.cards.filter((box) =>
+        horizontal
+          ? coordinate > box.top - CARD_MARGIN && coordinate < box.bottom + CARD_MARGIN
+          : coordinate > box.left - CARD_MARGIN && coordinate < box.right + CARD_MARGIN,
+      );
+      cache.set(coordinate, candidates);
+    }
+    return candidates.some((box) => {
+      const endpoint =
+        (Math.abs(box.left - from.left) < 1 && Math.abs(box.top - from.top) < 1) ||
+        (Math.abs(box.left - to.left) < 1 && Math.abs(box.top - to.top) < 1);
+      return !endpoint && isSegmentIntersectingBox(p1, p2, box, CARD_MARGIN);
+    });
+  }
+}
+
+interface PathState {
+  xIndex: number;
+  yIndex: number;
+  direction: 0 | 1 | 2; // start, horizontal, vertical
+  cost: number;
+  priority: number;
+  order: number;
+  parent?: PathState;
+}
+
+/** Stable A* priority queue: equal priorities preserve the old insertion order. */
+class PathQueue {
+  private readonly items: PathState[] = [];
+
+  get length(): number {
+    return this.items.length;
+  }
+
+  private before(a: PathState, b: PathState): boolean {
+    return a.priority < b.priority || (a.priority === b.priority && a.order < b.order);
+  }
+
+  push(state: PathState): void {
+    const items = this.items;
+    let index = items.length;
+    items.push(state);
+    while (index > 0) {
+      const parent = (index - 1) >>> 1;
+      if (!this.before(state, items[parent]!)) break;
+      items[index] = items[parent]!;
+      index = parent;
+    }
+    items[index] = state;
+  }
+
+  pop(): PathState {
+    const items = this.items;
+    const first = items[0]!;
+    const last = items.pop()!;
+    if (items.length) {
+      let index = 0;
+      while (index * 2 + 1 < items.length) {
+        let child = index * 2 + 1;
+        if (child + 1 < items.length && this.before(items[child + 1]!, items[child]!)) child++;
+        if (!this.before(items[child]!, last)) break;
+        items[index] = items[child]!;
+        index = child;
+      }
+      items[index] = last;
+    }
+    return first;
+  }
+}
+
 /**
  * 严格线段与矩形相交测试
  */
@@ -196,6 +279,22 @@ export function routeOrthogonalEdge(
   parallelIndex: number,
   parallelTotal: number,
 ): Point[] {
+  return routeEdge(
+    fromBox,
+    toBox,
+    new RoutingObstacles(allObstacles),
+    parallelIndex,
+    parallelTotal,
+  );
+}
+
+function routeEdge(
+  fromBox: Rect,
+  toBox: Rect,
+  obstacles: RoutingObstacles,
+  parallelIndex: number,
+  parallelTotal: number,
+): Point[] {
   const cxA = (fromBox.left + fromBox.right) / 2;
   const cyA = (fromBox.top + fromBox.bottom) / 2;
   const cxB = (toBox.left + toBox.right) / 2;
@@ -248,7 +347,7 @@ export function routeOrthogonalEdge(
   }
 
   // 筛选需要避开的第三方障碍卡片
-  const otherObstacles = allObstacles.filter((box) => {
+  const otherObstacles = obstacles.cards.filter((box) => {
     const isFrom = Math.abs(box.left - fromBox.left) < 1 && Math.abs(box.top - fromBox.top) < 1;
     const isTo = Math.abs(box.left - toBox.left) < 1 && Math.abs(box.top - toBox.top) < 1;
     return !isFrom && !isTo;
@@ -269,12 +368,12 @@ export function routeOrthogonalEdge(
 
     let hasObstacleCollision = false;
     for (let i = 0; i < directCandidate.length - 1; i++) {
-      for (const obs of otherObstacles) {
-        if (isSegmentIntersectingBox(directCandidate[i]!, directCandidate[i + 1]!, obs, CARD_MARGIN)) {
-          hasObstacleCollision = true;
-          break;
-        }
-      }
+      hasObstacleCollision = obstacles.intersects(
+        directCandidate[i]!,
+        directCandidate[i + 1]!,
+        fromBox,
+        toBox,
+      );
       if (hasObstacleCollision) break;
     }
 
@@ -294,12 +393,12 @@ export function routeOrthogonalEdge(
 
     let hasObstacleCollision = false;
     for (let i = 0; i < directCandidate.length - 1; i++) {
-      for (const obs of otherObstacles) {
-        if (isSegmentIntersectingBox(directCandidate[i]!, directCandidate[i + 1]!, obs, CARD_MARGIN)) {
-          hasObstacleCollision = true;
-          break;
-        }
-      }
+      hasObstacleCollision = obstacles.intersects(
+        directCandidate[i]!,
+        directCandidate[i + 1]!,
+        fromBox,
+        toBox,
+      );
       if (hasObstacleCollision) break;
     }
 
@@ -311,18 +410,8 @@ export function routeOrthogonalEdge(
   // 2. 当直接路径被第三方障碍遮挡时，执行确定性正交通道图 A* 寻路
   // 收集坐标压缩候选线
   const margin = CARD_MARGIN;
-  const xSet = new Set<number>([
-    startPort.x,
-    startStub.x,
-    endStub.x,
-    endPort.x,
-  ]);
-  const ySet = new Set<number>([
-    startPort.y,
-    startStub.y,
-    endStub.y,
-    endPort.y,
-  ]);
+  const xSet = new Set<number>([startPort.x, startStub.x, endStub.x, endPort.x]);
+  const ySet = new Set<number>([startPort.y, startStub.y, endStub.y, endPort.y]);
 
   for (const obs of otherObstacles) {
     xSet.add(obs.left - margin - 4);
@@ -346,113 +435,80 @@ export function routeOrthogonalEdge(
   const xList = [...xSet].sort((a, b) => a - b);
   const yList = [...ySet].sort((a, b) => a - b);
 
-  // 构造网格点并利用 A* 搜索最优避障折线
-  interface NodeState {
-    x: number;
-    y: number;
-    dir: 'H' | 'V' | 'START';
-    cost: number;
-    parent?: NodeState;
-  }
-
-  const startNode: NodeState = {
-    x: startStub.x,
-    y: startStub.y,
-    dir: 'START',
+  // 用网格下标标识搜索状态；只入队更短的路径，避免反复排序和扩展同一状态。
+  const xIndices = new Map(xList.map((x, index) => [x, index]));
+  const yIndices = new Map(yList.map((y, index) => [y, index]));
+  const keyOf = (xIndex: number, yIndex: number, direction: number) =>
+    (yIndex * xList.length + xIndex) * 3 + direction;
+  const bestCosts = new Float64Array(xList.length * yList.length * 3).fill(Infinity);
+  const closed = new Uint8Array(bestCosts.length);
+  let order = 0;
+  const startNode: PathState = {
+    xIndex: xIndices.get(startStub.x)!,
+    yIndex: yIndices.get(startStub.y)!,
+    direction: 0,
     cost: 0,
+    priority: Math.abs(startStub.x - endStub.x) + Math.abs(startStub.y - endStub.y),
+    order: order++,
   };
+  bestCosts[keyOf(startNode.xIndex, startNode.yIndex, 0)] = 0;
+  const openList = new PathQueue();
+  openList.push(startNode);
 
-  const keyOf = (x: number, y: number, dir: string) => `${x},${y},${dir}`;
-  const openList: NodeState[] = [startNode];
-  const closedSet = new Set<string>();
-
-  const isSegmentValid = (p1: Point, p2: Point) => {
-    for (const obs of otherObstacles) {
-      if (isSegmentIntersectingBox(p1, p2, obs, margin)) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  let bestEndNode: NodeState | null = null;
+  let bestEndNode: PathState | null = null;
   let iterations = 0;
   const MAX_ITERATIONS = 1200;
 
-  while (openList.length > 0 && iterations++ < MAX_ITERATIONS) {
-    // 启发式优先排序
-    openList.sort((a, b) => {
-      const hA = Math.abs(a.x - endStub.x) + Math.abs(a.y - endStub.y);
-      const hB = Math.abs(b.x - endStub.x) + Math.abs(b.y - endStub.y);
-      return a.cost + hA - (b.cost + hB);
+  const enqueue = (current: PathState, xIndex: number, yIndex: number, direction: 1 | 2) => {
+    if (xIndex < 0 || xIndex >= xList.length || yIndex < 0 || yIndex >= yList.length) return;
+    const key = keyOf(xIndex, yIndex, direction);
+    if (closed[key]) return;
+    const x = xList[xIndex]!;
+    const y = yList[yIndex]!;
+    const currentX = xList[current.xIndex]!;
+    const currentY = yList[current.yIndex]!;
+    const turnPenalty = current.direction !== 0 && current.direction !== direction ? 60 : 0;
+    const cost = current.cost + Math.abs(x - currentX) + Math.abs(y - currentY) + turnPenalty;
+    if (cost >= bestCosts[key]!) return;
+    if (obstacles.intersects({ x: currentX, y: currentY }, { x, y }, fromBox, toBox)) return;
+    bestCosts[key] = cost;
+    openList.push({
+      xIndex,
+      yIndex,
+      direction,
+      cost,
+      priority: cost + Math.abs(x - endStub.x) + Math.abs(y - endStub.y),
+      order: order++,
+      parent: current,
     });
+  };
 
-    const current = openList.shift()!;
-    const stateKey = keyOf(current.x, current.y, current.dir);
-    if (closedSet.has(stateKey)) continue;
-    closedSet.add(stateKey);
+  while (openList.length > 0 && iterations < MAX_ITERATIONS) {
+    const current = openList.pop();
+    const stateKey = keyOf(current.xIndex, current.yIndex, current.direction);
+    if (closed[stateKey] || current.cost > bestCosts[stateKey]!) continue;
+    closed[stateKey] = 1;
+    iterations++;
+    const currentX = xList[current.xIndex]!;
+    const currentY = yList[current.yIndex]!;
 
-    if (Math.abs(current.x - endStub.x) < 2 && Math.abs(current.y - endStub.y) < 2) {
+    if (Math.abs(currentX - endStub.x) < 2 && Math.abs(currentY - endStub.y) < 2) {
       bestEndNode = current;
       break;
     }
 
-    // 邻居扩展：当前 X 的纵向邻居与当前 Y 的横向邻居
-    // 1. 沿当前 Y 寻找相邻合法 X
-    const curXIdx = xList.indexOf(current.x);
-    const candidateXIndices = [curXIdx - 1, curXIdx + 1];
-    for (const nXIdx of candidateXIndices) {
-      if (nXIdx < 0 || nXIdx >= xList.length) continue;
-      const nextX = xList[nXIdx]!;
-      const p1 = { x: current.x, y: current.y };
-      const p2 = { x: nextX, y: current.y };
-      if (!isSegmentValid(p1, p2)) continue;
-
-      const turnPenalty = current.dir === 'V' ? 60 : 0;
-      const stepCost = Math.abs(nextX - current.x) + turnPenalty;
-      const nextNode: NodeState = {
-        x: nextX,
-        y: current.y,
-        dir: 'H',
-        cost: current.cost + stepCost,
-        parent: current,
-      };
-      if (!closedSet.has(keyOf(nextX, current.y, 'H'))) {
-        openList.push(nextNode);
-      }
-    }
-
-    // 2. 沿当前 X 寻找相邻合法 Y
-    const curYIdx = yList.indexOf(current.y);
-    const candidateYIndices = [curYIdx - 1, curYIdx + 1];
-    for (const nYIdx of candidateYIndices) {
-      if (nYIdx < 0 || nYIdx >= yList.length) continue;
-      const nextY = yList[nYIdx]!;
-      const p1 = { x: current.x, y: current.y };
-      const p2 = { x: current.x, y: nextY };
-      if (!isSegmentValid(p1, p2)) continue;
-
-      const turnPenalty = current.dir === 'H' ? 60 : 0;
-      const stepCost = Math.abs(nextY - current.y) + turnPenalty;
-      const nextNode: NodeState = {
-        x: current.x,
-        y: nextY,
-        dir: 'V',
-        cost: current.cost + stepCost,
-        parent: current,
-      };
-      if (!closedSet.has(keyOf(current.x, nextY, 'V'))) {
-        openList.push(nextNode);
-      }
-    }
+    enqueue(current, current.xIndex - 1, current.yIndex, 1);
+    enqueue(current, current.xIndex + 1, current.yIndex, 1);
+    enqueue(current, current.xIndex, current.yIndex - 1, 2);
+    enqueue(current, current.xIndex, current.yIndex + 1, 2);
   }
 
   // 3. 构建结果点集
   const rawPoints: Point[] = [endPort];
   if (bestEndNode) {
-    let curr: NodeState | undefined = bestEndNode;
+    let curr: PathState | undefined = bestEndNode;
     while (curr) {
-      rawPoints.push({ x: curr.x, y: curr.y });
+      rawPoints.push({ x: xList[curr.xIndex]!, y: yList[curr.yIndex]! });
       curr = curr.parent;
     }
   } else {
@@ -766,6 +822,7 @@ export function buildDynamicEdges<T extends RoutingNode>(
       bottom: pos.y + CARD_HEIGHT,
     };
   });
+  const obstacles = new RoutingObstacles(allCards);
 
   const rawPairs = new Map<string, { from: T; to: T; edges: RelationEdge[] }>();
   for (const edge of rawEdges) {
@@ -846,7 +903,7 @@ export function buildDynamicEdges<T extends RoutingNode>(
         bottom: toPos.y + CARD_HEIGHT,
       };
 
-      const points = routeOrthogonalEdge(fromBox, toBox, allCards, idx, total);
+      const points = routeEdge(fromBox, toBox, obstacles, idx, total);
       const d = formatSmoothOrthogonalPath(points);
 
       const { labelX, labelY, boxWidth, boxHeight } = placeLabelAlongPath(
