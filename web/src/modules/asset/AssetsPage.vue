@@ -1,5 +1,17 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: assetColsAll,
+  displayColumns: assetColsDisplay,
+  savePersonalConfig: saveAssetPersonal,
+  resetPersonalToDefault: resetAssetDefault,
+  saveAsSystemDefault: saveAssetSystem,
+  isSavingSystem: isAssetSavingSystem,
+} = useListColumns('asset-list', getListDefaultColumns('asset-list'));
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
@@ -426,6 +438,13 @@ async function onCreate() {
         >
           含已归档
         </el-checkbox>
+        <ListColumnSettingPopover
+          :all-columns="assetColsAll"
+          :is-saving-system="isAssetSavingSystem"
+          @save-personal="saveAssetPersonal"
+          @reset-default="resetAssetDefault"
+          @save-system="saveAssetSystem"
+        />
         <el-button v-if="hasScopedFilter" link type="primary" @click="clearScopedFilters"
           >清除聚合筛选</el-button
         >
@@ -464,66 +483,104 @@ async function onCreate() {
           class="assets-table"
           @row-click="(row: DisplayAsset) => router.push(`/assets/${row.id}`)"
         >
-          <el-table-column prop="brand" label="品牌" width="120" />
-          <el-table-column prop="model" label="型号" min-width="140" />
-          <el-table-column label="归档" width="82">
-            <template #default="{ row }">
-              <el-tag v-if="row.archivedAt" size="small" type="info" effect="light">已归档</el-tag>
-              <span v-else class="text-muted">—</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="序列号" width="150">
-            <template #default="{ row }">
-              <span class="mono-num">{{ row.serialNo ?? '未填写' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="合同号" width="130">
-            <template #default="{ row }">
-              <el-button
-                v-if="row.contractId && row.contractNo"
-                link
-                type="primary"
-                @click.stop="router.push(`/contracts/${row.contractId}`)"
-              >
-                {{ row.contractNo }}
-              </el-button>
-              <span v-else class="text-muted">—</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="使用者" min-width="160" show-overflow-tooltip>
-            <template #default="{ row }">
-              <div class="user-cell">
-                <div>{{ row.endUserName || '未填写' }}</div>
-                <div v-if="row.endUserOrganizationLabel" class="user-cell__org">
-                  {{ row.endUserOrganizationLabel }}
+          <template v-for="col in assetColsDisplay" :key="col.key">
+            <el-table-column
+              v-if="col.key === 'brand'"
+              prop="brand"
+              :label="col.title"
+              :width="col.width || 120"
+            />
+            <el-table-column
+              v-else-if="col.key === 'model'"
+              prop="model"
+              :label="col.title"
+              :min-width="col.width || 140"
+            />
+            <el-table-column
+              v-else-if="col.key === 'archived'"
+              :label="col.title"
+              :width="col.width || 82"
+            >
+              <template #default="{ row }">
+                <el-tag v-if="row.archivedAt" size="small" type="info" effect="light">已归档</el-tag>
+                <span v-else class="text-muted">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'serialNo'"
+              :label="col.title"
+              :width="col.width || 150"
+            >
+              <template #default="{ row }">
+                <span class="mono-num">{{ row.serialNo ?? '未填写' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'contractNo'"
+              :label="col.title"
+              :width="col.width || 130"
+            >
+              <template #default="{ row }">
+                <el-button
+                  v-if="row.contractId && row.contractNo"
+                  link
+                  type="primary"
+                  @click.stop="router.push(`/contracts/${row.contractId}`)"
+                >
+                  {{ row.contractNo }}
+                </el-button>
+                <span v-else class="text-muted">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'endUser'"
+              :label="col.title"
+              :min-width="col.width || 160"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                <div class="user-cell">
+                  <div>{{ row.endUserName || '未填写' }}</div>
+                  <div v-if="row.endUserOrganizationLabel" class="user-cell__org">
+                    {{ row.endUserOrganizationLabel }}
+                  </div>
                 </div>
-              </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="100">
-            <template #default="{ row }">
-              <el-tag
-                :type="
-                  row.lifecycleStatus === 'active'
-                    ? 'success'
-                    : row.lifecycleStatus === 'repairing'
-                      ? 'danger'
-                      : row.lifecycleStatus === 'delivering' || row.lifecycleStatus === 'installing'
-                        ? 'warning'
-                        : 'info'
-                "
-                size="small"
-                effect="light"
-              >
-                {{ STATUS_LABELS[row.lifecycleStatus] ?? row.lifecycleStatus }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="warrantyUntil" label="保修至" width="120">
-            <template #default="{ row }">
-              <span class="mono-num">{{ row.warrantyUntil ?? '未填写' }}</span>
-            </template>
-          </el-table-column>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'status'"
+              :label="col.title"
+              :width="col.width || 100"
+            >
+              <template #default="{ row }">
+                <el-tag
+                  :type="
+                    row.lifecycleStatus === 'active'
+                      ? 'success'
+                      : row.lifecycleStatus === 'repairing'
+                        ? 'danger'
+                        : row.lifecycleStatus === 'delivering' || row.lifecycleStatus === 'installing'
+                          ? 'warning'
+                          : 'info'
+                  "
+                  size="small"
+                  effect="light"
+                >
+                  {{ STATUS_LABELS[row.lifecycleStatus] ?? row.lifecycleStatus }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'warrantyUntil'"
+              prop="warrantyUntil"
+              :label="col.title"
+              :width="col.width || 120"
+            >
+              <template #default="{ row }">
+                <span class="mono-num">{{ row.warrantyUntil ?? '未填写' }}</span>
+              </template>
+            </el-table-column>
+          </template>
           <RelatedQueryColumn entity-type="asset" />
         </el-table>
         <div v-if="displayItems.length > 0" class="table-foot">

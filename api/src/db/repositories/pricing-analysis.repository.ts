@@ -81,7 +81,8 @@ export class PricingAnalysisRepository {
         SELECT id, type AS org_type, province, city
         FROM organization_unit
       ) ou ON ou.id = cp.organization_unit_id
-      WHERE cp.role = ? OR (? = 'end_user' AND cp.role = 'buyer')
+      WHERE (cp.role = ? OR (? = 'end_user' AND cp.role = 'buyer'))
+        AND (cp.role <> 'buyer' OR ? = 1)
     ), party_role_group AS (
       SELECT
         contract_id,
@@ -126,7 +127,10 @@ export class PricingAnalysisRepository {
     )`;
   }
 
-  async analyze(filters: PricingAnalysisQuery): Promise<PricingAnalysisResult> {
+  async analyze(
+    filters: PricingAnalysisQuery,
+    canViewBuyer: boolean,
+  ): Promise<PricingAnalysisResult> {
     const customerRole = filters.customerRole ?? 'end_user';
     const { whereClauses, binds } = this.buildCommonWhere(filters);
 
@@ -163,7 +167,7 @@ export class PricingAnalysisRepository {
 
     const { results } = await this.db
       .prepare(sql)
-      .bind(customerRole, customerRole, ...binds)
+      .bind(customerRole, customerRole, canViewBuyer ? 1 : 0, ...binds)
       .all<{
         id: number;
         contract_id: number;

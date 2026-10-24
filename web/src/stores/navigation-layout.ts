@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, ref, watch } from 'vue';
+import { ref, watch } from 'vue';
 import { useAuthStore } from './auth';
 
 export interface NavItemDef {
@@ -86,7 +86,7 @@ export const ALL_NAV_ITEMS: NavItemDef[] = [
     title: '价格分析',
     route: '/system/pricing-analysis',
     icon: 'TrendCharts',
-    canView: (auth) => auth.canView('contract') && auth.canViewContractField('canViewAmount'),
+    canView: (auth) => auth.pricingAnalysisAccess.any,
   },
   {
     key: 'assets',
@@ -124,6 +124,20 @@ export const ALL_NAV_ITEMS: NavItemDef[] = [
     canView: (auth) => auth.canView('inventory'),
   },
   {
+    key: 'opening-balances',
+    title: '期初建账',
+    route: '/inventory/opening-balances',
+    icon: 'Document',
+    canView: (auth) => auth.canView('inventory'),
+  },
+  {
+    key: 'inventory-movements',
+    title: '库存流水',
+    route: '/inventory/movements',
+    icon: 'Tickets',
+    canView: (auth) => auth.canView('inventory'),
+  },
+  {
     key: 'deliveries',
     title: '交付履约',
     route: '/deliveries',
@@ -135,6 +149,13 @@ export const ALL_NAV_ITEMS: NavItemDef[] = [
     title: '产品型号',
     route: '/system/products',
     icon: 'Box',
+    canView: () => true,
+  },
+  {
+    key: 'topics',
+    title: '研究方向',
+    route: '/system/topics',
+    icon: 'CollectionTag',
     canView: () => true,
   },
 ];
@@ -172,13 +193,20 @@ export const DEFAULT_NAV_GROUPS: NavGroupConfig[] = [
     id: 'group-supply',
     title: '供应链与履约',
     isCollapsible: false,
-    children: ['suppliers', 'purchase-orders', 'inventory', 'deliveries'],
+    children: [
+      'suppliers',
+      'purchase-orders',
+      'inventory',
+      'opening-balances',
+      'inventory-movements',
+      'deliveries',
+    ],
   },
   {
     id: 'group-product',
     title: '产品中心',
     isCollapsible: false,
-    children: ['products'],
+    children: ['products', 'topics'],
   },
 ];
 

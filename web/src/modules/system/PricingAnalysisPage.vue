@@ -31,9 +31,14 @@ import ProcurementCostAnalysisTab from './pricing/ProcurementCostAnalysisTab.vue
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+const pricingAccess = computed(() => auth.pricingAnalysisAccess);
 
-const activeTab = computed<'sales' | 'procurement'>({
-  get: () => (route.query.tab === 'procurement' ? 'procurement' : 'sales'),
+const activeTab = computed<'sales' | 'procurement' | null>({
+  get: () => {
+    if (route.query.tab === 'procurement' && pricingAccess.value.procurement) return 'procurement';
+    if (pricingAccess.value.sales) return 'sales';
+    return pricingAccess.value.procurement ? 'procurement' : null;
+  },
   set: (val) => {
     setQuery({ tab: val === 'sales' ? undefined : 'procurement', page: '1' });
   },
@@ -42,10 +47,6 @@ const activeTab = computed<'sales' | 'procurement'>({
 function switchTab(tab: 'sales' | 'procurement') {
   activeTab.value = tab;
 }
-
-const canViewContractAmount = computed(
-  () => auth.canView('contract') && auth.canViewContractField('canViewAmount'),
-);
 
 // Filters
 const productsList = ref<ProductPublic[]>([]);
@@ -147,7 +148,7 @@ let latestRequestId = 0;
 
 async function loadData() {
   const requestId = ++latestRequestId;
-  if (!canViewContractAmount.value) {
+  if (!pricingAccess.value.sales) {
     errorMessage.value = '您暂无合同金额查看权限，无法查看价格分析';
     loading.value = false;
     return;
@@ -518,7 +519,10 @@ function syncFiltersFromRoute() {
   selectedProvince.value = '';
   keyword.value = '';
   if (route.query.productId) selectedProductId.value = Number(route.query.productId);
-  if (route.query.customerRole === 'buyer' || route.query.customerRole === 'end_user') {
+  if (
+    route.query.customerRole === 'end_user' ||
+    (route.query.customerRole === 'buyer' && pricingAccess.value.buyer)
+  ) {
     selectedCustomerRole.value = route.query.customerRole;
   }
   if (route.query.customerType) selectedCustomerType.value = String(route.query.customerType);
@@ -573,8 +577,12 @@ watch(
       </div>
       <div class="header-actions">
         <el-radio-group :model-value="activeTab" class="view-tabs" @update:model-value="switchTab">
-          <el-radio-button value="sales">销售成交分析</el-radio-button>
-          <el-radio-button value="procurement">采购成本分析</el-radio-button>
+          <el-radio-button v-if="pricingAccess.sales" value="sales">
+            销售成交分析
+          </el-radio-button>
+          <el-radio-button v-if="pricingAccess.procurement" value="procurement">
+            采购成本分析
+          </el-radio-button>
         </el-radio-group>
       </div>
     </header>
@@ -669,7 +677,7 @@ watch(
             @change="onSearch"
           >
             <el-radio-button value="end_user">实际使用单位</el-radio-button>
-            <el-radio-button value="buyer">签约买方</el-radio-button>
+            <el-radio-button v-if="pricingAccess.buyer" value="buyer">签约买方</el-radio-button>
           </el-radio-group>
         </div>
 

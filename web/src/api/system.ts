@@ -1,4 +1,9 @@
-import type { ArchiveCenterListResponse, ArchiveEntityType } from '@ruiding/shared';
+import type {
+  ArchiveCenterListResponse,
+  ArchiveEntityType,
+  ListColumnSettingDto,
+  PutListColumnSettingRequest,
+} from '@ruiding/shared';
 import { apiRequest } from './client';
 
 export async function listArchivedRecords(params: {
@@ -14,4 +19,18 @@ export async function listArchivedRecords(params: {
   if (params.pageSize) search.set('pageSize', String(params.pageSize));
   const query = search.toString();
   return apiRequest<ArchiveCenterListResponse>(`/api/v1/system/archive${query ? `?${query}` : ''}`);
+}
+
+export async function fetchSystemListColumnSetting(listId: string) {
+  return apiRequest<ListColumnSettingDto | null>(`/api/v1/system/ui-settings/list-columns/${listId}`);
+}
+
+export async function saveSystemListColumnSetting(
+  listId: string,
+  payload: PutListColumnSettingRequest,
+) {
+  return apiRequest<ListColumnSettingDto>(`/api/v1/system/ui-settings/list-columns/${listId}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
 }

@@ -21,6 +21,7 @@ import { listServiceCases } from '../api/service-case';
 import { useAuthStore } from '../stores/auth';
 import { beijingToday } from '../lib/beijing-time';
 import { formatApiError } from '../lib/api-error';
+import { useResponsive } from '../composables/useResponsive';
 
 const props = defineProps<{
   assetId?: number;
@@ -28,6 +29,7 @@ const props = defineProps<{
   readonly?: boolean;
 }>();
 const auth = useAuthStore();
+const { isMobile } = useResponsive();
 const router = useRouter();
 const queryClient = useQueryClient();
 const page = ref(1);
@@ -339,7 +341,7 @@ function openOpportunity(plan: MaintenancePlanPublic) {
           >
         </template>
       </el-table-column>
-      <el-table-column label="操作" :width="assetId ? 240 : 160" fixed="right">
+      <el-table-column label="操作" :width="assetId ? 240 : 160" :fixed="isMobile ? false : 'right'">
         <template #default="{ row }">
           <template v-if="assetId && canEdit">
             <el-button link type="primary" @click="openEditor(row)">编辑 / 跟进</el-button>

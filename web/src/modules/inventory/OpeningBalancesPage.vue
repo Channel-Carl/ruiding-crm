@@ -23,13 +23,6 @@ import { yuan } from '../../utils/format';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import ProductQuickCreateDialog from '../../components/ProductQuickCreateDialog.vue';
-import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
-
-const INVENTORY_TABS = [
-  { label: '库存台账', path: '/inventory' },
-  { label: '库存流水', path: '/inventory/movements' },
-  { label: '期初建账', path: '/inventory/opening-balances' },
-];
 
 const router = useRouter();
 const authStore = useAuthStore();
@@ -221,7 +214,6 @@ onMounted(() => {
 
 <template>
   <div class="opening-balance-page">
-    <ModuleNavTabs :tabs="INVENTORY_TABS" />
     <MotionReveal content-key="opening-head">
       <div class="page-head">
         <div>

@@ -1173,13 +1173,6 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
                 <span class="segment-tag-text">{{ labels[row.segment as RfmSegment] }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right" align="center">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click.stop="selectCustomer(row)">
-                  查看
-                </el-button>
-              </template>
-            </el-table-column>
           </el-table>
 
           <div class="table-pagination-row">

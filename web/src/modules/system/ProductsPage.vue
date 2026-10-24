@@ -22,12 +22,18 @@ import { contentEmptyDescription, formatApiError, parseContentLoadFailure } from
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import SupplierQuickCreateDialog from '../../components/SupplierQuickCreateDialog.vue';
-import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
 
-const PRODUCT_TABS = [
-  { label: '产品型号', path: '/system/products' },
-  { label: '研究方向', path: '/system/topics' },
-];
+const {
+  allColumns: prodColsAll,
+  displayColumns: prodColsDisplay,
+  savePersonalConfig: saveProdPersonal,
+  resetPersonalToDefault: resetProdDefault,
+  saveAsSystemDefault: saveProdSystem,
+  isSavingSystem: isProdSavingSystem,
+} = useListColumns('product-list', getListDefaultColumns('product-list'));
 
 const route = useRoute();
 const router = useRouter();
@@ -330,7 +336,6 @@ async function openDetail(row: ProductPublic) {
 
 <template>
   <div class="products-page">
-    <ModuleNavTabs :tabs="PRODUCT_TABS" />
     <header class="page-head">
       <div>
         <h1>产品型号</h1>
@@ -379,6 +384,13 @@ async function openDetail(row: ProductPublic) {
         >
           含停用
         </el-checkbox>
+        <ListColumnSettingPopover
+          :all-columns="prodColsAll"
+          :is-saving-system="isProdSavingSystem"
+          @save-personal="saveProdPersonal"
+          @reset-default="resetProdDefault"
+          @save-system="saveProdSystem"
+        />
       </div>
 
       <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
@@ -390,87 +402,135 @@ async function openDetail(row: ProductPublic) {
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的产品')"
         />
         <el-table v-else :data="items" class="product-table">
-          <el-table-column prop="brand" label="品牌" min-width="120" />
-          <el-table-column prop="specification" label="规格/配置" min-width="140" />
-      <el-table-column prop="model" label="型号" min-width="140" />
-          <el-table-column prop="name" label="名称" min-width="200" />
-          <el-table-column label="厂商/供应商" min-width="190">
-            <template #default="{ row }">
-              <div v-if="row.suppliers && row.suppliers.length > 0" class="supplier-cell">
-                <div
-                  v-for="s in row.suppliers.slice(0, 2)"
-                  :key="s.supplierId"
-                  class="supplier-tag-line"
-                >
-                  <span class="supplier-name-text">{{ s.supplierName }}</span>
-                  <el-tag
-                    :type="s.isDefault ? 'success' : 'info'"
-                    size="small"
-                    effect="plain"
-                    class="supplier-role-tag"
+          <template v-for="col in prodColsDisplay" :key="col.key">
+            <el-table-column
+              v-if="col.key === 'brand'"
+              prop="brand"
+              :label="col.title"
+              :min-width="col.width || 120"
+            />
+            <el-table-column
+              v-else-if="col.key === 'specification'"
+              prop="specification"
+              :label="col.title"
+              :min-width="col.width || 140"
+            />
+            <el-table-column
+              v-else-if="col.key === 'model'"
+              prop="model"
+              :label="col.title"
+              :min-width="col.width || 140"
+            />
+            <el-table-column
+              v-else-if="col.key === 'name'"
+              prop="name"
+              :label="col.title"
+              :min-width="col.width || 200"
+            />
+            <el-table-column
+              v-else-if="col.key === 'suppliers'"
+              :label="col.title"
+              :min-width="col.width || 190"
+            >
+              <template #default="{ row }">
+                <div v-if="row.suppliers && row.suppliers.length > 0" class="supplier-cell">
+                  <div
+                    v-for="s in row.suppliers.slice(0, 2)"
+                    :key="s.supplierId"
+                    class="supplier-tag-line"
                   >
-                    {{ s.remark || (s.isDefault ? '直采原厂' : '国内总代') }}
-                  </el-tag>
-                </div>
-                <el-popover
-                  v-if="row.suppliers.length > 2"
-                  placement="top-start"
-                  :width="280"
-                  trigger="hover"
-                >
-                  <template #reference>
-                    <el-link type="primary" :underline="false" style="font-size: 12px; margin-top: 2px">
-                      +{{ row.suppliers.length - 2 }} 家更多渠道
-                    </el-link>
-                  </template>
-                  <div class="popover-supplier-list">
-                    <div
-                      v-for="s in row.suppliers"
-                      :key="s.supplierId"
-                      class="popover-supplier-item"
+                    <span class="supplier-name-text">{{ s.supplierName }}</span>
+                    <el-tag
+                      :type="s.isDefault ? 'success' : 'info'"
+                      size="small"
+                      effect="plain"
+                      class="supplier-role-tag"
                     >
-                      <span style="font-weight: 500">{{ s.supplierName }}</span>
-                      <el-tag :type="s.isDefault ? 'success' : 'info'" size="small">
-                        {{ s.remark || (s.isDefault ? '直采原厂' : '国内总代') }}
-                      </el-tag>
-                    </div>
+                      {{ s.remark || (s.isDefault ? '直采原厂' : '国内总代') }}
+                    </el-tag>
                   </div>
-                </el-popover>
-              </div>
-              <span v-else-if="row.supplierName">{{ row.supplierName }}</span>
-              <span v-else style="color: var(--rd-muted)">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="category" label="类别" min-width="110" />
-          <el-table-column label="库存模式" width="110">
-            <template #default="{ row }">
-              <el-tag v-if="row.inventoryMode === 'serial'" type="success" size="small">序列号实物</el-tag>
-              <el-tag v-else-if="row.inventoryMode === 'batch'" type="primary" size="small">数量批次</el-tag>
-              <el-tag v-else-if="row.inventoryMode === 'none'" type="info" size="small">非库存品</el-tag>
-              <el-tag v-else type="warning" size="small">待配置</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="unit" label="单位" width="70">
-            <template #default="{ row }">{{ row.unit || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="签约表现" min-width="140">
-            <template #default="{ row }">
-              <div v-if="row.salesMetrics && row.salesMetrics.contractCount > 0" class="product-sales-cell">
-                <span class="product-sales-qty">已签 <strong>{{ row.salesMetrics.totalSoldQuantity }}</strong> {{ row.unit || '件' }}</span>
-                <span v-if="row.salesMetrics.avgPriceCents" class="product-sales-price">
-                  均价 ¥{{ Math.round(row.salesMetrics.avgPriceCents / 100).toLocaleString() }}
-                </span>
-              </div>
-              <span v-else style="color: var(--rd-muted); font-size: 13px;">暂无成交</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="80">
-            <template #default="{ row }">
-              <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
-                {{ row.isActive ? '启用' : '停用' }}
-              </el-tag>
-            </template>
-          </el-table-column>
+                  <el-popover
+                    v-if="row.suppliers.length > 2"
+                    placement="top-start"
+                    :width="280"
+                    trigger="hover"
+                  >
+                    <template #reference>
+                      <el-link type="primary" :underline="false" style="font-size: 12px; margin-top: 2px">
+                        +{{ row.suppliers.length - 2 }} 家更多渠道
+                      </el-link>
+                    </template>
+                    <div class="popover-supplier-list">
+                      <div
+                        v-for="s in row.suppliers"
+                        :key="s.supplierId"
+                        class="popover-supplier-item"
+                      >
+                        <span style="font-weight: 500">{{ s.supplierName }}</span>
+                        <el-tag :type="s.isDefault ? 'success' : 'info'" size="small">
+                          {{ s.remark || (s.isDefault ? '直采原厂' : '国内总代') }}
+                        </el-tag>
+                      </div>
+                    </div>
+                  </el-popover>
+                </div>
+                <span v-else-if="row.supplierName">{{ row.supplierName }}</span>
+                <span v-else style="color: var(--rd-muted)">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'category'"
+              prop="category"
+              :label="col.title"
+              :min-width="col.width || 110"
+            />
+            <el-table-column
+              v-else-if="col.key === 'inventoryMode'"
+              :label="col.title"
+              :width="col.width || 110"
+            >
+              <template #default="{ row }">
+                <el-tag v-if="row.inventoryMode === 'serial'" type="success" size="small">序列号实物</el-tag>
+                <el-tag v-else-if="row.inventoryMode === 'batch'" type="primary" size="small">数量批次</el-tag>
+                <el-tag v-else-if="row.inventoryMode === 'none'" type="info" size="small">非库存品</el-tag>
+                <el-tag v-else type="warning" size="small">待配置</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'unit'"
+              prop="unit"
+              :label="col.title"
+              :width="col.width || 70"
+            >
+              <template #default="{ row }">{{ row.unit || '-' }}</template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'contractPerformance'"
+              :label="col.title"
+              :min-width="col.width || 140"
+            >
+              <template #default="{ row }">
+                <div v-if="row.salesMetrics && row.salesMetrics.contractCount > 0" class="product-sales-cell">
+                  <span class="product-sales-qty">已签 <strong>{{ row.salesMetrics.totalSoldQuantity }}</strong> {{ row.unit || '件' }}</span>
+                  <span v-if="row.salesMetrics.avgPriceCents" class="product-sales-price">
+                    均价 ¥{{ Math.round(row.salesMetrics.avgPriceCents / 100).toLocaleString() }}
+                  </span>
+                </div>
+                <span v-else style="color: var(--rd-muted); font-size: 13px;">暂无成交</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'status'"
+              :label="col.title"
+              :width="col.width || 80"
+            >
+              <template #default="{ row }">
+                <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
+                  {{ row.isActive ? '启用' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+          </template>
           <el-table-column label="操作" width="240" align="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="openDetail(row)">详情</el-button>

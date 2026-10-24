@@ -1,5 +1,17 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: poColsAll,
+  displayColumns: poColsDisplay,
+  savePersonalConfig: savePoPersonal,
+  resetPersonalToDefault: resetPoDefault,
+  saveAsSystemDefault: savePoSystem,
+  isSavingSystem: isPoSavingSystem,
+} = useListColumns('purchase-order-list', getListDefaultColumns('purchase-order-list'));
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import {
@@ -288,78 +300,144 @@ onMounted(() => {
       </el-select>
       <el-checkbox v-model="includeArchived" @change="loadData">含已归档</el-checkbox>
       <el-button @click="loadData">查询</el-button>
+      <ListColumnSettingPopover
+        :all-columns="poColsAll"
+        :is-saving-system="isPoSavingSystem"
+        @save-personal="savePoPersonal"
+        @reset-default="resetPoDefault"
+        @save-system="savePoSystem"
+      />
     </div>
 
     <!-- 表格 -->
     <el-table v-loading="loading" :data="items" border stripe style="width: 100%">
-      <el-table-column prop="order_no" label="采购单号" min-width="140">
-        <template #default="{ row }">
-          <router-link :to="`/purchase-orders/${row.id}`" class="link">
-            {{ row.order_no }}
-          </router-link>
-        </template>
-      </el-table-column>
-      <el-table-column prop="supplier_name" label="供应商" min-width="160" show-overflow-tooltip />
-      <el-table-column prop="product_brands" label="产品品牌" min-width="140" show-overflow-tooltip>
-        <template #default="{ row }">
-          {{ row.product_brands || '-' }}
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="100">
-        <template #default="{ row }">
-          <el-tag v-if="row.archived_at" type="info" size="small">已归档</el-tag>
-          <el-tag
-            v-else
-            :type="
-              row.status === 'closed'
-                ? 'success'
-                : row.status === 'ordered'
-                  ? 'primary'
-                  : row.status === 'cancelled'
-                    ? 'info'
-                    : 'warning'
-            "
-            size="small"
-          >
-            {{ PURCHASE_ORDER_STATUS_LABELS[row.status] || row.status }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="采购金额" min-width="150" align="right">
-        <template #default="{ row }">
-          <div>
-            <span class="mono">
-              {{ row.currency && row.total_amount_cents !== undefined
-                ? formatCurrencyAmount(row.total_amount_cents, row.currency as CurrencyCode)
-                : '-' }}
-            </span>
-            <div v-if="row.currency !== 'CNY'" style="font-size: 12px; margin-top: 2px">
-              <span v-if="row.fx_rate && row.fx_rate !== 100_000_000 && row.total_amount_cents !== undefined" style="color: #059669" class="mono">
-                折合: ¥{{ (Number(convertCurrency(row.total_amount_cents, row.fx_rate)) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
+      <template v-for="col in poColsDisplay" :key="col.key">
+        <el-table-column
+          v-if="col.key === 'order_no'"
+          prop="order_no"
+          :label="col.title"
+          :min-width="col.width || 140"
+        >
+          <template #default="{ row }">
+            <router-link :to="`/purchase-orders/${row.id}`" class="link">
+              {{ row.order_no }}
+            </router-link>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'supplier_name'"
+          prop="supplier_name"
+          :label="col.title"
+          :min-width="col.width || 160"
+          show-overflow-tooltip
+        />
+        <el-table-column
+          v-else-if="col.key === 'product_brands'"
+          prop="product_brands"
+          :label="col.title"
+          :min-width="col.width || 140"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ row.product_brands || '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'status'"
+          :label="col.title"
+          :width="col.width || 100"
+        >
+          <template #default="{ row }">
+            <el-tag v-if="row.archived_at" type="info" size="small">已归档</el-tag>
+            <el-tag
+              v-else
+              :type="
+                row.status === 'closed'
+                  ? 'success'
+                  : row.status === 'ordered'
+                    ? 'primary'
+                    : row.status === 'cancelled'
+                      ? 'info'
+                      : 'warning'
+              "
+              size="small"
+            >
+              {{ PURCHASE_ORDER_STATUS_LABELS[row.status] || row.status }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'amount'"
+          :label="col.title"
+          :min-width="col.width || 150"
+          align="right"
+        >
+          <template #default="{ row }">
+            <div>
+              <span class="mono">
+                {{ row.currency && row.total_amount_cents !== undefined
+                  ? formatCurrencyAmount(row.total_amount_cents, row.currency as CurrencyCode)
+                  : '-' }}
               </span>
-              <span v-else style="color: #d97706">待到货核算</span>
+              <div v-if="row.currency !== 'CNY'" style="font-size: 12px; margin-top: 2px">
+                <span v-if="row.fx_rate && row.fx_rate !== 100_000_000 && row.total_amount_cents !== undefined" style="color: #059669" class="mono">
+                  折合: ¥{{ (Number(convertCurrency(row.total_amount_cents, row.fx_rate)) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
+                </span>
+                <span v-else style="color: #d97706">待到货核算</span>
+              </div>
             </div>
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column label="其他杂费" width="120" align="right">
-        <template #default="{ row }">
-          <span class="mono">¥{{ ((row.other_cost_cents ?? 0) / 100).toFixed(2) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="owner_name" label="负责人" width="110" />
-      <el-table-column prop="order_date" label="下单日期" width="110">
-        <template #default="{ row }">{{ row.order_date || '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="expected_delivery_date" label="预计交期" width="110">
-        <template #default="{ row }">{{ row.expected_delivery_date || '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.remark || '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="created_at" label="创建时间" width="160">
-        <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
-      </el-table-column>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'other_cost'"
+          :label="col.title"
+          :width="col.width || 120"
+          align="right"
+        >
+          <template #default="{ row }">
+            <span class="mono">¥{{ ((row.other_cost_cents ?? 0) / 100).toFixed(2) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'owner_name'"
+          prop="owner_name"
+          :label="col.title"
+          :width="col.width || 110"
+        />
+        <el-table-column
+          v-else-if="col.key === 'order_date'"
+          prop="order_date"
+          :label="col.title"
+          :width="col.width || 110"
+        >
+          <template #default="{ row }">{{ row.order_date || '-' }}</template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'expected_delivery_date'"
+          prop="expected_delivery_date"
+          :label="col.title"
+          :width="col.width || 110"
+        >
+          <template #default="{ row }">{{ row.expected_delivery_date || '-' }}</template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'remark'"
+          prop="remark"
+          :label="col.title"
+          :min-width="col.width || 140"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ row.remark || '-' }}</template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'created_at'"
+          prop="created_at"
+          :label="col.title"
+          :width="col.width || 160"
+        >
+          <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
+        </el-table-column>
+      </template>
       <el-table-column v-if="authStore.canEdit('procurement') || authStore.canArchive('procurement')" label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <template v-if="row.archived_at">

@@ -40,6 +40,11 @@ export const router = createRouter({
           component: () => import('../modules/system/UiSettingsPage.vue'),
         },
         {
+          path: 'system/data-export',
+          name: 'data-export',
+          component: () => import('../modules/system/DataExportPage.vue'),
+        },
+        {
           path: 'system/accounts',
           name: 'accounts',
           component: () => import('../modules/system/AccountsPage.vue'),
@@ -60,7 +65,7 @@ export const router = createRouter({
           path: 'system/pricing-analysis',
           name: 'pricing-analysis',
           component: () => import('../modules/system/PricingAnalysisPage.vue'),
-          meta: { module: 'contract' },
+          beforeEnter: () => useAuthStore().pricingAnalysisAccess.any || { path: '/' },
         },
         {
           path: 'system/topics',

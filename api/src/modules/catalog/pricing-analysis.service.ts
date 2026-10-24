@@ -9,10 +9,16 @@ export class PricingAnalysisService {
     this.repo = new PricingAnalysisRepository(db);
   }
 
-  async getPricingAnalysis(query: PricingAnalysisQuery): Promise<PricingAnalysisResult> {
+  async getPricingAnalysis(
+    query: PricingAnalysisQuery,
+    canViewBuyer: boolean,
+  ): Promise<PricingAnalysisResult> {
+    if (query.customerRole === 'buyer' && !canViewBuyer) {
+      throw new AppError('FORBIDDEN', '买方视角需要合同买方查看权限');
+    }
     if (query.startDate && query.endDate && query.startDate > query.endDate) {
       throw new AppError('VALIDATION_ERROR', '起始时间不能晚于截止时间');
     }
-    return this.repo.analyze(query);
+    return this.repo.analyze(query, canViewBuyer);
   }
 }

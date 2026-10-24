@@ -90,3 +90,20 @@ describe('organization map path hydration', () => {
     expect(findUnlinkedMapPathParents(path, mapData)).toEqual([]);
   });
 });
+
+
+describe('organization tree width resizing', () => {
+  it('clamps width within min and max boundaries', async () => {
+    const { clampTreeWidth, MIN_TREE_WIDTH, MAX_TREE_WIDTH, DEFAULT_TREE_WIDTH } = await import(
+      '../../web/src/modules/organization/organization-tree'
+    );
+    expect(DEFAULT_TREE_WIDTH).toBe(340);
+    expect(MIN_TREE_WIDTH).toBe(220);
+    expect(MAX_TREE_WIDTH).toBe(680);
+
+    expect(clampTreeWidth(150)).toBe(220);
+    expect(clampTreeWidth(400)).toBe(400);
+    expect(clampTreeWidth(800)).toBe(680);
+    expect(clampTreeWidth(500, 450)).toBe(450);
+  });
+});

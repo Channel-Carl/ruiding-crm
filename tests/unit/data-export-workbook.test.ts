@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import type { DataExportResult } from '@ruiding/shared';
+import { workbookSheets, createExportWorkbooks } from '../../web/src/lib/data-export-workbook';
+import { getSystemTabs } from '../../web/src/modules/system/system-tabs';
+
+const result: DataExportResult = {
+  batchId: 'test-export',
+  generatedAt: '2026-10-24T08:00:00Z',
+  groups: ['contracts'],
+  totalRows: 1,
+  sheets: [
+    {
+      name: '合同',
+      columns: ['合同编号', '金额（元）', '产品名称'],
+      rows: [[1, 1234.56, '=HYPERLINK("https://example.com")']],
+    },
+  ],
+  identitySheets: [
+    { name: '客户身份对照', columns: ['代号', '真实名称'], rows: [['客户001', '隐私机构']] },
+  ],
+};
+
+describe('export workbook', () => {
+  it('separates real identities and emits untrusted names as text rather than formulas', () => {
+    const sheets = workbookSheets(result, false);
+    expect(JSON.stringify(sheets)).not.toContain('隐私机构');
+    expect(sheets[1]!.data![1]![2]).toMatchObject({ type: String });
+    expect(sheets[1]!.data![1]![1]).toMatchObject({
+      type: Number,
+      value: 1234.56,
+      format: '#,##0.00',
+    });
+    expect(JSON.stringify(workbookSheets(result, true))).toContain('隐私机构');
+  });
+  it('generates two real XLSX archives with the same batch description', async () => {
+    const files = await createExportWorkbooks(result);
+    for (const file of [files.business, files.identities]) {
+      expect(file.size).toBeGreaterThan(500);
+      expect(new Uint8Array(await file.arrayBuffer()).slice(0, 2)).toEqual(
+        new Uint8Array([0x50, 0x4b]),
+      );
+    }
+  });
+  it('makes the data export tab available to ordinary accounts alongside UI settings', () => {
+    expect(getSystemTabs(false).map((tab) => tab.path)).toEqual([
+      '/system/ui',
+      '/system/data-export',
+    ]);
+    expect(getSystemTabs(true).some((tab) => tab.path === '/system/data-export')).toBe(true);
+  });
+});

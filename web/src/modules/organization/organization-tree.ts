@@ -76,3 +76,12 @@ export function mergeOrganizationChildren(
     return existing;
   });
 }
+
+export const TREE_WIDTH_STORAGE_KEY = 'crm:customer-map:tree-width';
+export const DEFAULT_TREE_WIDTH = 340;
+export const MIN_TREE_WIDTH = 220;
+export const MAX_TREE_WIDTH = 680;
+
+export function clampTreeWidth(width: number, maxAllowed: number = MAX_TREE_WIDTH): number {
+  return Math.max(MIN_TREE_WIDTH, Math.min(maxAllowed, width));
+}

@@ -9,6 +9,7 @@ import {
   putPermissionsRequestSchema,
   resetPasswordRequestSchema,
   contractUndoRequestSchema,
+  putListColumnSettingRequestSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -31,6 +32,7 @@ import { JobRunRepository } from '../../db/repositories/job-run.repository';
 import { dispatchCronJobs, toPublicJobRun } from '../../jobs/cron-dispatcher';
 import { parseQuery } from '../../lib/parse-query';
 import { ArchiveService } from './archive.service';
+import { UiSettingService } from './ui-setting.service';
 
 export const systemRoutes = new Hono<AppBindings>();
 
@@ -49,6 +51,28 @@ systemRoutes.get('/system/archive', requireAdmin, async (c) => {
     pageSize: c.req.query('pageSize'),
   });
   const data = await new ArchiveService(c.env.DB).list(query);
+  return c.json(success(data, c.get('requestId')));
+});
+
+systemRoutes.get('/system/ui-settings/list-columns/:listId', async (c) => {
+  const listId = c.req.param('listId');
+  const data = await new UiSettingService(c.env.DB).getListSetting(listId);
+  return c.json(success(data, c.get('requestId')));
+});
+
+systemRoutes.put('/system/ui-settings/list-columns/:listId', requireAdmin, async (c) => {
+  const listId = c.req.param('listId');
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const body = await parseJson(c.req.raw, putListColumnSettingRequestSchema);
+  const data = await new UiSettingService(c.env.DB).saveListSetting({
+    actor,
+    listId,
+    request: body,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await hashIp(clientIp(c.req.raw), requireIpPepper(c.env)),
+  });
+  return c.json(success(data, c.get('requestId')));
   return c.json(success(data, c.get('requestId')));
 });
 

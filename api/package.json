@@ -10,6 +10,6 @@
     "@ruiding/shared": "workspace:*",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.13.5",
-    "zod": "^4.1.5"
+    "zod": "^4.6.7"
   }
 }

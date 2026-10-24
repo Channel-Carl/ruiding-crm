@@ -46,18 +46,39 @@ import OrgMapInspector from './OrgMapInspector.vue';
 import OrgMindMap, { type MapOrgNode } from './OrgMindMap.vue';
 import MotionReveal from '../../components/MotionReveal.vue';
 import {
+  clampTreeWidth,
+  DEFAULT_TREE_WIDTH,
   findUnlinkedMapPathParents,
+  MAX_TREE_WIDTH,
   mergeOrganizationChildren,
+  MIN_TREE_WIDTH,
   placeholderChild,
+  TREE_WIDTH_STORAGE_KEY,
   type TreeNode,
 } from './organization-tree';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 import { useDebouncedSearch } from '../../composables/useDebouncedSearch';
+import { useResponsive } from '../../composables/useResponsive';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+const { isMobile } = useResponsive();
+const showMobileMindMap = ref(false);
+
+function goBackUp() {
+  if (!detail.value) return;
+  if (detail.value.parentId) {
+    void openDetail(detail.value.parentId);
+  } else {
+    detail.value = null;
+    const nextQuery = { ...route.query };
+    delete nextQuery.id;
+    delete nextQuery.view;
+    void router.replace({ query: nextQuery });
+  }
+}
 const canEdit = computed(() => auth.canEdit('customer_map'));
 // 联系人归属维护属于客户地图权限范围，和联系人入口保持同一权限口径。
 const canContactEdit = canEdit;
@@ -136,6 +157,66 @@ onBeforeUnmount(() => {
   detailRequestEpoch += 1;
   detailController?.abort();
 });
+
+function getInitialTreeWidth(): number {
+  try {
+    const saved = localStorage.getItem(TREE_WIDTH_STORAGE_KEY);
+    if (saved) {
+      const parsed = Number(saved);
+      if (Number.isFinite(parsed) && parsed >= MIN_TREE_WIDTH && parsed <= MAX_TREE_WIDTH) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore localStorage error
+  }
+  return DEFAULT_TREE_WIDTH;
+}
+
+const treeWidth = ref(getInitialTreeWidth());
+const isResizing = ref(false);
+let startClientX = 0;
+let startWidth = 0;
+
+function onSplitterPointerDown(e: PointerEvent) {
+  if (e.button !== 0) return;
+  isResizing.value = true;
+  startClientX = e.clientX;
+  startWidth = treeWidth.value;
+  (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+}
+
+function onSplitterPointerMove(e: PointerEvent) {
+  if (!isResizing.value) return;
+  const delta = e.clientX - startClientX;
+  const maxAllowed = Math.min(MAX_TREE_WIDTH, Math.floor(window.innerWidth * 0.6));
+  const newWidth = clampTreeWidth(startWidth + delta, maxAllowed);
+  treeWidth.value = newWidth;
+}
+
+function onSplitterPointerUp(e: PointerEvent) {
+  if (!isResizing.value) return;
+  isResizing.value = false;
+  try {
+    (e.currentTarget as HTMLElement)?.releasePointerCapture?.(e.pointerId);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(treeWidth.value));
+  } catch {
+    // ignore
+  }
+}
+
+function resetTreeWidth() {
+  treeWidth.value = DEFAULT_TREE_WIDTH;
+  try {
+    localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(DEFAULT_TREE_WIDTH));
+  } catch {
+    // ignore
+  }
+}
 
 const view360 = computed(() => route.query.view === '360');
 
@@ -761,7 +842,7 @@ function onCreateOpportunity() {
 </script>
 
 <template>
-  <div class="customer-map-page" :class="{ 'customer-map-page--360': view360 }">
+  <div class="customer-map-page" :class="{ 'customer-map-page--360': view360, 'is-resizing': isResizing }">
     <div v-if="!view360" class="map-command-bar">
       <el-button v-if="canEdit" type="primary" data-testid="org-create" @click="openCreate">
         <el-icon><Plus /></el-icon>
@@ -781,10 +862,135 @@ function onCreateOpportunity() {
       </div>
       <span v-if="detail" class="current-path">{{ detail.path.join(' / ') }}</span>
       <span class="command-spacer" />
+      <RelatedQueryButton v-if="detail" entity-type="organization_unit" :entity-id="detail.id" plain />
       <el-button v-if="detail" plain @click="open360">查看客户 360</el-button>
     </div>
 
-    <aside v-if="!view360" class="page-split__aside customer-tree-panel">
+    <div class="customer-map-body">
+      <!-- 手机端层级下钻主视图 -->
+      <div v-if="isMobile && !showMobileMindMap && !view360" class="org-mobile-drilldown" data-testid="org-mobile-drilldown">
+        <!-- 路径条与返回上一级 -->
+        <div class="mobile-path-bar">
+          <button
+            v-if="detail"
+            class="back-up-btn"
+            type="button"
+            @click="goBackUp"
+          >
+            ← 返回上一级
+          </button>
+          <span class="mobile-breadcrumb">{{ detail ? detail.path.join(" > ") : "全部机构" }}</span>
+          <el-button
+            link
+            size="small"
+            class="toggle-map-btn"
+            @click="showMobileMindMap = true"
+          >
+            关系图谱
+          </el-button>
+        </div>
+
+        <!-- 搜索匹配结果列表 -->
+        <ul v-if="searchHits.length" class="mobile-hits">
+          <li v-for="hit in searchHits" :key="hit.id" class="mobile-hit-item" @click="openDetail(hit.id)">
+            <span class="mobile-hit-name">{{ hit.name }}</span>
+            <span class="mobile-hit-path">{{ hit.path.join(" / ") }}</span>
+          </li>
+        </ul>
+
+        <!-- 选中机构详情卡片与下级下钻 -->
+        <template v-else-if="detail">
+          <div class="org-detail-card">
+            <div class="org-detail-title">
+              <h2>{{ detail.name }}</h2>
+              <div class="org-tags">
+                <el-tag size="small" type="info">{{ labelOf(ORGANIZATION_TYPE_LABELS, detail.type) }}</el-tag>
+                <el-tag v-if="detail.importance !== 'normal'" size="small" type="warning">
+                  {{ labelOf(ORGANIZATION_IMPORTANCE_LABELS, detail.importance) }}
+                </el-tag>
+              </div>
+            </div>
+
+            <div class="org-detail-actions">
+              <el-button type="primary" size="small" @click="open360">查看客户 360</el-button>
+              <RelatedQueryButton entity-type="organization_unit" :entity-id="detail.id" plain size="small" />
+              <el-button v-if="canEdit" size="small" @click="openCreate">在当前新建</el-button>
+            </div>
+
+            <!-- 下级机构列表 -->
+            <div class="sub-org-section">
+              <div class="section-title">下级机构 ({{ detail.children?.length ?? 0 }})</div>
+              <div v-if="detail.children && detail.children.length > 0" class="sub-org-list">
+                <div
+                  v-for="child in detail.children"
+                  :key="child.id"
+                  class="sub-org-card"
+                  @click="openDetail(child.id)"
+                >
+                  <div class="sub-org-info">
+                    <strong>{{ child.name }}</strong>
+                    <span class="sub-org-type">{{ labelOf(ORGANIZATION_TYPE_LABELS, child.type) }}</span>
+                  </div>
+                  <span class="drilldown-arrow">›</span>
+                </div>
+              </div>
+              <div v-else class="empty-hint">暂无下级机构</div>
+            </div>
+
+            <!-- 本级联系人列表 -->
+            <div class="contacts-section">
+              <div class="section-title">
+                <span>联系人 ({{ orgContacts.length }})</span>
+                <el-button v-if="canContactEdit" link type="primary" size="small" @click="onCreateContact">
+                  + 添加联系人
+                </el-button>
+              </div>
+              <div v-if="orgContacts.length > 0" class="contact-card-list">
+                <div v-for="c in orgContacts" :key="c.id" class="contact-card-item">
+                  <div class="contact-card-name">
+                    <strong>{{ c.name }}</strong>
+                    <span v-if="c.title" class="contact-title">{{ c.title }}</span>
+                  </div>
+                  <div class="contact-card-actions">
+                    <el-button link type="primary" size="small" @click="router.push(`/contacts?contactId=${c.id}`)">
+                      查看资料
+                    </el-button>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="empty-hint">暂无本级联系人</div>
+            </div>
+          </div>
+        </template>
+
+        <!-- 根层级：顶级机构列表 -->
+        <div v-else class="root-org-list">
+          <div class="root-heading">请选择要查看的高校或机构：</div>
+          <div
+            v-for="node in tree"
+            :key="node.id"
+            class="sub-org-card root-org-card"
+            @click="openDetail(node.id)"
+          >
+            <div class="sub-org-info">
+              <strong>{{ node.name }}</strong>
+              <span class="sub-org-type">{{ labelOf(ORGANIZATION_TYPE_LABELS, node.type) }}</span>
+            </div>
+            <span class="drilldown-arrow">›</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 手机端图谱返回按钮 -->
+      <div v-if="isMobile && showMobileMindMap" class="mobile-map-bar">
+        <el-button size="small" @click="showMobileMindMap = false">← 返回层级列表</el-button>
+      </div>
+
+      <aside
+        v-if="!view360 && (!isMobile || !showMobileMindMap)"
+        class="page-split__aside customer-tree-panel"
+        :style="{ width: `${treeWidth}px` }"
+      >
       <div class="aside-heading">
         <div>
           <strong>组织架构树</strong>
@@ -837,8 +1043,7 @@ function onCreateOpportunity() {
             <span class="tree-type-mark" :class="`tree-type-mark--${data.type}`">
               <el-icon><OfficeBuilding /></el-icon>
             </span>
-            <span class="tree-node-label">{{ data.name }}</span>
-            <RelatedQueryButton entity-type="organization_unit" :entity-id="data.id" />
+            <span class="tree-node-label" :title="data.name">{{ data.name }}</span>
             <span v-if="treeNodeCount(data)" class="tree-node-count">{{
               treeNodeCount(data)
             }}</span>
@@ -850,6 +1055,23 @@ function onCreateOpportunity() {
         在当前层级新建机构
       </button>
     </aside>
+
+    <div
+      v-if="!view360"
+      class="tree-splitter"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整组织架构树宽度"
+      title="按住拖拽调整宽度，双击恢复默认"
+      :class="{ 'is-resizing': isResizing }"
+      @pointerdown="onSplitterPointerDown"
+      @pointermove="onSplitterPointerMove"
+      @pointerup="onSplitterPointerUp"
+      @pointercancel="onSplitterPointerUp"
+      @dblclick="resetTreeWidth"
+    >
+      <div class="tree-splitter__handle" />
+    </div>
 
     <div class="customer-map-workspace">
       <template v-if="view360 && detail">
@@ -910,6 +1132,7 @@ function onCreateOpportunity() {
         </MotionReveal>
       </template>
     </div>
+  </div>
 
     <OrgEditDialog v-model:open="editOpen" :org="detail" @saved="onEditSaved" />
     <el-dialog v-model="createOpen" title="新建机构" width="520px" append-to-body>
@@ -1051,31 +1274,41 @@ function onCreateOpportunity() {
 
 <style scoped>
 .customer-map-page {
-  display: grid;
-  grid-template-columns: 258px minmax(0, 1fr);
-  grid-template-rows: 44px minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   height: calc(100dvh - 100px);
   min-height: 620px;
 }
 
+.customer-map-page.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.customer-map-page.is-resizing * {
+  user-select: none !important;
+  cursor: col-resize !important;
+}
+
 .customer-map-page--360 {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
   gap: 0;
 }
 
-.customer-map-page--360 .customer-map-workspace {
-  grid-column: 1;
-  grid-row: 1;
+.customer-map-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
 }
 
 .customer-tree-panel {
-  grid-column: 1;
-  grid-row: 2;
+  flex: none;
   display: flex;
-  min-width: 0;
-  max-width: none;
+  min-width: 220px;
+  max-width: 75vw;
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
@@ -1086,9 +1319,44 @@ function onCreateOpportunity() {
   box-shadow: 0 1px 2px rgb(15 35 70 / 0.03);
 }
 
+.tree-splitter {
+  flex: none;
+  width: 10px;
+  margin: 0 1px;
+  cursor: col-resize;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  touch-action: none;
+  border-radius: 4px;
+  transition: background-color 0.15s ease;
+  z-index: 2;
+}
+
+.tree-splitter:hover,
+.tree-splitter.is-resizing {
+  background: rgba(36, 104, 219, 0.08);
+}
+
+.tree-splitter__handle {
+  width: 2px;
+  height: 36px;
+  border-radius: 2px;
+  background: #d4dce7;
+  transition: background-color 0.15s ease, height 0.15s ease, width 0.15s ease;
+}
+
+.tree-splitter:hover .tree-splitter__handle,
+.tree-splitter.is-resizing .tree-splitter__handle {
+  width: 3px;
+  height: 52px;
+  background: var(--rd-accent, #2468db);
+}
+
 .customer-map-workspace {
-  grid-column: 2;
-  grid-row: 2;
+  flex: 1 1 0%;
   min-width: 0;
   display: flex;
   gap: 10px;
@@ -1097,12 +1365,12 @@ function onCreateOpportunity() {
 }
 
 .map-command-bar {
-  grid-column: 1 / -1;
-  grid-row: 1;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  height: 44px;
   padding: 0 2px;
 }
 
@@ -1249,8 +1517,9 @@ function onCreateOpportunity() {
 
 .tree-node-label {
   min-width: 0;
+  flex: 1;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1306,32 +1575,243 @@ function onCreateOpportunity() {
 
 @media (max-width: 1100px) {
   .customer-map-page {
-    display: flex;
     height: auto;
     min-height: 0;
-    flex-direction: column;
   }
 
   .map-command-bar {
-    order: 0;
     flex-wrap: wrap;
+    height: auto;
   }
-  .customer-tree-panel {
-    order: 1;
-  }
-  .customer-map-workspace {
-    order: 2;
+
+  .customer-map-body {
+    flex-direction: column;
+    gap: 10px;
   }
 
   .customer-tree-panel {
     flex: none;
-    width: 100%;
+    width: 100% !important;
     max-width: none;
+  }
+
+  .tree-splitter {
+    display: none;
   }
 
   .customer-map-workspace {
     flex-direction: column;
     min-height: auto;
   }
+}
+
+/* 手机端层级下钻样式 */
+.org-mobile-drilldown {
+  width: 100%;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mobile-path-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--rd-surface-subtle);
+  border-radius: var(--rd-radius);
+  font-size: 13px;
+}
+
+.back-up-btn {
+  background: transparent;
+  border: none;
+  color: var(--rd-accent-strong);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.mobile-breadcrumb {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rd-ink-soft);
+}
+
+.toggle-map-btn {
+  flex-shrink: 0;
+}
+
+.mobile-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mobile-hit-item {
+  padding: 10px 12px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.mobile-hit-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--rd-ink);
+}
+
+.mobile-hit-path {
+  font-size: 12px;
+  color: var(--rd-muted);
+}
+
+.org-detail-card {
+  padding: 14px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.org-detail-title h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  color: var(--rd-ink);
+}
+
+.org-tags {
+  display: flex;
+  gap: 6px;
+}
+
+.org-detail-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sub-org-section,
+.contacts-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--rd-line);
+  padding-top: 12px;
+}
+
+.section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rd-ink);
+}
+
+.sub-org-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sub-org-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  background: var(--rd-surface-subtle);
+  border-radius: var(--rd-radius);
+  cursor: pointer;
+}
+
+.sub-org-card:active {
+  background: var(--rd-paper);
+}
+
+.sub-org-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sub-org-info strong {
+  font-size: 13px;
+  color: var(--rd-ink);
+}
+
+.sub-org-type {
+  font-size: 11px;
+  color: var(--rd-muted);
+}
+
+.drilldown-arrow {
+  font-size: 18px;
+  color: var(--rd-muted);
+}
+
+.contact-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.contact-card-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  background: var(--rd-surface-subtle);
+  border-radius: var(--rd-radius);
+}
+
+.contact-card-name strong {
+  font-size: 13px;
+  color: var(--rd-ink);
+  margin-right: 6px;
+}
+
+.contact-title {
+  font-size: 12px;
+  color: var(--rd-muted);
+}
+
+.root-org-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.root-heading {
+  font-size: 13px;
+  color: var(--rd-muted);
+  margin-bottom: 4px;
+}
+
+.empty-hint {
+  font-size: 12px;
+  color: var(--rd-muted);
+  padding: 8px 0;
+}
+
+.mobile-map-bar {
+  padding: 8px 12px;
+  background: var(--rd-paper-raised);
+  border-bottom: 1px solid var(--rd-line);
 }
 </style>

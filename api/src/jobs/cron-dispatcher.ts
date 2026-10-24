@@ -933,11 +933,19 @@ async function runMaintenanceDueJob(ctx: CronContext): Promise<JobStats> {
       limit: BATCH_SIZE,
     });
     if (!rows.length) break;
+    const planIds = new Map(
+      rows.map((notification) => [
+        notification.id,
+        Number(/^maintenance_due:plan:(\d+):/.exec(notification.dedup_key)?.[1]),
+      ]),
+    );
+    const plans = await repo.findMany(
+      [...planIds.values()].filter((id) => Number.isSafeInteger(id) && id > 0),
+    );
     for (const notification of rows) {
       resolveAfter = notification.id;
       try {
-        const planId = Number(/^maintenance_due:plan:(\d+):/.exec(notification.dedup_key)?.[1]);
-        const row = planId ? await repo.find(planId) : null;
+        const row = plans.get(planIds.get(notification.id)!);
         const plan = row ? publicMaintenancePlan(row, ctx.today) : null;
         const valid =
           row &&

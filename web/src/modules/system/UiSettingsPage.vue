@@ -30,6 +30,7 @@ import {
   Warning,
 } from '@element-plus/icons-vue';
 import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+import ListColumnSettingsTab from './ListColumnSettingsTab.vue';
 import { getSystemTabs } from './system-tabs';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -39,6 +40,7 @@ import {
 } from '../../stores/navigation-layout';
 
 const auth = useAuthStore();
+const activeSubTab = ref<'nav' | 'columns'>('nav');
 const layoutStore = useNavigationLayoutStore();
 
 // System tabs visible to current user
@@ -289,6 +291,14 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
     <header class="page-head">
       <div>
         <h1 class="page-title">UI 设置</h1>
+        <p class="hint">调整个人导航菜单与各业务列表的显示方式</p>
+      </div>
+    </header>
+
+    <el-tabs v-model="activeSubTab" class="ui-main-tabs">
+      <el-tab-pane label="导航菜单设置" name="nav">
+    <div class="section-head">
+      <div class="section-intro">
         <p class="hint">
           可视化配置侧边栏目录：可自由增删一级模块、开启/关闭折叠子菜单，并将二级模块拖动挂载到不同分组中（个人偏好即时生效）
         </p>
@@ -301,7 +311,7 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
           <el-icon class="btn-icon"><RefreshLeft /></el-icon>恢复默认布局
         </el-button>
       </div>
-    </header>
+    </div>
 
     <div class="layout-board">
       <!-- 顶部系统固定模块 -->
@@ -505,6 +515,12 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
       </section>
     </div>
 
+      </el-tab-pane>
+      <el-tab-pane label="单据与表格定制" name="columns">
+        <ListColumnSettingsTab />
+      </el-tab-pane>
+    </el-tabs>
+
     <!-- 新建一级模块 Dialog -->
     <el-dialog
       v-model="addGroupDialogVisible"
@@ -565,37 +581,77 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 </template>
 
 <style scoped>
+.ui-main-tabs {
+  min-width: 0;
+  padding: 0 20px 20px;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+}
+
+.ui-main-tabs :deep(.el-tabs__header) {
+  margin-bottom: 16px;
+}
+
+.ui-main-tabs :deep(.el-tabs__item) {
+  height: 44px;
+}
+
 .ui-settings-page {
-  padding: 16px 24px 32px;
-  max-width: 1200px;
-  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 .page-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  margin: 16px 0 20px;
+  gap: 12px;
 }
 
 .page-title {
-  font-size: 20px;
-  font-weight: 600;
-  color: #1f2937;
-  margin: 0 0 6px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: var(--rd-ink);
+  margin: 0;
 }
 
 .hint {
   font-size: 13px;
-  color: #6b7280;
-  margin: 0;
+  color: var(--rd-muted);
+  margin: 4px 0 0;
   line-height: 1.5;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.section-intro {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.section-intro .hint {
+  margin: 0;
 }
 
 .head-actions {
   display: flex;
-  gap: 12px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.head-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .btn-icon {
@@ -605,29 +661,22 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 .layout-board {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .board-card {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  transition: all 0.2s ease;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  transition: border-color 0.2s ease;
 }
 
 .fixed-card {
-  background: #f9fafb;
-  border: 1px dashed #d1d5db;
-}
-
-.dynamic-card {
-  border-left: 4px solid #3b82f6;
+  background: var(--rd-surface-subtle);
 }
 
 .dynamic-card:hover {
-  border-color: #cbd5e1 #cbd5e1 #cbd5e1 #2563eb;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.08);
+  border-color: var(--rd-line-strong);
 }
 
 .drag-over-active {
@@ -644,13 +693,16 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 16px;
-  border-bottom: 1px solid #f3f4f6;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--el-border-color-extra-light);
 }
 
 .header-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -662,8 +714,8 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 
 .group-title {
   font-weight: 600;
-  font-size: 15px;
-  color: #111827;
+  font-size: 14px;
+  color: var(--rd-ink);
   cursor: pointer;
 }
 
@@ -673,7 +725,7 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 
 .fixed-hint {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--rd-muted);
 }
 
 .lock-icon {
@@ -712,8 +764,7 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 }
 
 .card-body {
-  padding: 12px 16px;
-  min-height: 52px;
+  padding: 8px 12px;
 }
 
 .empty-dropzone {
@@ -731,19 +782,18 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 .item-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 4px 0;
+  gap: 8px;
 }
 
 .fixed-items {
-  padding: 12px 16px;
+  padding: 8px 12px;
 }
 
 .nav-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   border-radius: 6px;
   font-size: 13px;
   transition: all 0.15s ease;
@@ -756,9 +806,9 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 }
 
 .dynamic-chip {
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1e40af;
+  background: var(--rd-accent-soft);
+  border: 1px solid var(--el-color-primary-light-7);
+  color: var(--rd-accent-strong);
   cursor: grab;
 }
 
@@ -818,7 +868,7 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 .groups-container {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .group-list-move {

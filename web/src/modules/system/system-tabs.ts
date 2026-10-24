@@ -5,8 +5,9 @@ export interface SystemTabItem {
 }
 
 export const SYSTEM_TABS: SystemTabItem[] = [
-  { label: 'UI设置', path: '/system/ui', adminOnly: false },
   { label: '账号管理', path: '/system/accounts', adminOnly: true },
+  { label: 'UI设置', path: '/system/ui', adminOnly: false },
+  { label: '数据导出', path: '/system/data-export', adminOnly: false },
   { label: '操作记录', path: '/system/audit', adminOnly: true },
   { label: '归档中心', path: '/system/archive', adminOnly: true },
 ];

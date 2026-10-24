@@ -1,5 +1,17 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: delivColsAll,
+  displayColumns: delivColsDisplay,
+  savePersonalConfig: saveDelivPersonal,
+  resetPersonalToDefault: resetDelivDefault,
+  saveAsSystemDefault: saveDelivSystem,
+  isSavingSystem: isDelivSavingSystem,
+} = useListColumns('delivery-list', getListDefaultColumns('delivery-list'));
 import { ref, onMounted, watch } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -111,68 +123,114 @@ onMounted(() => {
         @change="loadData"
       />
       <el-button @click="loadData">查询</el-button>
+      <ListColumnSettingPopover
+        :all-columns="delivColsAll"
+        :is-saving-system="isDelivSavingSystem"
+        @save-personal="saveDelivPersonal"
+        @reset-default="resetDelivDefault"
+        @save-system="saveDelivSystem"
+      />
     </div>
 
     <!-- 表格 -->
     <el-table v-loading="loading" :data="items" border stripe style="width: 100%">
-      <el-table-column prop="delivery_no" label="记录编号" min-width="140">
-        <template #default="{ row }">
-          <router-link :to="`/deliveries/${row.id}`" class="link">
-            {{ row.delivery_no }}
-          </router-link>
-        </template>
-      </el-table-column>
-      <el-table-column label="关联合同" min-width="180">
-        <template #default="{ row }">
-          <router-link :to="`/contracts/${row.contract_id}`" class="link">
-            {{ row.contract_no || `#${row.contract_id}` }}
-          </router-link>
-          <div v-if="row.contract_title" style="font-size: 12px; color: #6b7280">
-            {{ row.contract_title }}
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="100">
-        <template #default="{ row }">
-          <el-tag
-            :type="
-              row.status === 'delivered'
-                ? 'success'
-                : row.status === 'shipped'
-                  ? 'primary'
-                  : row.status === 'reversed' || row.status === 'cancelled'
-                    ? 'info'
-                    : 'warning'
-            "
-            size="small"
-          >
-            {{ DELIVERY_ORDER_STATUS_LABELS[row.status] || row.status }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="shipped_date" label="发货日期" width="120">
-        <template #default="{ row }">{{ row.shipped_date || '—' }}</template>
-      </el-table-column>
-      <el-table-column label="物流运单" min-width="150">
-        <template #default="{ row }">
-          <div v-if="row.tracking_no">
-            {{ row.carrier_name ? `${row.carrier_name}: ` : '' }}{{ row.tracking_no }}
-          </div>
-          <span v-else>—</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="收件人" min-width="140">
-        <template #default="{ row }">
-          <div>{{ row.recipient_name || '—' }}</div>
-          <div v-if="row.recipient_phone" style="font-size: 12px; color: #6b7280">
-            {{ row.recipient_phone }}
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column prop="shipping_address" label="收件地址" min-width="180" show-overflow-tooltip />
-      <el-table-column prop="created_at" label="创建时间" width="150">
-        <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
-      </el-table-column>
+      <template v-for="col in delivColsDisplay" :key="col.key">
+        <el-table-column
+          v-if="col.key === 'delivery_no'"
+          prop="delivery_no"
+          :label="col.title"
+          :min-width="col.width || 140"
+        >
+          <template #default="{ row }">
+            <router-link :to="`/deliveries/${row.id}`" class="link">
+              {{ row.delivery_no }}
+            </router-link>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'contract'"
+          :label="col.title"
+          :min-width="col.width || 180"
+        >
+          <template #default="{ row }">
+            <router-link :to="`/contracts/${row.contract_id}`" class="link">
+              {{ row.contract_no || `#${row.contract_id}` }}
+            </router-link>
+            <div v-if="row.contract_title" style="font-size: 12px; color: #6b7280">
+              {{ row.contract_title }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'status'"
+          :label="col.title"
+          :width="col.width || 100"
+        >
+          <template #default="{ row }">
+            <el-tag
+              :type="
+                row.status === 'delivered'
+                  ? 'success'
+                  : row.status === 'shipped'
+                    ? 'primary'
+                    : row.status === 'reversed' || row.status === 'cancelled'
+                      ? 'info'
+                      : 'warning'
+              "
+              size="small"
+            >
+              {{ DELIVERY_ORDER_STATUS_LABELS[row.status] || row.status }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'shipped_date'"
+          prop="shipped_date"
+          :label="col.title"
+          :width="col.width || 120"
+        >
+          <template #default="{ row }">{{ row.shipped_date || '—' }}</template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'carrier'"
+          :label="col.title"
+          :min-width="col.width || 150"
+        >
+          <template #default="{ row }">
+            <div v-if="row.tracking_no">
+              {{ row.carrier_name ? `${row.carrier_name}: ` : '' }}{{ row.tracking_no }}
+            </div>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'recipient'"
+          :label="col.title"
+          :min-width="col.width || 140"
+        >
+          <template #default="{ row }">
+            <div>{{ row.recipient_name || '—' }}</div>
+            <div v-if="row.recipient_phone" style="font-size: 12px; color: #6b7280">
+              {{ row.recipient_phone }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column
+          v-else-if="col.key === 'shipping_address'"
+          prop="shipping_address"
+          :label="col.title"
+          :min-width="col.width || 180"
+          show-overflow-tooltip
+        />
+        <el-table-column
+          v-else-if="col.key === 'created_at'"
+          prop="created_at"
+          :label="col.title"
+          :width="col.width || 150"
+        >
+          <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
+        </el-table-column>
+      </template>
     <RelatedQueryColumn entity-type="delivery_order" />
     </el-table>
 

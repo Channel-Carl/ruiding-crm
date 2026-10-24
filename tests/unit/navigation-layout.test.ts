@@ -32,15 +32,15 @@ describe('navigation-layout store', () => {
     globalThis.localStorage.clear();
   });
 
-  it('default layout covers all 17 registered sub-modules without duplicates', () => {
+  it('default layout covers all 20 registered sub-modules without duplicates', () => {
     const allRegisteredKeys = ALL_NAV_ITEMS.map((item) => item.key);
-    expect(allRegisteredKeys.length).toBe(17);
+    expect(allRegisteredKeys.length).toBe(20);
 
     const keysInDefaultGroups = DEFAULT_NAV_GROUPS.flatMap((g) => g.children);
-    expect(keysInDefaultGroups.length).toBe(17);
+    expect(keysInDefaultGroups.length).toBe(20);
 
     const uniqueKeys = new Set(keysInDefaultGroups);
-    expect(uniqueKeys.size).toBe(17);
+    expect(uniqueKeys.size).toBe(20);
 
     for (const key of allRegisteredKeys) {
       expect(uniqueKeys.has(key)).toBe(true);
@@ -131,10 +131,34 @@ describe('navigation-layout store', () => {
     const store = useNavigationLayoutStore();
     store.loadLayout();
 
-    // All 17 items must still be present across groups (missing ones recovered)
+    // All registered items must still be present across groups (missing ones recovered)
     const totalItems = store.groups.flatMap((g) => g.children);
-    expect(totalItems.length).toBe(17);
+    expect(totalItems.length).toBe(20);
     const set = new Set(totalItems);
-    expect(set.size).toBe(17);
+    expect(set.size).toBe(20);
+  });
+
+  it('adds independent entries to a saved layout without resetting user customization', () => {
+    const newKeys = ['opening-balances', 'inventory-movements', 'topics'];
+    const savedGroups = DEFAULT_NAV_GROUPS.map((group) => ({
+      ...group,
+      children: group.children.filter((key) => !newKeys.includes(key)),
+    }));
+    savedGroups.find((group) => group.id === 'group-supply')!.title = '我的库存采购';
+    globalThis.localStorage.setItem(
+      'ruiding_crm_nav_layout_v1_default',
+      JSON.stringify(savedGroups),
+    );
+
+    const store = useNavigationLayoutStore();
+    const supplyGroup = store.groups.find((group) => group.id === 'group-supply')!;
+    expect(supplyGroup.title).toBe('我的库存采购');
+    expect(supplyGroup.children).toContain('opening-balances');
+    expect(supplyGroup.children).toContain('inventory-movements');
+    expect(store.groups.find((group) => group.id === 'group-product')!.children).toEqual([
+      'products',
+      'topics',
+    ]);
+    expect(new Set(store.groups.flatMap((group) => group.children)).size).toBe(20);
   });
 });

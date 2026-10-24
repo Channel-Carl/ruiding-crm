@@ -1,5 +1,20 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
+import { useResponsive } from '../../composables/useResponsive';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: contractColumnsAll,
+  displayColumns: contractColumnsDisplay,
+  savePersonalConfig: saveContractPersonalConfig,
+  resetPersonalToDefault: resetContractPersonalDefault,
+  saveAsSystemDefault: saveContractSystemDefault,
+  isSavingSystem: isContractSavingSystem,
+} = useListColumns('contract-list', getListDefaultColumns('contract-list'));
+
 import ProductPicker from '../../components/ProductPicker.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -53,6 +68,7 @@ import { yuan as formatYuan } from '../../utils/format';
 const route = useRoute();
 const router = useRouter();
 const { setQuery } = useListRouteQuery();
+const { isMobile } = useResponsive();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('contract'));
@@ -85,8 +101,6 @@ const editorOpen = ref(false);
 const form = ref({
   title: '',
   paymentTerms: '',
-  deliveryRequirement: '',
-  acceptanceRequirement: '',
   amountCentsYuan: '',
   actualAmountCentsYuan: '',
   buyerOrgId: 0,
@@ -491,8 +505,6 @@ async function onCreate() {
     let created = await createContract({
       title: form.value.title.trim() || undefined,
       paymentTerms: form.value.paymentTerms.trim() || null,
-      deliveryRequirement: form.value.deliveryRequirement.trim() || null,
-      acceptanceRequirement: form.value.acceptanceRequirement.trim() || null,
 
       ...(canViewAmount.value ? { amountCents } : {}),
       ...(canViewActualAmount.value ? { actualAmountCents } : {}),
@@ -568,8 +580,6 @@ function openCreate() {
   form.value = {
     title: '',
     paymentTerms: '',
-    deliveryRequirement: '',
-    acceptanceRequirement: '',
     amountCentsYuan: '',
     actualAmountCentsYuan: '',
     buyerOrgId: 0,
@@ -800,6 +810,13 @@ function openDetail(row: ContractPublic) {
       >
         {{ progressSort ? '按时间排序' : '按进度排序' }}
       </el-button>
+            <ListColumnSettingPopover
+        :all-columns="contractColumnsAll"
+        :is-saving-system="isContractSavingSystem"
+        @save-personal="saveContractPersonalConfig"
+        @reset-default="resetContractPersonalDefault"
+        @save-system="saveContractSystemDefault"
+      />
       <el-button circle :icon="Refresh" title="刷新" @click="reload" />
       <el-button @click="resetFilters">重置筛选</el-button>
     </section>
@@ -819,36 +836,17 @@ function openDetail(row: ContractPublic) {
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的合同')"
         />
         <template v-else>
-          <el-table
-            :data="items"
-            v-loading="listFetching"
-            data-testid="contract-table"
-            class="table-card__table"
-            @row-click="openDetail"
-          >
-            <el-table-column prop="contractNo" label="合同号" width="130" />
-            <el-table-column prop="title" label="标题" min-width="170" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.title || '未填写' }}</template>
-            </el-table-column>
-            <el-table-column
-              v-if="canViewBuyer"
-              label="合同甲方"
-              min-width="150"
-              show-overflow-tooltip
+          <!-- 手机端紧凑卡片列表 -->
+          <div v-if="isMobile" class="contract-card-list" data-testid="contract-mobile-list">
+            <div
+              v-for="row in items"
+              :key="row.id"
+              class="contract-card"
+              @click="openDetail(row)"
             >
-              <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
-            </el-table-column>
-            <el-table-column label="实际使用者" min-width="150" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span>{{ row.endUserName || '未填写' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="关联商机" min-width="150" show-overflow-tooltip>
-              <template #default="{ row }">{{ opportunityCell(row) }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="110">
-              <template #default="{ row }">
-                <span class="status-cell">
+              <div class="contract-card__header">
+                <span class="contract-card__no">{{ row.contractNo || "草稿" }}</span>
+                <div class="contract-card__tags">
                   <el-tag
                     size="small"
                     :type="(STATUS_TAG_TYPES[row.status as string] ?? 'info') as 'info'"
@@ -856,64 +854,169 @@ function openDetail(row: ContractPublic) {
                     {{ STATUS_LABELS[row.status as string] ?? row.status }}
                   </el-tag>
                   <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column v-if="canViewAmount" label="合同金额（元）" width="130" align="right">
-              <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
-            </el-table-column>
-            <el-table-column
-              v-if="canViewActualAmount"
-              label="实际合同额（元）"
-              width="140"
-              align="right"
-            >
-              <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
-            </el-table-column>
-            <el-table-column label="签约日期" width="110">
-              <template #default="{ row }">{{ row.signDate ?? '未签署' }}</template>
-            </el-table-column>
-            <el-table-column label="质保截止" width="110">
-              <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
-            </el-table-column>
-            <el-table-column
-              v-if="canViewPaymentStatus && canViewAmount"
-              label="回款进度"
-              width="130"
-            >
-              <template #default="{ row }">
-                <span class="pay-cell">
-                  <el-progress
-                    class="pay-cell__bar"
-                    :percentage="row.receivedPct"
-                    :stroke-width="6"
-                    :show-text="false"
-                  />
-                  <span class="pay-cell__text">{{ row.receivedPct }}%</span>
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column label="负责人" width="110">
-              <template #default="{ row }">
-                <span class="cell-owner">
-                  <span class="avatar" :style="{ background: avatarColor(row.ownerName) }">{{
-                    row.ownerName.charAt(0)
-                  }}</span>
-                  {{ row.ownerName }}
-                </span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="70" fixed="right" align="center">
-              <template #default="{ row }">
-                <el-link
-                  type="primary"
-                  :underline="false"
-                  @click.stop="openDetail(row)"
-                >
-                  查看
-                </el-link>
-              </template>
-            </el-table-column>
+                </div>
+              </div>
+
+              <div class="contract-card__title">{{ row.title || "未填写标题" }}</div>
+
+              <div class="contract-card__meta">
+                <div v-if="canViewBuyer && row.buyerName" class="meta-row">
+                  <span class="meta-k">买方:</span>
+                  <span class="meta-v">{{ row.buyerName }}</span>
+                </div>
+                <div v-if="row.endUserName" class="meta-row">
+                  <span class="meta-k">最终用户:</span>
+                  <span class="meta-v">{{ row.endUserName }}</span>
+                </div>
+                <div v-if="row.signDate" class="meta-row">
+                  <span class="meta-k">签署日期:</span>
+                  <span class="meta-v">{{ row.signDate }}</span>
+                </div>
+              </div>
+
+              <div class="contract-card__footer">
+                <div class="contract-card__amount">
+                  <span v-if="canViewAmount" class="amount-val">{{ yuan(row.amountCents) }}</span>
+                  <span v-if="canViewPaymentStatus && canViewAmount" class="pay-pct">
+                    已回款 {{ row.receivedPct }}%
+                  </span>
+                </div>
+                <div class="contract-card__actions" @click.stop>
+                  <RelatedQueryButton entity-type="contract" :entity-id="row.id" size="small" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <el-table
+            v-else
+            :data="items"
+            v-loading="listFetching"
+            data-testid="contract-table"
+            class="table-card__table"
+            @row-click="openDetail"
+          >
+            <template v-for="col in contractColumnsDisplay" :key="col.key">
+              <el-table-column
+                v-if="col.key === 'contractNo'"
+                prop="contractNo"
+                :label="col.title"
+                :width="col.width || 130"
+              />
+              <el-table-column
+                v-else-if="col.key === 'title'"
+                prop="title"
+                :label="col.title"
+                :min-width="col.width || 170"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">{{ row.title || '未填写' }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'buyerName' && canViewBuyer"
+                :label="col.title"
+                :min-width="col.width || 150"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'endUserName'"
+                :label="col.title"
+                :min-width="col.width || 150"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  <span>{{ row.endUserName || '未填写' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'opportunity'"
+                :label="col.title"
+                :min-width="col.width || 150"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">{{ opportunityCell(row) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'status'"
+                :label="col.title"
+                :width="col.width || 110"
+              >
+                <template #default="{ row }">
+                  <span class="status-cell">
+                    <el-tag
+                      size="small"
+                      :type="(STATUS_TAG_TYPES[row.status as string] ?? 'info') as 'info'"
+                    >
+                      {{ STATUS_LABELS[row.status as string] ?? row.status }}
+                    </el-tag>
+                    <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'amount' && canViewAmount"
+                :label="col.title"
+                :width="col.width || 130"
+                align="right"
+              >
+                <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'actualAmount' && canViewActualAmount"
+                :label="col.title"
+                :width="col.width || 140"
+                align="right"
+              >
+                <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'signDate'"
+                :label="col.title"
+                :width="col.width || 110"
+              >
+                <template #default="{ row }">{{ row.signDate ?? '未签署' }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'warrantyEnd'"
+                :label="col.title"
+                :width="col.width || 110"
+              >
+                <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'paymentProgress' && canViewPaymentStatus && canViewAmount"
+                :label="col.title"
+                :width="col.width || 130"
+              >
+                <template #default="{ row }">
+                  <span class="pay-cell">
+                    <el-progress
+                      class="pay-cell__bar"
+                      :percentage="row.receivedPct"
+                      :stroke-width="6"
+                      :show-text="false"
+                    />
+                    <span class="pay-cell__text">{{ row.receivedPct }}%</span>
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'owner'"
+                :label="col.title"
+                :width="col.width || 110"
+              >
+                <template #default="{ row }">
+                  <span class="cell-owner">
+                    <span class="avatar" :style="{ background: avatarColor(row.ownerName) }">{{
+                      row.ownerName.charAt(0)
+                    }}</span>
+                    {{ row.ownerName }}
+                  </span>
+                </template>
+              </el-table-column>
+            </template>
           <RelatedQueryColumn entity-type="contract" />
           </el-table>
           <div class="table-card__foot">
@@ -1009,9 +1112,7 @@ function openDetail(row: ContractPublic) {
         </div>
 
         <div class="form-grid">
-          <div class="form-item"><label>付款条款</label><el-input v-model="form.paymentTerms" type="textarea" :rows="2" maxlength="2000" /></div>
-          <div class="form-item"><label>交付要求</label><el-input v-model="form.deliveryRequirement" type="textarea" :rows="2" maxlength="2000" /></div>
-          <div class="form-item"><label>验收要求</label><el-input v-model="form.acceptanceRequirement" type="textarea" :rows="2" maxlength="2000" /></div>
+          <div class="form-item"><label>付款条件及其他</label><el-input v-model="form.paymentTerms" type="textarea" :rows="2" maxlength="2000" /></div>
         </div>
 
         <template v-if="canViewAmount">
@@ -1443,5 +1544,105 @@ function openDetail(row: ContractPublic) {
   .filter-bar__range {
     width: 100%;
   }
+}
+
+/* 手机端卡片样式 */
+.contract-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.contract-card {
+  padding: 12px 14px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  cursor: pointer;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.contract-card:active {
+  background: var(--rd-surface-subtle);
+}
+
+.contract-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.contract-card__no {
+  font-family: var(--rd-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rd-ink);
+}
+
+.contract-card__tags {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.contract-card__title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--rd-ink);
+  line-height: 1.4;
+  margin-bottom: 8px;
+}
+
+.contract-card__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--rd-ink-soft);
+  margin-bottom: 10px;
+}
+
+.meta-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.meta-k {
+  color: var(--rd-muted);
+  flex-shrink: 0;
+}
+
+.meta-v {
+  color: var(--rd-ink-soft);
+  word-break: break-all;
+}
+
+.contract-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 8px;
+  border-top: 1px dashed var(--rd-line);
+}
+
+.contract-card__amount {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.amount-val {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--rd-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.pay-pct {
+  font-size: 11px;
+  color: var(--rd-muted);
 }
 </style>

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router';
 import type { OrganizationOverview, OrganizationUnitPublic } from '@ruiding/shared';
 import { ORGANIZATION_TYPE_LABELS, labelOf } from '@ruiding/shared';
 import OrgActivityPanel from './OrgActivityPanel.vue';
+import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import { formatMoneyYuan, orgTypeTone } from './org-map-utils';
 
 type OrgDetail = OrganizationUnitPublic & {
@@ -74,17 +75,33 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
             <i aria-hidden="true"></i>
             <b>{{ orgDetail?.topicCount ?? orgDetail?.topicIds?.length ?? 0 }}</b> 研究方向
           </span>
-          <el-button v-if="mode === 'org'" type="primary" size="small" data-testid="org-open-360" @click="emit('open360')">
-            查看 360
-          </el-button>
-          <el-button
-            v-else-if="contactDetail"
-            type="primary"
-            size="small"
-            @click="router.push({ path: '/contacts', query: { contactId: String(contactDetail.id) } })"
-          >
-            打开联系人
-          </el-button>
+          <div class="inspector-actions">
+            <RelatedQueryButton
+              v-if="mode === 'org' && orgDetail"
+              entity-type="organization_unit"
+              :entity-id="orgDetail.id"
+              size="small"
+              plain
+            />
+            <RelatedQueryButton
+              v-else-if="mode === 'contact' && contactDetail"
+              entity-type="contact"
+              :entity-id="contactDetail.id"
+              size="small"
+              plain
+            />
+            <el-button v-if="mode === 'org'" type="primary" size="small" data-testid="org-open-360" @click="emit('open360')">
+              查看 360
+            </el-button>
+            <el-button
+              v-else-if="contactDetail"
+              type="primary"
+              size="small"
+              @click="router.push({ path: '/contacts', query: { contactId: String(contactDetail.id) } })"
+            >
+              打开联系人
+            </el-button>
+          </div>
         </div>
         <div v-if="mode === 'org' && overview?.rfm && !overview.rfm.forbidden" class="inspector-rfm-bar">
           <el-tag
@@ -241,11 +258,23 @@ const typeTone = computed(() => props.orgDetail ? orgTypeTone(props.orgDetail.ty
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .inspector-meta span {
   color: var(--rd-muted);
   font-size: 12px;
+}
+
+.inspector-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inspector-actions :deep(.related-query-button) {
+  margin-left: 0;
 }
 
 .inspector-facts {

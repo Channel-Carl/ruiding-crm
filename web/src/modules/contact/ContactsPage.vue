@@ -1,5 +1,19 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
+import { useResponsive } from '../../composables/useResponsive';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: contactColsAll,
+  displayColumns: contactColsDisplay,
+  savePersonalConfig: saveContactPersonal,
+  resetPersonalToDefault: resetContactDefault,
+  saveAsSystemDefault: saveContactSystem,
+  isSavingSystem: isContactSavingSystem,
+} = useListColumns('contact-list', getListDefaultColumns('contact-list'));
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
@@ -47,6 +61,7 @@ import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
 const route = useRoute();
 const router = useRouter();
 const { setQuery } = useListRouteQuery();
+const { isMobile } = useResponsive();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('customer_map'));
@@ -210,6 +225,9 @@ watch(openContactId, (id) => {
 
 async function selectContact(id: number) {
   setQuery({ contactId: String(id) });
+  if (isMobile.value) {
+    detailDrawerOpen.value = true;
+  }
 }
 
 function closeDetail() {
@@ -631,6 +649,13 @@ function resetFilters() {
         >含已归档</el-checkbox
       >
       <div class="filter-bar__spacer"></div>
+      <ListColumnSettingPopover
+        :all-columns="contactColsAll"
+        :is-saving-system="isContactSavingSystem"
+        @save-personal="saveContactPersonal"
+        @reset-default="resetContactDefault"
+        @save-system="saveContactSystem"
+      />
       <el-button circle :icon="Refresh" title="刷新" @click="reload" />
       <el-button @click="resetFilters">重置筛选</el-button>
     </section>
@@ -652,7 +677,46 @@ function resetFilters() {
             :description="contentEmptyDescription(forbiddenEmpty, '暂无联系人')"
           />
           <template v-else>
+            <!-- 手机端联系人卡片列表 -->
+            <div v-if="isMobile" class="contact-mobile-list" data-testid="contact-mobile-list">
+              <div
+                v-for="row in items"
+                :key="row.id"
+                class="contact-mobile-card"
+                @click="selectContact(row.id)"
+              >
+                <div class="contact-card-top">
+                  <div class="contact-card-user">
+                    <span class="avatar" :style="{ background: avatarColor(row.name) }">
+                      {{ row.name.charAt(0) }}
+                    </span>
+                    <div>
+                      <strong class="contact-card-name">{{ row.name }}</strong>
+                      <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+                    </div>
+                  </div>
+                  <div class="contact-card-actions" @click.stop>
+                    <RelatedQueryButton entity-type="contact" :entity-id="row.id" size="small" />
+                  </div>
+                </div>
+
+                <div class="contact-card-org">
+                  {{ primaryOrgPath(row) || "未设置机构" }}
+                </div>
+
+                <div class="contact-card-comms">
+                  <a v-if="row.phone" :href="'tel:' + row.phone" class="comm-link" @click.stop>
+                    {{ row.phone }}
+                  </a>
+                  <a v-if="row.email" :href="'mailto:' + row.email" class="comm-link" @click.stop>
+                    {{ row.email }}
+                  </a>
+                </div>
+              </div>
+            </div>
+
             <el-table
+              v-else
               :data="items"
               v-loading="listFetching"
               data-testid="contact-table"
@@ -662,29 +726,57 @@ function resetFilters() {
               class="table-card__table"
               @row-click="(row: ContactPublic) => selectContact(row.id)"
             >
-              <el-table-column label="姓名" min-width="140">
-                <template #default="{ row }">
-                  <span class="cell-name">
-                    <span class="avatar" :style="{ background: avatarColor(row.name) }">{{
-                      row.name.charAt(0)
-                    }}</span>
-                    <span class="cell-name__text">{{ row.name }}</span>
-                    <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
-                  </span>
-                </template>
-              </el-table-column>
-              <el-table-column label="所属机构" min-width="180" show-overflow-tooltip>
-                <template #default="{ row }">{{ primaryOrgPath(row) || '未填写' }}</template>
-              </el-table-column>
-              <el-table-column prop="phone" label="电话" min-width="120">
-                <template #default="{ row }">{{ row.phone || '未填写' }}</template>
-              </el-table-column>
-              <el-table-column prop="email" label="邮箱" min-width="180" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.email || '未填写' }}</template>
-              </el-table-column>
-              <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.remark || '未填写' }}</template>
-              </el-table-column>
+              <template v-for="col in contactColsDisplay" :key="col.key">
+                <el-table-column
+                  v-if="col.key === 'name'"
+                  :label="col.title"
+                  :min-width="col.width || 140"
+                >
+                  <template #default="{ row }">
+                    <span class="cell-name">
+                      <span class="avatar" :style="{ background: avatarColor(row.name) }">{{
+                        row.name.charAt(0)
+                      }}</span>
+                      <span class="cell-name__text">{{ row.name }}</span>
+                      <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  v-else-if="col.key === 'organization'"
+                  :label="col.title"
+                  :min-width="col.width || 180"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ primaryOrgPath(row) || '未填写' }}</template>
+                </el-table-column>
+                <el-table-column
+                  v-else-if="col.key === 'phone'"
+                  prop="phone"
+                  :label="col.title"
+                  :min-width="col.width || 120"
+                >
+                  <template #default="{ row }">{{ row.phone || '未填写' }}</template>
+                </el-table-column>
+                <el-table-column
+                  v-else-if="col.key === 'email'"
+                  prop="email"
+                  :label="col.title"
+                  :min-width="col.width || 180"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ row.email || '未填写' }}</template>
+                </el-table-column>
+                <el-table-column
+                  v-else-if="col.key === 'remark'"
+                  prop="remark"
+                  :label="col.title"
+                  :min-width="col.width || 160"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ row.remark || '未填写' }}</template>
+                </el-table-column>
+              </template>
               <RelatedQueryColumn entity-type="contact" />
             </el-table>
             <div class="table-card__foot">
@@ -1378,5 +1470,64 @@ function resetFilters() {
 .contact-detail-drawer .el-drawer__body {
   padding: 16px 16px 24px;
   overflow: auto;
+}
+
+/* 手机端联系人卡片 */
+.contact-mobile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.contact-mobile-card {
+  padding: 12px 14px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+  cursor: pointer;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.contact-mobile-card:active {
+  background: var(--rd-surface-subtle);
+}
+
+.contact-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.contact-card-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.contact-card-name {
+  font-size: 15px;
+  color: var(--rd-ink);
+  margin-right: 6px;
+}
+
+.contact-card-org {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--rd-ink-soft);
+}
+
+.contact-card-comms {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--rd-line);
+  font-size: 12px;
+}
+
+.comm-link {
+  color: var(--rd-accent);
+  text-decoration: none;
 }
 </style>

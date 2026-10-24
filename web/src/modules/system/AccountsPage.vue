@@ -20,6 +20,18 @@ import {
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useAuthStore } from '../../stores/auth';
 import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: accColsAll,
+  displayColumns: accColsDisplay,
+  savePersonalConfig: saveAccPersonal,
+  resetPersonalToDefault: resetAccDefault,
+  saveAsSystemDefault: saveAccSystem,
+  isSavingSystem: isAccSavingSystem,
+} = useListColumns('account-list', getListDefaultColumns('account-list'));
 
 import { SYSTEM_TABS } from './system-tabs';
 
@@ -200,9 +212,18 @@ async function savePermissions() {
         <h1>账号管理</h1>
         <p class="hint">统一管理团队成员账号、密码与模块级访问权限</p>
       </div>
-      <el-button type="primary" data-testid="account-create" @click="openCreate">
-        <el-icon class="btn-icon"><Plus /></el-icon>新建账号
-      </el-button>
+      <div style="display: flex; gap: 8px;">
+        <ListColumnSettingPopover
+          :all-columns="accColsAll"
+          :is-saving-system="isAccSavingSystem"
+          @save-personal="saveAccPersonal"
+          @reset-default="resetAccDefault"
+          @save-system="saveAccSystem"
+        />
+        <el-button type="primary" data-testid="account-create" @click="openCreate">
+          <el-icon class="btn-icon"><Plus /></el-icon>新建账号
+        </el-button>
+      </div>
     </header>
 
     <el-card class="list-card">
@@ -221,21 +242,41 @@ async function savePermissions() {
           :description="contentEmptyDescription(forbiddenEmpty, '暂无账号')"
         />
         <el-table v-else :data="accounts" class="accounts-table">
-          <el-table-column prop="username" label="用户名" min-width="140" />
-          <el-table-column prop="displayName" label="姓名" min-width="140" />
-          <el-table-column label="角色" width="110">
-            <template #default="{ row }">
-              <el-tag v-if="row.isAdmin" type="primary" size="small" effect="light">管理员</el-tag>
-              <span v-else class="text-muted">普通成员</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="90">
-            <template #default="{ row }">
-              <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
-                {{ row.isActive ? '有效' : '停用' }}
-              </el-tag>
-            </template>
-          </el-table-column>
+          <template v-for="col in accColsDisplay" :key="col.key">
+            <el-table-column
+              v-if="col.key === 'username'"
+              prop="username"
+              :label="col.title"
+              :min-width="col.width || 140"
+            />
+            <el-table-column
+              v-else-if="col.key === 'displayName'"
+              prop="displayName"
+              :label="col.title"
+              :min-width="col.width || 140"
+            />
+            <el-table-column
+              v-else-if="col.key === 'role'"
+              :label="col.title"
+              :width="col.width || 110"
+            >
+              <template #default="{ row }">
+                <el-tag v-if="row.isAdmin" type="primary" size="small" effect="light">管理员</el-tag>
+                <span v-else class="text-muted">普通成员</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'status'"
+              :label="col.title"
+              :width="col.width || 90"
+            >
+              <template #default="{ row }">
+                <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
+                  {{ row.isActive ? '有效' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+          </template>
           <el-table-column label="操作" width="340" align="right">
             <template #default="{ row }">
               <div class="account-actions">
@@ -327,7 +368,10 @@ async function savePermissions() {
         </el-table-column>
       </el-table>
       <p class="permission-note">
-        月度利润：查看可读取完整报表；编辑可录入和确认月费用，无归档操作。
+        月度利润：查看同时开放月度利润和品牌与单品贡献，可读取完整经营金额；编辑可录入和确认月费用，无归档操作。库存与售后统计仍需对应模块查看权限。
+      </p>
+      <p class="permission-note">
+        RFM 和销售成交分析跟随合同查看及合同金额权限，买方视角另需甲方查看权限；采购成本分析跟随采购查看权限。
       </p>
 
       <section

@@ -5,6 +5,18 @@ import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: supplierColsAll,
+  displayColumns: supplierColsDisplay,
+  savePersonalConfig: saveSupplierPersonal,
+  resetPersonalToDefault: resetSupplierDefault,
+  saveAsSystemDefault: saveSupplierSystem,
+  isSavingSystem: isSupplierSavingSystem,
+} = useListColumns('supplier-list', getListDefaultColumns('supplier-list'));
 import {
   SUPPORTED_CURRENCIES,
   CURRENCY_CONFIG,
@@ -249,6 +261,13 @@ function goToDetail(id: number) {
           >
             含已归档
           </el-checkbox>
+          <ListColumnSettingPopover
+            :all-columns="supplierColsAll"
+            :is-saving-system="isSupplierSavingSystem"
+            @save-personal="saveSupplierPersonal"
+            @reset-default="resetSupplierDefault"
+            @save-system="saveSupplierSystem"
+          />
         </div>
       </el-card>
     </MotionReveal>
@@ -270,77 +289,111 @@ function goToDetail(id: number) {
         />
 
         <el-table v-else v-loading="loading" :data="items" style="width: 100%">
-          <el-table-column label="供应商名称" min-width="200">
-            <template #default="{ row }">
-              <el-link type="primary" @click="goToDetail(row.id)">{{ row.name }}</el-link>
-            </template>
-          </el-table-column>
-          <el-table-column label="代理 / 供货品牌" min-width="200">
-            <template #default="{ row }">
-              <div v-if="row.brands && row.brands.length > 0" class="supplier-brands-cell">
-                <div
-                  v-for="b in row.brands.slice(0, 2)"
-                  :key="b.brand"
-                  class="brand-tag-line"
-                >
-                  <span class="brand-name-text">{{ b.brand }}</span>
-                  <el-tag
-                    :type="b.isDefault ? 'success' : 'info'"
-                    size="small"
-                    effect="plain"
-                    class="brand-role-tag"
+          <template v-for="col in supplierColsDisplay" :key="col.key">
+            <el-table-column
+              v-if="col.key === 'name'"
+              :label="col.title"
+              :min-width="col.width || 200"
+            >
+              <template #default="{ row }">
+                <el-link type="primary" @click="goToDetail(row.id)">{{ row.name }}</el-link>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'brands'"
+              :label="col.title"
+              :min-width="col.width || 200"
+            >
+              <template #default="{ row }">
+                <div v-if="row.brands && row.brands.length > 0" class="supplier-brands-cell">
+                  <div
+                    v-for="b in row.brands.slice(0, 2)"
+                    :key="b.brand"
+                    class="brand-tag-line"
                   >
-                    {{ b.remark || (b.isDefault ? '直采原厂' : '国内总代') }}
-                  </el-tag>
-                </div>
-                <el-popover
-                  v-if="row.brands.length > 2"
-                  placement="top-start"
-                  :width="260"
-                  trigger="hover"
-                >
-                  <template #reference>
-                    <el-link type="primary" :underline="false" style="font-size: 12px; margin-top: 2px">
-                      +{{ row.brands.length - 2 }} 个品牌
-                    </el-link>
-                  </template>
-                  <div class="popover-brands-list">
-                    <div
-                      v-for="b in row.brands"
-                      :key="b.brand"
-                      class="popover-brand-item"
+                    <span class="brand-name-text">{{ b.brand }}</span>
+                    <el-tag
+                      :type="b.isDefault ? 'success' : 'info'"
+                      size="small"
+                      effect="plain"
+                      class="brand-role-tag"
                     >
-                      <span style="font-weight: 500">{{ b.brand }}</span>
-                      <el-tag :type="b.isDefault ? 'success' : 'info'" size="small">
-                        {{ b.remark || (b.isDefault ? '直采原厂' : '国内总代') }}
-                      </el-tag>
-                    </div>
+                      {{ b.remark || (b.isDefault ? '直采原厂' : '国内总代') }}
+                    </el-tag>
                   </div>
-                </el-popover>
-              </div>
-              <span v-else style="color: var(--rd-muted)">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="countryRegion" label="国家/地区" width="100" />
-          <el-table-column prop="contactName" label="联系人" width="120">
-            <template #default="{ row }">{{ row.contactName || '-' }}</template>
-          </el-table-column>
-          <el-table-column prop="contactPhone" label="联系电话" width="140">
-            <template #default="{ row }">{{ row.contactPhone || '-' }}</template>
-          </el-table-column>
-          <el-table-column prop="defaultCurrency" label="结算币种" width="100">
-            <template #default="{ row }">
-              <el-tag size="small" type="info">{{ row.defaultCurrency }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="95">
-            <template #default="{ row }">
-              <el-tag v-if="row.archivedAt" type="info" size="small">已归档</el-tag>
-              <el-tag v-else :type="row.isActive ? 'success' : 'info'" size="small">
-                {{ row.isActive ? '正常' : '停用' }}
-              </el-tag>
-            </template>
-          </el-table-column>
+                  <el-popover
+                    v-if="row.brands.length > 2"
+                    placement="top-start"
+                    :width="260"
+                    trigger="hover"
+                  >
+                    <template #reference>
+                      <el-link type="primary" :underline="false" style="font-size: 12px; margin-top: 2px">
+                        +{{ row.brands.length - 2 }} 个品牌
+                      </el-link>
+                    </template>
+                    <div class="popover-brands-list">
+                      <div
+                        v-for="b in row.brands"
+                        :key="b.brand"
+                        class="popover-brand-item"
+                      >
+                        <span style="font-weight: 500">{{ b.brand }}</span>
+                        <el-tag :type="b.isDefault ? 'success' : 'info'" size="small">
+                          {{ b.remark || (b.isDefault ? '直采原厂' : '国内总代') }}
+                        </el-tag>
+                      </div>
+                    </div>
+                  </el-popover>
+                </div>
+                <span v-else style="color: var(--rd-muted)">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'countryRegion'"
+              prop="countryRegion"
+              :label="col.title"
+              :width="col.width || 100"
+            />
+            <el-table-column
+              v-else-if="col.key === 'contactName'"
+              prop="contactName"
+              :label="col.title"
+              :width="col.width || 120"
+            >
+              <template #default="{ row }">{{ row.contactName || '-' }}</template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'contactPhone'"
+              prop="contactPhone"
+              :label="col.title"
+              :width="col.width || 140"
+            >
+              <template #default="{ row }">{{ row.contactPhone || '-' }}</template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'defaultCurrency'"
+              prop="defaultCurrency"
+              :label="col.title"
+              :width="col.width || 100"
+            >
+              <template #default="{ row }">
+                <el-tag size="small" type="info">{{ row.defaultCurrency }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'status'"
+              :label="col.title"
+              :width="col.width || 95"
+            >
+              <template #default="{ row }">
+                <el-tag v-if="row.archivedAt" type="info" size="small">已归档</el-tag>
+                <el-tag v-else :type="row.isActive ? 'success' : 'info'" size="small">
+                  {{ row.isActive ? '正常' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+          </template>
           <el-table-column v-if="canEdit || canArchive" label="操作" width="140" fixed="right">
             <template #default="{ row }">
               <template v-if="row.archivedAt">

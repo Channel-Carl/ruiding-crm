@@ -3,7 +3,7 @@ import { procurementCostAnalysisQuerySchema } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseQuery } from '../../lib/parse-query';
-import { requireAuth } from '../../middleware/session';
+import { requireAuth, requireModule } from '../../middleware/session';
 import { ProcurementPricingAnalysisService } from './procurement-pricing-analysis.service';
 
 export const procurementPricingAnalysisRoutes = new Hono<AppBindings>();
@@ -11,6 +11,7 @@ export const procurementPricingAnalysisRoutes = new Hono<AppBindings>();
 procurementPricingAnalysisRoutes.get(
   '/procurement-cost-analysis',
   requireAuth,
+  requireModule('procurement', 'view'),
   async (c) => {
     const query = parseQuery(procurementCostAnalysisQuerySchema, {
       productId: c.req.query('productId') || undefined,

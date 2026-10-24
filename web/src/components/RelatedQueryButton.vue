@@ -3,7 +3,18 @@ import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { RELATION_ENTITY_TYPES, type RelationEntityType } from '@ruiding/shared';
 
-const props = defineProps<{ entityType: string; entityId: number | string | null | undefined }>();
+const props = withDefaults(
+  defineProps<{
+    entityType: string;
+    entityId: number | string | null | undefined;
+    plain?: boolean;
+    size?: '' | 'small' | 'default' | 'large';
+  }>(),
+  {
+    plain: false,
+    size: undefined,
+  },
+);
 const router = useRouter();
 const type = computed(() =>
   props.entityType === 'organization' ? 'organization_unit' : props.entityType,
@@ -19,7 +30,14 @@ function open() {
 </script>
 
 <template>
-  <el-button v-if="supported" link type="primary" class="related-query-button" @click.stop="open"
+  <el-button
+    v-if="supported"
+    :link="!plain"
+    :plain="plain"
+    :size="size"
+    type="primary"
+    class="related-query-button"
+    @click.stop="open"
     >全局联查</el-button
   >
 </template>

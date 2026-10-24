@@ -248,6 +248,7 @@ export const CHARGE_TYPE_LABELS: Record<string, string> = {
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
+  data_export: '数据导出',
   organization_unit: '机构',
   contact: '联系人',
   research_project: '科研项目',
@@ -307,6 +308,7 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
 };
 
 const AUDIT_ACTION_VERB_LABELS: Record<string, string> = {
+  generate: '生成',
   create: '新建',
   update: '更新',
   patch: '更新',

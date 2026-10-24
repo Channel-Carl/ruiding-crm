@@ -3,7 +3,12 @@ import { pricingAnalysisQuerySchema } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseQuery } from '../../lib/parse-query';
-import { requireAuth, requireContractField, requireModule } from '../../middleware/session';
+import {
+  loadContractFieldAccess,
+  requireAuth,
+  requireContractField,
+  requireModule,
+} from '../../middleware/session';
 import { PricingAnalysisService } from './pricing-analysis.service';
 
 export const pricingAnalysisRoutes = new Hono<AppBindings>();
@@ -33,7 +38,8 @@ pricingAnalysisRoutes.get(
     });
 
     const service = new PricingAnalysisService(c.env.DB);
-    const result = await service.getPricingAnalysis(query);
+    const access = await loadContractFieldAccess(c.env.DB, c.get('account'));
+    const result = await service.getPricingAnalysis(query, access.buyer);
 
     return c.json(success(result, c.get('requestId')));
   },

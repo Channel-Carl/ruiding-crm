@@ -1,5 +1,17 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: oppColsAll,
+  displayColumns: oppColsDisplay,
+  savePersonalConfig: saveOppPersonal,
+  resetPersonalToDefault: resetOppDefault,
+  saveAsSystemDefault: saveOppSystem,
+  isSavingSystem: isOppSavingSystem,
+} = useListColumns('opportunity-list', getListDefaultColumns('opportunity-list'));
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
@@ -511,6 +523,13 @@ async function onCreate() {
           :model-value="dateRange"
           @update:model-value="onRangeChange($event as [string, string] | null)"
         />
+        <ListColumnSettingPopover
+          :all-columns="oppColsAll"
+          :is-saving-system="isOppSavingSystem"
+          @save-personal="saveOppPersonal"
+          @reset-default="resetOppDefault"
+          @save-system="saveOppSystem"
+        />
         <el-select
           class="filter-sort"
           :model-value="sort"
@@ -536,66 +555,97 @@ async function onCreate() {
             :data="items"
             @row-click="(row: OpportunityListItem) => router.push(`/opportunities/${row.id}`)"
           >
-            <el-table-column prop="title" label="主题" min-width="180" show-overflow-tooltip />
-            <el-table-column label="客户机构 / 老师" min-width="170">
-              <template #default="{ row }">
-                <div class="cell-org">
-                  <span class="org-name">{{ row.organizationName || '未填写' }}</span>
-                  <span v-if="row.primaryContactName" class="org-contact">{{
-                    row.primaryContactName
+            <template v-for="col in oppColsDisplay" :key="col.key">
+              <el-table-column
+                v-if="col.key === 'title'"
+                prop="title"
+                :label="col.title"
+                :min-width="col.width || 180"
+                show-overflow-tooltip
+              />
+              <el-table-column
+                v-else-if="col.key === 'organization'"
+                :label="col.title"
+                :min-width="col.width || 170"
+              >
+                <template #default="{ row }">
+                  <div class="cell-org">
+                    <span class="org-name">{{ row.organizationName || '未填写' }}</span>
+                    <span v-if="row.primaryContactName" class="org-contact">{{
+                      row.primaryContactName
+                    }}</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'stage'"
+                :label="col.title"
+                :width="col.width || 100"
+              >
+                <template #default="{ row }">
+                  <el-tag
+                    :type="trackingTag(row).tone"
+                    :effect="trackingTag(row).plain ? 'plain' : 'light'"
+                    size="small"
+                  >
+                    {{ trackingTag(row).label }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'source'"
+                :label="col.title"
+                :width="col.width || 90"
+              >
+                <template #default="{ row }">{{ sourceText(row) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'expectedAmount'"
+                :label="col.title"
+                :width="col.width || 120"
+                align="right"
+              >
+                <template #default="{ row }">{{ money(row.amountCents) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'expectedCloseDate'"
+                :label="col.title"
+                :width="col.width || 110"
+              >
+                <template #default="{ row }">
+                  <span :class="{ overdue: isOverdue(row) }">{{
+                    businessDay(row.expectedCloseDate)
                   }}</span>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="跟进状态" width="100">
-              <template #default="{ row }">
-                <el-tag
-                  :type="trackingTag(row).tone"
-                  :effect="trackingTag(row).plain ? 'plain' : 'light'"
-                  size="small"
-                >
-                  {{ trackingTag(row).label }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="来源" width="90">
-              <template #default="{ row }">{{ sourceText(row) }}</template>
-            </el-table-column>
-            <el-table-column label="预计金额（元）" width="120" align="right">
-              <template #default="{ row }">{{ money(row.amountCents) }}</template>
-            </el-table-column>
-            <el-table-column label="预计成交" width="110">
-              <template #default="{ row }">
-                <span :class="{ overdue: isOverdue(row) }">{{
-                  businessDay(row.expectedCloseDate)
-                }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="负责人" width="90">
-              <template #default="{ row }">{{ row.ownerName || '未分配' }}</template>
-            </el-table-column>
-            <el-table-column label="最后跟进" width="100">
-              <template #default="{ row }">{{
-                activityDay(row.lastMeaningfulActivityAt)
-              }}</template>
-            </el-table-column>
-            <el-table-column label="下一步" min-width="150" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span v-if="row.nextActionSummary">{{ row.nextActionSummary }}</span>
-                <span v-else class="cell-muted">未设置</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="70" fixed="right">
-              <template #default="{ row }">
-                <el-link
-                  type="primary"
-                  :underline="false"
-                  @click.stop="router.push(`/opportunities/${row.id}`)"
-                >
-                  查看
-                </el-link>
-              </template>
-            </el-table-column>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'owner'"
+                :label="col.title"
+                :width="col.width || 90"
+              >
+                <template #default="{ row }">{{ row.ownerName || '未分配' }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'lastFollowUp'"
+                :label="col.title"
+                :width="col.width || 100"
+              >
+                <template #default="{ row }">{{
+                  activityDay(row.lastMeaningfulActivityAt)
+                }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'nextStep'"
+                :label="col.title"
+                :min-width="col.width || 150"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  <span v-if="row.nextActionSummary">{{ row.nextActionSummary }}</span>
+                  <span v-else class="cell-muted">未设置</span>
+                </template>
+              </el-table-column>
+            </template>
             <RelatedQueryColumn entity-type="opportunity" />
           </el-table>
           <div class="pager">

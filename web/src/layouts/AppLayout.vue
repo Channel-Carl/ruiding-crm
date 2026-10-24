@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useIsFetching, useQuery } from '@tanstack/vue-query';
 import { RouterView, useRoute, useRouter } from 'vue-router';
-import { Bell, Expand, Fold, Menu as MenuIcon, Search } from '@element-plus/icons-vue';
+import { Bell, Expand, Fold, FullScreen, Menu as MenuIcon, Search } from '@element-plus/icons-vue';
 import { getUnreadNotificationCount } from '../api/notification';
 import { globalSearch } from '../api/search';
 import type { SearchHit } from '@ruiding/shared';
@@ -12,6 +12,7 @@ import AppNavMenu from './AppNavMenu.vue';
 import { prefetchRoute, prefetchWhenIdle } from '../lib/prefetch';
 import { useDebouncedSearch } from '../composables/useDebouncedSearch';
 import { formatApiError } from '../lib/api-error';
+import { useFullscreenToggle } from '../composables/useFullscreenToggle';
 import GlobalRelationsLoading from '../components/GlobalRelationsLoading.vue';
 
 const GlobalRelationsDialog = defineAsyncComponent({
@@ -47,6 +48,13 @@ watch(fetching, (count) => {
 const displayName = computed(() => auth.account?.displayName ?? '');
 const userInitial = computed(() => displayName.value.trim().slice(0, 1) || '瑞');
 const drawerOpen = ref(false);
+const {
+  isFullscreen,
+  isPageMaximized,
+  isActive: isFullscreenActive,
+  tooltipText: fullscreenTooltip,
+  toggle: toggleFullscreen,
+} = useFullscreenToggle();
 const SIDEBAR_COLLAPSED_KEY = 'crm.sidebarCollapsed';
 
 function readCollapsed(): boolean {
@@ -204,6 +212,7 @@ const PAGE_TITLES: Array<readonly [string, string]> = [
   ['/system/accounts', '系统设置'],
   ['/system/audit', '操作记录'],
   ['/system/archive', '归档中心'],
+  ['/system/data-export', '数据导出'],
 ];
 
 const pageTitle = computed(() => {
@@ -249,9 +258,6 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 const SUB_ROUTE_TO_MENU: Record<string, string> = {
-  '/inventory/movements': '/inventory',
-  '/inventory/opening-balances': '/inventory',
-  '/system/topics': '/system/products',
   '/system/audit': '/system/accounts',
   '/system/archive': '/system/accounts',
 };
@@ -271,17 +277,20 @@ const MENU_PREFIXES = [
   '/service-cases',
   '/suppliers',
   '/purchase-orders',
+  '/inventory/opening-balances',
+  '/inventory/movements',
   '/inventory',
   '/deliveries',
   '/notifications',
   '/system/products',
+  '/system/topics',
   '/system/accounts',
 ] as const;
 
 const activeMenu = computed(() => {
   const path = route.path;
   if (path === '/') return '/';
-  if (path === '/system/ui' || path.startsWith('/system/ui/')) {
+  if (path === '/system/ui' || path.startsWith('/system/ui/') || path === '/system/data-export') {
     return auth.isAdmin ? '/system/accounts' : '/system/ui';
   }
   for (const [subRoute, menuTarget] of Object.entries(SUB_ROUTE_TO_MENU)) {
@@ -345,6 +354,7 @@ function onUserCommand(command: string) {
     :class="{
       'layout--collapsed': collapsed,
       'layout--rail-narrow': railNarrowBoot,
+      'layout--page-maximized': isPageMaximized,
     }"
   >
     <aside ref="asideEl" class="aside" :class="{ 'aside--collapsed': collapsed }">
@@ -413,6 +423,17 @@ function onUserCommand(command: string) {
           </div>
         </div>
         <div class="header-user">
+          <button
+            class="fullscreen-btn"
+            :class="{ 'is-active': isFullscreenActive }"
+            type="button"
+            :aria-label="fullscreenTooltip"
+            :title="fullscreenTooltip"
+            data-testid="fullscreen-btn"
+            @click="toggleFullscreen"
+          >
+            <el-icon :size="18"><FullScreen /></el-icon>
+          </button>
           <el-badge
             :value="unreadCount?.count"
             :hidden="!unreadCount?.count"
@@ -477,6 +498,15 @@ function onUserCommand(command: string) {
 
 .layout--rail-narrow {
   --rd-aside-width: 68px;
+}
+
+.layout--page-maximized .aside {
+  display: none !important;
+}
+
+.layout--page-maximized .stage {
+  margin-left: 0 !important;
+  width: 100% !important;
 }
 
 .aside {
@@ -743,7 +773,8 @@ function onUserCommand(command: string) {
   border: 0;
 }
 
-.bell-btn {
+.bell-btn,
+.fullscreen-btn {
   display: grid;
   place-items: center;
   width: 34px;
@@ -759,9 +790,15 @@ function onUserCommand(command: string) {
     color 160ms ease;
 }
 
-.bell-btn:hover {
+.bell-btn:hover,
+.fullscreen-btn:hover {
   background: var(--rd-void);
   color: var(--rd-ink);
+}
+
+.fullscreen-btn.is-active {
+  color: var(--rd-accent);
+  background: var(--rd-accent-soft);
 }
 
 .user-divider {

@@ -46,7 +46,8 @@ describe('dashboard request reads', () => {
   it('reads won opportunities once for both widgets and funnel, reuses active count', async () => {
     const { db, queries } = dashboardDatabase();
     const result = await new DashboardService(db).summary(admin, '2026-10-22', now, 'req_test');
-    expect(queries.filter((sql) => sql.includes('FROM system_setting'))).toHaveLength(1);
+    // Business parameters were removed from the active branch; dashboard no longer reads them.
+    expect(queries.filter((sql) => sql.includes('FROM system_setting'))).toHaveLength(0);
     expect(queries.filter((sql) => !sql.includes('FROM system_setting'))).toHaveLength(16);
     expect(queries.filter((sql) => sql.includes("status = 'won'"))).toHaveLength(1);
     expect(queries.filter((sql) => sql.includes('AS weighted'))).toHaveLength(1);
@@ -91,12 +92,8 @@ describe('dashboard request reads', () => {
       now,
       'req_test',
     );
-    expect(queries.filter((sql) => sql.includes('FROM system_setting'))).toHaveLength(1);
-    expect(
-      queries.every(
-        (sql) => sql.includes('account_permission') || sql.includes('FROM system_setting'),
-      ),
-    ).toBe(true);
+    expect(queries.filter((sql) => sql.includes('FROM system_setting'))).toHaveLength(0);
+    expect(queries.every((sql) => sql.includes('account_permission'))).toBe(true);
     expect(result.widgets).toEqual({});
     expect(result.funnel).toBeUndefined();
     expect(result.provinces).toBeUndefined();

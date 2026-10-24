@@ -1,5 +1,17 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: serviceColsAll,
+  displayColumns: serviceColsDisplay,
+  savePersonalConfig: saveServicePersonal,
+  resetPersonalToDefault: resetServiceDefault,
+  saveAsSystemDefault: saveServiceSystem,
+  isSavingSystem: isServiceSavingSystem,
+} = useListColumns('service-list', getListDefaultColumns('service-list'));
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
@@ -336,6 +348,13 @@ function onCreated(created: ServiceCasePublic) {
           :model-value="dateRange"
           @update:model-value="onRangeChange($event as [string, string] | null)"
         />
+        <ListColumnSettingPopover
+          :all-columns="serviceColsAll"
+          :is-saving-system="isServiceSavingSystem"
+          @save-personal="saveServicePersonal"
+          @reset-default="resetServiceDefault"
+          @save-system="saveServiceSystem"
+        />
         <el-button :icon="Refresh" @click="resetFilters">重置</el-button>
       </div>
 
@@ -351,59 +370,88 @@ function onCreated(created: ServiceCasePublic) {
           class="svc-table"
           @row-click="(row: ServiceCasePublic) => router.push(`/service-cases/${row.id}`)"
         >
-          <el-table-column label="售后" min-width="180">
-            <template #default="{ row }">
-              <button
-                type="button"
-                class="subject-link"
-                @click.stop="router.push(`/service-cases/${row.id}`)"
-              >
-                {{ row.caseNo }} · {{ row.subject }}
-              </button>
-              <el-tag v-if="row.archivedAt" size="small" type="info" effect="plain">已归档</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="合同" min-width="150" show-overflow-tooltip>
-            <template #default="{ row }">{{ contractSummary(row) }}</template>
-          </el-table-column>
-          <el-table-column label="甲方 / 实际使用者" min-width="170" show-overflow-tooltip>
-            <template #default="{ row }">{{ partySummary(row) }}</template>
-          </el-table-column>
-          <el-table-column label="产品 / 序列号" min-width="190" show-overflow-tooltip>
-            <template #default="{ row }">{{ assetSummary(row) }}</template>
-          </el-table-column>
-          <el-table-column label="服务内容 / 方式" min-width="145">
-            <template #default="{ row }">
-              <el-tag size="small" :type="(TYPE_TAG[row.type] || 'info') as ''" effect="light">
-                {{ labelOf(SERVICE_CASE_TYPE_LABELS, row.type) }}
-              </el-tag>
-              <span class="method-text">{{ serviceCaseMethodLabel(row.isOnline) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="96">
-            <template #default="{ row }">
-              <el-tag size="small" :type="statusTag(row).type" effect="plain">
-                {{ statusTag(row).label }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="预约时间" width="150">
-            <template #default="{ row }">{{ formatScheduled(row.scheduledAt) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right" @click.stop>
-            <template #default="{ row }">
-              <div class="row-actions">
-                <el-button
-                  link
-                  type="primary"
+          <template v-for="col in serviceColsDisplay" :key="col.key">
+            <el-table-column
+              v-if="col.key === 'serviceNo'"
+              :label="col.title"
+              :min-width="col.width || 180"
+            >
+              <template #default="{ row }">
+                <button
+                  type="button"
+                  class="subject-link"
                   @click.stop="router.push(`/service-cases/${row.id}`)"
                 >
-                  查看详情
-                </el-button>
+                  {{ row.caseNo }} · {{ row.subject }}
+                </button>
+                <el-tag v-if="row.archivedAt" size="small" type="info" effect="plain">已归档</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'contract'"
+              :label="col.title"
+              :min-width="col.width || 150"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">{{ contractSummary(row) }}</template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'client'"
+              :label="col.title"
+              :min-width="col.width || 170"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">{{ partySummary(row) }}</template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'product'"
+              :label="col.title"
+              :min-width="col.width || 190"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">{{ assetSummary(row) }}</template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'serviceContent'"
+              :label="col.title"
+              :min-width="col.width || 145"
+            >
+              <template #default="{ row }">
+                <el-tag size="small" :type="(TYPE_TAG[row.type] || 'info') as ''" effect="light">
+                  {{ labelOf(SERVICE_CASE_TYPE_LABELS, row.type) }}
+                </el-tag>
+                <span class="method-text">{{ serviceCaseMethodLabel(row.isOnline) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'status'"
+              :label="col.title"
+              :width="col.width || 96"
+            >
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusTag(row).type" effect="plain">
+                  {{ statusTag(row).label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'scheduledTime'"
+              :label="col.title"
+              :width="col.width || 150"
+            >
+              <template #default="{ row }">{{ formatScheduled(row.scheduledAt) }}</template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'region'"
+              :label="col.title"
+              :min-width="col.width || 120"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
                 <span class="region-text">{{ formatServiceCaseRegion(row) }}</span>
-              </div>
-            </template>
-          </el-table-column>
+              </template>
+            </el-table-column>
+          </template>
         <RelatedQueryColumn entity-type="service_case" />
         </el-table>
 
@@ -572,13 +620,6 @@ function onCreated(created: ServiceCasePublic) {
   margin-top: 4px;
   color: var(--rd-muted);
   font-size: 12px;
-}
-
-.row-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
 }
 
 .region-text {

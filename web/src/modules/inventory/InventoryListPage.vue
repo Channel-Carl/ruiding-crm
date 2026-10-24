@@ -1,6 +1,19 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: invColsAll,
+  displayColumns: invColsDisplay,
+  savePersonalConfig: saveInvPersonal,
+  resetPersonalToDefault: resetInvDefault,
+  saveAsSystemDefault: saveInvSystem,
+  isSavingSystem: isInvSavingSystem,
+} = useListColumns('inventory-list', getListDefaultColumns('inventory-list'));
 import { computed, ref, watch } from 'vue';
+import { useResponsive } from '../../composables/useResponsive';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import type {
@@ -24,15 +37,9 @@ import {
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import BatchGroupDetails from './components/BatchGroupDetails.vue';
-import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
-
-const INVENTORY_TABS = [
-  { label: '库存台账', path: '/inventory' },
-  { label: '库存流水', path: '/inventory/movements' },
-  { label: '期初建账', path: '/inventory/opening-balances' },
-];
 
 const authStore = useAuthStore();
+const { isMobile } = useResponsive();
 const canViewCost = computed(() => authStore.isAdmin || authStore.canView('procurement'));
 
 const totalSerialValueCents = computed(() => {
@@ -222,7 +229,6 @@ async function onVerifyBatch(id: number) {
 
 <template>
   <div class="inventory-list-page">
-    <ModuleNavTabs :tabs="INVENTORY_TABS" />
     <MotionReveal content-key="inventory-head">
       <div class="page-head">
         <div>
@@ -289,6 +295,13 @@ async function onVerifyBatch(id: number) {
             >
               仅看当前可售现货
             </el-checkbox>
+            <ListColumnSettingPopover
+              :all-columns="invColsAll"
+              :is-saving-system="isInvSavingSystem"
+              @save-personal="saveInvPersonal"
+              @reset-default="resetInvDefault"
+              @save-system="saveInvSystem"
+            />
           </div>
         </div>
       </el-card>
@@ -307,9 +320,60 @@ async function onVerifyBatch(id: number) {
           style="margin-bottom: 12px"
         />
 
+        <!-- 手机端实物库存卡片列表 -->
+        <div v-if="activeTab === 'serial' && isMobile" class="inv-mobile-list" data-testid="inv-mobile-serial-list">
+          <div v-for="grp in serialGroups" :key="grp.key" class="inv-mobile-card">
+            <div class="inv-mobile-card__header">
+              <div class="inv-mobile-card__title">
+                <strong>{{ grp.brand }} {{ grp.model }}</strong>
+                <span v-if="grp.productName" class="inv-mobile-card__sub">{{ grp.productName }}</span>
+              </div>
+            </div>
+            <div class="inv-mobile-card__stats">
+              <span class="inv-badge inv-badge--onhand">在库 {{ grp.onHandCount }}</span>
+              <span class="inv-badge inv-badge--sellable">可售 {{ grp.sellableCount }}</span>
+              <span v-if="grp.allocatedCount" class="inv-badge inv-badge--allocated">锁定 {{ grp.allocatedCount }}</span>
+            </div>
+            <div class="inv-mobile-items">
+              <div
+                v-for="item in grp.items"
+                :key="item.id"
+                class="inv-mobile-item"
+                @click="router.push(`/inventory/items/${item.id}`)"
+              >
+                <div class="inv-item-top">
+                  <span class="inv-item-sn">{{ item.serialNo }}</span>
+                  <div class="inv-item-tags">
+                    <el-tag
+                      :type="item.isSellable ? 'success' : item.isAllocated ? 'warning' : 'info'"
+                      size="small"
+                    >
+                      {{ item.isSellable ? "可售现货" : item.isAllocated ? "已锁定" : "不可售" }}
+                    </el-tag>
+                    <el-tag size="small" type="info">
+                      {{ labelOf(INVENTORY_QUALITY_STATUS_LABELS, item.qualityStatus) }}
+                    </el-tag>
+                  </div>
+                </div>
+                <div class="inv-item-meta">
+                  <span>{{ labelOf(INVENTORY_OWNERSHIP_LABELS, item.ownership) }} · {{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, item.custodyStatus) }}</span>
+                  <span v-if="canViewCost && item.inboundCostCents !== undefined" class="inv-item-cost">
+                    成本 ¥{{ (item.inboundCostCents / 100).toFixed(2) }}
+                  </span>
+                </div>
+                <div v-if="item.isAllocated && item.allocatedContractId" class="inv-item-link" @click.stop>
+                  <el-link type="warning" @click="router.push(`/contracts/${item.allocatedContractId}`)">
+                    锁定至 {{ item.allocatedContractNo }}
+                  </el-link>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Serial Items Table: 按品牌 + 型号聚合，展开后逐台看序列号 -->
         <el-table
-          v-if="activeTab === 'serial'"
+          v-else-if="activeTab === 'serial'"
           v-loading="loading"
           :data="serialGroups"
           row-key="key"
@@ -416,33 +480,64 @@ async function onVerifyBatch(id: number) {
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="品牌 / 型号" min-width="180">
-            <template #default="{ row }">
-              <div><strong>{{ row.brand }}</strong></div>
-              <small style="color: #909399">{{ row.model }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
-            </template>
-          </el-table-column>
-          <el-table-column prop="productName" label="产品名称" min-width="160" />
-          <el-table-column label="在库台数" width="110" align="right">
-            <template #default="{ row }">
-              <strong>{{ row.onHandCount }}</strong>
-            </template>
-          </el-table-column>
-          <el-table-column label="可售" width="90" align="right">
-            <template #default="{ row }">
-              <span :style="{ color: row.sellableCount > 0 ? '#67C23A' : '#909399' }">{{ row.sellableCount }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="已锁定" width="90" align="right">
-            <template #default="{ row }">
-              <span :style="{ color: row.allocatedCount > 0 ? '#E6A23C' : '#909399' }">{{ row.allocatedCount }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="其他" width="90" align="right">
-            <template #default="{ row }">
-              <span style="color: #909399">{{ row.otherCount }}</span>
-            </template>
-          </el-table-column>
+          <template v-for="col in invColsDisplay" :key="col.key">
+            <el-table-column
+              v-if="col.key === 'brandModel'"
+              :label="col.title"
+              :min-width="col.width || 180"
+            >
+              <template #default="{ row }">
+                <div><strong>{{ row.brand }}</strong></div>
+                <small style="color: #909399">{{ row.model }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'productName'"
+              prop="productName"
+              :label="col.title"
+              :min-width="col.width || 160"
+            />
+            <el-table-column
+              v-else-if="col.key === 'totalInStock'"
+              :label="col.title"
+              :width="col.width || 110"
+              align="right"
+            >
+              <template #default="{ row }">
+                <strong>{{ row.onHandCount }}</strong>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'available'"
+              :label="col.title"
+              :width="col.width || 90"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span :style="{ color: row.sellableCount > 0 ? '#67C23A' : '#909399' }">{{ row.sellableCount }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'locked'"
+              :label="col.title"
+              :width="col.width || 90"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span :style="{ color: row.allocatedCount > 0 ? '#E6A23C' : '#909399' }">{{ row.allocatedCount }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-else-if="col.key === 'other'"
+              :label="col.title"
+              :width="col.width || 90"
+              align="right"
+            >
+              <template #default="{ row }">
+                <span style="color: #909399">{{ row.otherCount }}</span>
+              </template>
+            </el-table-column>
+          </template>
         <RelatedQueryColumn entity-type="product" id-field="productId" />
         </el-table>
 
@@ -601,5 +696,115 @@ async function onVerifyBatch(id: number) {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+/* 手机端库存卡片样式 */
+.inv-mobile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inv-mobile-card {
+  padding: 12px 14px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius);
+}
+
+.inv-mobile-card__header {
+  margin-bottom: 6px;
+}
+
+.inv-mobile-card__title strong {
+  font-size: 15px;
+  color: var(--rd-ink);
+}
+
+.inv-mobile-card__sub {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--rd-muted);
+}
+
+.inv-mobile-card__stats {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.inv-badge {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.inv-badge--onhand {
+  background: var(--rd-surface-subtle);
+  color: var(--rd-ink);
+}
+
+.inv-badge--sellable {
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.inv-badge--allocated {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.inv-mobile-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--rd-line);
+  padding-top: 8px;
+}
+
+.inv-mobile-item {
+  padding: 8px 10px;
+  background: var(--rd-surface-subtle);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.inv-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inv-item-sn {
+  font-family: var(--rd-mono);
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--rd-accent-strong);
+}
+
+.inv-item-tags {
+  display: flex;
+  gap: 4px;
+}
+
+.inv-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--rd-muted);
+}
+
+.inv-item-cost {
+  color: var(--rd-accent);
+  font-weight: 500;
+}
+
+.inv-item-link {
+  margin-top: 4px;
+  font-size: 12px;
 }
 </style>

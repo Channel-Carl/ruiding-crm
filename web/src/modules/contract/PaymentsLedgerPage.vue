@@ -1,5 +1,17 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
+import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
+import { useListColumns } from '../../composables/useListColumns';
+import { getListDefaultColumns } from '../../lib/list-column-registry';
+
+const {
+  allColumns: paymentColsAll,
+  displayColumns: paymentColsDisplay,
+  savePersonalConfig: savePaymentPersonal,
+  resetPersonalToDefault: resetPaymentDefault,
+  saveAsSystemDefault: savePaymentSystem,
+  isSavingSystem: isPaymentSavingSystem,
+} = useListColumns('payment-list', getListDefaultColumns('payment-list'));
 import { computed, ref } from 'vue';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import { Download, RefreshRight } from '@element-plus/icons-vue';
@@ -333,6 +345,13 @@ function exportCurrentRows() {
           @update:model-value="setQuery({ q: $event, page: 1 })"
         />
         <el-button :icon="RefreshRight" @click="resetFilters">重置</el-button>
+        <ListColumnSettingPopover
+          :all-columns="paymentColsAll"
+          :is-saving-system="isPaymentSavingSystem"
+          @save-personal="savePaymentPersonal"
+          @reset-default="resetPaymentDefault"
+          @save-system="savePaymentSystem"
+        />
         <span v-if="canViewAmount" class="toolbar-summary"
           >本页待收
           <strong>{{
@@ -363,64 +382,94 @@ function exportCurrentRows() {
                 canViewContract && router.push(`/contracts/${row.id}`)
             "
           >
-            <el-table-column prop="contractNo" label="合同号" min-width="142" />
-            <el-table-column prop="title" label="合同主题" min-width="190" show-overflow-tooltip />
-            <el-table-column
-              v-if="canViewBuyer"
-              label="合同甲方"
-              min-width="160"
-              show-overflow-tooltip
-            >
-              <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
-            </el-table-column>
-            <el-table-column v-if="canViewAmount" label="合同金额（元）" width="145" align="right"
-              ><template #default="{ row }">{{ yuan(row.amountCents) }}</template></el-table-column
-            >
-            <el-table-column
-              v-if="canViewActualAmount"
-              label="实际合同额（元）"
-              width="145"
-              align="right"
-              ><template #default="{ row }">{{
-                yuan(row.actualAmountCents)
-              }}</template></el-table-column
-            >
-            <el-table-column label="已到款（元）" width="130" align="right"
-              ><template #default="{ row }">{{
-                yuan(row.receivedTotalCents)
-              }}</template></el-table-column
-            >
-            <el-table-column v-if="canViewAmount" label="未收（元）" width="130" align="right"
-              ><template #default="{ row }"
-                ><span :class="{ 'text-alert': row.outstandingCents > 0 }">{{
-                  yuan(row.outstandingCents)
-                }}</span></template
-              ></el-table-column
-            >
-            <el-table-column v-if="canViewAmount" label="状态" width="112" align="center"
-              ><template #default="{ row }"
-                ><el-tag
-                  :type="
-                    receivableStatus(row) === 'settled'
-                      ? 'success'
-                      : receivableStatus(row) === 'partial'
-                        ? 'primary'
-                        : 'warning'
-                  "
-                  effect="light"
-                  size="small"
-                  >{{ STATUS_LABELS[receivableStatus(row)] }}</el-tag
-                ></template
-              ></el-table-column
-            >
-            <el-table-column prop="signDate" label="签约日" width="116" />
-            <el-table-column v-if="canViewContract" label="操作" width="76" fixed="right"
-              ><template #default="{ row }"
-                ><el-button link type="primary" @click.stop="router.push(`/contracts/${row.id}`)"
-                  >查看</el-button
-                ></template
-              ></el-table-column
-            >
+            <template v-for="col in paymentColsDisplay" :key="col.key">
+              <el-table-column
+                v-if="col.key === 'contractNo'"
+                prop="contractNo"
+                :label="col.title"
+                :width="col.width || 142"
+              />
+              <el-table-column
+                v-else-if="col.key === 'title'"
+                prop="title"
+                :label="col.title"
+                :min-width="col.width || 190"
+                show-overflow-tooltip
+              />
+              <el-table-column
+                v-else-if="col.key === 'parties' && canViewBuyer"
+                :label="col.title"
+                :min-width="col.width || 160"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'amount' && canViewAmount"
+                :label="col.title"
+                :width="col.width || 145"
+                align="right"
+              >
+                <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'actualAmount' && canViewActualAmount"
+                :label="col.title"
+                :width="col.width || 145"
+                align="right"
+              >
+                <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'received'"
+                :label="col.title"
+                :width="col.width || 130"
+                align="right"
+              >
+                <template #default="{ row }">{{ yuan(row.receivedTotalCents) }}</template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'unreceived' && canViewAmount"
+                :label="col.title"
+                :width="col.width || 130"
+                align="right"
+              >
+                <template #default="{ row }">
+                  <span :class="{ 'text-alert': row.outstandingCents > 0 }">{{
+                    yuan(row.outstandingCents)
+                  }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'status' && canViewAmount"
+                :label="col.title"
+                :width="col.width || 112"
+                align="center"
+              >
+                <template #default="{ row }">
+                  <el-tag
+                    :type="
+                      receivableStatus(row) === 'settled'
+                        ? 'success'
+                        : receivableStatus(row) === 'partial'
+                          ? 'primary'
+                          : 'warning'
+                    "
+                    effect="light"
+                    size="small"
+                  >
+                    {{ STATUS_LABELS[receivableStatus(row)] }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column
+                v-else-if="col.key === 'signDate'"
+                prop="signDate"
+                :label="col.title"
+                :width="col.width || 116"
+              />
+            </template>
+
             <RelatedQueryColumn entity-type="contract" />
           </el-table>
           <footer class="ledger-footer">

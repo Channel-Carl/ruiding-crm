@@ -96,6 +96,17 @@ export const useAuthStore = defineStore('auth', () => {
     );
   }
 
+  const pricingAnalysisAccess = computed(() => {
+    const sales = canView('contract') && canViewContractField('canViewAmount');
+    const procurement = canView('procurement');
+    return {
+      sales,
+      procurement,
+      buyer: sales && canViewContractField('canViewBuyer'),
+      any: sales || procurement,
+    };
+  });
+
   return {
     account,
     loaded,
@@ -108,5 +119,6 @@ export const useAuthStore = defineStore('auth', () => {
     canEdit,
     canArchive,
     canViewContractField,
+    pricingAnalysisAccess,
   };
 });
