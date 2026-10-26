@@ -7,6 +7,7 @@ const result: DataExportResult = {
   batchId: 'test-export',
   generatedAt: '2026-10-24T08:00:00Z',
   groups: ['contracts'],
+  masked: true,
   totalRows: 1,
   sheets: [
     {
@@ -34,12 +35,24 @@ describe('export workbook', () => {
   });
   it('generates two real XLSX archives with the same batch description', async () => {
     const files = await createExportWorkbooks(result);
-    for (const file of [files.business, files.identities]) {
+    for (const file of [files.business, files.identities!]) {
       expect(file.size).toBeGreaterThan(500);
       expect(new Uint8Array(await file.arrayBuffer()).slice(0, 2)).toEqual(
         new Uint8Array([0x50, 0x4b]),
       );
     }
+  });
+  it('supports unmasked export without generating an identities file', async () => {
+    const unmaskedResult: DataExportResult = {
+      ...result,
+      masked: false,
+      identitySheets: [],
+    };
+    const sheets = workbookSheets(unmaskedResult, false);
+    expect(JSON.stringify(sheets)).toContain('未脱敏原始数据导出');
+    const files = await createExportWorkbooks(unmaskedResult);
+    expect(files.business).toBeDefined();
+    expect(files.identities).toBeNull();
   });
   it('makes the data export tab available to ordinary accounts alongside UI settings', () => {
     expect(getSystemTabs(false).map((tab) => tab.path)).toEqual([

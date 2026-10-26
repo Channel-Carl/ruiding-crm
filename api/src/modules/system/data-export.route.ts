@@ -18,7 +18,12 @@ dataExportRoutes.post('/system/data-export/generate', async (c) => {
   const body = await parseJson(c.req.raw, dataExportRequestSchema);
   const account = c.get('account')!;
   const context = await requestOperationContext(c.req.raw, c.env, account.id, c.get('requestId'));
-  const data = await new DataExportService(c.env.DB).generate(account, body.groups, context);
+  const data = await new DataExportService(c.env.DB).generate(
+    account,
+    body.groups,
+    context,
+    body.masked,
+  );
   c.header('Cache-Control', 'no-store');
   return c.json(success(data, c.get('requestId')));
 });

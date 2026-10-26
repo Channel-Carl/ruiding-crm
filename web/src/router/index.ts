@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router';
 import type { AccountPublic } from '@ruiding/shared';
 import { useAuthStore } from '../stores/auth';
 import { prefetchRoute } from '../lib/prefetch';
+import { traceRoute } from '../lib/feedback-trace';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -29,6 +30,16 @@ export const router = createRouter({
       component: () => import('../layouts/AppLayout.vue'),
       meta: { auth: true },
       children: [
+        {
+          path: 'system/releases',
+          name: 'release-notes',
+          component: () => import('../modules/system/ReleaseNotesPage.vue'),
+        },
+        {
+          path: 'system/feedback',
+          name: 'feedback',
+          component: () => import('../modules/system/FeedbackPage.vue'),
+        },
         {
           path: '',
           name: 'home',
@@ -256,6 +267,10 @@ export const router = createRouter({
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
+});
+
+router.afterEach((to, _from, failure) => {
+  if (!failure) traceRoute(to.name);
 });
 
 router.beforeEach(async (to) => {

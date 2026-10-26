@@ -1,6 +1,16 @@
 import { z } from 'zod';
 import { CONTRACT_STATUSES } from '../enums/contract';
 
+export const CONTRACT_UNDO_SOURCE_ACTIONS: readonly string[] = [
+  'contract.complete',
+  'contract.complete_override',
+  'contract.start_performance',
+  'contract.cancel',
+  'contract.sign',
+  'contract.sign_with_win',
+];
+export type ContractUndoTargetStatus = 'draft' | 'signed' | 'performing';
+
 export const contractUndoRequestSchema = z
   .object({
     rowVersion: z.number().int().positive().safe(),
@@ -23,7 +33,7 @@ export type ContractUndoBlocker = { code: string; message: string; auditLogId?: 
 export type ContractUndoPreview = {
   sourceAuditLogId: number;
   sourceAction: string;
-  targetStatus: 'performing';
+  targetStatus: ContractUndoTargetStatus;
   contract: ContractUndoCurrent | null;
   eligible: boolean;
   processedAuditLogId: number | null;
@@ -33,6 +43,6 @@ export type ContractUndoResult = {
   sourceAuditLogId: number;
   undoAuditLogId: number;
   replayed: boolean;
-  applied: { status: 'performing'; rowVersion: number };
+  applied: { status: ContractUndoTargetStatus; rowVersion: number };
   current: ContractUndoCurrent;
 };

@@ -14,6 +14,7 @@ import { useDebouncedSearch } from '../composables/useDebouncedSearch';
 import { formatApiError } from '../lib/api-error';
 import { useFullscreenToggle } from '../composables/useFullscreenToggle';
 import GlobalRelationsLoading from '../components/GlobalRelationsLoading.vue';
+import ReleaseNoticeDialog from '../components/ReleaseNoticeDialog.vue';
 
 const GlobalRelationsDialog = defineAsyncComponent({
   loader: () => import('../components/GlobalRelationsDialog.vue'),
@@ -49,7 +50,6 @@ const displayName = computed(() => auth.account?.displayName ?? '');
 const userInitial = computed(() => displayName.value.trim().slice(0, 1) || '瑞');
 const drawerOpen = ref(false);
 const {
-  isFullscreen,
   isPageMaximized,
   isActive: isFullscreenActive,
   tooltipText: fullscreenTooltip,
@@ -213,6 +213,8 @@ const PAGE_TITLES: Array<readonly [string, string]> = [
   ['/system/audit', '操作记录'],
   ['/system/archive', '归档中心'],
   ['/system/data-export', '数据导出'],
+  ['/system/releases', '更新日志'],
+  ['/system/feedback', '意见反馈'],
 ];
 
 const pageTitle = computed(() => {
@@ -290,7 +292,13 @@ const MENU_PREFIXES = [
 const activeMenu = computed(() => {
   const path = route.path;
   if (path === '/') return '/';
-  if (path === '/system/ui' || path.startsWith('/system/ui/') || path === '/system/data-export') {
+  if (
+    path === '/system/ui' ||
+    path.startsWith('/system/ui/') ||
+    path === '/system/data-export' ||
+    path === '/system/releases' ||
+    path === '/system/feedback'
+  ) {
     return auth.isAdmin ? '/system/accounts' : '/system/ui';
   }
   for (const [subRoute, menuTarget] of Object.entries(SUB_ROUTE_TO_MENU)) {
@@ -468,7 +476,11 @@ function onUserCommand(command: string) {
         </div>
       </el-header>
       <el-main class="stage-main">
-        <RouterView />
+        <RouterView :key="auth.account?.id" />
+        <ReleaseNoticeDialog
+          v-if="auth.account && !auth.mustChangePassword"
+          :key="auth.account.id"
+        />
         <GlobalRelationsDialog v-if="relationsOpen" />
       </el-main>
     </el-container>

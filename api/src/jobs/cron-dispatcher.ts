@@ -13,6 +13,7 @@ import { isMissingNextAction } from '../lib/opportunity-math';
 import { shanghaiToday } from '../lib/payment-status';
 import { AssetMaintenanceRepository } from '../db/repositories/asset-maintenance.repository';
 import { ProductMaintenanceService } from '../modules/catalog/product-maintenance.service';
+import { FeedbackRepository } from '../db/repositories/feedback.repository';
 import {
   publicMaintenancePlan,
   maintenanceDedupKey,
@@ -819,6 +820,16 @@ async function runServiceScheduleJob(ctx: CronContext): Promise<JobStats> {
 
 async function runMaintenanceCleanupJob(ctx: CronContext): Promise<JobStats> {
   const stats = emptyStats();
+  try {
+    // One bounded batch per scheduled run; leave business versions and replies untouched.
+    stats.processedCount += await new FeedbackRepository(ctx.db).clearExpiredDiagnostics(
+      addUtcDays(ctx.nowIso, -90),
+      ctx.nowIso,
+      BATCH_SIZE,
+    );
+  } catch (error) {
+    recordError(stats, 'feedback_diagnostics_cleanup', error);
+  }
   const sessionCutoff = addUtcDays(ctx.nowIso, -30);
   const failedLoginCutoff = addUtcDays(ctx.nowIso, -30);
   const successLoginCutoff = addUtcDays(ctx.nowIso, -7);

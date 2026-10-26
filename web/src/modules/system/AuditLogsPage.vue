@@ -43,7 +43,6 @@ import { undoActionLabel } from '../../lib/audit-undo';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { resolveAuditEntityLink } from '../../lib/entity-link';
 import { useAuthStore } from '../../stores/auth';
-import { yuan } from '../../utils/format';
 import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
 
 import { SYSTEM_TABS } from './system-tabs';
@@ -110,9 +109,14 @@ const ENTITY_OPTIONS = [
 const ACTION_PRESETS = [
   { label: '全部操作动作', value: '' },
   { label: '签署合同 (contract.sign)', value: 'contract.sign' },
+  { label: '签署合同并推进商机', value: 'contract.sign_with_win' },
   { label: '开始履行合同 (contract.start_performance)', value: 'contract.start_performance' },
   { label: '完成合同履行 (contract.complete)', value: 'contract.complete' },
+  { label: '管理员提前完成合同', value: 'contract.complete_override' },
   { label: '撤销合同完成 (contract.undo_complete)', value: 'contract.undo_complete' },
+  { label: '撤销开始执行', value: 'contract.undo_start_performance' },
+  { label: '撤销合同作废', value: 'contract.undo_cancel' },
+  { label: '撤销合同签署', value: 'contract.undo_sign' },
   { label: '作废合同 (contract.cancel)', value: 'contract.cancel' },
   { label: '登记回款 (payment_receipt.create)', value: 'payment_receipt.create' },
   { label: '冲销回款 (payment_receipt.reverse)', value: 'payment_receipt.reverse' },
@@ -447,14 +451,14 @@ function getActionBadge(row: AuditLogPublic): {
   theme: 'success' | 'warning' | 'danger' | 'primary' | 'info';
 } {
   const action = row.action;
-  if (action === 'contract.undo_complete') {
-    return { label: '撤销合同/完成', theme: 'success' };
+  if (action.startsWith('contract.undo_')) {
+    return { label: '撤销合同操作', theme: 'success' };
   }
   if (action === 'contract.complete' || action === 'contract.complete_override') {
     return { label: '新增合同/完成', theme: 'success' };
   }
   if (action === 'contract.start_performance') {
-    return { label: '重新发起合同', theme: 'warning' };
+    return { label: '合同/开始执行', theme: 'warning' };
   }
   if (action === 'contract.sign' || action === 'contract.sign_with_win') {
     return { label: '签署合同', theme: 'success' };

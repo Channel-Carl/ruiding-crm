@@ -4,7 +4,7 @@ export { organizationAlias, organizationUnit } from './organization';
 export { product } from './product';
 export { productMaintenanceConfig } from './product-maintenance';
 export { contactTopic, organizationTopic, researchTopic } from './research';
-export { auditLog, systemSetting } from './system';
+export { auditLog, systemSetting, systemReleaseRead, systemFeedback } from './system';
 export { monthlyOperatingExpense } from './monthly-profit';
 export {
   opportunity,
@@ -36,15 +36,8 @@ export {
   assetInventoryItemLink,
   inventoryMovement,
 } from './inventory';
-export {
-  purchaseOrder,
-  purchaseOrderItem,
-  goodsReceipt,
-  goodsReceiptItem,
-} from './procurement';
-export {
-  supplyAllocation,
-} from './allocation';
+export { purchaseOrder, purchaseOrderItem, goodsReceipt, goodsReceiptItem } from './procurement';
+export { supplyAllocation } from './allocation';
 export {
   deliveryOrder,
   deliveryItem,
@@ -52,7 +45,4 @@ export {
   deliveryReceiptItem,
   deliveryReversal,
 } from './delivery';
-export {
-  inventoryAdjustment,
-  inventoryOpeningBalance,
-} from './returns-adjustments';
+export { inventoryAdjustment, inventoryOpeningBalance } from './returns-adjustments';

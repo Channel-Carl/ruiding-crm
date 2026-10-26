@@ -730,6 +730,10 @@ export function formatAuditSummary(item: AuditSummaryInput): string {
   if (action === 'contract.undo_complete') {
     return `撤销合同 ${title} 的完成，恢复执行中`;
   }
+  if (action === 'contract.undo_start_performance')
+    return `撤销合同 ${title} 的开始执行，恢复已签署`;
+  if (action === 'contract.undo_cancel') return `撤销合同 ${title} 的作废`;
+  if (action === 'contract.undo_sign') return `撤销合同 ${title} 的签署，恢复草稿`;
   if (action === 'contract.items') {
     return `更新合同 ${title} 产品明细`;
   }

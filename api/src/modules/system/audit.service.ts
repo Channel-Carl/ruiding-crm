@@ -4,6 +4,7 @@ import {
   type AuditLogDetail,
   type AuditRelatedLogs,
   NOISE_AUDIT_FIELDS,
+  CONTRACT_UNDO_SOURCE_ACTIONS,
 } from '@ruiding/shared';
 import { fieldDiff } from '../../lib/field-diff';
 import { sanitizeAuditValue } from '../../lib/audit-sanitize';
@@ -172,9 +173,7 @@ export class AuditService {
 
   private async withUndo<T extends ReturnType<typeof toPublicAudit>>(items: T[]) {
     const contracts = items.filter(
-      (row) =>
-        row.entityType === 'contract' &&
-        ['contract.complete', 'contract.complete_override'].includes(row.action),
+      (row) => row.entityType === 'contract' && CONTRACT_UNDO_SOURCE_ACTIONS.includes(row.action),
     );
     const payments = items.filter(
       (row) => row.entityType === 'payment_receipt' && row.action === 'payment_receipt.create',

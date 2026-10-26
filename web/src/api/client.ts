@@ -1,5 +1,6 @@
 import { ElMessage } from 'element-plus';
 import type { ErrorEnvelope, SuccessEnvelope } from '@ruiding/shared';
+import { traceRequest, traceApiError } from '../lib/feedback-trace';
 
 /** Serialises list query params, skipping null, undefined and empty values. */
 export function buildQuery(params: Record<string, unknown>): string {
@@ -31,13 +32,27 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(path, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
-
-  const body = (await response.json()) as SuccessEnvelope<T> | ErrorEnvelope;
+  const method = (init.method ?? 'GET').toUpperCase();
+  traceRequest(path, method);
+  let response: Response;
+  let body: SuccessEnvelope<T> | ErrorEnvelope;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers,
+      credentials: 'include',
+    });
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'AbortError'))
+      traceApiError(path, method, 0);
+    throw error;
+  }
+  try {
+    body = (await response.json()) as SuccessEnvelope<T> | ErrorEnvelope;
+  } catch (error) {
+    traceApiError(path, method, response.status, undefined, response.headers.get('X-Request-Id'));
+    throw error;
+  }
   if (!response.ok || 'error' in body) {
     const envelope: ErrorEnvelope =
       'error' in body
@@ -46,13 +61,20 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
             error: { code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后重试' },
             requestId: response.headers.get('X-Request-Id') ?? 'req_unknown',
           };
+    traceApiError(path, method, response.status, envelope.error.code, envelope.requestId);
     throw new ApiClientError(response.status, envelope);
   }
 
   const data = body.data;
-  if (data && typeof data === 'object' && 'fieldWarnings' in data && Array.isArray(data.fieldWarnings)) {
+  if (
+    data &&
+    typeof data === 'object' &&
+    'fieldWarnings' in data &&
+    Array.isArray(data.fieldWarnings)
+  ) {
     const warnings = data.fieldWarnings.filter((item): item is string => typeof item === 'string');
-    if (warnings.length) ElMessage({ type: 'warning', message: warnings.join('；'), duration: 8000, showClose: true });
+    if (warnings.length)
+      ElMessage({ type: 'warning', message: warnings.join('；'), duration: 8000, showClose: true });
   }
   return data;
 }

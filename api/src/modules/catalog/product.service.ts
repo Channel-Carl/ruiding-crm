@@ -46,6 +46,10 @@ export function toPublicProduct(row: ProductRow) {
 export class ProductService {
   constructor(private readonly db: D1Database) {}
 
+  async listBrands(): Promise<string[]> {
+    return new ProductRepository(this.db).listBrands();
+  }
+
   async list(input: {
     q?: string;
     brand?: string;

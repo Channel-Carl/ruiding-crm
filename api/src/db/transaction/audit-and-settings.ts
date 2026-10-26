@@ -165,6 +165,7 @@ export function auditStatement(input: AuditInput): {
 }
 
 const GUARDABLE_TABLES: ReadonlySet<string> = new Set([
+  'system_feedback',
   'account',
   'product',
   'contact',

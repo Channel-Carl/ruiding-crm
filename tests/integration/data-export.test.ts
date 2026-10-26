@@ -60,8 +60,8 @@ async function call(path: string, cookie?: string, body?: unknown) {
     env,
   );
 }
-async function generate(cookie: string, groups: string[]) {
-  const response = await call('generate', cookie, { groups });
+async function generate(cookie: string, groups: string[], masked?: boolean) {
+  const response = await call('generate', cookie, masked === undefined ? { groups } : { groups, masked });
   const body = (await response.json()) as { data: DataExportResult; error?: { message: string } };
   expect(response.status, body.error?.message).toBe(200);
   return body.data;
@@ -241,6 +241,50 @@ describe('customer data export', () => {
     expect(audit!.after_json).toContain(result.batchId);
     expect(audit!.after_json).not.toContain('隐私测试大学');
     expect(audit!.after_json).not.toContain(secret);
+  });
+
+  it('exports unmasked raw data when masked is set to false', async () => {
+    const result = await generate(
+      admin.cookie,
+      DATA_EXPORT_GROUPS.map((group) => group.key),
+      false,
+    );
+    expect(result.masked).toBe(false);
+    expect(result.identitySheets.length).toBe(0);
+    expect(result.sheets.length).toBe(EXPORT_TABLES.length);
+
+    const institutions = objectRows(result, '客户机构');
+    const org = institutions.find((row) => row['客户机构编号'] === customer);
+    expect(org).toBeDefined();
+    expect(org!['机构名称']).toBe('隐私测试大学');
+    expect(org!['机构简称']).toBe('隐测大');
+    expect(org!['详细地址']).toBe('保密地址某街88号');
+
+    const contacts = objectRows(result, '联系人');
+    const con = contacts.find((row) => row['联系人编号'] === contact);
+    expect(con).toBeDefined();
+    expect(con!['姓名']).toBe('同名老师');
+    expect(con!['电话']).toBe('13812345678');
+    expect(con!['邮箱']).toBe('teacher@example.com');
+    expect(con!['微信']).toBe('teacher-private-wechat');
+    expect(con!['办公地址']).toBe('保密办公室');
+
+    const contracts = objectRows(result, '合同');
+    const ct = contracts.find((row) => row['合同编号'] === contract);
+    expect(ct).toBeDefined();
+    expect(ct!['合同单号']).toBe('RD261024981');
+    expect(ct!['合同标题']).toBe('隐私测试大学同名老师采购');
+
+    const parties = objectRows(result, '合同参与机构');
+    expect(parties.some((row) => row['机构名称（快照）'] === '买方历史名称')).toBe(true);
+
+    const products = objectRows(result, '产品目录');
+    expect(products.some((row) => row['规格'] === 'teacher@example.com')).toBe(true);
+
+    const audit = await env.DB.prepare(
+      `SELECT after_json FROM audit_log WHERE action = 'data_export.generate' ORDER BY id DESC LIMIT 1`,
+    ).first<{ after_json: string }>();
+    expect(audit!.after_json).toContain('"masked":false');
   });
 
   it('keeps contract-only access, removes forbidden amount columns and does not reveal the buyer mapping', async () => {

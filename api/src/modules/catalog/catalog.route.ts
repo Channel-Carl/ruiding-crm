@@ -74,6 +74,11 @@ catalogRoutes.get('/products', requireAuth, async (c) => {
   return c.json(success(data, c.get('requestId')));
 });
 
+catalogRoutes.get('/products/brands', requireAuth, async (c) => {
+  const brands = await new ProductService(c.env.DB).listBrands();
+  return c.json(success(brands, c.get('requestId')));
+});
+
 catalogRoutes.get('/products/:id', requireAuth, async (c) => {
   const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
   const access = await loadContractFieldAccess(c.env.DB, {

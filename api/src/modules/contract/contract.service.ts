@@ -225,7 +225,7 @@ const CONTRACT_AUDIT_COLUMNS = {
   updatedAt: 'updated_at',
   archivedAt: 'archived_at',
 };
-function contractStoredSnapshot(
+export function contractStoredSnapshot(
   overrides: Record<string, { sql: string; params?: unknown[] }> = {},
 ) {
   return auditObjectSql({

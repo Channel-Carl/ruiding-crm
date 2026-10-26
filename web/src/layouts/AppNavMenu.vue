@@ -24,7 +24,9 @@ import {
   Setting,
 } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
-import { computed, onUnmounted } from 'vue';
+import { computed, onUnmounted, type Component } from 'vue';
+import { useQuery } from '@tanstack/vue-query';
+import { getFeedbackStats } from '../api/feedback';
 import { prefetchRoute } from '../lib/prefetch';
 import { useAuthStore } from '../stores/auth';
 import {
@@ -43,6 +45,12 @@ const emit = defineEmits<{
 }>();
 
 const auth = useAuthStore();
+const feedbackStats = useQuery({
+  queryKey: ['feedback-stats'],
+  queryFn: ({ signal }) => getFeedbackStats(signal),
+  enabled: computed(() => auth.isAdmin && !auth.mustChangePassword),
+  refetchInterval: 60_000,
+});
 const router = useRouter();
 const layoutStore = useNavigationLayoutStore();
 
@@ -60,7 +68,7 @@ function cancelHoverPrefetch() {
 }
 onUnmounted(cancelHoverPrefetch);
 
-const iconComponents: Record<string, any> = {
+const iconComponents: Record<string, Component> = {
   Warning,
   Bell,
   Box,
@@ -156,7 +164,9 @@ const systemSettingsPath = computed(() => {
           @mouseenter="prefetchPath(item.route)"
         >
           <el-icon><component :is="getIcon(item.icon)" /></el-icon>
-          <template #title><span class="aside-label">{{ item.title }}</span></template>
+          <template #title
+            ><span class="aside-label">{{ item.title }}</span></template
+          >
         </el-menu-item>
       </el-sub-menu>
 
@@ -170,7 +180,9 @@ const systemSettingsPath = computed(() => {
           @mouseenter="prefetchPath(item.route)"
         >
           <el-icon><component :is="getIcon(item.icon)" /></el-icon>
-          <template #title><span class="aside-label">{{ item.title }}</span></template>
+          <template #title
+            ><span class="aside-label">{{ item.title }}</span></template
+          >
         </el-menu-item>
       </el-menu-item-group>
     </template>
@@ -183,7 +195,16 @@ const systemSettingsPath = computed(() => {
         @mouseenter="prefetchPath(systemSettingsPath)"
       >
         <el-icon><Setting /></el-icon>
-        <template #title><span class="aside-label">系统设置</span></template>
+        <template #title
+          ><span class="aside-label"
+            >系统设置
+            <span
+              v-if="auth.isAdmin && feedbackStats.data.value?.pendingCount"
+              class="menu-notify-count"
+              >待评估 {{ feedbackStats.data.value.pendingCount }}</span
+            ></span
+          ></template
+        >
       </el-menu-item>
     </el-menu-item-group>
   </el-menu>

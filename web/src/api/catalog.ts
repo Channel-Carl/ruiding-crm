@@ -43,6 +43,10 @@ export async function listAllProducts(
   return products;
 }
 
+export async function listProductBrands(): Promise<string[]> {
+  return apiRequest<string[]>('/api/v1/products/brands');
+}
+
 export async function getProduct(id: number): Promise<ProductPublic> {
   return apiRequest(`/api/v1/products/${id}`);
 }

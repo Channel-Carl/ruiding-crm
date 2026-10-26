@@ -244,4 +244,13 @@ export class ProductRepository {
     await this.attachSuppliers(productRows);
     return { rows: productRows, total: totalRow?.count ?? 0 };
   }
+
+  async listBrands(): Promise<string[]> {
+    const rows = await this.db
+      .prepare(
+        "SELECT DISTINCT brand FROM product WHERE brand IS NOT NULL AND TRIM(brand) != '' ORDER BY brand COLLATE NOCASE ASC",
+      )
+      .all<{ brand: string }>();
+    return rows.results.map((r) => r.brand);
+  }
 }

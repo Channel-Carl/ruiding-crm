@@ -174,47 +174,55 @@ export class DataExportService {
     account: AuthenticatedAccount,
     groups: DataExportGroup[],
     context: RequestOperationContext,
+    masked: boolean = true,
   ): Promise<DataExportResult> {
     const options = await this.options(account);
     if (groups.some((key) => !options.groups.find((group) => group.key === key)?.allowed)) {
       throw new AppError('FORBIDDEN', '选中的数据范围没有查看权限，请调整选择后重试。');
     }
     const access = await loadContractFieldAccess(this.db, account);
-    const tables = EXPORT_TABLES.filter((table) => groups.includes(table.group)).map((table) => ({
-      ...table,
-      fields: Object.fromEntries(
-        Object.entries(table.fields).filter(
-          ([key]) => !table.contractFields?.[key] || access[table.contractFields[key]!],
+    const tables = EXPORT_TABLES.filter((table) => groups.includes(table.group)).map((table) => {
+      const activeFields = !masked && table.unmaskedFields ? table.unmaskedFields : table.fields;
+      return {
+        ...table,
+        fields: Object.fromEntries(
+          Object.entries(activeFields).filter(
+            ([key]) => !table.contractFields?.[key] || access[table.contractFields[key]!],
+          ),
         ),
-      ),
-    }));
+      };
+    });
     const repository = new DataExportRepository(this.db);
-    const snapshot = await repository.snapshot(tables, access.buyer);
+    const snapshot = await repository.snapshot(tables, access.buyer, masked);
     const totalRows = snapshot.rows.reduce((sum, rows) => sum + rows.length, 0);
     if (totalRows > MAX_EXPORT_ROWS)
       throw new AppError(
         'VALIDATION_ERROR',
         '本次数据超过五万行，请减少选择的业务范围后分别导出。',
       );
-    const identities = new ExportIdentities(snapshot.organizations, snapshot.contacts);
+    const identities = masked ? new ExportIdentities(snapshot.organizations, snapshot.contacts) : null;
     const sheets = tables.map((table, index) => {
       const keys = Object.keys(table.fields);
-      const genericTitle = GENERIC_TITLES[table.table];
+      const genericTitle = masked ? GENERIC_TITLES[table.table] : undefined;
       return {
         name: table.name,
         columns: [...Object.values(table.fields), ...(genericTitle ? ['名称'] : [])],
         rows: snapshot.rows[index]!.map((row) => {
           const values = keys.map((key): ExportCell => {
             const value = row[key]!;
-            if (
-              (table.table === 'organization_unit' && (key === 'id' || key === 'parent_id')) ||
-              key.endsWith('organization_unit_id')
-            )
-              return identities.identity('organization', value);
-            if ((table.table === 'contact' && key === 'id') || key.endsWith('contact_id'))
-              return identities.identity('contact', value);
+            if (masked && identities) {
+              if (
+                (table.table === 'organization_unit' && (key === 'id' || key === 'parent_id')) ||
+                key.endsWith('organization_unit_id')
+              )
+                return identities.identity('organization', value);
+              if ((table.table === 'contact' && key === 'id') || key.endsWith('contact_id'))
+                return identities.identity('contact', value);
+              if (typeof value === 'number' && key.endsWith('_cents')) return value / 100;
+              if (typeof value === 'string' && TEXT_FIELDS.has(key)) return identities.text(value);
+              return value;
+            }
             if (typeof value === 'number' && key.endsWith('_cents')) return value / 100;
-            if (typeof value === 'string' && TEXT_FIELDS.has(key)) return identities.text(value);
             return value;
           });
           if (genericTitle) values.push(`${genericTitle}${String(row.id).padStart(3, '0')}`);
@@ -229,7 +237,7 @@ export class DataExportService {
       action: 'data_export.generate',
       entityType: 'data_export',
       entityId: null,
-      after: { batchId, groups, totalRows },
+      after: { batchId, groups, totalRows, masked },
       requestId: context.requestId,
       ipHash: context.ipHash,
       createdAt: context.now,
@@ -239,9 +247,10 @@ export class DataExportService {
       batchId,
       generatedAt: context.now,
       groups,
+      masked,
       totalRows,
       sheets,
-      identitySheets: identities.sheets(),
+      identitySheets: identities ? identities.sheets() : [],
     };
   }
 }

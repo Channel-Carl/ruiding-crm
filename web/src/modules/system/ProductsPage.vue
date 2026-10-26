@@ -15,6 +15,7 @@ import {
   deactivateProduct,
   getProduct,
   listProducts,
+  listProductBrands,
   patchProduct,
 } from '../../api/catalog';
 import { listSuppliers } from '../../api/supplier';
@@ -181,6 +182,7 @@ async function load() {
 
 onMounted(() => {
   void load();
+  void ensureBrands();
 });
 watch(
   () => [q.value, brand.value, category.value, inventoryMode.value, includeInactive.value, page.value],
@@ -189,7 +191,28 @@ watch(
   },
 );
 
+const brandSuggestions = ref<Array<{ value: string }>>([]);
+
+async function ensureBrands() {
+  if (brandSuggestions.value.length > 0) return;
+  try {
+    const list = await listProductBrands();
+    brandSuggestions.value = list.map((b) => ({ value: b }));
+  } catch {
+    // 忽略加载错误
+  }
+}
+
+function queryBrandSuggestions(queryString: string, cb: (results: Array<{ value: string }>) => void) {
+  const query = queryString?.trim().toLowerCase();
+  const results = query
+    ? brandSuggestions.value.filter((item) => item.value.toLowerCase().includes(query))
+    : brandSuggestions.value;
+  cb(results);
+}
+
 function openCreate() {
+  void ensureBrands();
   editing.value = null;
   maintenanceItems.value = [];
   form.value = {
@@ -354,11 +377,13 @@ async function openDetail(row: ProductPublic) {
           clearable
           @update:model-value="setQuery({ q: $event, page: 1 })"
         />
-        <el-input
+        <el-autocomplete
           :model-value="brand"
+          :fetch-suggestions="queryBrandSuggestions"
           placeholder="品牌"
           clearable
           @update:model-value="setQuery({ brand: $event, page: 1 })"
+          @select="setQuery({ brand: $event.value, page: 1 })"
         />
         <el-input
           :model-value="category"
@@ -569,7 +594,15 @@ async function openDetail(row: ProductPublic) {
     <el-dialog v-model="editorOpen" :title="editing ? '编辑产品' : '新建产品'" append-to-body :width="editing ? '640px' : '860px'">
       <el-alert v-if="errorMessage" type="error" :title="errorMessage" :closable="false" style="margin-bottom:12px" />
       <el-form label-position="top">
-        <el-form-item label="品牌" required><el-input v-model="form.brand" /></el-form-item>
+        <el-form-item label="品牌" required>
+          <el-autocomplete
+            v-model="form.brand"
+            :fetch-suggestions="queryBrandSuggestions"
+            placeholder="输入或选择品牌，例如：Haglof"
+            clearable
+            style="width: 100%"
+          />
+        </el-form-item>
         <el-form-item label="型号" required><el-input v-model="form.model" /></el-form-item>
         <el-form-item label="规格/配置"><el-input v-model="form.specification" maxlength="500" placeholder="同品牌型号的不同产品须注明配置差异" /></el-form-item>
         <el-form-item label="名称" required><el-input v-model="form.name" /></el-form-item>

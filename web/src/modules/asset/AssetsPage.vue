@@ -24,6 +24,7 @@ import {
   listAssets,
   type AssetAggregations,
 } from '../../api/asset';
+import { listProductBrands } from '../../api/catalog';
 import { getOrg } from '../../api/organization';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 import { createAutocompleteSelection } from '../../lib/autocomplete-selection';
@@ -227,7 +228,28 @@ function resetCreateForm() {
   };
 }
 
+const brandSuggestions = ref<Array<{ value: string }>>([]);
+
+async function ensureBrands() {
+  if (brandSuggestions.value.length > 0) return;
+  try {
+    const list = await listProductBrands();
+    brandSuggestions.value = list.map((b) => ({ value: b }));
+  } catch {
+    // 忽略加载错误
+  }
+}
+
+function queryBrandSuggestions(queryString: string, cb: (results: Array<{ value: string }>) => void) {
+  const query = queryString?.trim().toLowerCase();
+  const results = query
+    ? brandSuggestions.value.filter((item) => item.value.toLowerCase().includes(query))
+    : brandSuggestions.value;
+  cb(results);
+}
+
 function openCreate() {
+  void ensureBrands();
   resetCreateForm();
   editorOpen.value = true;
 }
@@ -612,7 +634,15 @@ async function onCreate() {
             <el-option label="未知" value="unknown" />
           </el-select>
         </el-form-item>
-        <el-form-item label="品牌"><el-input v-model="form.brand" /></el-form-item>
+        <el-form-item label="品牌">
+          <el-autocomplete
+            v-model="form.brand"
+            :fetch-suggestions="queryBrandSuggestions"
+            placeholder="输入或选择品牌，例如：Haglof"
+            clearable
+            style="width: 100%"
+          />
+        </el-form-item>
         <el-form-item label="型号"><el-input v-model="form.model" /></el-form-item>
         <el-form-item label="序列号（可空）"><el-input v-model="form.serialNo" /></el-form-item>
         <el-form-item label="产权单位">

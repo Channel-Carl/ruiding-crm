@@ -22,6 +22,7 @@ export const dataExportRequestSchema = z
       .array(z.enum(DATA_EXPORT_GROUPS.map((group) => group.key)))
       .min(1)
       .max(DATA_EXPORT_GROUPS.length),
+    masked: z.boolean().default(true),
   })
   .strict()
   .refine((value) => new Set(value.groups).size === value.groups.length, '请勿重复选择导出范围');
@@ -39,6 +40,7 @@ export interface DataExportResult {
   batchId: string;
   generatedAt: string;
   groups: DataExportGroup[];
+  masked: boolean;
   sheets: DataExportSheet[];
   identitySheets: DataExportSheet[];
   totalRows: number;

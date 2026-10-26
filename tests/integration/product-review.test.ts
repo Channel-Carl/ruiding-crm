@@ -290,4 +290,45 @@ describe('product specification and review', () => {
     expect((await call('/products', { ...base, reviewReason: '  ' })).status).toBe(422);
     expect((await call('/products', { ...base, reviewFingerprint: 'force' })).status).toBe(422);
   });
+
+  it('pauses when brand prefix / alias collision is detected and lists existing brand products', async () => {
+    // 1. Existing brand Haglof
+    const haglof = await call('/products', {
+      ...base,
+      brand: 'Haglof',
+      model: 'CO300-5.15',
+      name: '树木生长锥',
+    });
+    expect(haglof.status).toBe(201);
+
+    // 2. Attempt to create RDhaglof with a brand new model
+    const collision = await call('/products', {
+      ...base,
+      brand: 'RDhaglof',
+      model: 'NEW-MODEL-01',
+      name: '新测具',
+    });
+    expect(collision.status).toBe(409);
+    expect(collision.body.error.message).toContain('系统检测到已有相似品牌【Haglof】');
+    const candidates = JSON.parse(collision.body.error.fields.candidates);
+    expect(candidates.some((c: ProductPublic) => c.brand === 'Haglof')).toBe(true);
+
+    // 3. User provides reviewReason and succeeds
+    const allowed = await call('/products', {
+      ...base,
+      brand: 'RDhaglof',
+      model: 'NEW-MODEL-01',
+      name: '新测具',
+      reviewFingerprint: collision.body.error.fields.reviewFingerprint,
+      reviewReason: '自研贴牌型号，与原厂不同',
+    });
+    expect(allowed.status).toBe(201);
+
+    // 4. GET /products/brands returns unique sorted list
+    const brandsRes = await call('/products/brands', undefined, 'GET');
+    expect(brandsRes.status).toBe(200);
+    const brandsList = brandsRes.body.data as unknown as string[];
+    expect(brandsList).toContain('Haglof');
+    expect(brandsList).toContain('RDhaglof');
+  });
 });

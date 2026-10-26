@@ -58,3 +58,6 @@ export * from './schemas/audit-undo';
 export * from './schemas/relations';
 export * from './schemas/data-export';
 export * from './schemas/list-column-settings';
+export * from './schemas/release-notes';
+export * from './schemas/feedback';
+export * from './build-info';

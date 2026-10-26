@@ -1,25 +1,25 @@
-import { DATA_EXPORT_GROUPS, type DataExportResult, type DataExportSheet } from '@ruiding/shared';
+import { DATA_EXPORT_GROUPS, type DataExportResult, type DataExportSheet, type ExportCell } from '@ruiding/shared';
 import type { Cell, Sheet } from 'write-excel-file/universal';
 
 export function workbookSheets(result: DataExportResult, identity: boolean): Sheet<Blob>[] {
   const source = identity ? result.identitySheets : result.sheets;
-  const notes: DataExportSheet = {
-    name: '导出说明',
-    columns: ['项目', '内容'],
-    rows: [
-      ['导出批次', result.batchId],
-      ['生成时间（UTC）', result.generatedAt],
-      [
-        '业务范围',
-        DATA_EXPORT_GROUPS.filter((group) => result.groups.includes(group.key))
-          .map((group) => group.label)
-          .join('、'),
-      ],
-      [
-        '记录范围',
-        '包含所选业务的全部记录及归档、取消、冲销、作废历史；以各表状态区分，不是当前页。',
-      ],
-      ['金额', '金额列按表头币种以元表示；采购原币与人民币成本不可直接混加。'],
+  const rows: ExportCell[][] = [
+    ['导出批次', result.batchId],
+    ['生成时间（UTC）', result.generatedAt],
+    [
+      '业务范围',
+      DATA_EXPORT_GROUPS.filter((group) => result.groups.includes(group.key))
+        .map((group) => group.label)
+        .join('、'),
+    ],
+    [
+      '记录范围',
+      '包含所选业务的全部记录及归档、取消、冲销、作废历史；以各表状态区分，不是当前页。',
+    ],
+    ['金额', '金额列按表头币种以元表示；采购原币与人民币成本不可直接混加。'],
+  ];
+  if (result.masked) {
+    rows.push(
       ['代号', '客户、联系人按记录身份统一编号；所有工作表使用相同代号，重名记录保持分开。'],
       [
         '隐私处理',
@@ -31,10 +31,23 @@ export function workbookSheets(result: DataExportResult, identity: boolean): She
           ? '包含真实客户身份，仅供内部保管。请勿随业务文件一起对外分享。'
           : '用于业务分析。真实身份另见同批次身份对照表。',
       ],
-      ['权限', '仅包含生成时有查看权限的业务范围与字段；无权限字段不生成列。'],
-      ['业务总行数', result.totalRows],
-      ...source.map((sheet) => [sheet.name, sheet.rows.length]),
-    ],
+    );
+  } else {
+    rows.push(
+      ['数据处理', '未脱敏原始数据导出，包含真实机构名称、联系人、联系方式、单号与业务文本。'],
+      ['文件用途', '用于内部数据留存与分析，包含真实客户与业务信息，请妥善保管，勿随意对外分享。'],
+    );
+  }
+  rows.push(
+    ['权限', '仅包含生成时有查看权限的业务范围与字段；无权限字段不生成列。'],
+    ['业务总行数', result.totalRows],
+    ...source.map((sheet) => [sheet.name, sheet.rows.length]),
+  );
+
+  const notes: DataExportSheet = {
+    name: '导出说明',
+    columns: ['项目', '内容'],
+    rows,
   };
   return [notes, ...source].map((sheet) => ({
     sheet: sheet.name,
@@ -65,7 +78,9 @@ export function workbookSheets(result: DataExportResult, identity: boolean): She
 export async function createExportWorkbooks(result: DataExportResult) {
   const { default: writeExcelFile } = await import('write-excel-file/universal');
   const business = await writeExcelFile(workbookSheets(result, false)).toBlob();
-  const identities = await writeExcelFile(workbookSheets(result, true)).toBlob();
+  const identities = result.identitySheets.length > 0
+    ? await writeExcelFile(workbookSheets(result, true)).toBlob()
+    : null;
   return { business, identities };
 }
 

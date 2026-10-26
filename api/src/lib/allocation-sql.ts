@@ -355,6 +355,7 @@ export function releaseStockStatements(
   now: string,
   context: AllocationAuditContext,
   deleteAllocations = false,
+  allocationIds?: readonly number[],
 ): D1PreparedStatement[] {
   const source = {
     accountId: context.accountId,
@@ -364,7 +365,12 @@ export function releaseStockStatements(
     metadata: { causedByOperationId: context.causedByOperationId },
   };
   const allocationsWhere =
-    "sa.status='active' AND sa.contract_item_id IN(SELECT id FROM contract_item WHERE contract_id=?)";
+    "sa.status='active' AND sa.contract_item_id IN(SELECT id FROM contract_item WHERE contract_id=?)" +
+    (allocationIds ? ' AND sa.id IN(SELECT value FROM json_each(?))' : '');
+  const allocationParams: unknown[] = [
+    contractId,
+    ...(allocationIds ? [JSON.stringify(allocationIds)] : []),
+  ];
   const fields = {
     id: 'id',
     contractItemId: 'contract_item_id',
@@ -407,7 +413,7 @@ export function releaseStockStatements(
     },
     rowSource: {
       sql: `FROM (${releases}) released LEFT JOIN inventory_batch b ON b.id=released.batch_id`,
-      params: [contractId],
+      params: allocationParams,
     },
   });
   const allocationAudit = auditStatement({
@@ -419,7 +425,10 @@ export function releaseStockStatements(
     after: deleteAllocations
       ? { removed: true }
       : snapshot({ status: { sql: "'released'" }, updatedAt: { sql: '?', params: [now] } }),
-    rowSource: { sql: `FROM supply_allocation sa WHERE ${allocationsWhere}`, params: [contractId] },
+    rowSource: {
+      sql: `FROM supply_allocation sa WHERE ${allocationsWhere}`,
+      params: allocationParams,
+    },
   });
   const statements = [
     db.prepare(batchAudit.sql).bind(...batchAudit.params),
@@ -427,7 +436,7 @@ export function releaseStockStatements(
       .prepare(
         `UPDATE inventory_batch AS b SET allocated_quantity=allocated_quantity-(SELECT quantity FROM (${releases}) released WHERE released.batch_id=b.id),updated_at=?,row_version=row_version+1 WHERE b.id IN(SELECT batch_id FROM (${releases}))`,
       )
-      .bind(contractId, now, contractId),
+      .bind(...allocationParams, now, ...allocationParams),
     db.prepare(allocationAudit.sql).bind(...allocationAudit.params),
     db
       .prepare(
@@ -435,7 +444,7 @@ export function releaseStockStatements(
           ? `DELETE FROM supply_allocation AS sa WHERE ${allocationsWhere}`
           : `UPDATE supply_allocation AS sa SET status='released',updated_at=? WHERE ${allocationsWhere}`,
       )
-      .bind(...(deleteAllocations ? [contractId] : [now, contractId])),
+      .bind(...(deleteAllocations ? allocationParams : [now, ...allocationParams])),
   ];
   return statements;
 }

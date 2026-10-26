@@ -4,6 +4,7 @@ import type { AccountPublic } from '@ruiding/shared';
 import { getMe, login as loginRequest, logout as logoutRequest } from '../api/auth';
 import { queryClient } from '../api/query-client';
 import { invalidateOrgChildren } from '../api/organization';
+import { setTraceAccount } from '../lib/feedback-trace';
 
 export const useAuthStore = defineStore('auth', () => {
   const account = ref<AccountPublic | null>(null);
@@ -19,10 +20,16 @@ export const useAuthStore = defineStore('auth', () => {
     const generation = sessionGeneration;
     return (hydration ??= getMe()
       .then((value) => {
-        if (generation === sessionGeneration) account.value = value;
+        if (generation === sessionGeneration) {
+          account.value = value;
+          setTraceAccount(value.id);
+        }
       })
       .catch(() => {
-        if (generation === sessionGeneration) account.value = null;
+        if (generation === sessionGeneration) {
+          account.value = null;
+          setTraceAccount(null);
+        }
       })
       .finally(() => {
         if (generation === sessionGeneration) {
@@ -38,12 +45,23 @@ export const useAuthStore = defineStore('auth', () => {
     invalidateOrgChildren();
   }
 
+  async function refreshAccount(): Promise<void> {
+    const generation = sessionGeneration;
+    const value = await getMe();
+    if (generation !== sessionGeneration) return;
+    account.value = value;
+    setTraceAccount(value.id);
+    loaded.value = true;
+  }
+
   async function login(username: string, password: string): Promise<AccountPublic> {
     sessionGeneration += 1;
     hydration = undefined;
     const value = await loginRequest(username, password);
     await clearSessionData();
     account.value = value;
+    setTraceAccount(null);
+    setTraceAccount(value.id);
     loaded.value = true;
     return account.value;
   }
@@ -55,6 +73,7 @@ export const useAuthStore = defineStore('auth', () => {
       await logoutRequest();
     } finally {
       account.value = null;
+      setTraceAccount(null);
       loaded.value = true;
       await clearSessionData();
     }
@@ -113,6 +132,7 @@ export const useAuthStore = defineStore('auth', () => {
     isAdmin,
     mustChangePassword,
     hydrate,
+    refreshAccount,
     login,
     logout,
     canView,

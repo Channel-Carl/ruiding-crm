@@ -5,6 +5,8 @@ import {
   contractUndoRequestSchema,
   type ContractUndoPreview,
   type ContractUndoResult,
+  type ContractUndoTargetStatus,
+  CONTRACT_UNDO_SOURCE_ACTIONS,
 } from '@ruiding/shared';
 import { AccountRepository } from '../../db/repositories/account.repository';
 import { ContractRepository } from '../../db/repositories/contract.repository';
@@ -19,6 +21,7 @@ import {
 import { auditInputDigest } from '../../lib/audit-digest';
 import { AppError } from '../../lib/errors';
 import { toPublicContract, type ServiceBase } from './contract.service';
+import { contractUndoEffects } from './contract-undo-effects';
 
 const boundarySchema = z.object({
   maxContractId: z.number().int().nonnegative().safe(),
@@ -30,6 +33,9 @@ const snapshotSchema = z.object({
   rowVersion: z.number().int().positive().safe(),
   status: z.string(),
   completionNote: z.string().nullable(),
+  signDate: z.string().nullable(),
+  effectiveDate: z.string().nullable(),
+  cancelledReason: z.string().nullable(),
 });
 const completionAfterSchema = snapshotSchema.extend({
   _audit: auditTraceSchema.extend({
@@ -42,7 +48,7 @@ const completionAfterSchema = snapshotSchema.extend({
 });
 const resultSchema = z.object({
   id: z.number().int().positive(),
-  status: z.literal('performing'),
+  status: z.enum(['draft', 'signed', 'performing']),
   rowVersion: z.number().int().positive(),
   _audit: z.object({
     sourceAuditLogId: z.number().int().positive(),
@@ -59,7 +65,7 @@ export class ContractUndoService {
   private async admin(actorId: number) {
     const actor = await new AccountRepository(this.db).findById(actorId);
     if (!actor || actor.is_active !== 1 || actor.is_admin !== 1)
-      throw new AppError('FORBIDDEN', '仅当前有效管理员可撤销合同完成');
+      throw new AppError('FORBIDDEN', '仅当前有效管理员可撤销合同状态操作');
   }
   private proof(source: CompletionAuditRow) {
     const before = snapshotSchema.safeParse(
@@ -74,11 +80,9 @@ export class ContractUndoService {
       trace = a._audit;
     if (
       source.entity_type !== 'contract' ||
-      !['contract.complete', 'contract.complete_override'].includes(source.action) ||
+      !CONTRACT_UNDO_SOURCE_ACTIONS.includes(source.action) ||
       b.id !== source.entity_id ||
       a.id !== source.entity_id ||
-      b.status !== 'performing' ||
-      a.status !== 'completed' ||
       a.rowVersion !== b.rowVersion + 1 ||
       trace.outcome !== 'success' ||
       trace.primaryEntity.entityId !== source.entity_id ||
@@ -87,7 +91,38 @@ export class ContractUndoService {
       trace.actor.accountId !== source.account_id
     )
       return null;
-    return a;
+    let targetStatus: ContractUndoTargetStatus;
+    let undoAction: string;
+    if (
+      ['contract.complete', 'contract.complete_override'].includes(source.action) &&
+      b.status === 'performing' &&
+      a.status === 'completed'
+    ) {
+      targetStatus = 'performing';
+      undoAction = 'contract.undo_complete';
+    } else if (
+      source.action === 'contract.start_performance' &&
+      b.status === 'signed' &&
+      a.status === 'performing'
+    ) {
+      targetStatus = 'signed';
+      undoAction = 'contract.undo_start_performance';
+    } else if (
+      source.action === 'contract.cancel' &&
+      ['draft', 'signed', 'performing'].includes(b.status) &&
+      a.status === 'cancelled'
+    ) {
+      targetStatus = b.status as ContractUndoTargetStatus;
+      undoAction = 'contract.undo_cancel';
+    } else if (
+      ['contract.sign', 'contract.sign_with_win'].includes(source.action) &&
+      b.status === 'draft' &&
+      a.status === 'signed'
+    ) {
+      targetStatus = 'draft';
+      undoAction = 'contract.undo_sign';
+    } else return null;
+    return { ...a, before: b, targetStatus, undoAction };
   }
   private async inspect(sourceId: number) {
     if (!Number.isSafeInteger(sourceId) || sourceId <= 0)
@@ -103,22 +138,25 @@ export class ContractUndoService {
       processedAuditLogId: null,
       blockers: [],
     };
-    const block = (code: string, message: string, auditLogId?: number) =>
-      preview.blockers.push({ code, message, ...(auditLogId ? { auditLogId } : {}) });
+    const block = (code: string, message: string, auditLogId?: number) => {
+      if (!preview.blockers.some((blocker) => blocker.code === code))
+        preview.blockers.push({ code, message, ...(auditLogId ? { auditLogId } : {}) });
+    };
     const proof = this.proof(source);
     if (!proof) {
       block(
         'SOURCE_EVIDENCE_INVALID',
-        '仅支持具有完整来源证据的合同完成记录；历史或不支持的记录不可撤销',
+        '仅支持具有完整来源证据的合同状态操作；历史或不支持的记录不可撤销',
       );
-      return { preview, source, proof, boundaryJson: null };
+      return { preview, source, proof, boundaryJson: null, effects: null, row: null };
     }
     const row = await new ContractRepository(this.db).findById(source.entity_id!);
     if (!row) {
       block('CONTRACT_MISSING', '来源合同不存在');
-      return { preview, source, proof, boundaryJson: null };
+      return { preview, source, proof, boundaryJson: null, effects: null, row: null };
     }
     preview.contract = contractUndoCurrentSchema.parse(toPublicContract(row));
+    preview.targetStatus = proof.targetStatus;
     const boundary = await this.repo.boundary();
     const parsed = boundarySchema.safeParse(boundary ? JSON.parse(boundary.value_json) : null);
     if (!parsed.success)
@@ -127,20 +165,34 @@ export class ContractUndoService {
       block('HISTORICAL_CONTRACT', '此合同属于启用前的历史合同，永久排除在本功能之外');
     preview.processedAuditLogId = (await this.repo.processed([sourceId])).get(sourceId) ?? null;
     if (preview.processedAuditLogId)
-      block('ALREADY_PROCESSED', '此完成操作已经撤销', preview.processedAuditLogId);
+      block('ALREADY_PROCESSED', '此合同操作已经撤销', preview.processedAuditLogId);
     if (row.archived_at) block('CONTRACT_ARCHIVED', '请先恢复归档合同，再重新检查');
-    if (row.status !== 'completed') block('CURRENT_STATUS_INVALID', '合同当前不是已完成状态');
+    if (row.status !== proof.status)
+      block('CURRENT_STATUS_INVALID', '合同当前状态已不再是这次操作的结果');
+    if (
+      proof.undoAction === 'contract.undo_sign' &&
+      (row.sign_date !== proof.signDate || row.effective_date !== proof.effectiveDate)
+    )
+      block('SIGN_FIELDS_CHANGED', '合同签署日期或生效日期已被后续修改，不能覆盖。');
     if (row.row_version < proof.rowVersion)
       block('VERSION_EVIDENCE_INVALID', '合同当前版本与完成证据冲突');
     const later = await this.repo.laterTransition(row.id, sourceId);
     if (later)
       block(
         'COMPLETION_CYCLE_ENDED',
-        '该完成轮次已被后续状态操作取代，请从当前完成记录检查',
+        '该操作之后还有未撤销的合同状态操作，请先撤销后续操作',
         later.id,
       );
+    const effects = await contractUndoEffects(this.db, source, proof._audit.operationId);
+    for (const predicate of effects.predicates) {
+      const result = await this.db
+        .prepare(`SELECT (${predicate.sql}) AS blocked`)
+        .bind(...predicate.params)
+        .first<{ blocked: number }>();
+      if (result!.blocked) block(predicate.code, predicate.message);
+    }
     preview.eligible = preview.blockers.length === 0;
-    return { preview, source, proof, boundaryJson: boundary?.value_json ?? null };
+    return { preview, source, proof, boundaryJson: boundary?.value_json ?? null, effects, row };
   }
   async preview(sourceId: number, actorId: number): Promise<ContractUndoPreview> {
     await this.admin(actorId);
@@ -161,7 +213,7 @@ export class ContractUndoService {
       sourceAuditLogId: saved._audit.sourceAuditLogId,
       undoAuditLogId: prior.id,
       replayed: true,
-      applied: { status: 'performing', rowVersion: saved.rowVersion },
+      applied: { status: saved.status, rowVersion: saved.rowVersion },
       current: contractUndoCurrentSchema.parse(toPublicContract(current)),
     };
   }
@@ -187,21 +239,29 @@ export class ContractUndoService {
     if (body.rowVersion !== state.preview.contract!.rowVersion)
       throw new AppError('STALE_WRITE', '合同版本已变化，请重新检查撤销资格');
     let results: D1Result[];
+    const undoOperationId = crypto.randomUUID();
     try {
-      results = await this.db.batch(
-        this.repo.statements({
+      results = await this.db.batch([
+        ...this.repo.statements({
           ...input,
           ...body,
           source: state.source,
           sourceOperationId: state.proof!._audit.operationId,
           boundaryJson: state.boundaryJson!,
           inputDigest: digest,
+          targetStatus: state.proof!.targetStatus,
+          undoAction: state.proof!.undoAction,
+          undoOperationId,
+          beforeContract: toPublicContract(state.row!),
+          restoredFields: state.proof!.before,
+          predicates: state.effects!.predicates,
         }),
-      );
+        ...state.effects!.statements(input, undoOperationId),
+      ]);
     } catch (error) {
       if (
         !isGuardedAuditFailure(error) &&
-        !isUniqueConstraintFailure(error, /idx_contract_undo_(source|key)/)
+        !isUniqueConstraintFailure(error, /idx_contract_(?:status_)?undo_(source|key)/)
       )
         throw error;
       const retry = await this.replay(body.idempotencyKey, digest);
@@ -217,7 +277,7 @@ export class ContractUndoService {
       sourceAuditLogId: sourceId,
       undoAuditLogId: Number(results[1]!.meta.last_row_id),
       replayed: false,
-      applied: { status: 'performing', rowVersion: body.rowVersion + 1 },
+      applied: { status: state.proof!.targetStatus, rowVersion: body.rowVersion + 1 },
       current: contractUndoCurrentSchema.parse(toPublicContract(current)),
     };
   }

@@ -91,3 +91,7 @@
   2. 若本次含新 migration：`pnpm db:migrate:prod`
   3. `pnpm deploy:prod`
   4. 简要注明 Worker 版本 ID 与 https://reading.trade
+
+## 更新说明维护（2026-10-26）
+
+执行部署的 AI 负责维护 `api/src/modules/system/release-notes.data.ts`：依据目标环境实际发布差异，在构建前编写面向用户的更新内容，显式标注现有权限；只记录真实纳入的功能，不写计划或其他环境独有内容。完整清单仅服务端导入。同步 `shared/src/build-info.ts` 构建编号；通过清单校验测试后随对应 Worker 发布，失败不得声称已上线。重复部署无用户变化不制造新通知；已发布编号和业务含义不改，重要补充追加版本。报告业务版本和工具实际返回的 Worker ID。Preview/生产独立，生产仍需用户当轮明确授权。

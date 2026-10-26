@@ -593,6 +593,18 @@ export class PaymentService {
   }
 
   async restoreInstallment(input: ServiceBase & { installmentId: number; rowVersion: number }) {
+    if (
+      await this.db
+        .prepare(
+          "SELECT 1 FROM audit_log WHERE entity_type='payment_installment' AND entity_id=? AND action='payment_installment.undo_contract_sign' LIMIT 1",
+        )
+        .bind(input.installmentId)
+        .first()
+    )
+      throw new AppError(
+        'INSTALLMENT_STATUS_CONFLICT',
+        '该期计划已随合同签署撤销，请重新签署或新建计划，不能单独恢复。',
+      );
     const repo = this.repo();
     const current = await repo.findInstallment(input.installmentId);
     if (!current) throw new AppError('NOT_FOUND', '找不到这一期回款计划，请刷新合同后再试');
@@ -610,7 +622,8 @@ export class PaymentService {
       .prepare(
         `UPDATE payment_installment SET cancelled_at = NULL, cancelled_by_account_id = NULL, cancel_reason = NULL,
            updated_at = ?, row_version = row_version + 1
-         WHERE id = ? AND row_version = ? AND cancelled_at IS NOT NULL`,
+         WHERE id = ? AND row_version = ? AND cancelled_at IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM audit_log WHERE entity_type='payment_installment' AND entity_id=payment_installment.id AND action='payment_installment.undo_contract_sign')`,
       )
       .bind(input.now, current.id, input.rowVersion);
     const audit = guardedAuditStatement({

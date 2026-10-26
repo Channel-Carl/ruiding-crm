@@ -117,11 +117,20 @@ export class AssetService {
   constructor(private readonly db: D1Database) {}
 
   private maintenanceDefaults(input: ServiceBase, operationId: string, generated: boolean) {
-    return new ProductMaintenanceRepository(this.db).initializeStatements({
-      sql: `a.id IN (SELECT entity_id FROM audit_log WHERE action='asset.create'
+    return new ProductMaintenanceRepository(this.db).initializeStatements(
+      {
+        sql: `a.id IN (SELECT entity_id FROM audit_log WHERE action='asset.create'
         AND json_extract(after_json,'$._audit.${generated ? 'causedByOperationId' : 'operationId'}')=?)`,
-      params: [operationId],
-    }, { accountId: input.actor.id, createdAt: input.now, requestId: input.requestId, ipHash: input.ipHash });
+        params: [operationId],
+      },
+      {
+        accountId: input.actor.id,
+        createdAt: input.now,
+        requestId: input.requestId,
+        ipHash: input.ipHash,
+        metadata: { causedByOperationId: operationId },
+      },
+    );
   }
 
   private repo(): AssetRepository {
@@ -860,6 +869,18 @@ export class AssetService {
   }
 
   async restore(input: ServiceBase & { id: number; rowVersion: number; reason: string }) {
+    if (
+      await this.db
+        .prepare(
+          "SELECT 1 FROM audit_log WHERE entity_type='asset' AND entity_id=? AND action='asset.undo_contract_sign' LIMIT 1",
+        )
+        .bind(input.id)
+        .first()
+    )
+      throw new AppError(
+        'VALIDATION_ERROR',
+        '该设备已随合同签署撤销，请重新签署合同生成设备，不能单独恢复。',
+      );
     const row = await this.repo().findById(input.id);
     if (!row || !row.archived_at)
       throw new AppError('NOT_FOUND', '找不到这台已归档设备。请确认它已归档后再恢复。');
@@ -883,7 +904,7 @@ export class AssetService {
     const update = this.db
       .prepare(
         `UPDATE asset SET archived_at=NULL, archived_by_account_id=NULL, updated_at=?, row_version=row_version+1
-         WHERE id=? AND row_version=?`,
+         WHERE id=? AND row_version=? AND NOT EXISTS(SELECT 1 FROM audit_log WHERE entity_type='asset' AND entity_id=asset.id AND action='asset.undo_contract_sign')`,
       )
       .bind(input.now, input.id, input.rowVersion);
     const audit = guardedAuditStatement({

@@ -1,5 +1,9 @@
 # 瑞顶科研仪器 CRM：物理数据库设计
 
+## 2026-10-24 增补：合同状态操作撤销（用户明确采纳）
+
+在既有 completed → performing 外，授权 performing → signed、cancelled → 作废前 draft/signed/performing、signed → draft 三项专用反向动作。沿用管理员、固定历史合同边界、来源/版本/幂等及原子审计；配套影响和有效后续检查见 [合同状态撤销实施基线](../implementation/2026-10-24-contract-status-undo.md)。不新增业务表、外键或状态枚举；新 migration 仅扩展撤销日志唯一索引。普通归档恢复不替代状态撤销，撤销签署取消/归档的配套记录不能单独恢复。
+
 ## 2026-10-09 增补：数量批次按实际入库日期 FIFO（用户明确要求）
 
 `inventory_batch.inbound_date` 为必填业务日期：采购采用 `goods_receipt.receipt_date`，期初采用 `inventory_opening_balance.inbound_date`。旧批次由相应来源回填，缺失、日期无效或同批次存在不同入库日期时迁移拒绝执行，禁止以建档时间兜底。migration `0031_inventory_batch_inbound_date.sql` 保留原字段、余额、成本、占用、外键及自增序列，新增日期校验和 `(product_id, inbound_date, id)` 索引。新收货只允许同采购明细、同日、同成本的批次合并。实现和验收见 `docs/implementation/2026-10-09-inventory-fifo.md`。
@@ -1763,3 +1767,12 @@ CREATE TABLE cost_confirmation_event (
 CREATE INDEX idx_cost_confirm_event_target ON cost_confirmation_event(target_type, target_id);
 ```
 
+
+## 2026-10-26 增补：更新说明、私有反馈（0038）
+
+用户已明确要求执行 docs/implementation/2026-10-26-release-notes-feedback-plan.md。本增补批准该计划的两张辅助表，不修改原业务表或冻结枚举。
+- system_release_read：account_id INTEGER FK account RESTRICT；release_id TEXT(1–64)；read_at UTC TEXT；复合主键(account_id,release_id)。发布内容为仅服务端代码清单，不建公告内容表。
+- system_feedback：id INTEGER 自增；account_id FK account RESTRICT；client_request_id UUID、request_digest TEXT，联合唯一(account_id,client_request_id)；type bug/feature/ui；title 1–100、description 1–5000；status pending/in_progress/resolved/rejected；admin_reply <=3000，终态必填；handled_by_account_id FK account RESTRICT、handled_at；breadcrumbs_json 有效JSON且<=16KiB、diagnostics_cleared_at；client_build_id/server_build_id 1–64；row_version >=1；created_at/updated_at UTC。账号+创建时间+ID、状态+创建时间+ID索引。
+- JSON允许范围相应新增此严格白名单诊断字段，最多15条；默认90天清空，仅反馈正文/答复保留，清理不推进业务版本。以0038 SQL及共享校验为精确约束依据。
+- 新增及处理与审计原子提交；审计不保存正文、答复或轨迹。普通账号只读本人，管理员读/处理全部。已有账号删除是停用并保留身份的逻辑删除，无需新增物理删除路径；FK继续保护历史。
+- 应用回退保留两张表，不删除数据、不重写已应用迁移。

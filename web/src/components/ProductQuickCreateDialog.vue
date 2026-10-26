@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus';
 import type { InventoryMode, ProductPublic } from '@ruiding/shared';
 import ProductReviewPanel from './ProductReviewPanel.vue';
 import { useProductReview } from '../composables/useProductReview';
-import { createProduct } from '../api/catalog';
+import { createProduct, listProductBrands } from '../api/catalog';
 import { formatApiError } from '../lib/api-error';
 
 const props = defineProps<{
@@ -65,8 +65,31 @@ function reset() {
   review.reset();
 }
 
+const brandSuggestions = ref<Array<{ value: string }>>([]);
+
+async function ensureBrands() {
+  if (brandSuggestions.value.length > 0) return;
+  try {
+    const list = await listProductBrands();
+    brandSuggestions.value = list.map((b) => ({ value: b }));
+  } catch {
+    // 忽略加载错误，不影响手工输入
+  }
+}
+
+function queryBrandSuggestions(queryString: string, cb: (results: Array<{ value: string }>) => void) {
+  const query = queryString?.trim().toLowerCase();
+  const results = query
+    ? brandSuggestions.value.filter((item) => item.value.toLowerCase().includes(query))
+    : brandSuggestions.value;
+  cb(results);
+}
+
 watch(open, (value) => {
-  if (value) reset();
+  if (value) {
+    reset();
+    void ensureBrands();
+  }
 });
 
 // 非库存品（服务/运费/虚拟项）与数量批次（耗材/配件/无SN）不进入设备台账，默认不生成客户设备占位。
@@ -147,7 +170,14 @@ async function onSubmit() {
         </el-tag>
       </el-form-item>
       <el-form-item :label="brandLabel" required>
-        <el-input v-model="form.brand" maxlength="100" :placeholder="brandPlaceholder" />
+        <el-autocomplete
+          v-model="form.brand"
+          :fetch-suggestions="queryBrandSuggestions"
+          maxlength="100"
+          :placeholder="brandPlaceholder"
+          clearable
+          style="width: 100%"
+        />
       </el-form-item>
       <el-form-item :label="modelLabel" required>
         <el-input v-model="form.model" maxlength="100" :placeholder="modelPlaceholder" />

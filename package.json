@@ -22,7 +22,7 @@
     "test": "vitest run --config vitest.config.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:e2e": "playwright test",
-    "build": "pnpm --filter @ruiding/web build",
+    "build": "tsx scripts/validate-release-notes.ts && pnpm --filter @ruiding/web build",
     "db:migrate:local": "wrangler d1 migrations apply ruiding-crm-local --local",
     "db:migrate:preview": "wrangler d1 migrations apply ruiding-crm-preview --env preview --remote",
     "db:migrate:prod": "wrangler d1 migrations apply ruiding-crm-prod --env production --remote",

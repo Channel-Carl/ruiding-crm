@@ -22,7 +22,7 @@ async function onSubmit() {
   loading.value = true;
   try {
     await changePassword(currentPassword.value, newPassword.value);
-    await auth.hydrate();
+    await auth.refreshAccount();
     await router.replace('/');
   } catch (error) {
     errorMessage.value = formatApiError(error, '修改密码失败');
@@ -39,21 +39,43 @@ async function onSubmit() {
       <p class="auth-panel-line">请先改掉临时密码，再进入作战台</p>
     </section>
     <el-card class="auth-card">
-    <template #header>修改临时密码</template>
-    <el-form label-position="top" @submit.prevent="onSubmit">
-      <el-form-item label="当前密码">
-        <el-input v-model="currentPassword" type="password" show-password data-testid="change-current" />
-      </el-form-item>
-      <el-form-item label="新密码">
-        <el-input v-model="newPassword" type="password" show-password data-testid="change-new" />
-        <p class="password-hint">至少 12 位，不要用纯数字或过于常见的口令</p>
-      </el-form-item>
-      <el-form-item label="确认新密码">
-        <el-input v-model="confirmPassword" type="password" show-password data-testid="change-confirm" />
-      </el-form-item>
-      <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-      <el-button type="primary" native-type="submit" :loading="loading" data-testid="change-submit">保存</el-button>
-    </el-form>
+      <template #header>修改临时密码</template>
+      <el-form label-position="top" @submit.prevent="onSubmit">
+        <el-form-item label="当前密码">
+          <el-input
+            v-model="currentPassword"
+            type="password"
+            show-password
+            data-testid="change-current"
+          />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input v-model="newPassword" type="password" show-password data-testid="change-new" />
+          <p class="password-hint">至少 12 位，不要用纯数字或过于常见的口令</p>
+        </el-form-item>
+        <el-form-item label="确认新密码">
+          <el-input
+            v-model="confirmPassword"
+            type="password"
+            show-password
+            data-testid="change-confirm"
+          />
+        </el-form-item>
+        <el-alert
+          v-if="errorMessage"
+          :title="errorMessage"
+          type="error"
+          :closable="false"
+          show-icon
+        />
+        <el-button
+          type="primary"
+          native-type="submit"
+          :loading="loading"
+          data-testid="change-submit"
+          >保存</el-button
+        >
+      </el-form>
     </el-card>
   </div>
 </template>
