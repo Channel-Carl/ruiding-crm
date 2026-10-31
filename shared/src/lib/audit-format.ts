@@ -360,6 +360,7 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   isPrimary: '主任职',
   lastMeaningfulActivityAt: '最近有效跟进时间',
   lastServiceDate: '最近售后日期',
+  legacyContractNo: '历史合同号/备注',
   linkedAt: '绑定时间',
   lostDate: '丢单日期',
   mergedAt: '合并时间',

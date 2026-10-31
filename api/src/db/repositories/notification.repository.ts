@@ -261,7 +261,14 @@ export class NotificationRepository {
     const rows = await this.db
       .prepare(
         `SELECT * FROM notification ${whereClause}
-         ORDER BY remind_at DESC, id DESC
+         ORDER BY
+           CASE
+             WHEN resolved_at IS NOT NULL THEN 2
+             WHEN read_at IS NULL THEN 0
+             ELSE 1
+           END ASC,
+           remind_at DESC,
+           id DESC
          LIMIT ? OFFSET ?`,
       )
       .bind(...params, input.pageSize, (input.page - 1) * input.pageSize)

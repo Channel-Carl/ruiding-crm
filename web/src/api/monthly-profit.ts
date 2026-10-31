@@ -1,4 +1,9 @@
-import type { MonthlyExpense, MonthlyExpenseInput, MonthlyProfit } from '@ruiding/shared';
+import type {
+  MonthlyExpense,
+  MonthlyExpenseInput,
+  MonthlyProfit,
+  MonthlyProfitDecomposition,
+} from '@ruiding/shared';
 import { apiRequest, buildQuery } from './client';
 
 export function getMonthlyProfit(month: string, page = 1, q = '') {
@@ -14,5 +19,11 @@ export function saveMonthlyExpense(month: string, values: MonthlyExpenseInput) {
       method: 'PUT',
       body: JSON.stringify(values),
     },
+  );
+}
+
+export function getMonthlyProfitDecomposition(month: string) {
+  return apiRequest<MonthlyProfitDecomposition>(
+    `/api/v1/monthly-profit/decomposition${buildQuery({ month })}`,
   );
 }

@@ -264,6 +264,7 @@ async function onMove() {
 }
 
 .page-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -272,8 +273,8 @@ async function onMove() {
 
 .page-head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 

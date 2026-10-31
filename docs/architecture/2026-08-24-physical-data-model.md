@@ -881,6 +881,7 @@ CHECK：
 |---|---|---|
 | id | INTEGER PK AUTOINCREMENT |
 | case_no | TEXT NOT NULL UNIQUE；CHECK 长度 11、前缀 `SV`、其后 9 位均为数字 | 例如 `SV260824001` |
+| legacy_contract_no | TEXT NULL；无系统合同的历史售后可填写原合同号或补充说明 | 不生成合同、不参与金额统计；迁移 `0039_service_case_legacy_contract.sql` |
 | asset_id | INTEGER NOT NULL FK asset RESTRICT |
 | related_case_id | INTEGER NULL FK service_case RESTRICT |
 | reported_by_contact_id | INTEGER NULL FK contact SET NULL |
@@ -902,7 +903,7 @@ CHECK：
 | row_version、created_at、updated_at | 通用列 |
 | archived_at、archived_by_account_id | 归档列 |
 
-`asset_id` 保留为兼容主设备，并必须始终等于 `service_case_asset.seq_no=1` 的设备。售后的完整设备集合以 `service_case_asset` 为准。
+`asset_id` 保留为兼容主设备，并必须始终等于 `service_case_asset.seq_no=1` 的设备。售后的完整设备集合以 `service_case_asset` 为准。无系统合同创建售后时，服务端按选定产品型号与客户自动创建 `source_type='customer_reported'` 设备，再按既有 1–50 台设备模型关联；不改变 `asset_id` 非空约束。 2026-10-28：售后列表及详情的无合同客户从设备安装机构读取；补录复用设备 PATCH，同步更正所属/安装机构，需原设备编辑权限、版本及审计保护；合同设备禁止通过此项更正所属客户。不增加表或字段，见 `docs/implementation/2026-10-28-service-customer-fix.md`。
 
 状态 CHECK：
 

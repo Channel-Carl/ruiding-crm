@@ -681,13 +681,17 @@ async function goToEntity(item: NotificationPublic) {
 
 <style scoped>
 .notify-page {
-  padding: 24px 28px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0;
   max-width: 1440px;
   margin: 0 auto;
 }
 
 /* Page Header */
 .page-head {
+  flex-wrap: wrap;
+  gap: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -696,8 +700,8 @@ async function goToEntity(item: NotificationPublic) {
 
 .page-head__title {
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
   color: var(--rd-ink);
   letter-spacing: -0.01em;
 }
@@ -736,7 +740,7 @@ async function goToEntity(item: NotificationPublic) {
   padding: 18px 24px;
   background: var(--rd-paper-raised);
   border: 1px solid var(--rd-line);
-  border-radius: 12px;
+  border-radius: var(--rd-radius-lg);
   cursor: pointer;
   transition: all 0.2s ease-in-out;
 }
@@ -757,7 +761,7 @@ async function goToEntity(item: NotificationPublic) {
   justify-content: center;
   width: 48px;
   height: 48px;
-  border-radius: 12px;
+  border-radius: var(--rd-radius-lg);
   flex-shrink: 0;
 }
 
@@ -823,7 +827,7 @@ async function goToEntity(item: NotificationPublic) {
 .main-card {
   background: var(--rd-paper-raised);
   border: 1px solid var(--rd-line);
-  border-radius: 12px;
+  border-radius: var(--rd-radius-lg);
   padding: 16px 20px 20px;
 }
 
@@ -838,6 +842,7 @@ async function goToEntity(item: NotificationPublic) {
 }
 
 .toolbar__left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -846,6 +851,8 @@ async function goToEntity(item: NotificationPublic) {
 
 /* Status Segment Buttons */
 .status-segment {
+  flex-wrap: wrap;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   background: #f1f5f9;
@@ -926,9 +933,10 @@ async function goToEntity(item: NotificationPublic) {
 }
 
 .toolbar__center {
+  min-width: 0;
   flex: 1;
   max-width: 320px;
-  min-width: 220px;
+  width: 100%;
 }
 
 .search-input :deep(.el-input__wrapper) {
@@ -942,6 +950,7 @@ async function goToEntity(item: NotificationPublic) {
 }
 
 .pill-group {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1132,5 +1141,9 @@ async function goToEntity(item: NotificationPublic) {
   .toolbar__center {
     max-width: none;
   }
+}
+@media (max-width: 640px) {
+  .notify-page { padding: 0; }
+  .table-foot { flex-wrap: wrap; gap: 12px; }
 }
 </style>

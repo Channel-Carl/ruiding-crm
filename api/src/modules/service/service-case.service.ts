@@ -6,6 +6,7 @@ import {
   beijingDayBoundsFromUtc,
   labelOf,
   type ChargeType,
+  type NewServiceDevice,
   type ServiceCaseStatus,
   type ServiceCaseType,
   type TaskPriority,
@@ -19,6 +20,7 @@ import {
 } from '../../db/transaction/audit-and-settings';
 import { runGuardedBatch } from '../../db/transaction/guarded-batch';
 import { escapeLike } from '../../lib/query';
+import { AssetService } from '../asset/asset.service';
 import {
   businessNumberAllocation,
   isBusinessNumberExhausted,
@@ -102,6 +104,8 @@ export function toPublicServiceCase(
     serialNo: item.serial_no,
     contractId: item.contract_id,
     contractNo: item.contract_no,
+    customerOrganizationUnitId: item.customer_organization_unit_id,
+    customerName: item.customer_name,
   }));
   const contracts = [
     ...new Map(
@@ -121,6 +125,7 @@ export function toPublicServiceCase(
   return {
     id: row.id,
     caseNo: row.case_no,
+    legacyContractNo: row.legacy_contract_no,
     assetId: row.asset_id,
     relatedCaseId: row.related_case_id,
     reportedByContactId: row.reported_by_contact_id,
@@ -136,6 +141,9 @@ export function toPublicServiceCase(
     city: row.city ?? null,
     address: row.address ?? null,
     isOnline: row.is_online === null ? null : row.is_online === 1,
+    contactName: row.contact_name ?? null,
+    contactPhone: row.contact_phone ?? null,
+    contactEmail: row.contact_email ?? null,
     assets,
     contracts,
     resolvedAt: row.resolved_at,
@@ -160,6 +168,7 @@ export function toPublicServiceCase(
 const SERVICE_AUDIT_COLUMNS = {
   id: 'id',
   caseNo: 'case_no',
+  legacyContractNo: 'legacy_contract_no',
   assetId: 'asset_id',
   relatedCaseId: 'related_case_id',
   reportedByContactId: 'reported_by_contact_id',
@@ -378,6 +387,8 @@ export class ServiceCaseService {
         serialNo: row.serial_no,
         contractId: row.contract_id,
         contractNo: row.contract_no,
+        customerOrganizationUnitId: row.customer_organization_unit_id,
+        customerName: row.customer_name,
         buyerName: row.buyer_name,
         endUserName: row.end_user_name,
       })),
@@ -398,10 +409,52 @@ export class ServiceCaseService {
     }
   }
 
+  private async createNoContractAsset(device: NewServiceDevice, input: ServiceBase) {
+    const product = await this.db
+      .prepare('SELECT id, brand, model, inventory_mode, is_active FROM product WHERE id = ?')
+      .bind(device.productId)
+      .first<{
+        id: number;
+        brand: string;
+        model: string;
+        inventory_mode: string | null;
+        is_active: number;
+      }>();
+    if (!product || product.is_active !== 1) {
+      throw new AppError('VALIDATION_ERROR', '产品型号不存在或已停用，请重新选择');
+    }
+    if (product.inventory_mode === 'none') {
+      throw new AppError('VALIDATION_ERROR', '该产品是非库存服务项，不能作为售后设备');
+    }
+    const customerOrganizationUnitId = device.customerOrganizationUnitId ?? null;
+    if (customerOrganizationUnitId !== null) {
+      const customer = await this.db
+        .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
+        .bind(customerOrganizationUnitId)
+        .first<{ id: number }>();
+      if (!customer) {
+        throw new AppError('VALIDATION_ERROR', '客户不存在或已归档，请重新选择');
+      }
+    }
+    const asset = await new AssetService(this.db).create({
+      ...input,
+      sourceType: 'customer_reported',
+      productId: product.id,
+      brand: product.brand,
+      model: product.model,
+      serialNo: device.serialNo?.trim() || null,
+      ownerOrganizationUnitId: customerOrganizationUnitId ?? undefined,
+      installedOrganizationUnitId: customerOrganizationUnitId ?? undefined,
+    });
+    return asset;
+  }
+
   async create(
     input: ServiceBase & {
       assetId?: number;
       assetIds?: number[];
+      newDevice?: NewServiceDevice;
+      legacyContractNo?: string | null;
       relatedCaseId?: number | null;
       reportedByContactId?: number | null;
       type?: ServiceCaseType;
@@ -416,7 +469,27 @@ export class ServiceCaseService {
       isOnline?: boolean | null;
     },
   ) {
-    const assetIds = [...new Set(input.assetIds?.length ? input.assetIds : [input.assetId!])];
+    let assetIds = [
+      ...new Set(input.assetIds?.length ? input.assetIds : input.assetId ? [input.assetId] : []),
+    ];
+    if (input.newDevice) {
+      if (assetIds.length) {
+        throw new AppError('VALIDATION_ERROR', '新建设备和选择现有设备不能同时提交');
+      }
+      if (
+        await isBusinessNumberExhausted(this.db, { type: 'service_case', nowUtcIso: input.now })
+      ) {
+        throw new AppError(
+          'BUSINESS_NUMBER_EXHAUSTED',
+          '当日编号已达上限（999），请次日再试或联系管理员',
+        );
+      }
+      const asset = await this.createNoContractAsset(input.newDevice, input);
+      assetIds = [asset.id];
+    }
+    if (!assetIds.length) {
+      throw new AppError('VALIDATION_ERROR', '请至少选择一台服务设备');
+    }
     await this.assertAssets(assetIds);
     const assetId = assetIds[0]!;
     const caseType = input.type ?? 'other';
@@ -434,13 +507,14 @@ export class ServiceCaseService {
     const insert = this.db
       .prepare(
         `INSERT INTO service_case (
-           case_no, asset_id, related_case_id, reported_by_contact_id, type, priority, status,
+           case_no, legacy_contract_no, asset_id, related_case_id, reported_by_contact_id, type, priority, status,
            subject, problem_description, owner_account_id, reported_at, scheduled_at,
            province, city, address, is_online, created_at, updated_at
-         ) SELECT ${allocation.numberSql}, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1`,
+         ) SELECT ${allocation.numberSql}, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1`,
       )
       .bind(
         ...allocation.numberParams,
+        input.legacyContractNo?.trim() || null,
         assetId,
         input.relatedCaseId ?? null,
         input.reportedByContactId ?? null,
@@ -562,6 +636,8 @@ export class ServiceCaseService {
     input: ServiceBase & {
       id: number;
       rowVersion: number;
+      legacyContractNo?: string | null;
+      reportedByContactId?: number | null;
       type?: ServiceCaseType;
       priority?: TaskPriority;
       subject?: string;
@@ -582,6 +658,8 @@ export class ServiceCaseService {
     const update = this.db
       .prepare(
         `UPDATE service_case SET
+           legacy_contract_no = CASE WHEN ? = 1 THEN ? ELSE legacy_contract_no END,
+           reported_by_contact_id = CASE WHEN ? = 1 THEN ? ELSE reported_by_contact_id END,
            type = COALESCE(?, type), priority = COALESCE(?, priority),
            subject = COALESCE(?, subject), problem_description = COALESCE(?, problem_description),
            owner_account_id = COALESCE(?, owner_account_id),
@@ -595,6 +673,10 @@ export class ServiceCaseService {
          WHERE id = ? AND row_version = ?`,
       )
       .bind(
+        input.legacyContractNo === undefined ? 0 : 1,
+        input.legacyContractNo === undefined ? null : input.legacyContractNo?.trim() || null,
+        input.reportedByContactId === undefined ? 0 : 1,
+        input.reportedByContactId === undefined ? null : input.reportedByContactId,
         input.type ?? null,
         input.priority ?? null,
         input.subject?.trim() ?? null,

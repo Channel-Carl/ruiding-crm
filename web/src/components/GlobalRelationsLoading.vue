@@ -25,8 +25,10 @@ const router = useRouter();
   background: #0006;
 }
 .relation-load-card {
+  box-sizing: border-box;
+  max-width: calc(100vw - 32px);
   padding: 24px 32px;
-  border-radius: 12px;
+  border-radius: var(--rd-radius-lg);
   background: var(--rd-paper-raised, white);
   color: var(--rd-ink, #172033);
 }

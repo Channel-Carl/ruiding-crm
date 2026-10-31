@@ -24,5 +24,10 @@ export interface ReleasePublic {
   releasedAt: string;
   title: string;
   read: boolean;
-  items: Array<{ id: string; category: 'feature' | 'fix' | 'optimize'; content: string }>;
+  items: Array<{
+    id: string;
+    category: 'feature' | 'fix' | 'optimize';
+    title: string;
+    content: string;
+  }>;
 }

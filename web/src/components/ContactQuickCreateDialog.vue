@@ -168,7 +168,7 @@ async function onSubmit() {
           @select="onPickOrganization"
         />
       </el-form-item>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+      <div class="form-grid">
         <el-form-item label="联系电话">
           <el-input v-model="form.phone" placeholder="手机或座机" maxlength="50" />
         </el-form-item>

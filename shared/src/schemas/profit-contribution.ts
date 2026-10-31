@@ -1,6 +1,26 @@
 import { z } from 'zod';
 import { profitMonthSchema } from './monthly-profit';
 
+export const DEFAULT_CONTRIBUTION_THRESHOLDS = {
+  brand: { highSalesCents: 100_000_000, highMarginRatePct: 20 },
+  product: { highSalesCents: 10_000_000, highMarginRatePct: 20 },
+} as const;
+export const contributionThresholdsSchema = z.object({
+  highSalesCents: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  highMarginRatePct: z.number().min(0).max(100),
+});
+export type ContributionThresholds = z.infer<typeof contributionThresholdsSchema>;
+export const CONTRIBUTION_CATEGORY_LABELS = {
+  high_sales_high_margin: '高销售额·高毛利率',
+  high_sales_low_margin: '高销售额·低毛利率',
+  low_sales_high_margin: '低销售额·高毛利率',
+  low_sales_low_margin: '低销售额·低毛利率',
+  no_sales: '未成交',
+  pending_cost: '成本待核对',
+  loss: '亏损',
+} as const;
+export type ContributionCategory = keyof typeof CONTRIBUTION_CATEGORY_LABELS;
+
 export const profitContributionQuerySchema = z
   .object({
     dimension: z.enum(['brand', 'product']).default('brand'),
@@ -11,6 +31,10 @@ export const profitContributionQuerySchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    stockAgeDays: z.coerce.number().int().min(1).max(36500).default(180),
+    repairCount: z.coerce.number().int().min(1).max(10000).default(3),
+    highSalesCents: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+    highMarginRatePct: z.coerce.number().min(0).max(100).default(20),
     q: z.string().trim().max(100).default(''),
     groupKey: z.string().max(300).optional(),
     page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -27,7 +51,12 @@ export const profitContributionQuerySchema = z
         message: '请选择先后有效且跨度不超过十年的月份',
       });
     }
-  });
+  })
+  .transform((value) => ({
+    ...value,
+    highSalesCents:
+      value.highSalesCents ?? DEFAULT_CONTRIBUTION_THRESHOLDS[value.dimension].highSalesCents,
+  }));
 export type ProfitContributionQuery = z.infer<typeof profitContributionQuerySchema>;
 
 export interface ContributionLine {
@@ -53,6 +82,11 @@ export interface ContributionTrendPoint {
 }
 
 export interface ContributionRow {
+  category: ContributionCategory;
+  availableInventoryQuantity: number | null;
+  availableInventoryValueCents: number | null;
+  longestAvailableDays: number | null;
+  clues: string[];
   lowMarginRisk?: { thresholdPct: number | null; belowThreshold: boolean | null };
   key: string;
   label: string;
@@ -80,6 +114,7 @@ export interface ContributionRow {
 }
 
 export interface ProfitContribution {
+  thresholds: ContributionThresholds;
   visibility: { inventory: boolean; repairs: boolean };
   dimension: 'brand' | 'product';
   startMonth: string;

@@ -759,4 +759,61 @@ describe('slice-4 notification module', () => {
     };
     expect(contactSearchBody.data.items.map((item) => item.id)).toEqual([assetNotificationId]);
   });
+
+  it('sorts unread first, then read, then resolved by default', async () => {
+    const login = await call('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'notify-root', password: 'LocalDevPassw0rd!' }),
+    });
+    expect(login.status).toBe(200);
+    const cookie = `${SESSION_COOKIE_NAME}=${cookieFrom(login)}`;
+    const me = await call('/api/v1/auth/me', { headers: { Cookie: cookie } });
+    expect(me.status).toBe(200);
+    const accountId = ((await me.json()) as { data: { id: number } }).data.id;
+    const stamp = `排序-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+    const insert = async (
+      label: string,
+      remindAt: string,
+      readAt: string | null,
+      resolvedAt: string | null,
+    ): Promise<number> => {
+      const result = await env.DB.prepare(
+        `INSERT INTO notification (
+           recipient_account_id, type, title, message, entity_type, dedup_key,
+           remind_at, read_at, resolved_at, created_at
+         ) VALUES (?, 'system', ?, ?, 'system', ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          accountId,
+          `${stamp}-${label}`,
+          `状态排序测试 ${stamp}`,
+          `${stamp}-${label}`,
+          remindAt,
+          readAt,
+          resolvedAt,
+          remindAt,
+        )
+        .run();
+      return Number(result.meta.last_row_id);
+    };
+
+    const unreadOld = await insert('未读-早', '2030-01-01T00:00:00.000Z', null, null);
+    const unreadNew = await insert('未读-晚', '2035-01-01T00:00:00.000Z', null, null);
+    const read = await insert('已读', '2034-01-01T00:00:00.000Z', '2034-01-02T00:00:00.000Z', null);
+    const resolved = await insert(
+      '已解决',
+      '2036-01-01T00:00:00.000Z',
+      '2036-01-02T00:00:00.000Z',
+      '2036-01-03T00:00:00.000Z',
+    );
+
+    const list = await call(
+      `/api/v1/notifications?q=${encodeURIComponent(`状态排序测试 ${stamp}`)}`,
+      { headers: { Cookie: cookie } },
+    );
+    expect(list.status).toBe(200);
+    const body = (await list.json()) as { data: { items: Array<{ id: number }> } };
+    expect(body.data.items.map((item) => item.id)).toEqual([unreadNew, unreadOld, read, resolved]);
+  });
 });

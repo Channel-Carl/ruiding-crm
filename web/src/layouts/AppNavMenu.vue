@@ -27,7 +27,7 @@ import { useRouter } from 'vue-router';
 import { computed, onUnmounted, type Component } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
 import { getFeedbackStats } from '../api/feedback';
-import { prefetchRoute } from '../lib/prefetch';
+import { prefetchRouteIntent } from '../lib/route-data-prefetch';
 import { useAuthStore } from '../stores/auth';
 import {
   useNavigationLayoutStore,
@@ -60,11 +60,12 @@ function onSelect() {
 
 function prefetchPath(path: string) {
   if (hoverTimer) window.clearTimeout(hoverTimer);
-  hoverTimer = window.setTimeout(() => prefetchRoute(router, path), 120);
+  hoverTimer = window.setTimeout(() => prefetchRouteIntent(router, path), 120);
 }
 let hoverTimer: ReturnType<typeof window.setTimeout> | undefined;
 function cancelHoverPrefetch() {
   if (hoverTimer) window.clearTimeout(hoverTimer);
+  hoverTimer = undefined;
 }
 onUnmounted(cancelHoverPrefetch);
 
@@ -124,10 +125,16 @@ const systemSettingsPath = computed(() => {
     class="side-menu"
     @select="onSelect"
     @mouseleave="cancelHoverPrefetch"
+    @focusout="cancelHoverPrefetch"
   >
     <!-- 工作台（固定置顶） -->
     <el-menu-item-group title="工作台">
-      <el-menu-item index="/" title="首页" @mouseenter="prefetchPath('/')">
+      <el-menu-item
+        index="/"
+        title="首页"
+        @mouseenter="prefetchPath('/')"
+        @focusin="prefetchPath('/')"
+      >
         <el-icon><House /></el-icon>
         <template #title><span class="aside-label">首页</span></template>
       </el-menu-item>
@@ -136,6 +143,7 @@ const systemSettingsPath = computed(() => {
         title="通知"
         :class="{ 'menu-notify-item': !!unreadCount }"
         @mouseenter="prefetchPath('/notifications')"
+        @focusin="prefetchPath('/notifications')"
       >
         <el-icon><Bell /></el-icon>
         <template #title>
@@ -162,6 +170,7 @@ const systemSettingsPath = computed(() => {
           :index="item.route"
           :title="item.title"
           @mouseenter="prefetchPath(item.route)"
+          @focusin="prefetchPath(item.route)"
         >
           <el-icon><component :is="getIcon(item.icon)" /></el-icon>
           <template #title
@@ -178,6 +187,7 @@ const systemSettingsPath = computed(() => {
           :index="item.route"
           :title="item.title"
           @mouseenter="prefetchPath(item.route)"
+          @focusin="prefetchPath(item.route)"
         >
           <el-icon><component :is="getIcon(item.icon)" /></el-icon>
           <template #title
@@ -193,6 +203,7 @@ const systemSettingsPath = computed(() => {
         :index="systemSettingsPath"
         title="系统设置"
         @mouseenter="prefetchPath(systemSettingsPath)"
+        @focusin="prefetchPath(systemSettingsPath)"
       >
         <el-icon><Setting /></el-icon>
         <template #title

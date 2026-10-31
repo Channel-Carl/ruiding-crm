@@ -14,9 +14,13 @@ const {
   saveAsSystemDefault: saveContactSystem,
   isSavingSystem: isContactSavingSystem,
 } = useListColumns('contact-list', getListDefaultColumns('contact-list'));
-import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -65,6 +69,7 @@ const { isMobile } = useResponsive();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.canEdit('customer_map'));
+const canViewContacts = computed(() => auth.canView('customer_map'));
 const canArchive = computed(() =>
   Boolean(
     auth.account?.isAdmin ||
@@ -140,6 +145,57 @@ const listFailure = computed(() => {
 });
 const errorMessage = computed(() => listFailure.value.errorMessage);
 const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => !listPending.value && !!listResult.value,
+  table: listTableRef,
+});
+
+const DETAIL_PREFETCH_DELAY_MS = 120;
+let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+let hoverPrefetchId: number | null = null;
+
+function cancelDetailPrefetch() {
+  if (hoverPrefetchTimer !== null) {
+    clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = null;
+  }
+  hoverPrefetchId = null;
+}
+
+function scheduleDetailPrefetch(row: ContactPublic) {
+  if (!canViewContacts.value) return;
+  if (hoverPrefetchTimer !== null && hoverPrefetchId === row.id) return;
+  cancelDetailPrefetch();
+  hoverPrefetchId = row.id;
+  hoverPrefetchTimer = setTimeout(() => {
+    hoverPrefetchTimer = null;
+    const id = hoverPrefetchId;
+    hoverPrefetchId = null;
+    if (id === null) return;
+    void queryClient
+      .prefetchQuery({
+        queryKey: ['contacts', 'detail', id],
+        queryFn: ({ signal }) => getContact(id, signal),
+        retry: false,
+      })
+      .catch(() => undefined);
+  }, DETAIL_PREFETCH_DELAY_MS);
+}
+
+function onContactRowClick(row: ContactPublic) {
+  cancelDetailPrefetch();
+  void selectContact(row.id);
+}
+
+onBeforeRouteLeave(() => {
+  cancelDetailPrefetch();
+});
+
+onUnmounted(() => {
+  cancelDetailPrefetch();
+});
 
 watch([listResult, page], () => {
   if (isPlaceholderData.value) return;
@@ -717,6 +773,7 @@ function resetFilters() {
 
             <el-table
               v-else
+              ref="listTableRef"
               :data="items"
               v-loading="listFetching"
               data-testid="contact-table"
@@ -724,7 +781,10 @@ function resetFilters() {
               :current-row-key="detail?.id"
               highlight-current-row
               class="table-card__table"
-              @row-click="(row: ContactPublic) => selectContact(row.id)"
+              @row-click="onContactRowClick"
+              @cell-mouse-enter="scheduleDetailPrefetch"
+              @cell-mouse-leave="cancelDetailPrefetch"
+              @scroll="onTableScroll"
             >
               <template v-for="col in contactColsDisplay" :key="col.key">
                 <el-table-column
@@ -1055,8 +1115,8 @@ function resetFilters() {
 
 .contacts-page__head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 
@@ -1143,7 +1203,7 @@ function resetFilters() {
 }
 
 .stat-card__delta em.up {
-  color: #00b42a;
+  color: var(--rd-success-ink);
 }
 
 .stat-card__delta em.down {
@@ -1431,7 +1491,7 @@ function resetFilters() {
 
 @media (max-width: 640px) {
   .contacts-page__head h1 {
-    font-size: 24px;
+    font-size: 18px;
   }
 
   .stat-card {

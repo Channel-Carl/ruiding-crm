@@ -5,6 +5,8 @@ export interface RfmContractFact {
   amount_cents: number;
   status: string;
   party_count: number;
+  buyer_count: number;
+  buyer_id: number | null;
   organization_unit_id: number | null;
 }
 
@@ -22,7 +24,9 @@ export class CustomerRfmRepository {
       )
       SELECT c.id, c.contract_no, c.sign_date, c.amount_cents, c.status,
         COALESCE(sp.party_count, 0) AS party_count,
-        CASE WHEN sp.party_count = 1 THEN sp.organization_unit_id ELSE NULL END AS organization_unit_id
+        CASE WHEN sp.party_count = 1 THEN sp.organization_unit_id ELSE NULL END AS organization_unit_id,
+        (SELECT COUNT(*) FROM contract_party bp WHERE bp.contract_id = c.id AND bp.role = 'buyer') AS buyer_count,
+        (SELECT MIN(bp.organization_unit_id) FROM contract_party bp WHERE bp.contract_id = c.id AND bp.role = 'buyer') AS buyer_id
       FROM contract c LEFT JOIN selected_party sp ON sp.contract_id = c.id
       WHERE c.status IN ('signed', 'performing', 'completed') AND c.sign_date <= ?
       ${customerId === undefined ? '' : 'AND sp.party_count = 1 AND sp.organization_unit_id = ?'}

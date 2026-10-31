@@ -147,7 +147,7 @@ async function onSubmit() {
           clearable
         />
       </el-form-item>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+      <div class="form-grid">
         <el-form-item label="机构类型" required>
           <el-select v-model="form.type" style="width: 100%">
             <el-option
@@ -169,7 +169,7 @@ async function onSubmit() {
           </el-select>
         </el-form-item>
       </div>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+      <div class="form-grid">
         <el-form-item label="省份">
           <el-input v-model="form.province" placeholder="例如：北京" maxlength="50" />
         </el-form-item>

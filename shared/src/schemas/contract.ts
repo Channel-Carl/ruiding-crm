@@ -244,7 +244,25 @@ export const putContractShipmentsRequestSchema = z.object({
   rowVersion: rowVersionSchema,
 });
 
+export const receivableCluesSchema = z.object({
+  overdueInstallments: z.array(z.object({
+    seqNo: z.number().int(), name: z.string(), dueDate: businessDateSchema,
+    outstandingCents: nonNegativeCentsSchema, overdueDays: z.number().int().nonnegative(),
+  })),
+  overdueCents: nonNegativeCentsSchema,
+  overdueDays: z.number().int().nonnegative(),
+  receiptDate: businessDateSchema.nullable(),
+  deliveredUnpaidDays: z.number().int().nonnegative(),
+  planOverdue: z.boolean(), deliveredUnpaid: z.boolean(),
+});
+export type ReceivableClues = z.infer<typeof receivableCluesSchema>;
+export const buyerExposureSchema = z.object({
+  buyerId: z.number().int(), buyerName: z.string(), outstandingCents: nonNegativeCentsSchema,
+});
+export type BuyerExposure = z.infer<typeof buyerExposureSchema>;
+
 export const contractReceivablePublicSchema = contractPublicSchema.extend({
+  clues: receivableCluesSchema.nullable(),
   buyerName: z.string().nullable(),
   receivedTotalCents: nonNegativeCentsSchema,
   outstandingCents: nonNegativeCentsSchema,
@@ -318,6 +336,8 @@ export const contractStatsSchema = z.object({
 export type ContractStats = z.infer<typeof contractStatsSchema>;
 
 export const contractReceivablesQuerySchema = z.object({
+  planOverdueDays: z.coerce.number().int().min(1).max(3650).default(1),
+  deliveredUnpaidDays: z.coerce.number().int().min(1).max(3650).default(60),
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
   outstandingOnly: z

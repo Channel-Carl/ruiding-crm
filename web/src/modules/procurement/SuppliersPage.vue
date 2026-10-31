@@ -3,6 +3,10 @@ import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
@@ -44,6 +48,7 @@ const canArchive = computed(() => auth.canArchive('procurement'));
 const items = ref<SupplierPublic[]>([]);
 const total = ref(0);
 const loading = ref(false);
+const loaded = ref(false);
 const errorMessage = ref('');
 const forbiddenEmpty = ref(false);
 
@@ -88,8 +93,15 @@ async function load() {
     forbiddenEmpty.value = failure.forbiddenEmpty;
   } finally {
     loading.value = false;
+    loaded.value = true;
   }
 }
+
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => loaded.value && !loading.value,
+  table: listTableRef,
+});
 
 onMounted(() => {
   void load();
@@ -288,7 +300,14 @@ function goToDetail(id: number) {
           :description="contentEmptyDescription(forbiddenEmpty, '暂无供应商数据')"
         />
 
-        <el-table v-else v-loading="loading" :data="items" style="width: 100%">
+        <el-table
+          v-else
+          ref="listTableRef"
+          v-loading="loading"
+          :data="items"
+          style="width: 100%"
+          @scroll="onTableScroll"
+        >
           <template v-for="col in supplierColsDisplay" :key="col.key">
             <el-table-column
               v-if="col.key === 'name'"
@@ -476,10 +495,12 @@ function goToDetail(id: number) {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .page-head h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
 }
 .hint {
@@ -515,7 +536,7 @@ function goToDetail(id: number) {
 
 .brand-name-text {
   font-size: 13px;
-  color: var(--rd-text);
+  color: var(--rd-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

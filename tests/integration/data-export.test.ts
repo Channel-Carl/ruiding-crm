@@ -1,6 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { DATA_EXPORT_GROUPS, type DataExportResult } from '@ruiding/shared';
+import {
+  DATA_EXPORT_GROUPS,
+  dataExportDateRangeSchema,
+  type DataExportDateRange,
+  type DataExportResult,
+} from '@ruiding/shared';
 import { app } from '../../api/src/app';
 import { sha256Hex } from '../../api/src/lib/crypto';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
@@ -60,8 +65,17 @@ async function call(path: string, cookie?: string, body?: unknown) {
     env,
   );
 }
-async function generate(cookie: string, groups: string[], masked?: boolean) {
-  const response = await call('generate', cookie, masked === undefined ? { groups } : { groups, masked });
+async function generate(
+  cookie: string,
+  groups: string[],
+  masked?: boolean,
+  dateRange?: DataExportDateRange,
+) {
+  const response = await call('generate', cookie, {
+    groups,
+    ...(masked === undefined ? {} : { masked }),
+    ...(dateRange ? { dateRange } : {}),
+  });
   const body = (await response.json()) as { data: DataExportResult; error?: { message: string } };
   expect(response.status, body.error?.message).toBe(200);
   return body.data;
@@ -181,6 +195,17 @@ describe('customer data export', () => {
       { groups: ['account'] },
       { groups: ['catalog', 'catalog'] },
       { groups: ['catalog'], raw: true },
+      { groups: ['catalog'], dateRange: { startDate: '2025-01-01' } },
+      { groups: ['catalog'], dateRange: { startDate: '2025-02-30', endDate: '2025-03-01' } },
+      { groups: ['catalog'], dateRange: { startDate: '2025-12-31', endDate: '2025-01-01' } },
+      {
+        groups: ['catalog'],
+        dateRange: { startDate: "2025-01-01' OR 1=1", endDate: '2025-12-31' },
+      },
+      {
+        groups: ['catalog'],
+        dateRange: { startDate: '2025-01-01', endDate: '2025-12-31', field: 'created_at' },
+      },
     ]) {
       expect((await call('generate', admin.cookie, body)).status).toBe(422);
     }
@@ -202,6 +227,7 @@ describe('customer data export', () => {
     expect(institutions.some((row) => row['上级客户代号'] === alias)).toBe(true);
     const rows = objectRows(result, '合同');
     expect(rows.find((row) => row['合同编号'] === contract)).toMatchObject({
+      合同单号: 'RD261024981',
       '合同金额（元）': 1234.56,
       '实际合同额（元）': 1200,
       归档时间: now,
@@ -291,6 +317,9 @@ describe('customer data export', () => {
     const options = await call('options', reader.cookie);
     expect(options.headers.get('Cache-Control')).toBe('no-store');
     const result = await generate(reader.cookie, ['contracts']);
+    expect(objectRows(result, '合同').find((row) => row['合同编号'] === contract)).toMatchObject({
+      合同单号: 'RD261024981',
+    });
     expect(sheet(result, '合同').columns).not.toContain('合同金额（元）');
     expect(sheet(result, '合同').columns).not.toContain('实际合同额（元）');
     expect(sheet(result, '合同产品').columns).not.toContain('单价（元）');
@@ -363,5 +392,289 @@ describe('customer data export', () => {
         },
       ),
     ).rejects.toThrow();
+  });
+
+  it('filters all sheets, preserves cross-period contract business, and keeps date-independent identities', async () => {
+    const range = dataExportDateRangeSchema.parse({
+      startDate: '2025-01-01',
+      endDate: '2025-12-31',
+    });
+    const makeContract = (number: string, signDate: string | null) =>
+      insert(
+        `INSERT INTO contract (contract_no,title,status,sign_date,amount_cents,owner_account_id,created_by_account_id,created_at,updated_at) VALUES (?,'日期导出合同','draft',?,100000,?,?,?,?)`,
+        number,
+        signDate,
+        admin.id,
+        admin.id,
+        now,
+        now,
+      );
+    const first = await makeContract('RD250101991', range.startDate);
+    const last = await makeContract('RD251231992', range.endDate);
+    const old = await makeContract('RD241231993', '2024-12-31');
+    const future = await makeContract('RD260101994', '2026-01-01');
+    const missing = await makeContract('RD260101995', null);
+    for (const [organization, role] of [
+      [customer, 'end_user'],
+      [buyer, 'buyer'],
+    ] as const)
+      await insert(
+        `INSERT INTO contract_party (contract_id,organization_unit_id,role,name_snapshot,created_at,updated_at) VALUES (?,?,?,?,?,?)`,
+        first,
+        organization,
+        role,
+        role === 'buyer' ? '买方历史名称' : '客户历史名称',
+        now,
+        now,
+      );
+    const makePlan = (id: number, seq: number, due: string) =>
+      insert(
+        `INSERT INTO payment_installment (contract_id,seq_no,name,due_date,amount_cents,created_at,updated_at) VALUES (?,?,'日期测试',?,100000,?,?)`,
+        id,
+        seq,
+        due,
+        now,
+        now,
+      );
+    const makeReceipt = (id: number, date: string) =>
+      insert(
+        `INSERT INTO payment_receipt (payment_installment_id,received_date,amount_cents,method,created_by_account_id,created_at) VALUES (?,?,100,'bank_transfer',?,?)`,
+        id,
+        date,
+        admin.id,
+        now,
+      );
+    const cohortPlan = await makePlan(first, 1, '2026-06-01');
+    const cohortReceipt = await makeReceipt(cohortPlan, '2026-06-01');
+    const oldPlan = await makePlan(old, 1, '2024-06-01');
+    const periodReceipt = await makeReceipt(oldPlan, '2025-05-01');
+    const excludedReceipt = await makeReceipt(oldPlan, '2026-05-01');
+    const duePlan = await makePlan(old, 2, '2025-07-01');
+    const duePlanFutureReceipt = await makeReceipt(duePlan, '2026-07-01');
+    const makeDelivery = (id: number, number: string, date: string) =>
+      insert(
+        `INSERT INTO delivery_order (delivery_no,contract_id,status,shipped_date,created_at,updated_at) VALUES (?,?,'shipped',?,?,?)`,
+        number,
+        id,
+        date,
+        now,
+        now,
+      );
+    const cohortDelivery = await makeDelivery(first, 'EXPORT-COHORT', '2026-06-01');
+    const periodDelivery = await makeDelivery(old, 'EXPORT-PERIOD', '2025-05-01');
+    const excludedDelivery = await makeDelivery(old, 'EXPORT-OUTSIDE', '2026-05-01');
+    const item = await insert(
+      `INSERT INTO contract_item (contract_id,seq_no,brand_snapshot,model_snapshot,description,quantity,unit_price_cents,amount_cents,created_at,updated_at) VALUES (?,1,'虚构品牌','日期型号','日期测试',1,100,100,?,?)`,
+      first,
+      now,
+      now,
+    );
+    const assetId = await insert(
+      `INSERT INTO asset (source_type,contract_item_id,brand,brand_normalized,model,model_normalized,owner_organization_unit_id,installed_organization_unit_id,delivery_date,created_at,updated_at) VALUES ('our_contract',?,'虚构品牌','虚构品牌','日期型号','日期型号',?,?,'2026-06-01',?,?)`,
+      item,
+      customer,
+      customer,
+      now,
+      now,
+    );
+    const caseId = await insert(
+      `INSERT INTO service_case (case_no,asset_id,type,subject,problem_description,owner_account_id,reported_at,created_at,updated_at) VALUES ('SV250101991',?,'repair','虚构工单','虚构描述',?,'2026-06-01T00:00:00.000Z',?,?)`,
+      assetId,
+      admin.id,
+      now,
+      now,
+    );
+    for (const masked of [true, false]) {
+      const result = await generate(
+        admin.cookie,
+        DATA_EXPORT_GROUPS.map((g) => g.key),
+        masked,
+        range,
+      );
+      expect(result.dateRange).toEqual(range);
+      expect(objectRows(result, '合同').map((r) => r['合同编号'])).toEqual([first, last]);
+      expect(objectRows(result, '合同').map((r) => r['合同单号'])).toEqual([
+        'RD250101991',
+        'RD251231992',
+      ]);
+      expect(objectRows(result, '合同产品').map((r) => r['合同明细编号'])).toContain(item);
+      expect(objectRows(result, '实际回款').map((r) => r['到款编号'])).toEqual([
+        cohortReceipt,
+        periodReceipt,
+      ]);
+      expect(objectRows(result, '回款计划').map((r) => r['回款期次编号'])).toEqual([
+        cohortPlan,
+        oldPlan,
+        duePlan,
+      ]);
+      expect(objectRows(result, '发货单').map((r) => r['发货单编号'])).toEqual([
+        cohortDelivery,
+        periodDelivery,
+      ]);
+      expect(objectRows(result, '设备台账').map((r) => r['设备编号'])).toContain(assetId);
+      expect(objectRows(result, '售后工单').map((r) => r['工单编号'])).toContain(caseId);
+      expect(objectRows(result, '客户机构')).not.toHaveLength(0);
+      expect(objectRows(result, '联系人')).not.toHaveLength(0);
+      expect(objectRows(result, '产品目录')).not.toHaveLength(0);
+      const audit = await env.DB.prepare(
+        "SELECT after_json FROM audit_log WHERE action='data_export.generate' ORDER BY id DESC LIMIT 1",
+      ).first<{ after_json: string }>();
+      expect(JSON.parse(audit!.after_json).dateRange).toEqual(range);
+    }
+    const all = await generate(admin.cookie, ['contracts'], false);
+    expect(all.dateRange).toBeNull();
+    expect(objectRows(all, '合同').map((r) => r['合同编号'])).toEqual(
+      expect.arrayContaining([first, last, old, future, missing]),
+    );
+    const restricted = await generate(reader.cookie, ['contracts'], true, range);
+    expect(sheet(restricted, '合同').columns).not.toContain('合同金额（元）');
+    expect(objectRows(restricted, '合同参与机构').some((r) => r['参与角色'] === 'buyer')).toBe(
+      false,
+    );
+    expect(objectRows(restricted, '合同参与机构').some((r) => r['参与角色'] === 'end_user')).toBe(
+      true,
+    );
+    expect(JSON.stringify(restricted.identitySheets)).not.toContain('只对买方权限可见机构');
+    // These outside-period records must not re-enter through a period-due plan or order.
+    const receipts = await generate(admin.cookie, ['payments'], false, range);
+    for (const id of [excludedReceipt, duePlanFutureReceipt])
+      expect(objectRows(receipts, '实际回款').map((r) => r['到款编号'])).not.toContain(id);
+    const deliveries = await generate(admin.cookie, ['delivery'], false, range);
+    expect(objectRows(deliveries, '发货单').map((r) => r['发货单编号'])).not.toContain(
+      excludedDelivery,
+    );
+  });
+
+  it('filters procurement and inventory dates while retaining cross-period contract procurement', async () => {
+    const range = dataExportDateRangeSchema.parse({
+      startDate: '2025-01-01',
+      endDate: '2025-12-31',
+    });
+    const supplierId = await insert(
+      `INSERT INTO supplier (name,normalized_name,created_at,updated_at) VALUES ('虚构日期供应商','虚构日期供应商',?,?)`,
+      now,
+      now,
+    );
+    const signed = await insert(
+      `INSERT INTO contract (contract_no,title,status,sign_date,amount_cents,owner_account_id,created_by_account_id,created_at,updated_at) VALUES ('RD250101987','采购日期合同','draft','2025-01-01',100,?,?,?,?)`,
+      admin.id,
+      admin.id,
+      now,
+      now,
+    );
+    const orders = [];
+    for (const [i, date] of [
+      '2024-01-01',
+      '2025-01-01',
+      '2026-01-01',
+      '2026-02-01',
+      '2024-02-01',
+    ].entries())
+      orders.push(
+        await insert(
+          `INSERT INTO purchase_order (order_no,supplier_id,owner_account_id,order_date,direct_contract_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
+          `DATE-PO-${i}`,
+          supplierId,
+          admin.id,
+          date,
+          i === 3 ? signed : null,
+          now,
+          now,
+        ),
+      );
+    const periodReceipt = await insert(
+      `INSERT INTO goods_receipt (receipt_no,purchase_order_id,receipt_date,received_by_account_id,created_at,updated_at) VALUES ('DATE-GR-PERIOD',?,'2025-06-01',?,?,?)`,
+      orders[0],
+      admin.id,
+      now,
+      now,
+    );
+    const cohortReceipt = await insert(
+      `INSERT INTO goods_receipt (receipt_no,purchase_order_id,receipt_date,received_by_account_id,created_at,updated_at) VALUES ('DATE-GR-COHORT',?,'2026-06-01',?,?,?)`,
+      orders[3],
+      admin.id,
+      now,
+      now,
+    );
+    await insert(
+      `INSERT INTO delivery_order (delivery_no,contract_id,direct_purchase_order_id,created_at,updated_at) VALUES ('DATE-PO-DELIVERY',?,?,?,?)`,
+      signed,
+      orders[4],
+      now,
+      now,
+    );
+    const productId = (await env.DB.prepare('SELECT id FROM product ORDER BY id LIMIT 1').first<{
+      id: number;
+    }>())!.id;
+    const openings = [];
+    for (const date of ['2024-01-01', '2025-01-01', '2026-01-01'])
+      openings.push(
+        await insert(
+          `INSERT INTO inventory_opening_balance (product_id,inventory_mode,quantity,unit_cost_cents,inbound_date,created_at,updated_at) VALUES (?,'serial',1,0,?,?,?)`,
+          productId,
+          date,
+          now,
+          now,
+        ),
+      );
+    const result = await generate(admin.cookie, ['procurement', 'inventory'], false, range);
+    expect(objectRows(result, '采购单').map((r) => r['采购单编号'])).toEqual([
+      orders[0],
+      orders[1],
+      orders[3],
+      orders[4],
+    ]);
+    expect(objectRows(result, '采购收货').map((r) => r['收货单编号'])).toEqual([
+      periodReceipt,
+      cohortReceipt,
+    ]);
+    expect(objectRows(result, '期初库存').map((r) => r['期初编号'])).toEqual([openings[1]]);
+  });
+
+  it('uses inclusive Beijing calendar days for timestamps and whole overlapping expense months', async () => {
+    const times = [
+      '2024-12-31T15:59:59.999Z',
+      '2024-12-31T16:00:00.000Z',
+      '2025-01-01T15:59:59.999Z',
+      '2025-01-01T16:00:00.000Z',
+    ];
+    const activities = [];
+    for (const time of times)
+      activities.push(
+        await insert(
+          `INSERT INTO activity (type,occurred_at,subject,content,created_by_account_id,created_at,updated_at) VALUES ('note',?,'日期边界','虚构内容',?,?,?)`,
+          time,
+          admin.id,
+          now,
+          now,
+        ),
+      );
+    await insert(
+      `INSERT INTO monthly_operating_expense (expense_month,created_by_account_id,updated_by_account_id,created_at,updated_at) VALUES ('2025-01',?,?,?,?)`,
+      admin.id,
+      admin.id,
+      now,
+      now,
+    );
+    await insert(
+      `INSERT INTO monthly_operating_expense (expense_month,created_by_account_id,updated_by_account_id,created_at,updated_at) VALUES ('2025-02',?,?,?,?)`,
+      admin.id,
+      admin.id,
+      now,
+      now,
+    );
+    const result = await generate(
+      admin.cookie,
+      ['work', 'expenses'],
+      false,
+      dataExportDateRangeSchema.parse({
+        startDate: '2025-01-01',
+        endDate: '2025-01-01',
+      }),
+    );
+    expect(objectRows(result, '跟进记录概况').map((r) => r['跟进编号'])).toEqual(
+      activities.slice(1, 3),
+    );
+    expect(objectRows(result, '经营费用').map((r) => r['费用月份'])).toEqual(['2025-01']);
   });
 });

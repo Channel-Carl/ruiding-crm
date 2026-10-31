@@ -60,7 +60,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:modelValue', val: ProductRow[]): void;
   (e: 'update:assetCount', count: number): void;
-  (e: 'linked'): void;
+  (e: 'linked', contract: ContractDetail): void;
 }>();
 
 const queryClient = useQueryClient();
@@ -158,7 +158,7 @@ async function confirmLinkProduct(product: ProductPublic) {
   if (!contract || !item || linking.value) return;
   linking.value = true;
   try {
-    await linkContractItemProduct(
+    const updated = await linkContractItemProduct(
       contract.id,
       item.contractItemId,
       product.id,
@@ -166,7 +166,7 @@ async function confirmLinkProduct(product: ProductPublic) {
     );
     linkOpen.value = false;
     ElMessage.success('产品已补挂，这一行现在可以锁定现货、登记发货');
-    emit('linked');
+    emit('linked', updated);
   } catch (error) {
     ElMessage.error(formatApiError(error, '补挂产品失败'));
   } finally {
@@ -386,9 +386,13 @@ async function saveSingleAssetSerial(asset: LocalAssetItem) {
       queryClient.invalidateQueries({ queryKey: ['contracts'] }),
     ]);
     if (props.contract?.id) {
-      getDeliveryOptions(props.contract.id).then((opts) => {
-        deliveryOptions.value = opts;
-      }).catch(() => {});
+      getDeliveryOptions(props.contract.id)
+        .then((opts) => {
+          deliveryOptions.value = opts;
+        })
+        .catch((error) => {
+          ElMessage.warning(formatApiError(error, '发货选项刷新失败，请重新进入页面后重试'));
+        });
     }
     ElMessage.success('序列号已保存');
   } catch (error) {
@@ -419,9 +423,6 @@ watch(
   { immediate: true },
 );
 
-defineExpose({
-  refresh: loadExecutionData,
-});
 </script>
 
 <template>

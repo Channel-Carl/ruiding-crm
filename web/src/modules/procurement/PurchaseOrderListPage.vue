@@ -12,8 +12,9 @@ const {
   saveAsSystemDefault: savePoSystem,
   isSavingSystem: isPoSavingSystem,
 } = useListColumns('purchase-order-list', getListDefaultColumns('purchase-order-list'));
-import { ref, computed, onMounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { ref, computed, onMounted, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import {
   listPurchaseOrders,
   createPurchaseOrder,
@@ -41,18 +42,72 @@ import {
   type CurrencyCode,
 } from '@ruiding/shared';
 import { useAuthStore } from '../../stores/auth';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 
 const router = useRouter();
+const route = useRoute();
+const { setQuery } = useListRouteQuery();
 const authStore = useAuthStore();
 
 const loading = ref(false);
+const loaded = ref(false);
 const items = ref<PurchaseOrderListItem[]>([]);
 const total = ref(0);
-const page = ref(1);
-const pageSize = ref(20);
-const searchQuery = ref('');
-const statusFilter = ref('');
-const includeArchived = ref(false);
+const page = ref(Math.max(1, Number(route.query.page) || 1));
+const pageSize = ref(Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
+const searchQuery = ref(String(route.query.q ?? ''));
+const statusFilter = ref(String(route.query.status ?? ''));
+const includeArchived = ref(route.query.includeArchived === '1');
+
+function syncListQuery() {
+  setQuery({
+    q: searchQuery.value.trim() || undefined,
+    status: statusFilter.value || undefined,
+    includeArchived: includeArchived.value ? '1' : undefined,
+    page: page.value > 1 ? page.value : undefined,
+    pageSize: pageSize.value !== 20 ? pageSize.value : undefined,
+  });
+}
+
+function applyFilters() {
+  page.value = 1;
+  syncListQuery();
+  void loadData();
+}
+
+function onPageChange() {
+  syncListQuery();
+  void loadData();
+}
+
+watch(
+  () => route.query,
+  (query) => {
+    const nextQ = String(query.q ?? '');
+    const nextStatus = String(query.status ?? '');
+    const nextArchived = query.includeArchived === '1';
+    const nextPage = Math.max(1, Number(query.page) || 1);
+    const nextPageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
+    if (
+      nextQ === searchQuery.value &&
+      nextStatus === statusFilter.value &&
+      nextArchived === includeArchived.value &&
+      nextPage === page.value &&
+      nextPageSize === pageSize.value
+    ) {
+      return;
+    }
+    searchQuery.value = nextQ;
+    statusFilter.value = nextStatus;
+    includeArchived.value = nextArchived;
+    page.value = nextPage;
+    pageSize.value = nextPageSize;
+    void loadData();
+  },
+);
 
 const showCreateDialog = ref(false);
 const submitting = ref(false);
@@ -114,8 +169,15 @@ async function loadData() {
     ElMessage.error(err.message || '加载采购单失败');
   } finally {
     loading.value = false;
+    loaded.value = true;
   }
 }
+
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => loaded.value && !loading.value,
+  table: listTableRef,
+});
 
 async function handleArchive(row: PurchaseOrderListItem) {
   try {
@@ -275,21 +337,22 @@ onMounted(() => {
     </div>
 
     <!-- 筛选 -->
-    <div class="filter-bar">
+    <div class="filters">
       <el-input
         v-model="searchQuery"
         placeholder="搜索采购单号/供应商"
         clearable
         style="width: 260px"
-        @keyup.enter="loadData"
-        @clear="loadData"
+        @change="applyFilters"
+        @keyup.enter="applyFilters"
+        @clear="applyFilters"
       />
       <el-select
         v-model="statusFilter"
         placeholder="状态筛选"
         clearable
         style="width: 140px"
-        @change="loadData"
+        @change="applyFilters"
       >
         <el-option
           v-for="(label, val) in PURCHASE_ORDER_STATUS_LABELS"
@@ -298,8 +361,8 @@ onMounted(() => {
           :value="val"
         />
       </el-select>
-      <el-checkbox v-model="includeArchived" @change="loadData">含已归档</el-checkbox>
-      <el-button @click="loadData">查询</el-button>
+      <el-checkbox v-model="includeArchived" @change="applyFilters">含已归档</el-checkbox>
+      <el-button @click="applyFilters">查询</el-button>
       <ListColumnSettingPopover
         :all-columns="poColsAll"
         :is-saving-system="isPoSavingSystem"
@@ -310,7 +373,15 @@ onMounted(() => {
     </div>
 
     <!-- 表格 -->
-    <el-table v-loading="loading" :data="items" border stripe style="width: 100%">
+    <el-table
+      ref="listTableRef"
+      v-loading="loading"
+      :data="items"
+      border
+      stripe
+      style="width: 100%"
+      @scroll="onTableScroll"
+    >
       <template v-for="col in poColsDisplay" :key="col.key">
         <el-table-column
           v-if="col.key === 'order_no'"
@@ -380,10 +451,10 @@ onMounted(() => {
                   : '-' }}
               </span>
               <div v-if="row.currency !== 'CNY'" style="font-size: 12px; margin-top: 2px">
-                <span v-if="row.fx_rate && row.fx_rate !== 100_000_000 && row.total_amount_cents !== undefined" style="color: #059669" class="mono">
+                <span v-if="row.fx_rate && row.fx_rate !== 100_000_000 && row.total_amount_cents !== undefined" style="color: var(--rd-success-ink)" class="mono">
                   折合: ¥{{ (Number(convertCurrency(row.total_amount_cents, row.fx_rate)) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
                 </span>
-                <span v-else style="color: #d97706">待到货核算</span>
+                <span v-else style="color: var(--rd-warning-ink)">待到货核算</span>
               </div>
             </div>
           </template>
@@ -480,7 +551,7 @@ onMounted(() => {
         v-model:page-size="pageSize"
         :total="total"
         layout="total, prev, pager, next"
-        @current-change="loadData"
+        @current-change="onPageChange"
       />
     </div>
 
@@ -522,7 +593,7 @@ onMounted(() => {
               placeholder="选填，例如 7.12345678"
               style="width: 200px"
             />
-            <span style="font-size: 12px; color: #6b7280">选填；进口设备可留空，等设备到货后再修改核算</span>
+            <span style="font-size: 12px; color: var(--rd-muted)">选填；进口设备可留空，等设备到货后再修改核算</span>
           </div>
         </el-form-item>
         <el-form-item label="预计交期">
@@ -540,7 +611,7 @@ onMounted(() => {
               placeholder="运费/关税/其他杂费（人民币），入库时按明细货值分摊"
               style="width: 240px"
             />
-            <span style="font-size: 12px; color: #6b7280">选填；入库时系统自动按各行金额比例分摊至单台/单件到岸成本</span>
+            <span style="font-size: 12px; color: var(--rd-muted)">选填；入库时系统自动按各行金额比例分摊至单台/单件到岸成本</span>
           </div>
         </el-form-item>
         <el-form-item label="备注">
@@ -607,29 +678,26 @@ onMounted(() => {
 
 <style scoped>
 .purchase-page {
-  padding: 24px;
+  min-width: 0;
 }
 .header-section {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 20px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .title {
   margin: 0;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
-  color: #1f2937;
+  color: var(--rd-ink);
 }
 .subtitle {
   margin: 4px 0 0;
   font-size: 13px;
-  color: #6b7280;
-}
-.filter-bar {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 16px;
+  color: var(--rd-muted);
 }
 .pagination {
   margin-top: 16px;
@@ -637,7 +705,7 @@ onMounted(() => {
   justify-content: flex-end;
 }
 .link {
-  color: #2563eb;
+  color: var(--rd-accent-strong);
   text-decoration: none;
   font-weight: 500;
 }
@@ -645,7 +713,7 @@ onMounted(() => {
   text-decoration: underline;
 }
 .mono {
-  font-family: monospace;
+  font-family: var(--rd-mono);
 }
 .items-header {
   display: flex;
@@ -653,10 +721,13 @@ onMounted(() => {
   align-items: center;
   margin: 16px 0 8px;
   padding-bottom: 4px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--rd-line);
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .item-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   margin-bottom: 8px;

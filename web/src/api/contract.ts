@@ -86,6 +86,7 @@ export async function listContractReceivables(
   signal?: AbortSignal,
 ) {
   return apiRequest<{
+    buyerExposure: import('@ruiding/shared').BuyerExposure[];
     items: import('@ruiding/shared').ContractReceivablePublic[];
     page: number;
     pageSize: number;
@@ -100,8 +101,10 @@ export async function getContractReceivableSummary(signal?: AbortSignal) {
   );
 }
 
-export async function getContract(id: number) {
-  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}`);
+export const contractDetailQueryKey = (id: number) => ['contracts', 'detail', id] as const;
+
+export async function getContract(id: number, signal?: AbortSignal) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}`, { signal });
 }
 
 export async function getContractCompletionCheck(id: number) {

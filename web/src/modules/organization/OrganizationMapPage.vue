@@ -1305,6 +1305,7 @@ function onCreateOpportunity() {
 }
 
 .customer-tree-panel {
+  box-sizing: border-box;
   flex: none;
   display: flex;
   min-width: 220px;
@@ -1607,6 +1608,8 @@ function onCreateOpportunity() {
 
 /* 手机端层级下钻样式 */
 .org-mobile-drilldown {
+  box-sizing: border-box;
+  min-width: 0;
   width: 100%;
   padding: 12px;
   display: flex;
@@ -1813,5 +1816,8 @@ function onCreateOpportunity() {
   padding: 8px 12px;
   background: var(--rd-paper-raised);
   border-bottom: 1px solid var(--rd-line);
+}
+@media (max-width: 640px) {
+  .form-grid { grid-template-columns: 1fr; }
 }
 </style>

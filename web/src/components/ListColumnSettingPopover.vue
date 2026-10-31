@@ -321,4 +321,27 @@ function handleSaveSystem() {
   display: flex;
   gap: 8px;
 }
+@media (max-width: 767px) {
+  .column-item {
+    display: grid;
+    grid-template-columns: 20px 24px minmax(0, 1fr) 85px;
+  }
+
+  .col-info {
+    grid-column: 3 / -1;
+    min-width: 0;
+  }
+
+  .col-alias {
+    grid-column: 3;
+    width: auto;
+    min-width: 0;
+  }
+
+  .drawer-footer,
+  .footer-right {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
 </style>

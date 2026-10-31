@@ -125,7 +125,7 @@ watch(
 <style scoped>
 .audit-hint,
 .audit-record-meta {
-  color: #4c5870;
+  color: var(--rd-ink-soft);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -139,7 +139,7 @@ watch(
 }
 .audit-record {
   padding: 12px 0;
-  border-bottom: 1px solid #dde3ec;
+  border-bottom: 1px solid var(--rd-line);
   overflow-wrap: anywhere;
 }
 .audit-record:first-child {

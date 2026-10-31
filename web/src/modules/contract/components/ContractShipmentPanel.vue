@@ -724,7 +724,7 @@ onMounted(() => {
 
 .pane-heading__icon {
   display: inline-flex;
-  color: var(--rd-primary);
+  color: var(--rd-accent);
   font-size: 16px;
 }
 
@@ -755,7 +755,7 @@ onMounted(() => {
 
 .mode-tab.active {
   background: #fff;
-  color: var(--rd-primary);
+  color: var(--rd-accent);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
@@ -785,7 +785,7 @@ onMounted(() => {
 
 .pending-banner__content {
   font-weight: 600;
-  color: var(--rd-primary);
+  color: var(--rd-accent);
 }
 
 .pending-banner__ready {
@@ -829,14 +829,14 @@ onMounted(() => {
 }
 
 .quick-carrier-tag:hover {
-  color: var(--rd-primary);
-  border-color: var(--rd-primary);
+  color: var(--rd-accent);
+  border-color: var(--rd-accent);
 }
 
 .quick-carrier-tag.active {
-  background: color-mix(in srgb, var(--rd-primary) 12%, #fff);
-  color: var(--rd-primary);
-  border-color: var(--rd-primary);
+  background: color-mix(in srgb, var(--rd-accent) 12%, #fff);
+  color: var(--rd-accent);
+  border-color: var(--rd-accent);
   font-weight: 500;
 }
 

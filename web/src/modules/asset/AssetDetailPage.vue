@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -20,11 +20,13 @@ import { ASSET_HISTORY_EVENT_LABELS, ASSET_LIFECYCLE_LABELS, labelOf } from '@ru
 import { ApiClientError } from '../../api/client';
 import { formatApiError, parseContentLoadFailure } from '../../lib/api-error';
 import { beijingToday } from '../../lib/beijing-time';
+import { useResponsive } from '../../composables/useResponsive';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import AssetMaintenancePlans from '../../components/AssetMaintenancePlans.vue';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
+const { isMobile } = useResponsive();
 const route = useRoute();
 const router = useRouter();
 const queryClient = useQueryClient();
@@ -63,6 +65,10 @@ const notFound = ref(false);
 const activeTab = ref(route.query.tab === 'maintenance' ? 'maintenance' : 'info');
 const ownerOrgLabel = ref('');
 const installedOrgLabel = ref('');
+const orgLabelsLoading = ref(false);
+const orgLabelsError = ref('');
+let loadGeneration = 0;
+let orgLabelRequest = 0;
 const recordDateOpen = ref(false);
 const recordDateSaving = ref(false);
 const recordDateAction = ref<'delivery' | 'installation' | 'acceptance'>('delivery');
@@ -87,33 +93,60 @@ function todayInShanghai(): string {
   return beijingToday();
 }
 
-async function loadOrgLabel(id: number): Promise<string> {
+async function fetchOrgLabel(id: number): Promise<string> {
+  const org = await getOrg(id);
+  return org.path.join(' / ') || org.name;
+}
+
+async function loadOrgLabels(asset: Awaited<ReturnType<typeof getAsset>>, generation: number) {
+  const ownerId = asset.ownerOrganizationUnitId;
+  const installedId = asset.installedOrganizationUnitId;
+  const request = ++orgLabelRequest;
+  ownerOrgLabel.value = '';
+  installedOrgLabel.value = '';
+  if (!ownerId && !installedId) {
+    orgLabelsLoading.value = false;
+    orgLabelsError.value = '';
+    return;
+  }
+  orgLabelsLoading.value = true;
+  orgLabelsError.value = '';
   try {
-    const org = await getOrg(id);
-    return org.path.join(' / ') || org.name;
-  } catch {
-    return '';
+    const [owner, installed] = await Promise.all([
+      ownerId ? fetchOrgLabel(ownerId) : Promise.resolve(''),
+      installedId && installedId !== ownerId ? fetchOrgLabel(installedId) : Promise.resolve(''),
+    ]);
+    if (request !== orgLabelRequest || generation !== loadGeneration) return;
+    ownerOrgLabel.value = owner;
+    installedOrgLabel.value = installedId === ownerId ? owner : installed;
+  } catch (error) {
+    if (request !== orgLabelRequest || generation !== loadGeneration) return;
+    orgLabelsError.value = formatApiError(error, '无法加载机构名称');
+  } finally {
+    if (request === orgLabelRequest && generation === loadGeneration) {
+      orgLabelsLoading.value = false;
+    }
   }
 }
 
-async function load() {
+async function load(id: number) {
+  const generation = ++loadGeneration;
   loading.value = true;
   notFound.value = false;
   errorMessage.value = '';
   forbiddenEmpty.value = false;
+  detail.value = null;
   ownerOrgLabel.value = '';
   installedOrgLabel.value = '';
+  orgLabelsLoading.value = false;
+  orgLabelsError.value = '';
   try {
-    detail.value = await getAsset(Number(route.params.id));
-    const ownerId = detail.value.ownerOrganizationUnitId;
-    const installedId = detail.value.installedOrganizationUnitId;
-    const [owner, installed] = await Promise.all([
-      ownerId ? loadOrgLabel(ownerId) : Promise.resolve(''),
-      installedId && installedId !== ownerId ? loadOrgLabel(installedId) : Promise.resolve(''),
-    ]);
-    ownerOrgLabel.value = owner;
-    installedOrgLabel.value = installedId === ownerId ? owner : installed;
+    const asset = await getAsset(id);
+    if (generation !== loadGeneration) return;
+    detail.value = asset;
+    void loadOrgLabels(asset, generation);
   } catch (error) {
+    if (generation !== loadGeneration) return;
     if (error instanceof ApiClientError && error.status === 404) notFound.value = true;
     else {
       const failure = parseContentLoadFailure(error, '无法加载设备详情');
@@ -121,25 +154,54 @@ async function load() {
       forbiddenEmpty.value = failure.forbiddenEmpty;
     }
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
 }
 
-onMounted(load);
+watch(
+  () => route.params.id,
+  (value) => {
+    const id = Number(value);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      loadGeneration += 1;
+      loading.value = false;
+      detail.value = null;
+      notFound.value = true;
+      return;
+    }
+    void load(id);
+  },
+  { immediate: true },
+);
 
-function invalidateAssetViews() {
-  return Promise.all([
-    queryClient.invalidateQueries({ queryKey: ['assets'] }),
-    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-  ]);
+function retryOrgLabels() {
+  if (detail.value) void loadOrgLabels(detail.value, loadGeneration);
 }
 
-async function run(action: () => Promise<unknown>, successText: string) {
+function applyUpdatedDetail(updated: Awaited<ReturnType<typeof getAsset>>): boolean {
+  if (detail.value?.id !== updated.id) return false;
+  detail.value = updated;
+  return true;
+}
+
+function invalidateAssetViews() {
+  queryClient.removeQueries({ queryKey: ['assets'] });
+  queryClient.removeQueries({ queryKey: ['dashboard'] });
+}
+
+function refreshAssetViewsInBackground() {
+  invalidateAssetViews();
+}
+
+async function run(
+  action: () => Promise<Awaited<ReturnType<typeof getAsset>>>,
+  successText: string,
+) {
   try {
-    await action();
-    await invalidateAssetViews();
+    const updated = await action();
+    applyUpdatedDetail(updated);
     ElMessage.success(successText);
-    await load();
+    refreshAssetViewsInBackground();
   } catch (error) {
     ElMessage.error(formatApiError(error, '操作失败'));
   }
@@ -159,17 +221,16 @@ async function confirmRecordDate() {
   recordDateSaving.value = true;
   try {
     const input = { date: recordDate.value, rowVersion: detail.value.rowVersion };
-    if (recordDateAction.value === 'delivery') {
-      await recordAssetDelivery(detail.value.id, input);
-    } else if (recordDateAction.value === 'installation') {
-      await recordAssetInstallation(detail.value.id, input);
-    } else {
-      await recordAssetAcceptance(detail.value.id, input);
-    }
+    const updated =
+      recordDateAction.value === 'delivery'
+        ? await recordAssetDelivery(detail.value.id, input)
+        : recordDateAction.value === 'installation'
+          ? await recordAssetInstallation(detail.value.id, input)
+          : await recordAssetAcceptance(detail.value.id, input);
     recordDateOpen.value = false;
-    await invalidateAssetViews();
+    applyUpdatedDetail(updated);
     ElMessage.success(`已${recordDateTitle.value}`);
-    await load();
+    refreshAssetViewsInBackground();
   } catch (error) {
     ElMessage.error(formatApiError(error, '操作失败'));
   } finally {
@@ -213,9 +274,10 @@ async function onArchive() {
       inputPattern: /.+/,
       inputErrorMessage: '必须填写归档原因',
     });
-    detail.value = await archiveAsset(detail.value.id, detail.value.rowVersion, reason);
-    await invalidateAssetViews();
+    const updated = await archiveAsset(detail.value.id, detail.value.rowVersion, reason);
+    applyUpdatedDetail(updated);
     ElMessage.success('已归档');
+    refreshAssetViewsInBackground();
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
       ElMessage.error(formatApiError(error, '归档失败'));
@@ -232,9 +294,10 @@ async function onRestore() {
       inputPattern: /.+/,
       inputErrorMessage: '必须填写恢复原因',
     });
-    detail.value = await restoreAsset(detail.value.id, detail.value.rowVersion, reason);
-    await invalidateAssetViews();
+    const updated = await restoreAsset(detail.value.id, detail.value.rowVersion, reason);
+    applyUpdatedDetail(updated);
     ElMessage.success('已恢复');
+    refreshAssetViewsInBackground();
   } catch (error) {
     if (!(error instanceof Error && error.message === 'cancel')) {
       ElMessage.error(formatApiError(error, '恢复失败'));
@@ -325,28 +388,22 @@ async function confirmTransfer() {
   }
   transferSaving.value = true;
   try {
-    detail.value = await transferAsset(detail.value.id, {
+    const current = detail.value;
+    const updated = await transferAsset(current.id, {
       toOrganizationUnitId: transferOrgId.value,
       ...(transferCustodianContactId.value
         ? { custodianContactId: transferCustodianContactId.value }
         : {}),
       date: transferDate.value,
       note: transferNote.value.trim() || undefined,
-      rowVersion: detail.value.rowVersion,
+      rowVersion: current.rowVersion,
     });
     transferOpen.value = false;
-    await invalidateAssetViews();
-    ownerOrgLabel.value = '';
-    installedOrgLabel.value = '';
-    const ownerId = detail.value.ownerOrganizationUnitId;
-    const installedId = detail.value.installedOrganizationUnitId;
-    const [owner, installed] = await Promise.all([
-      ownerId ? loadOrgLabel(ownerId) : Promise.resolve(''),
-      installedId && installedId !== ownerId ? loadOrgLabel(installedId) : Promise.resolve(''),
-    ]);
-    ownerOrgLabel.value = owner;
-    installedOrgLabel.value = installedId === ownerId ? owner : installed;
+    if (applyUpdatedDetail(updated)) {
+      void loadOrgLabels(updated, loadGeneration);
+    }
     ElMessage.success('设备已调拨');
+    refreshAssetViewsInBackground();
   } catch (error) {
     ElMessage.error(formatApiError(error, '调拨失败'));
   } finally {
@@ -357,7 +414,7 @@ async function confirmTransfer() {
 
 <template>
   <div class="asset-detail-page">
-    <button type="button" class="back-link" @click="router.push('/assets')">
+    <button type="button" class="back-link" @click="router.back()">
       <el-icon><ArrowLeft /></el-icon>
       返回设备台账
     </button>
@@ -368,13 +425,10 @@ async function confirmTransfer() {
       :closable="false"
       show-icon
     />
-    <el-alert
-      v-else-if="errorMessage"
-      :title="errorMessage"
-      type="error"
-      :closable="false"
-      show-icon
-    />
+    <div v-else-if="errorMessage" class="detail-load-error">
+      <el-alert :title="errorMessage" type="error" :closable="false" show-icon />
+      <el-button @click="load(Number(route.params.id))">重新加载</el-button>
+    </div>
     <el-empty v-else-if="forbiddenEmpty" description="暂无" />
     <MotionReveal :content-key="loading ? 'loading' : (detail?.id ?? 'empty')">
       <el-skeleton v-if="loading" :rows="8" animated />
@@ -450,7 +504,19 @@ async function confirmTransfer() {
           </div>
           <div class="summary-card">
             <span class="summary-card__label">产权单位</span>
-            <strong class="summary-card__value text-truncate">{{
+            <strong v-if="orgLabelsLoading" class="summary-card__value text-truncate"
+              >加载中…</strong
+            >
+            <strong
+              v-else-if="orgLabelsError"
+              class="summary-card__value summary-card__error text-truncate"
+            >
+              机构名加载失败
+              <el-button link type="primary" size="small" @click="retryOrgLabels"
+                >重试</el-button
+              >
+            </strong>
+            <strong v-else class="summary-card__value text-truncate">{{
               ownerOrgLabel || '未关联'
             }}</strong>
           </div>
@@ -465,7 +531,7 @@ async function confirmTransfer() {
         <el-card class="detail-card">
           <el-tabs v-model="activeTab">
             <el-tab-pane label="基本信息" name="info">
-              <el-descriptions :column="2" border>
+              <el-descriptions :column="isMobile ? 1 : 2" border>
                 <el-descriptions-item label="序列号">{{
                   detail.serialNo ?? '未填写'
                 }}</el-descriptions-item>
@@ -477,35 +543,55 @@ async function confirmTransfer() {
                 </el-descriptions-item>
                 <el-descriptions-item label="数量">{{ detail.quantity }}</el-descriptions-item>
                 <el-descriptions-item label="产权单位">
-                  <el-button
-                    v-if="detail.ownerOrganizationUnitId"
-                    link
-                    type="primary"
-                    @click="
-                      router.push({
-                        path: '/customer-map',
-                        query: { id: String(detail.ownerOrganizationUnitId) },
-                      })
-                    "
-                  >
-                    {{ ownerOrgLabel || '查看机构' }}
-                  </el-button>
+                  <template v-if="detail.ownerOrganizationUnitId">
+                    <el-button v-if="orgLabelsLoading" link disabled>加载中…</el-button>
+                    <el-button
+                      v-else-if="orgLabelsError"
+                      link
+                      type="danger"
+                      @click="retryOrgLabels"
+                      >机构名加载失败，点击重试</el-button
+                    >
+                    <el-button
+                      v-else
+                      link
+                      type="primary"
+                      @click="
+                        router.push({
+                          path: '/customer-map',
+                          query: { id: String(detail.ownerOrganizationUnitId) },
+                        })
+                      "
+                    >
+                      {{ ownerOrgLabel || '查看机构' }}
+                    </el-button>
+                  </template>
                   <span v-else>未关联</span>
                 </el-descriptions-item>
                 <el-descriptions-item label="安装单位">
-                  <el-button
-                    v-if="detail.installedOrganizationUnitId"
-                    link
-                    type="primary"
-                    @click="
-                      router.push({
-                        path: '/customer-map',
-                        query: { id: String(detail.installedOrganizationUnitId) },
-                      })
-                    "
-                  >
-                    {{ installedOrgLabel || '查看机构' }}
-                  </el-button>
+                  <template v-if="detail.installedOrganizationUnitId">
+                    <el-button v-if="orgLabelsLoading" link disabled>加载中…</el-button>
+                    <el-button
+                      v-else-if="orgLabelsError"
+                      link
+                      type="danger"
+                      @click="retryOrgLabels"
+                      >机构名加载失败，点击重试</el-button
+                    >
+                    <el-button
+                      v-else
+                      link
+                      type="primary"
+                      @click="
+                        router.push({
+                          path: '/customer-map',
+                          query: { id: String(detail.installedOrganizationUnitId) },
+                        })
+                      "
+                    >
+                      {{ installedOrgLabel || '查看机构' }}
+                    </el-button>
+                  </template>
                   <span v-else>未关联</span>
                 </el-descriptions-item>
                 <el-descriptions-item label="交付日期">{{
@@ -526,7 +612,7 @@ async function confirmTransfer() {
                 <el-descriptions-item label="最近服务">{{
                   detail.lastServiceDate ?? '暂无记录'
                 }}</el-descriptions-item>
-                <el-descriptions-item label="备注" :span="2">{{
+                <el-descriptions-item label="备注" :span="isMobile ? 1 : 2">{{
                   detail.remark ?? '未填写'
                 }}</el-descriptions-item>
               </el-descriptions>
@@ -688,8 +774,8 @@ async function confirmTransfer() {
 
 .asset-hero__title-row h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
   color: var(--rd-ink);
 }
@@ -739,6 +825,15 @@ async function confirmTransfer() {
   font-size: 20px;
   font-weight: 700;
   color: var(--rd-ink);
+}
+
+.summary-card__error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--rd-danger-ink);
 }
 
 .mono-num {

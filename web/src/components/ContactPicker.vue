@@ -12,11 +12,13 @@ const props = withDefaults(
     modelValue: number | null;
     label: string;
     organizationUnitId?: number | null;
+    allowGlobal?: boolean;
     disabled?: boolean;
     placeholder?: string;
   }>(),
   {
     organizationUnitId: null,
+    allowGlobal: false,
     disabled: false,
     placeholder: '搜索联系人姓名（可空）',
   },
@@ -51,15 +53,15 @@ async function fetchSuggestions(
   query: string,
   callback: (items: ContactSuggestion[]) => void,
 ) {
-  if (!props.organizationUnitId) {
+  if (!props.organizationUnitId && !props.allowGlobal) {
     callback([]);
     return;
   }
   try {
     const data = await listContacts({
       q: query.trim() || undefined,
-      organizationUnitId: String(props.organizationUnitId),
-      includeDescendants: 'true',
+      organizationUnitId: props.organizationUnitId ? String(props.organizationUnitId) : undefined,
+      includeDescendants: props.organizationUnitId ? 'true' : undefined,
       pageSize: '20',
     });
     callback(
@@ -97,8 +99,8 @@ function onClear() {
   <el-autocomplete
     v-model="inputLabel"
     :fetch-suggestions="fetchSuggestions"
-    :placeholder="organizationUnitId ? placeholder : '请先选择所属机构'"
-    :disabled="disabled || !organizationUnitId"
+    :placeholder="organizationUnitId || allowGlobal ? placeholder : '请先选择所属机构'"
+    :disabled="disabled || (!organizationUnitId && !allowGlobal)"
     clearable
     style="width: 100%"
     @input="onInput"

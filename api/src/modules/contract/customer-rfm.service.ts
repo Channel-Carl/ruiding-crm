@@ -1,5 +1,6 @@
 import {
   RFM_SEGMENTS,
+  addMonthsToBusinessDate,
   isBusinessDate,
   type CustomerRfmQuery,
   type CustomerRfmReport,
@@ -23,7 +24,7 @@ export class CustomerRfmService {
     this.repo = new CustomerRfmRepository(db);
   }
 
-  async get(query: CustomerRfmQuery): Promise<CustomerRfmReport> {
+  async get(query: CustomerRfmQuery, canReadBuyer = false): Promise<CustomerRfmReport> {
     const [contracts, organizations] = await Promise.all([
       this.repo.contracts(query.partyRole, query.endDate),
       this.repo.organizations(),
@@ -85,9 +86,16 @@ export class CustomerRfmService {
           frequency: 0,
           monetaryCents: 0,
           segment: 'no_period_orders',
+          lifetimeMonetaryCents: 0,
+          clues: [],
+          annualDeclinePercent: null,
         };
         customers.set(id, customer);
       }
+      customer.lifetimeMonetaryCents = addCents(
+        customer.lifetimeMonetaryCents,
+        contract.amount_cents,
+      );
       // 查询按签约日倒序，首次记录即截至截止日的最近成交。
       if (inPeriod) {
         customer.frequency++;
@@ -98,6 +106,55 @@ export class CustomerRfmService {
       if (customer.frequency > 0)
         customer.segment =
           `${customer.recencyDays <= query.recentDays ? 1 : 0}${customer.frequency >= query.frequentCount ? 1 : 0}${customer.monetaryCents >= query.highAmountCents ? 1 : 0}` as RfmSegment;
+    }
+    // 集中度仍按历史累计金额；高价值线索只复用 RFM 的 M 高额分层。
+    const ranked = [...customers.values()].sort(
+      (a, b) => b.lifetimeMonetaryCents - a.lifetimeMonetaryCents || a.customerId - b.customerId,
+    );
+    const lifetimeTotal = ranked.reduce((sum, row) => addCents(sum, row.lifetimeMonetaryCents), 0);
+    const highValueCustomers = new Set(
+      ranked.filter((row) => row.segment.endsWith('1')).map((row) => row.customerId),
+    );
+    for (const row of ranked) {
+      if (highValueCustomers.has(row.customerId) && row.recencyDays > query.silentDays)
+        row.clues.push('高价值客户静默');
+    }
+    const topCustomerCount = Math.ceil(ranked.length * 0.2);
+    const topSales = ranked
+      .slice(0, topCustomerCount)
+      .reduce((sum, row) => addCents(sum, row.lifetimeMonetaryCents), 0);
+    // 比较固定完整月份，当前未结束月仅用于 RFM 累计展示。
+    const nextMonth = addMonthsToBusinessDate(`${query.endDate.slice(0, 7)}-01`, 1);
+    const endIsMonthEnd =
+      Date.parse(`${query.endDate}T00:00:00Z`) + 86400000 === Date.parse(`${nextMonth}T00:00:00Z`);
+    const annualEndExclusive = endIsMonthEnd ? nextMonth : `${query.endDate.slice(0, 7)}-01`;
+    const annualStart = addMonthsToBusinessDate(annualEndExclusive, -12);
+    const priorStart = addMonthsToBusinessDate(annualEndExclusive, -24);
+    const annualComparisonReady =
+      coverage.firstSignDate !== null &&
+      coverage.firstSignDate <= priorStart &&
+      coverage.missingRoleContractCount === 0 &&
+      coverage.ambiguousRoleContractCount === 0;
+    if (annualComparisonReady) {
+      const annual = new Map<number, [number, number]>();
+      for (const fact of contracts) {
+        if (
+          fact.organization_unit_id === null ||
+          fact.sign_date < priorStart ||
+          fact.sign_date >= annualEndExclusive
+        )
+          continue;
+        const amounts = annual.get(fact.organization_unit_id) ?? [0, 0];
+        const index = fact.sign_date >= annualStart ? 1 : 0;
+        amounts[index] = addCents(amounts[index], fact.amount_cents);
+        annual.set(fact.organization_unit_id, amounts);
+      }
+      for (const row of ranked) {
+        const amounts = annual.get(row.customerId);
+        if (!amounts || amounts[0] <= 0) continue;
+        row.annualDeclinePercent = ((amounts[0] - amounts[1]) / amounts[0]) * 100;
+        if (row.annualDeclinePercent > query.declinePercent) row.clues.push('采购金额骤降');
+      }
     }
     const keyword = query.q.toLocaleLowerCase();
     const searched = [...customers.values()].filter((customer) =>
@@ -169,9 +226,22 @@ export class CustomerRfmService {
       startDate: query.startDate,
       endDate: query.endDate,
       thresholds: {
+        silentDays: query.silentDays,
+        declinePercent: query.declinePercent,
         recentDays: query.recentDays,
         frequentCount: query.frequentCount,
         highAmountCents: query.highAmountCents,
+      },
+      concentration: {
+        topCustomerCount,
+        salesSharePercent: lifetimeTotal > 0 ? (topSales / lifetimeTotal) * 100 : null,
+      },
+      clueCoverage: {
+        annualComparisonReady,
+        annualStart,
+        annualEnd: new Date(Date.parse(`${annualEndExclusive}T00:00:00Z`) - 86400000)
+          .toISOString()
+          .slice(0, 10),
       },
       coverage,
       segments,

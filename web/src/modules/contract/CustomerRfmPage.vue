@@ -10,6 +10,7 @@ import {
   Document,
   Money,
   OfficeBuilding,
+  QuestionFilled,
   Refresh,
   Setting,
   User,
@@ -29,6 +30,7 @@ import {
 import { getCustomerRfm, getCustomerRfmDetails } from '@/api/customer-rfm';
 import { useAuthStore } from '@/stores/auth';
 import { money } from '@/utils/format';
+import { downloadExportFile } from '@/lib/data-export-workbook';
 
 interface SegmentMeta {
   key: RfmSegment;
@@ -223,6 +225,7 @@ const selectedSegments = ref<Set<RfmSegment>>(new Set());
 const isLeftCollapsed = ref(false);
 
 const platformThresholds = computed<RfmThresholds>(() => ({
+  ...DEFAULT_RFM_THRESHOLDS,
   recentDays: DEFAULT_RFM_THRESHOLDS.recentDays,
   frequentCount: DEFAULT_RFM_THRESHOLDS.frequentCount,
   highAmountCents: DEFAULT_RFM_THRESHOLDS.highAmountCents,
@@ -245,6 +248,8 @@ function loadThresholds(): RfmThresholds {
 }
 const thresholds = ref<RfmThresholds>(loadThresholds());
 const draft = reactive({
+  silentDays: thresholds.value.silentDays,
+  declinePercent: thresholds.value.declinePercent,
   recentDays: thresholds.value.recentDays,
   frequentCount: thresholds.value.frequentCount,
   highAmountYuan: thresholds.value.highAmountCents / 100,
@@ -252,6 +257,8 @@ const draft = reactive({
 
 function openSettings() {
   Object.assign(draft, {
+    silentDays: thresholds.value.silentDays,
+    declinePercent: thresholds.value.declinePercent,
     recentDays: thresholds.value.recentDays,
     frequentCount: thresholds.value.frequentCount,
     highAmountYuan: thresholds.value.highAmountCents / 100,
@@ -268,6 +275,8 @@ function resetSettings() {
   personalOverride.value = false;
   thresholds.value = { ...platformThresholds.value };
   Object.assign(draft, {
+    silentDays: platformThresholds.value.silentDays,
+    declinePercent: platformThresholds.value.declinePercent,
     recentDays: platformThresholds.value.recentDays,
     frequentCount: platformThresholds.value.frequentCount,
     highAmountYuan: platformThresholds.value.highAmountCents / 100,
@@ -276,6 +285,8 @@ function resetSettings() {
 
 function saveSettings() {
   const parsed = rfmThresholdsSchema.safeParse({
+    silentDays: draft.silentDays,
+    declinePercent: draft.declinePercent,
     recentDays: draft.recentDays,
     frequentCount: draft.frequentCount,
     highAmountCents: Math.round(draft.highAmountYuan * 100),
@@ -346,6 +357,49 @@ const analysis = useQuery({
   retry: false,
 });
 const report = computed(() => analysis.data.value);
+
+function exportCsv() {
+  if (!canRead.value || !report.value || analysis.isFetching.value || analysis.isError.value)
+    return;
+  // 使用服务端返回的完整筛选集合，导出不受当前页限制。
+  const cell = (value: string | number) => {
+    let text = String(value);
+    if (/^[=+@\-\t\r]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const rows = [
+    [
+      '客户名',
+      '机构路径',
+      '视角',
+      'R(天)',
+      'F(份)',
+      'M(元)',
+      '历史累计贡献(元)',
+      'RFM分层',
+      '命中线索',
+      '最近签约日期',
+    ],
+    ...report.value.points.map((row) => [
+      row.name,
+      row.organizationPath,
+      report.value!.partyRole === 'buyer' ? '买方' : '最终用户',
+      row.recencyDays,
+      row.frequency,
+      (row.monetaryCents / 100).toFixed(2),
+      (row.lifetimeMonetaryCents / 100).toFixed(2),
+      RFM_SEGMENTS.find((segment) => segment.key === row.segment)!.label,
+      row.clues.join('；'),
+      row.lastSignDate,
+    ]),
+  ];
+  downloadExportFile(
+    new Blob(['\uFEFF' + rows.map((row) => row.map(cell).join(',')).join('\r\n')], {
+      type: 'text/csv;charset=utf-8',
+    }),
+    `客户RFM_${report.value.endDate}.csv`,
+  );
+}
 
 const customer = ref<RfmCustomer | null>(null);
 const detailPage = ref(1);
@@ -567,19 +621,52 @@ function getParentOrgName(path: string): string {
 
 const roleLabel = computed(() => (partyRole.value === 'end_user' ? '最终用户' : '买方'));
 const errorText = (error: unknown) => (error instanceof Error ? error.message : '读取失败，请重试');
+
+function getClueTagClass(clue: string): string {
+  if (clue.includes('静默')) return 'clue-silent';
+  if (clue.includes('下降') || clue.includes('骤降')) return 'clue-decline';
+  return 'clue-default';
+}
 </script>
 
 <template>
   <section class="rfm-page">
     <!-- Top Header -->
     <header class="rfm-header-panel">
-      <div class="header-text">
-        <h1 class="page-title">RFM 客户分析</h1>
-        <p class="page-subtitle">
-          从最近的成交、成交频次、购买金额三个维度，识别客户价值，支持分群查看与精准运营。
-        </p>
+      <div class="header-main">
+        <div class="brand-avatar-badge">
+          <el-icon><Money /></el-icon>
+        </div>
+        <div class="header-text">
+          <h1 class="page-title">RFM 客户分析</h1>
+          <p class="page-subtitle">
+            从最近成交、频次与购买金额三维识别客户价值，结合经营异动线索，支持精准运营与分群施策。
+          </p>
+        </div>
       </div>
-      <div class="header-controls">
+      <div class="header-actions">
+        <el-button
+          :disabled="!canRead || !report || analysis.isFetching.value || analysis.isError.value"
+          class="btn-export"
+          @click="exportCsv"
+        >
+          导出 CSV
+        </el-button>
+        <el-button :icon="Setting" class="btn-setting" @click="openSettings">阈值设置</el-button>
+        <el-button
+          :icon="Refresh"
+          class="btn-refresh"
+          :loading="analysis.isFetching.value"
+          @click="analysis.refetch()"
+        >
+          刷新
+        </el-button>
+      </div>
+    </header>
+
+    <!-- Toolbar: 过滤与检索条 -->
+    <section class="rfm-toolbar-bar" aria-label="RFM 分析筛选">
+      <div class="toolbar-left">
         <el-radio-group v-model="partyRole" class="role-group" aria-label="客户归属视角">
           <el-radio-button value="end_user">最终用户</el-radio-button>
           <el-radio-button value="buyer" :disabled="!canReadBuyer">买方</el-radio-button>
@@ -606,17 +693,13 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
           @keyup.enter="applySearch"
           @clear="applySearch"
         />
-        <el-button :icon="Setting" class="btn-setting" @click="openSettings">阈值设置</el-button>
-        <el-button
-          :icon="Refresh"
-          class="btn-refresh"
-          :loading="analysis.isFetching.value"
-          @click="analysis.refetch()"
-        >
-          刷新
-        </el-button>
       </div>
-    </header>
+      <div class="toolbar-right">
+        <span class="threshold-pill-summary" title="点击调整当前阈值" @click="openSettings">
+          近期 ≤ {{ thresholds.recentDays }}天 · 高频 ≥ {{ thresholds.frequentCount }}份 · 高额 ≥ ¥{{ money(thresholds.highAmountCents) }}
+        </span>
+      </div>
+    </section>
 
     <el-alert
       v-if="!canRead"
@@ -626,6 +709,14 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
     />
 
     <template v-else>
+      <el-alert
+        v-if="report && analysis.isError.value"
+        type="error"
+        :closable="false"
+        :title="errorText(analysis.error.value)"
+      >
+        <el-button @click="analysis.refetch()">重新加载</el-button>
+      </el-alert>
       <!-- Loading State -->
       <div v-if="analysis.isPending.value && !report" class="loading-surface" aria-busy="true">
         <el-skeleton :rows="9" animated />
@@ -638,50 +729,121 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
       </div>
 
       <template v-else-if="report">
-        <!-- Top Metrics Cards -->
-        <div class="metrics-row">
-          <div class="metric-card">
-            <div class="metric-icon-box user">
-              <el-icon><User /></el-icon>
+        <!-- 概览看板 Bento Grid -->
+        <div class="rfm-summary-bento" aria-label="RFM 概览分析">
+          <!-- 1. 观察期购买金额（主核心指标卡） -->
+          <div class="bento-metric-card hero-metric">
+            <div class="metric-top">
+              <span class="metric-label">观察期购买金额</span>
+              <span class="metric-chip primary">成交总额</span>
             </div>
-            <div class="metric-info">
-              <div class="metric-label">当前筛选客户</div>
-              <div class="metric-value">
-                {{ report.summary.customerCount }} <span class="unit">家</span>
-              </div>
+            <div class="metric-value amount">
+              <span class="currency">¥</span> {{ money(report.summary.monetaryCents) }}
             </div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-icon-box office">
-              <el-icon><OfficeBuilding /></el-icon>
-            </div>
-            <div class="metric-info">
-              <div class="metric-label">近期成交客户</div>
-              <div class="metric-value">
-                {{ report.summary.recentCustomerCount }} <span class="unit">家</span>
-              </div>
+            <div class="metric-footnote">
+              共覆盖 {{ report.summary.contractCount }} 份已录入有效签约合同
             </div>
           </div>
-          <div class="metric-card">
-            <div class="metric-icon-box contract">
-              <el-icon><Document /></el-icon>
-            </div>
-            <div class="metric-info">
-              <div class="metric-label">观察期成交合同</div>
-              <div class="metric-value">
-                {{ report.summary.contractCount }} <span class="unit">份</span>
+
+          <!-- 2. 观察期成交合同 -->
+          <div class="bento-metric-card">
+            <div class="metric-top">
+              <span class="metric-label">观察期成交合同</span>
+              <div class="metric-icon-box contract">
+                <el-icon><Document /></el-icon>
               </div>
+            </div>
+            <div class="metric-value">
+              {{ report.summary.contractCount }} <span class="unit">份</span>
+            </div>
+            <div class="metric-footnote">
+              笔均合同额约 {{ report.summary.contractCount ? money(Math.round(report.summary.monetaryCents / report.summary.contractCount)) : '0' }} 元
             </div>
           </div>
-          <div class="metric-card">
-            <div class="metric-icon-box amount">
-              <el-icon><Money /></el-icon>
-            </div>
-            <div class="metric-info">
-              <div class="metric-label">观察期购买金额</div>
-              <div class="metric-value amount">
-                <span class="currency">¥</span> {{ money(report.summary.monetaryCents) }}
+
+          <!-- 3. 当前筛选客户 -->
+          <div class="bento-metric-card">
+            <div class="metric-top">
+              <span class="metric-label">当前筛选客户</span>
+              <div class="metric-icon-box user">
+                <el-icon><User /></el-icon>
               </div>
+            </div>
+            <div class="metric-value">
+              {{ report.summary.customerCount }} <span class="unit">家</span>
+            </div>
+            <div class="metric-footnote">
+              总客户池共计 {{ totalScopeCustomers }} 家
+            </div>
+          </div>
+
+          <!-- 4. 近期成交客户 -->
+          <div class="bento-metric-card">
+            <div class="metric-top">
+              <span class="metric-label">近期成交客户</span>
+              <div class="metric-icon-box office">
+                <el-icon><OfficeBuilding /></el-icon>
+              </div>
+            </div>
+            <div class="metric-value">
+              {{ report.summary.recentCustomerCount }} <span class="unit">家</span>
+            </div>
+            <div class="metric-footnote">
+              最近 {{ thresholds.recentDays }} 天活跃率 {{ report.summary.customerCount ? ((report.summary.recentCustomerCount / report.summary.customerCount) * 100).toFixed(0) : '0' }}%
+            </div>
+          </div>
+
+          <!-- 5. 客户集中度看板 -->
+          <div class="bento-metric-card concentration-card">
+            <div class="metric-top">
+              <div class="title-with-tip">
+                <span class="metric-label">客户集中度 · 截至截止日历史累计贡献（不随搜索变化）</span>
+                <el-tooltip
+                  content="客户按 RFM 分层；静默与重点跟进线索中的高额客户，沿用当前观察期的 M 金额阈值。"
+                  placement="top"
+                >
+                  <el-icon class="info-help-icon"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <span class="metric-chip accent">Pareto</span>
+            </div>
+            <div class="concentration-headline">
+              Top 20% 客户（{{ report.concentration.topCustomerCount }} 家）贡献了
+              <span class="highlight-stat">
+                {{
+                  report.concentration.salesSharePercent === null
+                    ? '待核实'
+                    : report.concentration.salesSharePercent.toFixed(1) + '%'
+                }}
+              </span>
+              销售额
+            </div>
+            <!-- 微进度条展示集中度对比 -->
+            <div class="concentration-progress-wrap">
+              <div class="progress-track" title="销售额集中度">
+                <div
+                  class="progress-fill"
+                  :style="{ width: `${Math.min(100, Math.max(0, report.concentration.salesSharePercent ?? 0))}%` }"
+                />
+                <div class="pareto-line" style="left: 80%" title="经典 80% 基准线" />
+              </div>
+              <span class="pareto-text">二八法则 80% 基线</span>
+            </div>
+            <div class="concentration-sub-notice">
+              <span
+                v-if="!report.clueCoverage.annualComparisonReady"
+                class="coverage-badge warning"
+                title="需覆盖完整两年历史，且客户归属明确"
+              >
+                <span class="badge-dot" />采购金额同比线索暂未启用：需覆盖完整两年历史，且客户归属明确。
+              </span>
+              <span
+                v-else
+                class="coverage-badge success"
+                :title="`同比比较最近完整 12 个月：${report.clueCoverage.annualStart} 至 ${report.clueCoverage.annualEnd}，与上年同期比较；当前未结束月不参与同比。`"
+              >
+                <span class="badge-dot" />同比已启用：{{ report.clueCoverage.annualStart }} 至 {{ report.clueCoverage.annualEnd }}
+              </span>
             </div>
           </div>
         </div>
@@ -1140,6 +1302,22 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
                 {{ getParentOrgName(row.organizationPath) }}
               </template>
             </el-table-column>
+            <el-table-column label="线索提示" min-width="210">
+              <template #default="{ row }">
+                <div v-if="row.clues.length" class="clue-tag-group">
+                  <span
+                    v-for="clue in row.clues"
+                    :key="clue"
+                    class="clue-badge"
+                    :class="getClueTagClass(clue)"
+                  >
+                    <span class="clue-indicator" />
+                    {{ clue }}
+                  </span>
+                </div>
+                <span v-else class="clue-empty-dash">—</span>
+              </template>
+            </el-table-column>
             <el-table-column prop="lastSignDate" label="最近成交日" width="130" sortable="custom" />
             <el-table-column
               prop="recencyDays"
@@ -1192,41 +1370,89 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
     <el-dialog
       v-model="settingsOpen"
       title="RFM 阈值设置"
-      width="520px"
+      width="min(820px, 94vw)"
       class="rfm-settings-dialog"
     >
       <p class="settings-desc">
-        手动调整客户分群边界。保存后应用于当前分析，并保留在本浏览器的当前账号下。
+        调整客户分群与跟进提醒的标准。保存后立即应用于当前分析，并保留在本浏览器的当前账号下。
       </p>
-      <el-form label-position="top">
-        <el-form-item label="近期成交：距最近成交不超过多少天">
-          <el-input-number
-            v-model="draft.recentDays"
-            :min="1"
-            :max="36500"
-            :precision="0"
-            aria-label="近期成交天数"
-          />
-        </el-form-item>
-        <el-form-item label="高频成交：观察期至少多少份合同">
-          <el-input-number
-            v-model="draft.frequentCount"
-            :min="1"
-            :max="1000000"
-            :precision="0"
-            aria-label="高频成交合同数"
-          />
-        </el-form-item>
-        <el-form-item label="高额成交：观察期购买金额至少多少元">
-          <el-input-number
-            v-model="draft.highAmountYuan"
-            :min="0.01"
-            :max="100000000000"
-            :precision="2"
-            :step="10000"
-            aria-label="高额成交金额"
-          />
-        </el-form-item>
+      <el-form label-position="top" class="rfm-settings-form">
+        <!-- 左列：基础分界 -->
+        <div class="settings-group-card">
+          <div class="group-card-header">
+            <div class="header-left-title">
+              <span class="group-badge primary">基础划分</span>
+              <span class="group-title">RFM 价值分群界限</span>
+            </div>
+          </div>
+          <p class="group-desc-text">定义哪些客户算“大客户”、“常客”或“近期活跃”</p>
+
+          <el-form-item label="近单界限：最近成交在多少天以内？">
+            <el-input-number
+              v-model="draft.recentDays"
+              :min="1"
+              :max="36500"
+              :precision="0"
+              aria-label="近期成交天数"
+            />
+            <div class="item-sub-hint">不超过此天数的计入“近期”，超过则为“长期”</div>
+          </el-form-item>
+
+          <el-form-item label="高频界限：至少签过多少份合同？">
+            <el-input-number
+              v-model="draft.frequentCount"
+              :min="1"
+              :max="1000000"
+              :precision="0"
+              aria-label="高频成交合同数"
+            />
+            <div class="item-sub-hint">观察期内签约合同数达标即认定为“高频”</div>
+          </el-form-item>
+
+          <el-form-item label="大额界限：购买金额至少达到多少元？">
+            <el-input-number
+              v-model="draft.highAmountYuan"
+              :min="0.01"
+              :max="100000000000"
+              :precision="2"
+              :step="10000"
+              aria-label="高额成交金额"
+            />
+            <div class="item-sub-hint">观察期成交金额达到此界限即认定为“高额”大客户</div>
+          </el-form-item>
+        </div>
+
+        <!-- 右列：异动与异常线索 -->
+        <div class="settings-group-card">
+          <div class="group-card-header">
+            <div class="header-left-title">
+              <span class="group-badge warning">主动提醒</span>
+              <span class="group-title">重点跟进与异动线索</span>
+            </div>
+          </div>
+          <p class="group-desc-text">大客户太久没下单、采购骤降或有新动向时主动提醒</p>
+
+          <el-form-item label="大客户沉睡：多久没成交提醒我主动拜访？">
+            <el-input-number
+              v-model="draft.silentDays"
+              :min="1"
+              :max="36500"
+              :precision="0"
+              aria-label="静默天数"
+            />
+            <div class="item-sub-hint">高额客户超出此天数无新单，提示“高价值客户静默”</div>
+          </el-form-item>
+
+          <el-form-item label="采购断崖报警：近一年金额同比下降超过多少？">
+            <el-input-number
+              v-model="draft.declinePercent"
+              :min="0"
+              :max="100"
+              aria-label="采购金额下降比例"
+            />
+            <div class="item-sub-hint">近 12 个月采购额与上年同期相比跌幅达标即提示“采购金额骤降”</div>
+          </el-form-item>
+        </div>
       </el-form>
 
       <!-- Data Coverage & Audit Section inside Dialog -->
@@ -1304,10 +1530,11 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 <style scoped>
 .rfm-page {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  color: #172033;
+  color: var(--rd-ink);
 }
 
 /* Header Panel */
@@ -1317,115 +1544,244 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 16px;
+  padding: 4px 0 2px;
+}
+
+.header-main {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-avatar-badge {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
+  color: var(--rd-ink-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
 }
 
 .page-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: #0f172a;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--rd-ink);
+  letter-spacing: -0.01em;
 }
 
 .page-subtitle {
   margin: 4px 0 0;
   font-size: 13px;
-  color: #64748b;
+  color: var(--rd-muted);
+  line-height: 1.4;
 }
 
-.header-controls {
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-export {
+  font-weight: 500;
+}
+
+/* Toolbar Bar */
+.rfm-toolbar-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+  box-shadow: none;
+  flex-wrap: wrap;
+}
+
+.toolbar-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  flex: 1;
 }
 
 .role-group :deep(.el-radio-button__inner) {
   padding: 8px 16px;
+  font-weight: 500;
 }
 
 .date-picker {
-  width: 240px;
+  width: 250px;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .search-input {
-  width: 190px;
+  width: 210px;
 }
 
-/* Metrics Row */
-.metrics-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-}
-
-.metric-card {
+.toolbar-right {
   display: flex;
   align-items: center;
-  gap: 14px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  padding: 16px 18px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.threshold-pill-summary {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  background: var(--rd-void);
+  border: 1px solid var(--rd-line);
+  border-radius: 16px;
+  font-size: 12px;
+  color: var(--rd-ink-soft);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.threshold-pill-summary:hover {
+  background: var(--rd-line);
+  color: var(--rd-ink);
+  border-color: #cbd5e1;
+}
+
+/* Summary Bento Grid */
+.rfm-summary-bento {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.35fr);
+  gap: 0;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  overflow: hidden;
+}
+
+@media (max-width: 1400px) {
+  .rfm-summary-bento {
+    grid-template-columns: repeat(5, minmax(190px, 1fr));
+    overflow-x: auto;
+  }
+}
+
+@media (max-width: 900px) {
+  .rfm-summary-bento {
+    display: flex;
+    overflow-x: auto;
+  }
+  .bento-metric-card {
+    flex: 0 0 210px;
+  }
+}
+
+.bento-metric-card {
+  position: relative;
+  background: var(--rd-paper-raised);
+  min-width: 0;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  border-radius: 0;
+  padding: 14px 16px;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+
+}
+
+.bento-metric-card:last-child {
+  border-right: 0;
+}
+
+.bento-metric-card.hero-metric {
+  background: var(--rd-paper-raised);
+}
+
+.metric-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.metric-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--rd-muted);
+  line-height: 1.3;
+}
+
+.metric-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 10px;
+}
+
+.metric-chip.primary {
+  background: #eff6ff;
+  color: var(--rd-accent);
+}
+
+.metric-chip.accent {
+  background: #fef3c7;
+  color: #b45309;
 }
 
 .metric-icon-box {
-  width: 44px;
-  height: 44px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 22px;
+  font-size: 17px;
   flex-shrink: 0;
 }
 
 .metric-icon-box.user {
   background: #eff6ff;
-  color: #2563eb;
+  color: var(--rd-accent);
 }
 
 .metric-icon-box.office {
-  background: #eff6ff;
-  color: #2563eb;
+  background: #f0fdf4;
+  color: #16a34a;
 }
 
 .metric-icon-box.contract {
-  background: #eff6ff;
-  color: #2563eb;
-}
-
-.metric-icon-box.amount {
-  background: #eff6ff;
-  color: #2563eb;
-}
-
-.metric-info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.metric-label {
-  font-size: 13px;
-  color: #64748b;
+  background: #faf5ff;
+  color: #9333ea;
 }
 
 .metric-value {
   font-size: 22px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
   line-height: 1.1;
+  font-family: var(--rd-mono), monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-value.amount {
-  font-size: 20px;
+  font-size: 22px;
+  color: #1e3a8a;
 }
 
 .metric-value .unit {
   font-size: 13px;
   font-weight: 400;
-  color: #64748b;
+  color: var(--rd-muted);
+  font-family: var(--el-font-family);
   margin-left: 2px;
 }
 
@@ -1433,6 +1789,119 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   font-size: 16px;
   font-weight: 600;
   margin-right: 2px;
+}
+
+.metric-footnote {
+  font-size: 11.5px;
+  color: var(--rd-muted);
+  line-height: 1.3;
+}
+
+/* Concentration Card */
+.concentration-card {
+  background: var(--rd-paper-raised);
+}
+
+.title-with-tip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.info-help-icon {
+  font-size: 14px;
+  color: var(--rd-muted);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.info-help-icon:hover {
+  color: #6366f1;
+}
+
+.concentration-headline {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1e1b4b;
+  line-height: 1.4;
+}
+
+.highlight-stat {
+  color: #7c3aed;
+  font-size: 18px;
+  font-weight: 800;
+  font-family: var(--rd-mono), monospace;
+  font-variant-numeric: tabular-nums;
+  margin: 0 2px;
+}
+
+.concentration-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.progress-track {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  background: #ede9fe;
+  border-radius: 3px;
+  overflow: visible;
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #818cf8 0%, #6366f1 100%);
+  border-radius: 3px;
+  transition: width 0.4s ease;
+}
+
+.pareto-line {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: #f59e0b;
+  border-radius: 1px;
+}
+
+.pareto-text {
+  font-size: 10px;
+  color: #6b7280;
+  white-space: nowrap;
+}
+
+.concentration-sub-notice {
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.coverage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.coverage-badge.warning {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.coverage-badge.success {
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.badge-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 /* 3-Column Dashboard Main */
@@ -1447,8 +1916,8 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   width: 310px;
   box-sizing: border-box;
   flex-shrink: 0;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
   border-radius: 8px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   position: relative;
@@ -1482,7 +1951,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .card-title {
   font-size: 14px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .card-head-btns {
@@ -1495,7 +1964,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   background: transparent;
   border: none;
   cursor: pointer;
-  color: #94a3b8;
+  color: var(--rd-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1506,13 +1975,13 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .icon-action-btn:hover {
-  color: #1e293b;
-  background: #f1f5f9;
+  color: var(--rd-ink);
+  background: var(--rd-void);
 }
 
 .period-tabs {
   display: flex;
-  background: #f1f5f9;
+  background: var(--rd-void);
   padding: 3px;
   border-radius: 6px;
   gap: 3px;
@@ -1525,7 +1994,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   border-radius: 4px;
   padding: 6px 4px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--rd-muted);
   font-weight: 500;
   cursor: pointer;
   transition: all 0.15s;
@@ -1533,8 +2002,8 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .period-tab-btn.active {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--rd-accent-strong);
+  color: var(--rd-paper-raised);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(37, 99, 235, 0.2);
 }
@@ -1553,7 +2022,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   align-items: center;
   padding: 10px 0 20px;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--rd-muted);
   width: 14px;
 }
 
@@ -1561,7 +2030,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   writing-mode: vertical-lr;
   letter-spacing: 2px;
   font-size: 11px;
-  color: #64748b;
+  color: var(--rd-muted);
 }
 
 .axis-tag {
@@ -1621,7 +2090,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   border-color: #bfdbfe;
 }
 .quadrant-card.blue .q-name {
-  color: #1d4ed8;
+  color: var(--rd-accent-strong);
 }
 
 .quadrant-card.green {
@@ -1633,7 +2102,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .quadrant-card.selected {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--rd-accent-strong);
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
 }
 
@@ -1645,18 +2114,18 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .q-count {
   font-size: 16px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .q-count small {
   font-size: 11px;
   font-weight: 400;
-  color: #64748b;
+  color: var(--rd-muted);
 }
 
 .q-pct {
   font-size: 11px;
-  color: #64748b;
+  color: var(--rd-muted);
 }
 
 .matrix-x-axis {
@@ -1664,7 +2133,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   justify-content: space-between;
   align-items: center;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--rd-muted);
   padding: 0 8px;
 }
 
@@ -1681,18 +2150,18 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: #f8fafc;
+  background: var(--rd-surface-subtle);
   cursor: pointer;
   transition: all 0.15s;
 }
 
 .supplemental-segment:hover {
-  background: #f1f5f9;
+  background: var(--rd-void);
 }
 
 .supplemental-segment.selected {
-  outline: 2px solid #2563eb;
-  border-color: #2563eb;
+  outline: 2px solid var(--rd-accent-strong);
+  border-color: var(--rd-accent-strong);
 }
 
 .supp-info {
@@ -1703,12 +2172,12 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .supp-title {
   font-size: 12px;
   font-weight: 600;
-  color: #334155;
+  color: var(--rd-ink-soft);
 }
 
 .supp-desc {
   font-size: 10px;
-  color: #94a3b8;
+  color: var(--rd-muted);
 }
 
 .supp-data {
@@ -1718,18 +2187,18 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .supp-count {
   font-size: 13px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .supp-pct {
   display: block;
   font-size: 10px;
-  color: #64748b;
+  color: var(--rd-muted);
 }
 
 /* Donut Section */
 .donut-section {
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--rd-void);
   padding-top: 10px;
   display: flex;
   flex-direction: column;
@@ -1739,7 +2208,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .donut-title {
   font-size: 13px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .donut-content {
@@ -1775,12 +2244,12 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .center-count {
   font-size: 14px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .center-label {
   font-size: 10px;
-  color: #64748b;
+  color: var(--rd-muted);
   margin-top: 2px;
 }
 
@@ -1802,7 +2271,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .legend-row:hover {
-  background: #f8fafc;
+  background: var(--rd-surface-subtle);
 }
 
 .legend-row.active {
@@ -1819,19 +2288,19 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .legend-label {
-  color: #334155;
+  color: var(--rd-ink-soft);
   margin-right: 4px;
 }
 
 .legend-count {
-  color: #0f172a;
+  color: var(--rd-ink);
   margin-left: auto;
   margin-right: 2px;
   font-weight: 600;
 }
 
 .legend-pct {
-  color: #94a3b8;
+  color: var(--rd-muted);
   font-size: 10px;
 }
 
@@ -1846,14 +2315,14 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   gap: 12px;
   cursor: pointer;
   height: 100%;
-  background: #f8fafc;
-  color: #64748b;
+  background: var(--rd-surface-subtle);
+  color: var(--rd-muted);
   transition: all 0.2s;
 }
 
 .collapsed-bar:hover {
   background: #eff6ff;
-  color: #2563eb;
+  color: var(--rd-accent-strong);
 }
 
 .vertical-title {
@@ -1872,8 +2341,8 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .chart-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
   border-radius: 8px;
   padding: 16px 18px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
@@ -1899,7 +2368,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   margin: 0;
   font-size: 15px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .chart-legend-box {
@@ -1907,7 +2376,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   align-items: center;
   gap: 14px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--rd-muted);
 }
 
 .legend-chip {
@@ -1928,12 +2397,12 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .legend-circle.blue {
-  background: #2563eb;
+  background: var(--rd-accent-strong);
 }
 
 .chart-subtitle {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--rd-muted);
   text-align: right;
 }
 
@@ -1951,7 +2420,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .axis-line {
-  stroke: #e2e8f0;
+  stroke: var(--rd-line);
   stroke-width: 1.5;
 }
 
@@ -1963,20 +2432,20 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 .axis-tick {
   font-size: 11px;
-  fill: #94a3b8;
+  fill: var(--rd-muted);
 }
 
 .axis-label-text {
   font-size: 11px;
-  fill: #64748b;
+  fill: var(--rd-muted);
 }
 
 .bubble-dot {
   cursor: pointer;
   transition: all 0.2s;
-  fill: #2563eb;
+  fill: var(--rd-accent-strong);
   fill-opacity: 0.65;
-  stroke: #ffffff;
+  stroke: var(--rd-paper-raised);
   stroke-width: 1.5;
 }
 
@@ -1986,22 +2455,22 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .bubble-dot.is-selected {
-  fill: #1d4ed8;
+  fill: var(--rd-accent-strong);
   fill-opacity: 0.9;
-  stroke: #ffffff;
+  stroke: var(--rd-paper-raised);
   stroke-width: 2;
 }
 
 .bubble-dot.is-dimmed {
   fill: #9ca3af;
   fill-opacity: 0.35;
-  stroke: #e2e8f0;
+  stroke: var(--rd-line);
   stroke-width: 1;
 }
 
 .threshold-caption-box {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--rd-muted);
   margin-top: 6px;
 }
 
@@ -2015,8 +2484,8 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .strategy-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
   border-radius: 8px;
   padding: 16px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
@@ -2051,7 +2520,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .icon-puzzle {
   width: 12px;
   height: 12px;
-  background: #2563eb;
+  background: var(--rd-accent-strong);
   mask: radial-gradient(circle at center, transparent 3px, black 3.5px);
   border-radius: 2px;
 }
@@ -2060,12 +2529,12 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   margin: 0;
   font-size: 15px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .strategy-tag {
   background: #eff6ff;
-  color: #2563eb;
+  color: var(--rd-accent-strong);
   font-size: 10px;
   font-weight: 600;
   padding: 2px 6px;
@@ -2076,7 +2545,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   background: transparent;
   border: none;
   cursor: pointer;
-  color: #94a3b8;
+  color: var(--rd-muted);
   padding: 4px;
   border-radius: 4px;
   display: flex;
@@ -2085,14 +2554,14 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .close-strategy-btn:hover {
-  color: #1e293b;
-  background: #f1f5f9;
+  color: var(--rd-ink);
+  background: var(--rd-void);
 }
 
 .strategy-desc {
   margin: 0;
   font-size: 12px;
-  color: #64748b;
+  color: var(--rd-muted);
   line-height: 1.5;
 }
 
@@ -2100,7 +2569,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
-  background: #f8fafc;
+  background: var(--rd-surface-subtle);
   padding: 10px;
   border-radius: 6px;
 }
@@ -2113,7 +2582,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 .stat-mini-label {
   font-size: 11px;
-  color: #64748b;
+  color: var(--rd-muted);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2122,13 +2591,13 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .stat-mini-val {
   font-size: 15px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .stat-mini-val small {
   font-size: 11px;
   font-weight: 400;
-  color: #64748b;
+  color: var(--rd-muted);
   margin-left: 2px;
 }
 
@@ -2145,7 +2614,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .section-title {
   font-size: 13px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2162,12 +2631,12 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: #475569;
+  color: var(--rd-ink-soft);
   line-height: 1.45;
 }
 
 .top-cust-section {
-  border-top: 1px solid #f1f5f9;
+  border-top: 1px solid var(--rd-void);
   padding-top: 10px;
   flex: 1;
 }
@@ -2181,7 +2650,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .section-title-text {
   font-size: 13px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .view-all-customers-btn {
@@ -2189,16 +2658,16 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   font-weight: 500;
   padding: 0;
   height: auto;
-  color: #2563eb;
+  color: var(--rd-accent-strong);
 }
 
 .view-all-customers-btn:hover {
-  color: #1d4ed8;
+  color: var(--rd-accent-strong);
 }
 
 .top-empty {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--rd-muted);
   padding: 12px 0;
   text-align: center;
 }
@@ -2214,7 +2683,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   display: grid;
   grid-template-columns: 1fr 85px 85px;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--rd-muted);
   padding-bottom: 2px;
 }
 
@@ -2222,7 +2691,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   display: grid;
   grid-template-columns: 1fr 85px 85px;
   font-size: 11px;
-  color: #334155;
+  color: var(--rd-ink-soft);
   padding: 4px 0;
   cursor: pointer;
   border-radius: 4px;
@@ -2230,7 +2699,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .top5-row:hover {
-  background: #f1f5f9;
+  background: var(--rd-void);
 }
 
 .col-name {
@@ -2241,26 +2710,26 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .link-text {
-  color: #2563eb;
+  color: var(--rd-accent-strong);
 }
 
 .col-date {
-  color: #64748b;
+  color: var(--rd-muted);
 }
 
 .col-amt {
   text-align: right;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 /* Bottom Table Card */
 .rfm-table-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
   border-radius: 8px;
   padding: 16px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -2270,10 +2739,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 }
 
 .rfm-table-card.is-highlighted {
-  border-color: #93c5fd;
-  box-shadow:
-    0 0 0 3px rgba(37, 99, 235, 0.25),
-    0 4px 12px rgba(37, 99, 235, 0.1);
+  border-color: var(--rd-accent);
 }
 
 .table-card-head {
@@ -2292,15 +2758,16 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   margin: 0;
   font-size: 15px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--rd-ink);
 }
 
 .table-count-badge {
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--rd-void);
+  color: var(--rd-ink-soft);
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 12px;
+  font-weight: 500;
 }
 
 .cust-link-btn {
@@ -2309,7 +2776,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   padding: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #2563eb;
+  color: var(--rd-accent);
   cursor: pointer;
   text-align: left;
 }
@@ -2320,13 +2787,62 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 .cust-path {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--rd-muted);
   margin-top: 2px;
+}
+
+/* Clue Tags in Table */
+.clue-tag-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.clue-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.clue-badge.clue-silent {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+.clue-badge.clue-decline {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.clue-badge.clue-default {
+  background: var(--rd-surface-subtle);
+  color: var(--rd-ink-soft);
+  border: 1px solid var(--rd-line);
+}
+
+.clue-indicator {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.clue-empty-dash {
+  color: #cbd5e1;
 }
 
 .segment-tag-text {
   font-size: 12px;
-  color: #334155;
+  color: var(--rd-ink-soft);
+  font-weight: 500;
 }
 
 .table-pagination-row {
@@ -2335,20 +2851,120 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
   margin-top: 8px;
 }
 
+/* Settings Form Two-Column Grid */
+.rfm-settings-dialog :deep(.el-dialog__body) {
+  padding: 10px 20px 16px;
+}
+
+.rfm-settings-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: stretch;
+}
+
+@media (max-width: 700px) {
+  .rfm-settings-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+.settings-group-card {
+  background: var(--rd-surface-subtle);
+  min-width: 0;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  border-radius: 0;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.group-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0;
+}
+
+.header-left-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-desc-text {
+  font-size: 11.5px;
+  color: var(--rd-muted);
+  margin: -6px 0 2px;
+  line-height: 1.4;
+}
+
+.item-sub-hint {
+  font-size: 11px;
+  color: var(--rd-muted);
+  margin-top: 4px;
+  line-height: 1.35;
+}
+
+.group-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.group-badge.warning {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.group-badge.primary {
+  background: #eff6ff;
+  color: var(--rd-accent-strong);
+}
+
+.group-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--rd-ink);
+}
+
+.settings-group-card :deep(.el-form-item) {
+  margin-bottom: 12px;
+}
+
+.settings-group-card :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
+}
+
+.settings-group-card :deep(.el-form-item__label) {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--rd-ink);
+  line-height: 1.4;
+  margin-bottom: 4px;
+}
+
+.settings-group-card :deep(.el-input-number) {
+  width: 100%;
+}
+
 /* Dialog Audit Box */
 .dialog-audit-box {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
   border-radius: 6px;
   padding: 12px;
   margin-top: 14px;
   font-size: 12px;
-  color: #475569;
+  color: var(--rd-ink-soft);
 }
 
 .audit-title {
   font-weight: 700;
-  color: #1e293b;
+  color: var(--rd-ink);
   margin-bottom: 4px;
 }
 
@@ -2360,12 +2976,14 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 .settings-desc,
 .settings-hint {
   font-size: 12px;
-  color: #64748b;
+  color: var(--rd-muted);
   margin: 0 0 12px;
 }
 
 .settings-footer {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
 }
 
@@ -2375,7 +2993,63 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 .drawer-scope {
   font-size: 12px;
-  color: #64748b;
+  color: var(--rd-muted);
   margin-bottom: 12px;
+}
+@media (max-width: 1200px) {
+  .dashboard-main {
+    flex-direction: column;
+  }
+  .col-segments:not(.collapsed),
+  .col-strategy,
+  .segments-card {
+    width: 100%;
+    min-width: 0;
+  }
+  .col-segments.collapsed {
+    width: 100%;
+    height: 44px;
+  }
+  .collapsed-bar {
+    padding: 8px 12px;
+    flex-direction: row;
+  }
+  .vertical-title {
+    writing-mode: horizontal-tb;
+    letter-spacing: normal;
+  }
+}
+
+@media (max-width: 700px) {
+  .header-actions,
+  .table-card-head,
+  .table-title-group {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .toolbar-left,
+  .toolbar-right {
+    flex: 1 1 100%;
+  }
+  .toolbar-left,
+  .toolbar-right,
+  .search-input,
+  .date-picker {
+    width: 100%;
+    min-width: 0;
+  }
+  .settings-footer .spacer {
+    display: none;
+  }
+  .settings-footer > span {
+    width: 100%;
+    text-align: left;
+  }
+  .settings-footer > .el-button {
+    margin-left: 0;
+  }
+  .page-title {
+    overflow-wrap: anywhere;
+  }
 }
 </style>

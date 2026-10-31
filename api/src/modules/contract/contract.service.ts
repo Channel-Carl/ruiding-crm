@@ -1,3 +1,5 @@
+import { ReceivableAnalysisRepository } from '../../db/repositories/receivable-analysis.repository';
+import { deriveStatus } from '../../db/repositories/payment.repository';
 import { CONTRACT_ITEM_REMAINING_QTY_SQL } from '../../lib/delivery-sql';
 import { opportunityStoredSnapshot } from '../../db/transaction/opportunity-audit';
 import { contractChildAudit } from '../../db/transaction/contract-audit';
@@ -403,6 +405,10 @@ export class ContractService {
   }
 
   async listReceivables(input: {
+    nowIso?: string;
+    includeClues?: boolean;
+    planOverdueDays?: number;
+    deliveredUnpaidDays?: number;
     q?: string;
     outstandingOnly?: boolean;
     orderByOutstanding?: boolean;
@@ -416,16 +422,39 @@ export class ContractService {
       q: input.q ? escapeLike(input.q.trim()) : undefined,
     });
     const partyNames = input.includeBuyer ? await repo.partyNames(rows.map((row) => row.id)) : null;
+    const analysis = new ReceivableAnalysisRepository(this.db);
+    const facts = input.includeClues ? await analysis.facts(rows.map(row => row.id)) : null;
+    const today = shanghaiToday(input.nowIso ?? new Date().toISOString());
+    const buyerExposure = input.includeClues && input.includeBuyer ? await analysis.buyerExposure() : [];
     return {
-      items: rows.map((row) => ({
-        ...toPublicContract(row),
-        buyerName: partyNames?.buyerNames.get(row.id) ?? null,
-        receivedTotalCents: row.received_cents,
-        outstandingCents: Math.max(0, contractReceivableTargetCents(row) - row.received_cents),
-      })),
-      page: input.page,
-      pageSize: input.pageSize,
-      total,
+      items: rows.map((row) => {
+        const outstandingCents = Math.max(0, contractReceivableTargetCents(row) - row.received_cents);
+        const overdueInstallments = (facts?.installments ?? []).filter(i => i.contract_id === row.id).flatMap(i => {
+          const state = deriveStatus({ cancelledAt: i.cancelled_at, dueDate: i.due_date,
+            amountCents: i.amount_cents, receivedCents: i.received, todayShanghai: today });
+          return state.overdueDays > 0 && state.outstandingCents > 0 ? [{
+            seqNo: i.seq_no, name: i.name, dueDate: i.due_date,
+            outstandingCents: state.outstandingCents, overdueDays: state.overdueDays,
+          }] : [];
+        });
+        const receiptDate = facts?.deliveries.find(d => d.contract_id === row.id)?.receipt_date ?? null;
+        const deliveredUnpaidDays = outstandingCents > 0 && receiptDate
+          ? Math.max(0, Math.round((Date.parse(today) - Date.parse(receiptDate)) / 86400000)) : 0;
+        const overdueDays = Math.max(0, ...overdueInstallments.map(i => i.overdueDays));
+        return {
+          ...toPublicContract(row), buyerName: partyNames?.buyerNames.get(row.id) ?? null,
+          receivedTotalCents: row.received_cents, outstandingCents,
+          clues: input.includeClues ? {
+            overdueInstallments, overdueDays,
+            overdueCents: overdueInstallments.reduce((sum,i) => sum+i.outstandingCents,0),
+            receiptDate, deliveredUnpaidDays,
+            planOverdue: overdueDays >= (input.planOverdueDays ?? 1),
+            deliveredUnpaid: deliveredUnpaidDays > (input.deliveredUnpaidDays ?? 60),
+          } : null,
+        };
+      }),
+      buyerExposure,
+      page: input.page, pageSize: input.pageSize, total,
     };
   }
 

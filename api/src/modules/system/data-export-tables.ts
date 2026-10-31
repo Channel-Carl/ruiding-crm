@@ -325,6 +325,7 @@ export const EXPORT_TABLES: ExportTable[] = [
     name: '合同',
     fields: {
       id: '合同编号',
+      contract_no: '合同单号',
       status: '状态',
       sign_date: '签署日期',
       effective_date: '生效日期',
@@ -628,6 +629,7 @@ export const EXPORT_TABLES: ExportTable[] = [
     name: '售后工单',
     fields: {
       id: '工单编号',
+      legacy_contract_no: '历史合同号/备注',
       asset_id: '主设备编号',
       related_case_id: '关联工单编号',
       reported_by_contact_id: '报修联系人代号',
@@ -650,6 +652,7 @@ export const EXPORT_TABLES: ExportTable[] = [
       case_no: '工单单号',
       subject: '工单主题',
       problem_description: '故障描述',
+      legacy_contract_no: '历史合同号/备注',
       asset_id: '主设备编号',
       related_case_id: '关联工单编号',
       reported_by_contact_id: '报修联系人编号',

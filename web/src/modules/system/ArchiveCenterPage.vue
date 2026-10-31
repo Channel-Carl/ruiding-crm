@@ -195,7 +195,8 @@ watch([type, q, page, pageSize], load);
 }
 .archive-center-page__head h1 {
   margin: 0;
-  font-size: 24px;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 .archive-center-page__head p {

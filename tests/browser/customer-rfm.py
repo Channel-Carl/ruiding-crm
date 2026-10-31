@@ -18,7 +18,7 @@ LABELS = {
 async def run():
     state = dict(error=False, empty=False, delay=False, buyer=True, amount=True, denied=False, reads=[])
     errors = []
-    output = os.environ.get('RFM_ARTIFACT_DIR', r'C:\Users\dev\.codex\visualizations\2026\10\21\01a15c36-9931-7842-b69b-f167cc31dae6')
+    output = os.environ.get('RFM_ARTIFACT_DIR', r'D:\RD业务\CRM系统\.context\anomaly-rfm')
     os.makedirs(output, exist_ok=True)
 
     async def api(route):
@@ -30,6 +30,10 @@ async def run():
                         permissions=[] if state['denied'] else [dict(module='contract', canView=True, canEdit=False, canArchive=False)],
                         contractFieldPermissions=dict(canViewAmount=state['amount'], canViewActualAmount=False,
                                                       canViewBuyer=state['buyer'], canViewPaymentStatus=False))
+        elif parsed.path == '/api/v1/contracts':
+            data = dict(items=[], total=0, page=1, pageSize=20)
+        elif parsed.path == '/api/v1/system/releases/pending':
+            data = dict(items=[], total=0, page=1, pageSize=20)
         elif parsed.path == '/api/v1/notifications/unread-count':
             data = dict(count=0)
         elif parsed.path == '/api/v1/customer-rfm/details':
@@ -51,7 +55,9 @@ async def run():
                 name = f'演示·采购商{index + 1}' if params['partyRole'] == 'buyer' else f'演示·实验室{index + 1}'
                 points.append(dict(customerId=index + 1, name=name, organizationPath=f'演示·大学 / {name}',
                                    lastSignDate=(date.fromisoformat(params['endDate']) - timedelta(days=r)).isoformat(),
-                                   recencyDays=r, frequency=f, monetaryCents=m, segment=key))
+                                   recencyDays=r, frequency=f, monetaryCents=m, segment=key,
+                                   lifetimeMonetaryCents=m,
+                                   clues=["高价值客户静默"] if index == 0 else [], annualDeclinePercent=None))
             if state['empty']:
                 points = []
             searched = [point for point in points if params.get('q', '') in point['organizationPath']]
@@ -60,11 +66,13 @@ async def run():
             page = int(params['page'])
             data = dict(partyRole=params['partyRole'], startDate=params['startDate'], endDate=params['endDate'],
                         thresholds=dict(recentDays=recent, frequentCount=frequent, highAmountCents=high),
+                        concentration=dict(topCustomerCount=6, salesSharePercent=40.2),
+                        clueCoverage=dict(annualComparisonReady=False, annualStart="2025-10-01", annualEnd="2026-09-30"),
                         summary=dict(customerCount=len(selected), recentCustomerCount=sum(point['recencyDays'] <= recent for point in selected),
                                      contractCount=sum(point['frequency'] for point in selected), monetaryCents=sum(point['monetaryCents'] for point in selected)),
                         coverage=dict(firstSignDate='2025-05-28', historicalContractCount=68, missingRoleContractCount=1,
                                       ambiguousRoleContractCount=1, excludedPeriodAmountCents=200000),
-                        segments=segments, points=selected, items=selected[(page-1)*20:page*20], total=len(selected), page=page, pageSize=20)
+                        segments=segments, allPoints=searched, points=selected, items=selected[(page-1)*20:page*20], total=len(selected), page=page, pageSize=20)
         else:
             raise AssertionError(f'未预期 API: {parsed.path}')
         await route.fulfill(json=dict(data=data, requestId='rfm-test'))
@@ -80,6 +88,17 @@ async def run():
         await expect(page.get_by_role('heading', name='RFM 客户分析')).to_be_visible()
         await expect(page.locator('.rfm-bubble-svg circle.bubble-dot')).to_have_count(26)
         await expect(page.locator('.rfm-table .el-table__body-wrapper tbody tr')).to_have_count(20)
+        await expect(page.get_by_text('高价值客户静默', exact=True)).to_be_visible()
+        await expect(page.get_by_role('columnheader', name='ABC', exact=True)).to_have_count(0)
+        await expect(page.get_by_text('Top 20% 客户', exact=False)).to_contain_text('40.2%')
+        async with page.expect_download() as download_info:
+            await page.get_by_role('button', name='导出 CSV', exact=True).click()
+        download = await download_info.value
+        exported = await download.path()
+        from pathlib import Path
+        csv_text = Path(exported).read_text(encoding='utf-8-sig')
+        assert '"ABC"' not in csv_text and '"RFM分层"' in csv_text and '高价值客户静默' in csv_text
+        assert len(csv_text.splitlines()) == 27
         await page.screenshot(path=os.path.join(output, 'rfm-desktop.png'), full_page=True)
         await page.locator('label.el-radio-button').filter(has_text='买方').click()
         await expect(page.get_by_role('button', name='演示·采购商1', exact=True)).to_be_visible()
@@ -87,19 +106,23 @@ async def run():
         await page.get_by_role('button', name='阈值设置', exact=True).click()
         settings = page.get_by_role('dialog', name='RFM 阈值设置')
         await expect(settings).to_be_visible()
+        await settings.get_by_role('spinbutton', name='静默天数').fill('320')
+        await settings.get_by_role('spinbutton', name='采购金额下降比例').fill('60')
         await settings.get_by_role('spinbutton', name='近期成交天数').fill('30')
         await settings.get_by_role('spinbutton', name='高频成交合同数').fill('3')
         await settings.get_by_role('spinbutton', name='高额成交金额').fill('200000')
         await settings.screenshot(path=os.path.join(output, 'rfm-threshold-settings.png'), animations='disabled')
         await settings.get_by_role('button', name='应用并保存').click()
         await expect(page.locator('.threshold-caption-box')).to_contain_text('30 天')
+        assert state['reads'][-1]['silentDays'] == '320'
+        assert state['reads'][-1]['declinePercent'] == '60'
         assert state['reads'][-1]['frequentCount'] == '3'
         assert state['reads'][-1]['highAmountCents'] == '20000000'
         await page.reload()
         await page.wait_for_load_state('networkidle')
         await expect(page.locator('.threshold-caption-box')).to_contain_text('30 天')
         await page.get_by_role('button', name='阈值设置', exact=True).click()
-        await settings.get_by_role('button', name='恢复默认').click()
+        await settings.get_by_role('button', name='清除个人覆盖，跟随平台').click()
         await settings.get_by_role('button', name='应用并保存').click()
         await expect(page.locator('.threshold-caption-box')).to_contain_text('180 天')
         await page.locator('.el-pager .number').filter(has_text='2').click()
@@ -121,7 +144,8 @@ async def run():
         state['empty'] = False
         state['delay'] = True
         await page.locator('label.el-radio-button').filter(has_text='买方').click()
-        await expect(page.locator('.loading-surface')).to_be_visible()
+        await expect(page.locator('.btn-refresh.is-loading')).to_be_visible()
+        await expect(page.get_by_role('button', name='导出 CSV', exact=True)).to_be_disabled()
         await page.wait_for_load_state('networkidle')
         state['delay'] = False
         state['buyer'] = False
@@ -133,7 +157,7 @@ async def run():
         await page.wait_for_load_state('networkidle')
         await expect(page.get_by_text('查看 RFM 需要合同查看及合同金额查看权限', exact=True)).to_be_visible()
         assert not errors, errors
-        print(json.dumps(dict(result='PASS', checks=['role-switch', 'threshold-save', 'reload-persistence', 'reset-defaults', 'pagination', 'contract-details', 'search', 'error-retry', 'empty', 'loading', 'buyer-permission', 'amount-permission'], apiReads=len(state['reads'])), ensure_ascii=False))
+        print(json.dumps(dict(result='PASS', checks=['abc-clues', 'concentration', 'full-csv-export', 'role-switch', 'threshold-save', 'reload-persistence', 'reset-defaults', 'pagination', 'contract-details', 'search', 'error-retry', 'empty', 'loading', 'buyer-permission', 'amount-permission'], apiReads=len(state['reads'])), ensure_ascii=False))
         await browser.close()
 
 

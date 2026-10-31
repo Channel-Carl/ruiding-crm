@@ -15,6 +15,8 @@ export interface ServiceCaseAssetOption {
   serialNo: string | null;
   contractId: number | null;
   contractNo: string | null;
+  customerOrganizationUnitId: number;
+  customerName: string;
   buyerName: string | null;
   endUserName: string | null;
 }
@@ -115,10 +117,13 @@ export async function listServiceActions(serviceCaseId: number) {
 }
 
 export async function createServiceAction(serviceCaseId: number, input: Record<string, unknown>) {
-  return apiRequest<{ items: ServiceActionPublic[] }>(`/api/v1/service-cases/${serviceCaseId}/actions`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
+  return apiRequest<{ items: ServiceActionPublic[] }>(
+    `/api/v1/service-cases/${serviceCaseId}/actions`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 export async function voidServiceAction(actionId: number, rowVersion: number, reason: string) {

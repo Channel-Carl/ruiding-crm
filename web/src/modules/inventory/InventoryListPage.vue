@@ -37,6 +37,10 @@ import {
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import BatchGroupDetails from './components/BatchGroupDetails.vue';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 
 const authStore = useAuthStore();
 const { isMobile } = useResponsive();
@@ -72,6 +76,7 @@ const expandedBatchProducts = ref<number[]>([]);
 const batchTotal = ref(0);
 
 const loading = ref(false);
+const loaded = ref(false);
 const errorMessage = ref('');
 
 interface SerialItemGroup {
@@ -191,9 +196,18 @@ async function loadData() {
     if (request !== loadRequest) return;
     errorMessage.value = err.message || '加载库存数据失败';
   } finally {
-    if (request === loadRequest) loading.value = false;
+    if (request === loadRequest) {
+      loading.value = false;
+      loaded.value = true;
+    }
   }
 }
+
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => loaded.value && !loading.value,
+  table: listTableRef,
+});
 
 watch(
   () => [route.query, activeTab.value],
@@ -374,11 +388,13 @@ async function onVerifyBatch(id: number) {
         <!-- Serial Items Table: 按品牌 + 型号聚合，展开后逐台看序列号 -->
         <el-table
           v-else-if="activeTab === 'serial'"
+          ref="listTableRef"
           v-loading="loading"
           :data="serialGroups"
           row-key="key"
           style="width: 100%"
           empty-text="暂无实物库存设备"
+          @scroll="onTableScroll"
         >
           <el-table-column type="expand">
             <template #default="{ row }">
@@ -398,16 +414,16 @@ async function onVerifyBatch(id: number) {
                   </el-table-column>
                   <el-table-column v-if="canViewCost" label="进货成本" width="110" align="right">
                     <template #default="{ row: item }">
-                      <span v-if="item.inboundCostCents !== undefined" class="mono" style="color: #0284c7; font-weight: 600">
+                      <span v-if="item.inboundCostCents !== undefined" class="mono" style="color: var(--rd-ink); font-weight: 600">
                         ¥{{ (item.inboundCostCents / 100).toFixed(2) }}
                       </span>
-                      <span v-else class="mono" style="color: #909399">-</span>
+                      <span v-else class="mono" style="color: var(--rd-muted)">-</span>
                     </template>
                   </el-table-column>
                   <el-table-column label="归属与保管" min-width="150">
                     <template #default="{ row: item }">
                       <div>{{ labelOf(INVENTORY_OWNERSHIP_LABELS, item.ownership) }}</div>
-                      <small style="color: #606266">{{
+                      <small style="color: var(--rd-ink-soft)">{{
                         labelOf(INVENTORY_CUSTODY_STATUS_LABELS, item.custodyStatus)
                       }}</small>
                     </template>
@@ -465,7 +481,7 @@ async function onVerifyBatch(id: number) {
                         已绑定设备 #{{ item.activeAssetId }}
                         <span v-if="item.activeAssetCustomerName">({{ item.activeAssetCustomerName }})</span>
                       </el-link>
-                      <span v-else style="color: #909399">在库未绑定</span>
+                      <span v-else style="color: var(--rd-muted)">在库未绑定</span>
                     </template>
                   </el-table-column>
                   <el-table-column label="操作" width="90">
@@ -488,7 +504,7 @@ async function onVerifyBatch(id: number) {
             >
               <template #default="{ row }">
                 <div><strong>{{ row.brand }}</strong></div>
-                <small style="color: #909399">{{ row.model }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
+                <small style="color: var(--rd-muted)">{{ row.model }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
               </template>
             </el-table-column>
             <el-table-column
@@ -514,7 +530,7 @@ async function onVerifyBatch(id: number) {
               align="right"
             >
               <template #default="{ row }">
-                <span :style="{ color: row.sellableCount > 0 ? '#67C23A' : '#909399' }">{{ row.sellableCount }}</span>
+                <span :style="{ color: row.sellableCount > 0 ? 'var(--rd-success-ink)' : 'var(--rd-muted)' }">{{ row.sellableCount }}</span>
               </template>
             </el-table-column>
             <el-table-column
@@ -524,7 +540,7 @@ async function onVerifyBatch(id: number) {
               align="right"
             >
               <template #default="{ row }">
-                <span :style="{ color: row.allocatedCount > 0 ? '#E6A23C' : '#909399' }">{{ row.allocatedCount }}</span>
+                <span :style="{ color: row.allocatedCount > 0 ? 'var(--rd-warning-ink)' : 'var(--rd-muted)' }">{{ row.allocatedCount }}</span>
               </template>
             </el-table-column>
             <el-table-column
@@ -534,7 +550,7 @@ async function onVerifyBatch(id: number) {
               align="right"
             >
               <template #default="{ row }">
-                <span style="color: #909399">{{ row.otherCount }}</span>
+                <span style="color: var(--rd-muted)">{{ row.otherCount }}</span>
               </template>
             </el-table-column>
           </template>
@@ -544,6 +560,7 @@ async function onVerifyBatch(id: number) {
         <!-- Products expand to batch rows; each batch expands to its contract allocations. -->
         <el-table
           v-else
+          ref="listTableRef"
           v-loading="loading"
           class="batch-table"
           :data="batchGroups"
@@ -552,6 +569,7 @@ async function onVerifyBatch(id: number) {
           style="width: 100%"
           empty-text="暂无数量批次库存"
           @expand-change="onBatchExpand"
+          @scroll="onTableScroll"
         >
           <el-table-column type="expand">
             <template #default="{ row }">
@@ -563,7 +581,7 @@ async function onVerifyBatch(id: number) {
           <el-table-column label="品牌 / 型号" min-width="180">
             <template #default="{ row }">
               <div><strong>{{ row.brand || '-' }}</strong></div>
-              <small style="color: #909399">{{ row.model || '-' }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
+              <small style="color: var(--rd-muted)">{{ row.model || '-' }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
             </template>
           </el-table-column>
           <el-table-column prop="productName" label="产品名称" min-width="160" />
@@ -578,7 +596,7 @@ async function onVerifyBatch(id: number) {
           </el-table-column>
           <el-table-column label="可用总数" width="110" align="right">
             <template #default="{ row }">
-              <strong :style="{ color: row.availableQuantity > 0 ? '#67C23A' : '#909399' }">
+              <strong :style="{ color: row.availableQuantity > 0 ? 'var(--rd-success-ink)' : 'var(--rd-muted)' }">
                 {{ row.availableQuantity }} {{ row.productUnit || '件' }}
               </strong>
             </template>
@@ -614,19 +632,21 @@ async function onVerifyBatch(id: number) {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .page-head h1 {
   margin: 0 0 4px 0;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
-  color: #1d2129;
+  color: var(--rd-ink);
 }
 
 .hint {
   margin: 0;
   font-size: 13px;
-  color: #86909c;
+  color: var(--rd-muted);
 }
 
 .cost-summary-badge {
@@ -637,14 +657,14 @@ async function onVerifyBatch(id: number) {
   border-radius: 8px;
   padding: 8px 16px;
   font-size: 13px;
-  color: #166534;
+  color: var(--rd-success-ink);
 }
 
 .cost-summary-amount {
   font-size: 16px;
   font-weight: 700;
   margin-left: 6px;
-  font-family: monospace;
+  font-family: var(--rd-mono);
 }
 
 .filter-card :deep(.el-card__body) {
@@ -673,7 +693,7 @@ async function onVerifyBatch(id: number) {
 .serial-expand,
 .batch-expand {
   padding: 4px 16px 12px 48px;
-  background: #fafafa;
+  background: var(--rd-surface-subtle);
 }
 
 .batch-table {
@@ -747,12 +767,12 @@ async function onVerifyBatch(id: number) {
 
 .inv-badge--sellable {
   background: #f0fdf4;
-  color: #15803d;
+  color: var(--rd-success-ink);
 }
 
 .inv-badge--allocated {
   background: #fffbeb;
-  color: #b45309;
+  color: var(--rd-warning-ink);
 }
 
 .inv-mobile-items {

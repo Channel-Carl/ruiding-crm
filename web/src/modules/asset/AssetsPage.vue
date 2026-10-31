@@ -37,6 +37,10 @@ import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import AssetMaintenancePlans from '../../components/AssetMaintenancePlans.vue';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 
 const route = useRoute();
 const router = useRouter();
@@ -131,6 +135,11 @@ const listFailure = computed(() => {
 });
 const errorMessage = computed(() => listFailure.value.errorMessage);
 const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => !listPending.value && !!listResult.value,
+  table: listTableRef,
+});
 
 watch([listResult, page], () => {
   const data = listResult.value;
@@ -500,9 +509,11 @@ async function onCreate() {
         />
         <el-table
           v-else
+          ref="listTableRef"
           :data="displayItems"
           row-key="rowKey"
           class="assets-table"
+          @scroll="onTableScroll"
           @row-click="(row: DisplayAsset) => router.push(`/assets/${row.id}`)"
         >
           <template v-for="col in assetColsDisplay" :key="col.key">
@@ -695,13 +706,14 @@ async function onCreate() {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
 .page-head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 
@@ -797,7 +809,7 @@ async function onCreate() {
 }
 
 .aggregate-table :deep(.el-table__row:hover) {
-  background: color-mix(in srgb, var(--rd-accent) 6%, #fff);
+  background: color-mix(in srgb, var(--rd-accent) 6%, var(--rd-paper-raised));
 }
 
 .aggregate-empty {

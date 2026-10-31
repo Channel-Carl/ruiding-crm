@@ -3,6 +3,7 @@ import type { ServiceCaseStatus, ServiceCaseType } from '@ruiding/shared';
 export type ServiceCaseRow = {
   id: number;
   case_no: string;
+  legacy_contract_no: string | null;
   asset_id: number;
   related_case_id: number | null;
   reported_by_contact_id: number | null;
@@ -33,6 +34,9 @@ export type ServiceCaseRow = {
   asset_brand?: string | null;
   asset_model?: string | null;
   asset_serial_no?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
 };
 
 export type ServiceCaseAssetContextRow = {
@@ -44,6 +48,8 @@ export type ServiceCaseAssetContextRow = {
   serial_no: string | null;
   contract_id: number | null;
   contract_no: string | null;
+  customer_organization_unit_id: number;
+  customer_name: string;
   buyer_name: string | null;
   end_user_name: string | null;
 };
@@ -72,8 +78,12 @@ export class ServiceCaseRepository {
   findById(id: number): Promise<ServiceCaseRow | null> {
     return this.db
       .prepare(
-        `SELECT sc.*, a.brand AS asset_brand, a.model AS asset_model, a.serial_no AS asset_serial_no
-         FROM service_case sc LEFT JOIN asset a ON a.id = sc.asset_id WHERE sc.id = ?`,
+        `SELECT sc.*, a.brand AS asset_brand, a.model AS asset_model, a.serial_no AS asset_serial_no,
+           ct.name AS contact_name, ct.phone AS contact_phone, ct.email AS contact_email
+         FROM service_case sc
+         LEFT JOIN asset a ON a.id = sc.asset_id
+         LEFT JOIN contact ct ON ct.id = sc.reported_by_contact_id
+         WHERE sc.id = ?`,
       )
       .bind(id)
       .first<ServiceCaseRow>();
@@ -139,6 +149,7 @@ export class ServiceCaseRepository {
     if (input.q) {
       where.push(
         `(sc.case_no LIKE ? ESCAPE '\\' OR sc.subject LIKE ? ESCAPE '\\'
+          OR IFNULL(sc.legacy_contract_no,'') LIKE ? ESCAPE '\\'
           OR EXISTS (
             SELECT 1 FROM service_case_asset sca
             JOIN asset a ON a.id = sca.asset_id
@@ -148,6 +159,10 @@ export class ServiceCaseRepository {
               IFNULL(a.serial_no,'') LIKE ? ESCAPE '\\'
               OR a.brand LIKE ? ESCAPE '\\' OR a.model LIKE ? ESCAPE '\\'
               OR IFNULL(c.contract_no,'') LIKE ? ESCAPE '\\'
+              OR (c.id IS NULL AND EXISTS (
+                SELECT 1 FROM organization_unit customer
+                WHERE customer.id = a.installed_organization_unit_id AND customer.name LIKE ? ESCAPE '\\'
+              ))
               OR EXISTS (
                 SELECT 1 FROM contract_party cp
                 WHERE cp.contract_id = c.id AND cp.role IN ('buyer','end_user')
@@ -157,7 +172,7 @@ export class ServiceCaseRepository {
           ))`,
       );
       const like = `%${input.q}%`;
-      params.push(like, like, like, like, like, like, like);
+      params.push(like, like, like, like, like, like, like, like, like);
     }
     if (input.status) {
       where.push('sc.status = ?');
@@ -258,13 +273,15 @@ export class ServiceCaseRepository {
     const result = await this.db
       .prepare(
         `SELECT sca.service_case_id, sca.seq_no, a.id AS asset_id, a.brand, a.model,
-           a.serial_no, c.id AS contract_id, c.contract_no,
+           a.serial_no, a.installed_organization_unit_id AS customer_organization_unit_id,
+           customer.name AS customer_name, c.id AS contract_id, c.contract_no,
            (SELECT cp.name_snapshot FROM contract_party cp
              WHERE cp.contract_id = c.id AND cp.role = 'buyer' ORDER BY cp.id LIMIT 1) AS buyer_name,
            (SELECT cp.name_snapshot FROM contract_party cp
              WHERE cp.contract_id = c.id AND cp.role = 'end_user' ORDER BY cp.id LIMIT 1) AS end_user_name
          FROM service_case_asset sca
          JOIN asset a ON a.id = sca.asset_id
+         JOIN organization_unit customer ON customer.id = a.installed_organization_unit_id
          LEFT JOIN contract_item ci ON ci.id = a.contract_item_id
          LEFT JOIN contract c ON c.id = ci.contract_id
          WHERE sca.service_case_id IN (${placeholders})
@@ -296,6 +313,7 @@ export class ServiceCaseRepository {
       where.push(
         `(a.brand LIKE ? ESCAPE '\\' OR a.model LIKE ? ESCAPE '\\'
           OR IFNULL(a.serial_no,'') LIKE ? ESCAPE '\\' OR IFNULL(c.contract_no,'') LIKE ? ESCAPE '\\'
+          OR (c.id IS NULL AND customer.name LIKE ? ESCAPE '\\')
           OR EXISTS (
             SELECT 1 FROM contract_party cp
             WHERE cp.contract_id = c.id AND cp.role IN ('buyer','end_user')
@@ -303,9 +321,10 @@ export class ServiceCaseRepository {
           ))`,
       );
       const like = `%${input.q}%`;
-      params.push(like, like, like, like, like);
+      params.push(like, like, like, like, like, like);
     }
     const from = `FROM asset a
+      JOIN organization_unit customer ON customer.id = a.installed_organization_unit_id
       LEFT JOIN contract_item ci ON ci.id = a.contract_item_id
       LEFT JOIN contract c ON c.id = ci.contract_id`;
     const whereClause = `WHERE ${where.join(' AND ')}`;
@@ -316,6 +335,7 @@ export class ServiceCaseRepository {
     const result = await this.db
       .prepare(
         `SELECT a.id AS asset_id, a.brand, a.model, a.serial_no,
+           a.installed_organization_unit_id AS customer_organization_unit_id, customer.name AS customer_name,
            c.id AS contract_id, c.contract_no,
            (SELECT cp.name_snapshot FROM contract_party cp
              WHERE cp.contract_id = c.id AND cp.role = 'buyer' ORDER BY cp.id LIMIT 1) AS buyer_name,

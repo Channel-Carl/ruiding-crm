@@ -92,11 +92,10 @@ async function paymentOnlyUser(cookie: string): Promise<string> {
 
 async function seedContract(): Promise<number> {
   const contractNo = `RD${String(Date.now()).slice(-9)}`;
-  const result = await env.DB
-    .prepare(
-      `INSERT INTO contract (contract_no, title, amount_cents, owner_account_id, created_by_account_id, created_at, updated_at)
+  const result = await env.DB.prepare(
+    `INSERT INTO contract (contract_no, title, amount_cents, owner_account_id, created_by_account_id, created_at, updated_at)
        VALUES (?, '脱敏测试合同', 100000, 1, 1, ?, ?)`,
-    )
+  )
     .bind(contractNo, NOW, NOW)
     .run();
   return Number(result.meta.last_row_id);
@@ -136,7 +135,9 @@ describe('round4 payment amount redaction', () => {
     expect(asFinance.status).toBe(200);
     const financeItem = (
       (await asFinance.json()) as {
-        data: { items: Array<{ amountCents: number; outstandingCents: number; receivedCents: number }> };
+        data: {
+          items: Array<{ amountCents: number; outstandingCents: number; receivedCents: number }>;
+        };
       }
     ).data.items[0];
     expect(financeItem.amountCents).toBe(0);
@@ -147,12 +148,28 @@ describe('round4 payment amount redaction', () => {
     expect(ledger.status).toBe(200);
     const ledgerItem = (
       (await ledger.json()) as {
-        data: { items: Array<{ amountCents: number; outstandingCents: number; receivedCents: number }> };
+        data: {
+          items: Array<{ amountCents: number; outstandingCents: number; receivedCents: number }>;
+        };
       }
     ).data.items[0];
     expect(ledgerItem.amountCents).toBe(0);
     expect(ledgerItem.outstandingCents).toBe(0);
     expect(ledgerItem.receivedCents).toBe(30000);
+
+    await env.DB.prepare("UPDATE contract SET status='signed', sign_date='2026-09-01' WHERE id=?")
+      .bind(contractId)
+      .run();
+    const receivables = await call('/api/v1/contracts/receivables', {
+      headers: { Cookie: finance },
+    });
+    expect(receivables.status).toBe(200);
+    const receivableData = (await receivables.json()) as {
+      data: { items: Array<{ clues: unknown }>; buyerExposure: unknown[] };
+    };
+    expect(receivableData.data.items).toHaveLength(1);
+    expect(receivableData.data.items[0].clues).toBeNull();
+    expect(receivableData.data.buyerExposure).toEqual([]);
 
     const asAdmin = await call(`/api/v1/contracts/${contractId}/payment-installments`, {
       headers: { Cookie: cookie },

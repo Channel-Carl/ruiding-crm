@@ -13,31 +13,90 @@ const {
   isSavingSystem: isDelivSavingSystem,
 } = useListColumns('delivery-list', getListDefaultColumns('delivery-list'));
 import { ref, onMounted, watch } from 'vue';
-import { useRouter, useRoute } from 'vue-router';
+import { useRoute } from 'vue-router';
+import { useListRouteQuery } from '../../composables/useListRouteQuery';
 import { ElMessage } from 'element-plus';
 import { listDeliveryOrders, type DeliveryOrderListItem } from '../../api/delivery';
 import { DELIVERY_ORDER_STATUS_LABELS } from '@ruiding/shared';
 import { useAuthStore } from '../../stores/auth';
 import { formatApiError } from '../../lib/api-error';
 import DeliveryRecordCreateDialog from './components/DeliveryRecordCreateDialog.vue';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 
-const router = useRouter();
 const route = useRoute();
+const { setQuery } = useListRouteQuery();
 const authStore = useAuthStore();
 
 const loading = ref(false);
+const loaded = ref(false);
 const items = ref<DeliveryOrderListItem[]>([]);
 const total = ref(0);
 
-const page = ref(1);
-const pageSize = ref(20);
-const searchQuery = ref('');
-const statusFilter = ref('');
+const page = ref(Math.max(1, Number(route.query.page) || 1));
+const pageSize = ref(Math.min(100, Math.max(1, Number(route.query.pageSize) || 20)));
+const searchQuery = ref(String(route.query.q ?? ''));
+const statusFilter = ref(String(route.query.status ?? ''));
 const contractIdFilter = ref<number | undefined>(
   route.query.contractId ? Number(route.query.contractId) : undefined,
 );
 
 const showCreateDialog = ref(false);
+
+function syncListQuery() {
+  setQuery({
+    q: searchQuery.value.trim() || undefined,
+    status: statusFilter.value || undefined,
+    contractId: contractIdFilter.value || undefined,
+    page: page.value > 1 ? page.value : undefined,
+    pageSize: pageSize.value !== 20 ? pageSize.value : undefined,
+  });
+}
+
+watch(
+  () => route.query,
+  (query) => {
+    const nextQ = String(query.q ?? '');
+    const nextStatus = String(query.status ?? '');
+    const nextContractId = query.contractId ? Number(query.contractId) : undefined;
+    const nextPage = Math.max(1, Number(query.page) || 1);
+    const nextPageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
+    if (
+      nextQ === searchQuery.value &&
+      nextStatus === statusFilter.value &&
+      nextContractId === contractIdFilter.value &&
+      nextPage === page.value &&
+      nextPageSize === pageSize.value
+    ) {
+      return;
+    }
+    searchQuery.value = nextQ;
+    statusFilter.value = nextStatus;
+    contractIdFilter.value = nextContractId;
+    page.value = nextPage;
+    pageSize.value = nextPageSize;
+    void loadData();
+  },
+);
+
+function applyFilters() {
+  page.value = 1;
+  syncListQuery();
+  void loadData();
+}
+
+function onPageChange() {
+  syncListQuery();
+  void loadData();
+}
+
+function onSizeChange() {
+  page.value = 1;
+  syncListQuery();
+  void loadData();
+}
 
 async function loadData() {
   loading.value = true;
@@ -55,16 +114,15 @@ async function loadData() {
     ElMessage.error(formatApiError(error, '加载发货记录失败'));
   } finally {
     loading.value = false;
+    loaded.value = true;
   }
 }
 
-watch(
-  () => route.query.contractId,
-  (newVal) => {
-    contractIdFilter.value = newVal ? Number(newVal) : undefined;
-    loadData();
-  },
-);
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => loaded.value && !loading.value,
+  table: listTableRef,
+});
 
 function openCreate() {
   showCreateDialog.value = true;
@@ -92,21 +150,21 @@ onMounted(() => {
     </div>
 
     <!-- 筛选 -->
-    <div class="filter-bar">
+    <div class="filters">
       <el-input
         v-model="searchQuery"
         placeholder="搜索记录编号/快递单号/收件人"
         clearable
         style="width: 260px"
-        @keyup.enter="loadData"
-        @clear="loadData"
+        @keyup.enter="applyFilters"
+        @clear="applyFilters"
       />
       <el-select
         v-model="statusFilter"
         placeholder="状态筛选"
         clearable
         style="width: 140px"
-        @change="loadData"
+        @change="applyFilters"
       >
         <el-option
           v-for="(label, val) in DELIVERY_ORDER_STATUS_LABELS"
@@ -120,9 +178,9 @@ onMounted(() => {
         placeholder="合同ID"
         :controls="false"
         style="width: 140px"
-        @change="loadData"
+        @change="applyFilters"
       />
-      <el-button @click="loadData">查询</el-button>
+      <el-button @click="applyFilters">查询</el-button>
       <ListColumnSettingPopover
         :all-columns="delivColsAll"
         :is-saving-system="isDelivSavingSystem"
@@ -133,7 +191,15 @@ onMounted(() => {
     </div>
 
     <!-- 表格 -->
-    <el-table v-loading="loading" :data="items" border stripe style="width: 100%">
+    <el-table
+      ref="listTableRef"
+      v-loading="loading"
+      :data="items"
+      border
+      stripe
+      style="width: 100%"
+      @scroll="onTableScroll"
+    >
       <template v-for="col in delivColsDisplay" :key="col.key">
         <el-table-column
           v-if="col.key === 'delivery_no'"
@@ -156,7 +222,7 @@ onMounted(() => {
             <router-link :to="`/contracts/${row.contract_id}`" class="link">
               {{ row.contract_no || `#${row.contract_id}` }}
             </router-link>
-            <div v-if="row.contract_title" style="font-size: 12px; color: #6b7280">
+            <div v-if="row.contract_title" style="font-size: 12px; color: var(--rd-muted)">
               {{ row.contract_title }}
             </div>
           </template>
@@ -210,7 +276,7 @@ onMounted(() => {
         >
           <template #default="{ row }">
             <div>{{ row.recipient_name || '—' }}</div>
-            <div v-if="row.recipient_phone" style="font-size: 12px; color: #6b7280">
+            <div v-if="row.recipient_phone" style="font-size: 12px; color: var(--rd-muted)">
               {{ row.recipient_phone }}
             </div>
           </template>
@@ -242,8 +308,8 @@ onMounted(() => {
         :total="total"
         :page-sizes="[10, 20, 50]"
         layout="total, sizes, prev, pager, next"
-        @size-change="loadData"
-        @current-change="loadData"
+        @current-change="onPageChange"
+        @size-change="onSizeChange"
       />
     </div>
 
@@ -257,33 +323,29 @@ onMounted(() => {
 
 <style scoped>
 .delivery-page {
-  padding: 24px;
+  min-width: 0;
 }
 .header-section {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 20px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .title {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
   margin: 0;
-  color: #111827;
+  color: var(--rd-ink);
 }
 .subtitle {
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rd-muted);
   margin: 4px 0 0 0;
 }
-.filter-bar {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 16px;
-  align-items: center;
-}
 .link {
-  color: #2563eb;
+  color: var(--rd-accent-strong);
   text-decoration: none;
 }
 .link:hover {

@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
+import { ContractService } from '../../api/src/modules/contract/contract.service';
+import { ReceivableAnalysisRepository } from '../../api/src/db/repositories/receivable-analysis.repository';
 import { deriveStatus } from '../../api/src/db/repositories/payment.repository';
 import { PaymentService } from '../../api/src/modules/contract/payment.service';
 import { AppError } from '../../api/src/lib/errors';
@@ -78,6 +80,7 @@ describe('slice-3C payments', () => {
     });
     expect(partial.status).toBe('partial');
     expect(partial.outstandingCents).toBe(50000);
+    expect(partial.overdueDays).toBe(54);
 
     // Upcoming: future due, zero receipts.
     const upcoming = deriveStatus({
@@ -120,6 +123,78 @@ describe('slice-3C payments', () => {
     });
     expect(paid.status).toBe('paid');
     expect(paid.outstandingCents).toBe(0);
+  });
+
+  it('anomaly clues include overdue partial balances, effective receipt dates and permission suppression', async () => {
+    await ensureBase();
+    await env.DB.prepare(
+      `INSERT INTO contract_party (contract_id, organization_unit_id, role, name_snapshot, created_at, updated_at)
+      VALUES (500,1,'buyer','3C大学',?,?)`,
+    )
+      .bind(NOW, NOW)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO delivery_order (id,delivery_no,contract_id,status,shipped_date,created_at,updated_at)
+      VALUES (500,'CLUE-D1',500,'delivered','2026-05-01',?,?),
+      (501,'CLUE-D2',500,'reversed','2026-01-01',?,?)`,
+    )
+      .bind(NOW, NOW, NOW, NOW)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO delivery_receipt (delivery_order_id,receipt_date,created_by_account_id,created_at)
+      VALUES (500,'2026-06-01',1,?), (501,'2026-01-01',1,?)`,
+    )
+      .bind(NOW, NOW)
+      .run();
+    const service = new ContractService(env.DB);
+    const data = await service.listReceivables({
+      page: 1,
+      pageSize: 20,
+      includeClues: true,
+      includeBuyer: true,
+      nowIso: NOW,
+    });
+    const row = data.items.find((r) => r.id === 500)!;
+    expect(row.clues).toMatchObject({
+      overdueCents: 50000,
+      overdueDays: 54,
+      planOverdue: true,
+      receiptDate: '2026-06-01',
+      deliveredUnpaidDays: 84,
+      deliveredUnpaid: true,
+    });
+    expect(row.clues?.overdueInstallments).toHaveLength(1);
+    expect(data.buyerExposure).toEqual([
+      { buyerId: 1, buyerName: '3C大学', outstandingCents: 150000 },
+    ]);
+    const quiet = await service.listReceivables({
+      page: 1,
+      pageSize: 20,
+      includeClues: true,
+      includeBuyer: false,
+      nowIso: NOW,
+      planOverdueDays: 55,
+      deliveredUnpaidDays: 84,
+    });
+    expect(quiet.items[0]?.clues).toMatchObject({ planOverdue: false, deliveredUnpaid: false });
+    expect(quiet.buyerExposure).toEqual([]);
+    const hidden = await service.listReceivables({
+      page: 1,
+      pageSize: 20,
+      includeClues: false,
+      nowIso: NOW,
+    });
+    expect(hidden.items[0]?.clues).toBeNull();
+    expect(hidden.buyerExposure).toEqual([]);
+    const ledger = await new PaymentService(env.DB).ledger({
+      status: 'overdue',
+      page: 1,
+      pageSize: 20,
+      nowIso: NOW,
+    });
+    expect(ledger.items.some((i) => i.id === 500 && i.overdueDays === 54)).toBe(true);
+    const facts = await new ReceivableAnalysisRepository(env.DB).facts([]);
+    expect(facts.installments).toEqual([]);
   });
 
   it('3C03/3C09: service-style guard blocks overshoot under concurrency emulation', async () => {

@@ -23,6 +23,7 @@ dataExportRoutes.post('/system/data-export/generate', async (c) => {
     body.groups,
     context,
     body.masked,
+    body.dateRange,
   );
   c.header('Cache-Control', 'no-store');
   return c.json(success(data, c.get('requestId')));

@@ -445,8 +445,8 @@ async function submitSave() {
 
             <!-- 分摊后到岸单价提示 -->
             <div v-if="form.otherCostText && parseFloat(form.otherCostText) > 0" class="input-cell">
-              <label class="cell-label" style="color: #0284c7">到岸单价(含杂费)</label>
-              <div style="padding-top: 6px; font-weight: 600; color: #0284c7; font-family: monospace">
+              <label class="cell-label" style="color: var(--rd-ink)">到岸单价(含杂费)</label>
+              <div style="padding-top: 6px; font-weight: 600; color: var(--rd-ink); font-family: monospace">
                 ¥{{ landedPrices[idx] }}
               </div>
             </div>
@@ -467,9 +467,9 @@ async function submitSave() {
             {{ form.currency }} {{ totalForeignAmount.toLocaleString('zh-CN', { minimumFractionDigits: 2 }) }}
           </strong>
         </div>
-        <div v-if="form.otherCostText && parseFloat(form.otherCostText) > 0" class="summary-middle" style="font-size: 13px; color: #4b5563">
+        <div v-if="form.otherCostText && parseFloat(form.otherCostText) > 0" class="summary-middle" style="font-size: 13px; color: var(--rd-ink-soft)">
           <span>其他杂费：</span>
-          <strong style="color: #0284c7; font-family: monospace">¥{{ (parseFloat(form.otherCostText) || 0).toFixed(2) }}</strong>
+          <strong style="color: var(--rd-ink); font-family: monospace">¥{{ (parseFloat(form.otherCostText) || 0).toFixed(2) }}</strong>
         </div>
         <div v-if="form.currency !== 'CNY'" class="summary-right">
           <span>核算人民币总额：</span>
@@ -502,12 +502,6 @@ async function submitSave() {
 </template>
 
 <style scoped>
-.form-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px 16px;
-}
-
 .import-tip-card {
   display: flex;
   align-items: flex-start;
@@ -518,7 +512,7 @@ async function submitSave() {
   padding: 10px 14px;
   margin: 8px 0 16px;
   font-size: 13px;
-  color: #166534;
+  color: var(--rd-success-ink);
 }
 .tip-icon {
   font-size: 15px;
@@ -534,11 +528,13 @@ async function submitSave() {
   align-items: center;
   margin: 16px 0 10px;
   padding-bottom: 6px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--rd-line);
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .items-count-tip {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rd-muted);
   margin-left: 8px;
 }
 
@@ -551,8 +547,8 @@ async function submitSave() {
 }
 
 .item-edit-card {
-  background-color: #f9fafb;
-  border: 1px solid #e5e7eb;
+  background-color: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
   border-radius: 6px;
   padding: 12px;
 }
@@ -566,13 +562,14 @@ async function submitSave() {
 .item-index-badge {
   font-weight: bold;
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rd-ink-soft);
   width: 24px;
 }
 
 .item-pricing-row {
   display: flex;
   align-items: flex-end;
+  flex-wrap: wrap;
   gap: 12px;
 }
 .input-cell {
@@ -585,10 +582,10 @@ async function submitSave() {
 }
 .cell-label {
   font-size: 12px;
-  color: #4b5563;
+  color: var(--rd-ink-soft);
 }
 .highlight-label {
-  color: #059669;
+  color: var(--rd-success-ink);
   font-weight: 600;
 }
 .rmb-highlight-cell {
@@ -601,10 +598,10 @@ async function submitSave() {
   min-width: 100px;
 }
 .subtotal-val {
-  font-family: monospace;
+  font-family: var(--rd-mono);
   font-size: 13px;
   font-weight: 600;
-  color: #059669;
+  color: var(--rd-success-ink);
   height: 32px;
   display: flex;
   align-items: center;
@@ -613,21 +610,23 @@ async function submitSave() {
 .order-summary-bar {
   margin-top: 16px;
   padding: 12px 16px;
-  background-color: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background-color: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
   border-radius: 6px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .foreign-sum {
-  font-family: monospace;
+  font-family: var(--rd-mono);
   font-size: 15px;
-  color: #1e293b;
+  color: var(--rd-ink);
 }
 .rmb-sum {
-  font-family: monospace;
+  font-family: var(--rd-mono);
   font-size: 16px;
-  color: #059669;
+  color: var(--rd-success-ink);
 }
 </style>

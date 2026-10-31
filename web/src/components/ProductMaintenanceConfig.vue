@@ -233,4 +233,18 @@ async function apply() {
   gap: 8px;
   flex-wrap: wrap;
 }
+@media (max-width: 767px) {
+  .config-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .config-row > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .config-row > * {
+    min-width: 0;
+  }
+}
 </style>

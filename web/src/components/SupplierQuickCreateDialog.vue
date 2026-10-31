@@ -108,7 +108,7 @@ async function onSubmit() {
           clearable
         />
       </el-form-item>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+      <div class="form-grid">
         <el-form-item label="联系人姓名">
           <el-input v-model="form.contactName" placeholder="选填" maxlength="50" />
         </el-form-item>
@@ -116,7 +116,7 @@ async function onSubmit() {
           <el-input v-model="form.contactPhone" placeholder="选填" maxlength="50" />
         </el-form-item>
       </div>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+      <div class="form-grid">
         <el-form-item label="联系邮箱">
           <el-input v-model="form.contactEmail" placeholder="选填" maxlength="100" />
         </el-form-item>

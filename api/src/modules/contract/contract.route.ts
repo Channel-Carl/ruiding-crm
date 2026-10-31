@@ -95,6 +95,8 @@ contractRoutes.get('/contracts/stats', requireAuth, view, async (c) => {
 
 contractRoutes.get('/contracts/receivables', requireAuth, paymentView, async (c) => {
   const query = parseQuery(contractReceivablesQuerySchema, {
+    planOverdueDays: c.req.query('planOverdueDays'),
+    deliveredUnpaidDays: c.req.query('deliveredUnpaidDays'),
     page: c.req.query('page'),
     pageSize: c.req.query('pageSize'),
     q: c.req.query('q') || undefined,
@@ -103,6 +105,8 @@ contractRoutes.get('/contracts/receivables', requireAuth, paymentView, async (c)
   const access = await fieldAccess(c);
   const data = await new ContractService(c.env.DB).listReceivables({
     ...query,
+    nowIso: nowUtc(),
+    includeClues: access.amount,
     outstandingOnly: access.amount ? query.outstandingOnly : false,
     orderByOutstanding: access.amount,
     page: query.page ?? 1,

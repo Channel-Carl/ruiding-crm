@@ -16,9 +16,13 @@ const {
 } = useListColumns('contract-list', getListDefaultColumns('contract-list'));
 
 import ProductPicker from '../../components/ProductPicker.vue';
-import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
 import {
@@ -45,7 +49,11 @@ import {
   listContracts,
   putItems,
   putParties,
+  putOpportunities,
+  signContract,
+  updateWarranty,
 } from '../../api/contract';
+import { prefetchContractDetail } from '../../lib/route-data-prefetch';
 import { getOrg } from '../../api/organization';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { getOpp, listOpps } from '../../api/opportunity';
@@ -85,6 +93,7 @@ const canArchive = computed(() =>
   ),
 );
 const canViewContacts = computed(() => auth.canView('research'));
+const canViewContract = computed(() => auth.canView('contract'));
 
 type EquipmentRow = {
   productId: number | null;
@@ -179,6 +188,46 @@ const listFailure = computed(() => {
 });
 const errorMessage = computed(() => listFailure.value.errorMessage);
 const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => !listPending.value && !!listResult.value,
+  table: listTableRef,
+});
+
+const DETAIL_PREFETCH_DELAY_MS = 120;
+let hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+let hoverPrefetchId: number | null = null;
+
+function cancelDetailPrefetch() {
+  if (hoverPrefetchTimer !== null) {
+    clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = null;
+  }
+  hoverPrefetchId = null;
+}
+
+function scheduleDetailPrefetch(row: ContractListItem) {
+  if (!canViewContract.value) return;
+  if (hoverPrefetchTimer !== null && hoverPrefetchId === row.id) return;
+  cancelDetailPrefetch();
+  hoverPrefetchId = row.id;
+  hoverPrefetchTimer = setTimeout(() => {
+    hoverPrefetchTimer = null;
+    const id = hoverPrefetchId;
+    hoverPrefetchId = null;
+    if (id === null) return;
+    void prefetchContractDetail(id);
+  }, DETAIL_PREFETCH_DELAY_MS);
+}
+
+onBeforeRouteLeave(() => {
+  cancelDetailPrefetch();
+});
+
+onUnmounted(() => {
+  cancelDetailPrefetch();
+});
 
 watch([listResult, page], () => {
   if (isPlaceholderData.value) return;
@@ -710,6 +759,7 @@ function opportunityCell(row: ContractListItem): string {
 }
 
 function openDetail(row: ContractPublic) {
+  cancelDetailPrefetch();
   void router.push(`/contracts/${row.id}`);
 }
 </script>
@@ -890,11 +940,15 @@ function openDetail(row: ContractPublic) {
 
           <el-table
             v-else
+            ref="listTableRef"
             :data="items"
             v-loading="listFetching"
             data-testid="contract-table"
             class="table-card__table"
             @row-click="openDetail"
+            @cell-mouse-enter="scheduleDetailPrefetch"
+            @cell-mouse-leave="cancelDetailPrefetch"
+            @scroll="onTableScroll"
           >
             <template v-for="col in contractColumnsDisplay" :key="col.key">
               <el-table-column
@@ -1244,8 +1298,8 @@ function openDetail(row: ContractPublic) {
 
 .contracts-page__head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 
@@ -1445,6 +1499,7 @@ function openDetail(row: ContractPublic) {
 }
 
 .drawer-body {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1511,6 +1566,12 @@ function openDetail(row: ContractPublic) {
 
   .stat-card:nth-child(-n + 2) {
     border-bottom: 1px solid var(--rd-line);
+  }
+}
+
+@media (max-width: 767px) {
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

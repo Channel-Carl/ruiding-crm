@@ -3,6 +3,7 @@ import {
   type DataExportGroup,
   type DataExportOptions,
   type DataExportResult,
+  type DataExportDateRange,
   type ExportCell,
   type PermissionModule,
 } from '@ruiding/shared';
@@ -175,6 +176,7 @@ export class DataExportService {
     groups: DataExportGroup[],
     context: RequestOperationContext,
     masked: boolean = true,
+    dateRange?: DataExportDateRange,
   ): Promise<DataExportResult> {
     const options = await this.options(account);
     if (groups.some((key) => !options.groups.find((group) => group.key === key)?.allowed)) {
@@ -193,14 +195,16 @@ export class DataExportService {
       };
     });
     const repository = new DataExportRepository(this.db);
-    const snapshot = await repository.snapshot(tables, access.buyer, masked);
+    const snapshot = await repository.snapshot(tables, access.buyer, masked, dateRange);
     const totalRows = snapshot.rows.reduce((sum, rows) => sum + rows.length, 0);
     if (totalRows > MAX_EXPORT_ROWS)
       throw new AppError(
         'VALIDATION_ERROR',
         '本次数据超过五万行，请减少选择的业务范围后分别导出。',
       );
-    const identities = masked ? new ExportIdentities(snapshot.organizations, snapshot.contacts) : null;
+    const identities = masked
+      ? new ExportIdentities(snapshot.organizations, snapshot.contacts)
+      : null;
     const sheets = tables.map((table, index) => {
       const keys = Object.keys(table.fields);
       const genericTitle = masked ? GENERIC_TITLES[table.table] : undefined;
@@ -237,7 +241,7 @@ export class DataExportService {
       action: 'data_export.generate',
       entityType: 'data_export',
       entityId: null,
-      after: { batchId, groups, totalRows, masked },
+      after: { batchId, groups, totalRows, masked, dateRange: dateRange ?? null },
       requestId: context.requestId,
       ipHash: context.ipHash,
       createdAt: context.now,
@@ -248,6 +252,7 @@ export class DataExportService {
       generatedAt: context.now,
       groups,
       masked,
+      dateRange: dateRange ?? null,
       totalRows,
       sheets,
       identitySheets: identities ? identities.sheets() : [],

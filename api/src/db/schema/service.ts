@@ -19,6 +19,7 @@ export const serviceCase = sqliteTable(
   {
     id: integer('id').primaryKey({ autoIncrement: true }),
     caseNo: text('case_no').notNull(),
+    legacyContractNo: text('legacy_contract_no'),
     assetId: integer('asset_id')
       .notNull()
       .references(() => asset.id, { onDelete: 'restrict' }),

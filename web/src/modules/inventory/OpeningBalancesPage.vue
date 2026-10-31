@@ -239,7 +239,7 @@ onMounted(() => {
         <el-table-column label="产品" min-width="200">
           <template #default="{ row }">
             <div>{{ row.productBrand }} {{ row.productModel }}</div>
-            <small style="color: #909399">{{ row.productName }}</small>
+            <small style="color: var(--rd-muted)">{{ row.productName }}</small>
           </template>
         </el-table-column>
         <el-table-column label="模式" width="120">
@@ -325,7 +325,7 @@ onMounted(() => {
           <el-tag v-if="selectedProduct?.inventoryMode" size="small">
             {{ labelOf(INVENTORY_MODE_LABELS, selectedProduct.inventoryMode) }}
           </el-tag>
-          <span v-else style="color: #909399">选择产品后自动带出</span>
+          <span v-else style="color: var(--rd-muted)">选择产品后自动带出</span>
         </el-form-item>
         <el-form-item label="入库时间" required>
           <el-date-picker
@@ -342,7 +342,7 @@ onMounted(() => {
             序列号型产品需在确认时逐台登记对应数量的真实序列号
           </span>
         </el-form-item>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+        <div class="form-grid">
           <el-form-item label="采购单价（元）" required>
             <el-input v-model="createForm.purchaseCostText" placeholder="例如 12000" />
           </el-form-item>
@@ -350,9 +350,9 @@ onMounted(() => {
             <el-input v-model="createForm.otherCostText" placeholder="如运费关税，例如 500" />
           </el-form-item>
         </div>
-        <div style="margin: -6px 0 14px; padding: 8px 12px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; font-size: 13px; color: #166534">
+        <div style="margin: -6px 0 14px; padding: 8px 12px; background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; font-size: 13px; color: var(--rd-success-ink)">
           入库到岸单位成本：<strong style="font-family: monospace">¥{{ calculatedUnitCost.toFixed(2) }}</strong>
-          <span style="font-size: 12px; color: #4b5563; margin-left: 8px">（采购单价 + 分摊杂费，确认建账时自动沉淀为台账成本）</span>
+          <span style="font-size: 12px; color: var(--rd-ink-soft); margin-left: 8px">（采购单价 + 分摊杂费，确认建账时自动沉淀为台账成本）</span>
         </div>
         <el-form-item label="备注">
           <el-input v-model="createForm.notes" type="textarea" :rows="2" placeholder="选填" />
@@ -410,19 +410,21 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .page-head h1 {
   margin: 0 0 4px 0;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
-  color: #1d2129;
+  color: var(--rd-ink);
 }
 
 .hint {
   margin: 0;
   font-size: 13px;
-  color: #86909c;
+  color: var(--rd-muted);
 }
 
 .table-card :deep(.el-card__body) {
@@ -437,14 +439,14 @@ onMounted(() => {
 
 .field-note {
   margin-left: 12px;
-  color: #909399;
+  color: var(--rd-muted);
   font-size: 12px;
 }
 
 .dialog-hint {
   margin: 0 0 12px;
   font-size: 13px;
-  color: #606266;
+  color: var(--rd-ink-soft);
 }
 
 .serial-row {
@@ -457,7 +459,7 @@ onMounted(() => {
 .serial-index {
   width: 64px;
   flex: none;
-  color: #606266;
+  color: var(--rd-ink-soft);
   font-size: 13px;
 }
 </style>

@@ -1059,6 +1059,9 @@ onBeforeUnmount(() => {
           <aside v-if="!listMode" class="side-panel" :class="{ 'is-collapsed': !isSidePanelOpen }">
             <!-- 抽屉头部卡片 -->
             <div class="side-header">
+              <el-button class="side-panel-close" size="small" @click="toggleSidePanel">
+                收起侧栏
+              </el-button>
               <div class="side-header-top" v-if="selected">
                 <div class="side-entity-meta">
                   <div class="side-entity-icon">
@@ -1285,6 +1288,7 @@ onBeforeUnmount(() => {
 /* 全屏弹窗样式覆盖 - 彻底实心遮罩，绝不背景穿透 */
 .el-dialog.relations-dialog {
   width: 100vw !important;
+  max-width: 100vw !important;
   height: 100vh !important;
   height: 100dvh !important;
   max-height: 100vh !important;
@@ -1388,9 +1392,12 @@ onBeforeUnmount(() => {
   z-index: 25;
   font-size: 11.5px;
   white-space: nowrap;
+  gap: 16px;
+  overflow-x: auto;
 }
 .toolbar-group {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
 }
@@ -1873,6 +1880,9 @@ onBeforeUnmount(() => {
   overflow: hidden;
   border-left: none;
 }
+.side-panel-close {
+  display: none;
+}
 .side-header {
   padding: 12px 14px;
   background: #f8fafc;
@@ -2253,5 +2263,41 @@ onBeforeUnmount(() => {
   margin: 0;
   background: #ffffff;
   border-top: 1px solid #e2e8f0;
+}
+@media (max-width: 767px) {
+  .side-panel-close {
+    display: inline-flex;
+    margin-bottom: 8px;
+  }
+  .relations-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .relations-header-left,
+  .relations-title-row {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .relations-toolbar {
+    overflow-x: auto;
+    gap: 16px;
+  }
+
+  .toolbar-group {
+    flex: none;
+  }
+
+  .relations-body {
+    position: relative;
+  }
+
+  .side-panel {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(320px, 85vw);
+    max-width: 100%;
+  }
 }
 </style>

@@ -104,9 +104,10 @@ export function redactReceivableList<T extends { items: Array<Record<string, unk
 ): T {
   return {
     ...value,
+    ...(!access.amount || !access.buyer ? { buyerExposure: [] } : {}),
     items: value.items.map((item) => ({
       ...item,
-      ...(!access.amount ? { amountCents: 0, outstandingCents: 0 } : {}),
+      ...(!access.amount ? { amountCents: 0, outstandingCents: 0, clues: null } : {}),
       ...(!access.actualAmount ? { actualAmountCents: 0 } : {}),
       ...(access.buyer ? {} : { buyerName: null }),
     })),

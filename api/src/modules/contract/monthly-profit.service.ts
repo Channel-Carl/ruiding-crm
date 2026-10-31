@@ -4,7 +4,10 @@ import type {
   MonthlyProfit,
   MonthlyProfitContract,
   MonthlyProfitSummary,
+  MonthlyProfitDecomposition,
 } from '@ruiding/shared';
+import { beijingToday } from '@ruiding/shared';
+import { monthlyProfitSignals, decomposeMonthlyProfit } from './monthly-profit-analysis';
 import { ContractRepository } from '../../db/repositories/contract.repository';
 import {
   MonthlyProfitRepository,
@@ -85,16 +88,15 @@ export class MonthlyProfitService {
     q?: string;
   }): Promise<MonthlyProfit> {
     const repo = new MonthlyProfitRepository(this.db);
-    const months = recentMonths(input.month, 6);
-    const [expenseRows, candidates] = await Promise.all([
+    const months = recentMonths(input.month, 7);
+    const [expenseRows, candidates, historyStartMonth] = await Promise.all([
       repo.expenses(months[0]!, input.month),
       repo.contracts(months[0]!, input.month),
+      repo.historyStartMonth(),
     ]);
     const expenses = new Map(expenseRows.map((row) => [row.expense_month, toPublicExpense(row)]));
     const marginService = new ContractMarginService(this.db);
-    const margins = await marginService.getBreakdowns(
-      candidates.map((row) => row.id),
-    );
+    const margins = await marginService.getBreakdowns(candidates.map((row) => row.id));
     const contracts: MonthlyProfitContract[] = candidates
       .map((row) => ({
         id: row.id,
@@ -135,12 +137,26 @@ export class MonthlyProfitService {
       month: input.month,
       expense,
       summary: trend[trend.length - 1]!.summary,
-      trend,
+      trend: trend.slice(-6),
+      signals: monthlyProfitSignals(trend, beijingToday(), historyStartMonth),
       items: matches.slice((input.page - 1) * input.pageSize, input.page * input.pageSize),
       total: matches.length,
       page: input.page,
       pageSize: input.pageSize,
     };
+  }
+
+  async exportContracts(month: string) {
+    return this.get({ month, page: 1, pageSize: Number.MAX_SAFE_INTEGER });
+  }
+
+  async decomposition(month: string): Promise<MonthlyProfitDecomposition> {
+    const previousMonth = recentMonths(month, 2)[0]!;
+    const candidates = await new MonthlyProfitRepository(this.db).contracts(previousMonth, month);
+    const breakdowns = await new ContractMarginService(this.db).getBreakdowns(
+      candidates.map((row) => row.id),
+    );
+    return decomposeMonthlyProfit(month, previousMonth, [...breakdowns.values()], beijingToday());
   }
 
   async saveExpense(input: {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowLeft, Edit, Delete, RefreshRight } from '@element-plus/icons-vue';
@@ -36,6 +36,7 @@ const errorMessage = ref('');
 
 const products = ref<ProductPublic[]>([]);
 const productsLoading = ref(false);
+const productsError = ref('');
 
 const editorOpen = ref(false);
 const form = ref({
@@ -48,20 +49,28 @@ const form = ref({
   remark: '',
 });
 
+let supplierToken = 0;
+let productsToken = 0;
+
 async function loadProducts() {
-  if (!supplierId.value) return;
+  const id = supplierId.value;
+  if (!id) return;
+  const token = ++productsToken;
   productsLoading.value = true;
+  productsError.value = '';
   try {
     const res = await listProducts({
-      supplierId: supplierId.value,
+      supplierId: id,
       includeInactive: true,
       pageSize: 100,
     });
+    if (token !== productsToken || supplierId.value !== id) return;
     products.value = res.items;
-  } catch {
-    // 忽略加载错误
+  } catch (error) {
+    if (token !== productsToken || supplierId.value !== id) return;
+    productsError.value = formatApiError(error, '无法加载供应商供货产品');
   } finally {
-    productsLoading.value = false;
+    if (token === productsToken) productsLoading.value = false;
   }
 }
 
@@ -79,23 +88,36 @@ function getSupplierRole(product: ProductPublic): { isDefault: boolean; remark: 
   };
 }
 
-async function load() {
-  if (!supplierId.value) return;
+async function loadSupplier() {
+  const id = supplierId.value;
+  if (!id) return;
+  const token = ++supplierToken;
   loading.value = true;
   errorMessage.value = '';
   try {
-    supplier.value = await getSupplier(supplierId.value);
-    void loadProducts();
+    const res = await getSupplier(id);
+    if (token !== supplierToken || supplierId.value !== id) return;
+    supplier.value = res;
   } catch (error) {
+    if (token !== supplierToken || supplierId.value !== id) return;
+    supplier.value = null;
     errorMessage.value = formatApiError(error, '无法加载供应商详情');
   } finally {
-    loading.value = false;
+    if (token === supplierToken) loading.value = false;
   }
 }
 
-onMounted(() => {
-  void load();
-});
+function loadPage() {
+  supplier.value = null;
+  errorMessage.value = '';
+  products.value = [];
+  productsError.value = '';
+  editorOpen.value = false;
+  void loadSupplier();
+  void loadProducts();
+}
+
+watch(supplierId, loadPage, { immediate: true });
 
 function openEdit() {
   if (!supplier.value) return;
@@ -113,8 +135,10 @@ function openEdit() {
 
 async function save() {
   if (!supplier.value || !form.value.name.trim()) return;
+  const id = supplier.value.id;
+  const rowVersion = supplier.value.rowVersion;
   try {
-    await patchSupplier(supplier.value.id, {
+    const updated = await patchSupplier(id, {
       name: form.value.name.trim(),
       countryRegion: form.value.countryRegion.trim() || 'CN',
       contactName: form.value.contactName.trim() || null,
@@ -122,11 +146,13 @@ async function save() {
       contactEmail: form.value.contactEmail.trim() || null,
       defaultCurrency: form.value.defaultCurrency,
       remark: form.value.remark.trim() || null,
-      rowVersion: supplier.value.rowVersion,
+      rowVersion,
     });
+    if (supplier.value?.id === id) {
+      supplier.value = updated;
+      editorOpen.value = false;
+    }
     ElMessage.success('供应商已更新');
-    editorOpen.value = false;
-    await load();
   } catch (error) {
     ElMessage.error(formatApiError(error, '更新失败'));
   }
@@ -134,17 +160,21 @@ async function save() {
 
 async function onArchive() {
   if (!supplier.value || isArchived.value) return;
+  const id = supplier.value.id;
+  const rowVersion = supplier.value.rowVersion;
+  const name = supplier.value.name;
   try {
     const { value: reason } = await ElMessageBox.prompt(
       '请输入归档原因（选填）：',
-      `归档供应商「${supplier.value.name}」`,
+      `归档供应商「${name}」`,
       {
         confirmButtonText: '确认归档',
         cancelButtonText: '取消',
         confirmButtonClass: 'el-button--danger',
       },
     );
-    supplier.value = await archiveSupplier(supplier.value.id, supplier.value.rowVersion, reason?.trim() || undefined);
+    const updated = await archiveSupplier(id, rowVersion, reason?.trim() || undefined);
+    if (supplier.value?.id === id) supplier.value = updated;
     ElMessage.success('供应商已归档');
   } catch (error) {
     if (error !== 'cancel') {
@@ -155,13 +185,17 @@ async function onArchive() {
 
 async function onRestore() {
   if (!supplier.value || !isArchived.value) return;
+  const id = supplier.value.id;
+  const rowVersion = supplier.value.rowVersion;
+  const name = supplier.value.name;
   try {
     const { value: reason } = await ElMessageBox.prompt(
       '请输入恢复原因（选填）：',
-      `恢复供应商「${supplier.value.name}」`,
+      `恢复供应商「${name}」`,
       { confirmButtonText: '确认恢复', cancelButtonText: '取消' },
     );
-    supplier.value = await restoreSupplier(supplier.value.id, supplier.value.rowVersion, reason?.trim() || undefined);
+    const updated = await restoreSupplier(id, rowVersion, reason?.trim() || undefined);
+    if (supplier.value?.id === id) supplier.value = updated;
     ElMessage.success('供应商已恢复');
   } catch (error) {
     if (error !== 'cancel') {
@@ -174,10 +208,12 @@ async function onRestore() {
 <template>
   <div class="supplier-detail-page">
     <div class="top-nav">
-      <el-button link :icon="ArrowLeft" @click="router.push('/suppliers')">返回供应商列表</el-button>
+      <el-button link :icon="ArrowLeft" @click="router.back()">返回供应商列表</el-button>
     </div>
 
-    <el-alert v-if="errorMessage" type="error" :title="errorMessage" show-icon style="margin-bottom: 16px" />
+    <el-alert v-if="errorMessage" type="error" :title="errorMessage" show-icon style="margin-bottom: 16px">
+      <el-button link type="primary" @click="loadSupplier">重新加载</el-button>
+    </el-alert>
 
     <div v-if="supplier" v-loading="loading" class="detail-container">
       <MotionReveal :content-key="supplier ? `supplier-${supplier.id}` : 'loading'">
@@ -228,11 +264,22 @@ async function onRestore() {
           <template #header>
             <div style="display: flex; justify-content: space-between; align-items: center">
               <span style="font-weight: 600">供货 / 代理产品清单</span>
-              <el-tag size="small" type="info">共 {{ products.length }} 款产品</el-tag>
+              <el-tag v-if="!productsError" size="small" type="info">
+                {{ productsLoading ? '加载中' : `共 ${products.length} 款产品` }}
+              </el-tag>
             </div>
           </template>
 
-          <el-table v-loading="productsLoading" :data="products" style="width: 100%">
+          <el-alert
+            v-if="productsError"
+            type="error"
+            :title="productsError"
+            :closable="false"
+            show-icon
+          >
+            <el-button link type="primary" @click="loadProducts">重试</el-button>
+          </el-alert>
+          <el-table v-else v-loading="productsLoading" :data="products" style="width: 100%">
             <el-table-column prop="brand" label="品牌" width="140" />
             <el-table-column prop="model" label="型号" width="160" />
             <el-table-column prop="specification" label="规格/配置" min-width="140" />
@@ -330,26 +377,30 @@ async function onRestore() {
   justify-content: space-between;
   align-items: flex-start;
   padding: 20px 24px;
-  background: var(--rd-surface-card);
+  background: var(--rd-paper-raised);
   border: 1px solid var(--rd-line);
   border-radius: var(--rd-radius-lg);
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .title-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
 }
 .title-row h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
 }
 .meta-row {
   display: flex;
-  gap: 24px;
   margin-top: 8px;
   color: var(--rd-muted);
   font-size: 13px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .actions {
   display: flex;

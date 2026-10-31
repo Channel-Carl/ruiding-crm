@@ -57,9 +57,13 @@ async function confirm() {
           {{ release.title }} · {{ release.releaseId }}
           <el-tag v-if="!release.read" size="small">未读</el-tag>
         </h3>
-        <p v-for="item in release.items" :key="item.id">
-          <el-tag size="small" type="info">{{ labels[item.category] }}</el-tag> {{ item.content }}
-        </p>
+        <details v-for="item in release.items" :key="item.id" class="release-item">
+          <summary>
+            <el-tag size="small" type="info">{{ labels[item.category] }}</el-tag>
+            <span class="release-item-title">{{ item.title }}</span>
+          </summary>
+          <p class="release-item-content">{{ item.content }}</p>
+        </details>
       </el-timeline-item>
     </el-timeline>
     <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" />
@@ -91,7 +95,25 @@ h3 {
   margin: 0 0 12px;
   font-size: 16px;
 }
-p {
+.release-item {
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+summary {
+  padding: 12px 0;
+  cursor: pointer;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+summary:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+.release-item-title {
+  margin-left: 8px;
+  font-weight: 600;
+}
+.release-item-content {
+  margin: 0 0 12px;
   line-height: 1.8;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

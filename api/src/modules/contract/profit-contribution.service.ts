@@ -1,10 +1,12 @@
+import { classifyContribution } from '../../lib/contribution-classification';
 import {
   beijingToday,
   type ContributionDetails,
   type ContributionLine,
   type ContributionRow,
   type ProfitContribution,
-  type ProfitContributionQuery,} from '@ruiding/shared';
+  type ProfitContributionQuery,
+} from '@ruiding/shared';
 import { ProfitContributionRepository } from '../../db/repositories/profit-contribution.repository';
 import { AppError } from '../../lib/errors';
 import { sumProfitAmounts } from '../../lib/profit-math';
@@ -67,17 +69,14 @@ function groupKey(
 export class ProfitContributionService {
   constructor(private readonly db: D1Database) {}
 
-  private async analyze(
-    query: ProfitContributionQuery,
-    access: Access,
-    targetGroupKey?: string
-  ) {
+  private async analyze(query: ProfitContributionQuery, access: Access, targetGroupKey?: string) {
     const repo = new ProfitContributionRepository(this.db);
-    const [candidates, products, inventory, repairs] = await Promise.all([
+    const [candidates, products, inventory, repairs, available] = await Promise.all([
       repo.contracts(query.startMonth, query.endMonth),
       repo.products(),
       access.inventory ? repo.inventory() : Promise.resolve([]),
       access.repairs ? repo.repairs(query.startMonth, query.endMonth) : Promise.resolve([]),
+      access.inventory ? repo.availableInventory() : Promise.resolve([]),
     ]);
     const catalog = new Map(products.map((product) => [product.id, product]));
     let contracts = candidates;
@@ -115,6 +114,11 @@ export class ProfitContributionService {
               : `${brand} · 未关联产品`;
         group = {
           row: {
+            category: 'no_sales',
+            availableInventoryQuantity: access.inventory ? 0 : null,
+            availableInventoryValueCents: access.inventory ? 0 : null,
+            longestAvailableDays: null,
+            clues: [],
             key,
             label,
             brand,
@@ -153,6 +157,7 @@ export class ProfitContributionService {
       }
       return group;
     };
+    const productSales = new Map<number, number>();
     const emptyContracts: number[] = [];
     const marginService = new ContractMarginService(this.db);
     const breakdowns = await marginService.getBreakdowns(contracts.map((contract) => contract.id));
@@ -168,6 +173,8 @@ export class ProfitContributionService {
         const cost = item.product_id === null ? null : result.productCosts.get(item.product_id);
         if (item.product_id !== null && cost === undefined)
           throw new AppError('VALIDATION_ERROR', '商品缺少核算结果，请核对合同');
+        if (item.product_id !== null)
+          productSales.set(item.product_id, sum([productSales.get(item.product_id) ?? 0, sales]));
         group.row.salesCents = sum([group.row.salesCents, sales]);
         group.row.quantity += item.quantity;
         group.contracts.add(contract.id);
@@ -211,6 +218,29 @@ export class ProfitContributionService {
       if (!group.row.oldestInboundDate || stock.oldest_date < group.row.oldestInboundDate)
         group.row.oldestInboundDate = stock.oldest_date;
     }
+    const today = beijingToday();
+    // A shorter selected window cannot establish six months without a sale.
+    const sixMonthsCovered = monthRange.length >= 6 && query.endMonth < today.slice(0, 7);
+    for (const stock of available) {
+      const row = groupFor(stock.product_id).row;
+      row.availableInventoryQuantity! += stock.quantity;
+      row.availableInventoryValueCents =
+        row.availableInventoryValueCents === null || stock.pending_quantity > 0
+          ? null
+          : sum([row.availableInventoryValueCents, stock.known_value]);
+      const days = Math.max(
+        0,
+        Math.floor((Date.parse(today) - Date.parse(stock.oldest_date)) / 86400000),
+      );
+      row.longestAvailableDays = Math.max(row.longestAvailableDays ?? 0, days);
+      if (
+        sixMonthsCovered &&
+        (productSales.get(stock.product_id) ?? 0) === 0 &&
+        days > query.stockAgeDays &&
+        !row.clues.includes('长库龄无成交')
+      )
+        row.clues.push('长库龄无成交');
+    }
     for (const repair of repairs) {
       const group = groupFor(repair.product_id);
       group.cases.add(repair.case_id);
@@ -242,6 +272,7 @@ export class ProfitContributionService {
           : (row.marginCents / row.salesCents) * 100;
       row.inventoryValueCents = row.pendingInventoryQuantity ? null : row.knownInventoryValueCents;
       row.repairCaseCount = cases.size;
+      if (access.repairs && cases.size >= query.repairCount) row.clues.push('维修频次偏高');
       row.repairAssetCount = assets.size;
       row.repeatRepairAssetCount = [...assets.values()].filter(
         (assetCases) => assetCases.size > 1,
@@ -266,6 +297,8 @@ export class ProfitContributionService {
         };
       });
     }
+    for (const { row } of groups.values())
+      row.category = classifyContribution(row.salesCents, row.marginRatePct, query);
     const keyword = query.q.toLowerCase();
     const selected = [...groups.values()].filter(
       (group) => !keyword || group.row.label.toLowerCase().includes(keyword),
@@ -333,10 +366,14 @@ export class ProfitContributionService {
         : null;
     const currentRepairs = cases.size;
     const repairYoYPct =
-      prior.priorRepairCount > 0
+      access.repairs && prior.priorRepairCount > 0
         ? ((currentRepairs - prior.priorRepairCount) / prior.priorRepairCount) * 100
         : null;
     const report: ProfitContribution = {
+      thresholds: {
+        highSalesCents: query.highSalesCents,
+        highMarginRatePct: query.highMarginRatePct,
+      },
       visibility: access,
       dimension: query.dimension,
       startMonth: query.startMonth,

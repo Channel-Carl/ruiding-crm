@@ -214,10 +214,11 @@ export class GlobalSearchService {
       .prepare(
         `SELECT id, case_no, subject FROM service_case
          WHERE archived_at IS NULL
-           AND (case_no LIKE ? ESCAPE '\\' OR subject LIKE ? ESCAPE '\\')
+           AND (case_no LIKE ? ESCAPE '\\' OR subject LIKE ? ESCAPE '\\'
+             OR IFNULL(legacy_contract_no,'') LIKE ? ESCAPE '\\')
          ORDER BY updated_at DESC LIMIT ?`,
       )
-      .bind(like, like, PER_TYPE_LIMIT)
+      .bind(like, like, like, PER_TYPE_LIMIT)
       .all<{ id: number; case_no: string; subject: string }>();
     return rows.results.map((row) => ({
       type: 'service_case' as SearchHitType,

@@ -9,7 +9,13 @@ import type { SearchHit } from '@ruiding/shared';
 import { ASIDE_COLLAPSED_PX, ASIDE_EXPANDED_PX, gsap, motionDuration } from '../lib/motion';
 import { useAuthStore } from '../stores/auth';
 import AppNavMenu from './AppNavMenu.vue';
-import { prefetchRoute, prefetchWhenIdle } from '../lib/prefetch';
+import {
+  COMMON_ROUTE_CANDIDATES,
+  resetPrefetchState,
+  scheduleAutoPrefetch,
+} from '../lib/route-data-prefetch';
+import { hasActiveRequests, subscribeRequestActivity } from '../lib/request-activity';
+import { setScrollHost } from '../lib/scroll-host';
 import { useDebouncedSearch } from '../composables/useDebouncedSearch';
 import { formatApiError } from '../lib/api-error';
 import { useFullscreenToggle } from '../composables/useFullscreenToggle';
@@ -28,24 +34,32 @@ const router = useRouter();
 const auth = useAuthStore();
 const relationsOpen = computed(() => route.hash.startsWith('#relations/'));
 const fetching = useIsFetching();
-let cancelIdlePrefetch: (() => void) | undefined;
 function warmCommonRoutes() {
-  cancelIdlePrefetch?.();
-  cancelIdlePrefetch = prefetchWhenIdle(() => {
-    if (fetching.value || !auth.account) return;
-    const candidates = [
-      ...(auth.canView('work') ? ['/workbench'] : []),
-      ...(auth.canView('contract') ? ['/contracts'] : []),
-      ...(auth.canView('customer_map') ? ['/contacts'] : []),
-    ];
-    for (const path of candidates.filter((path) => path !== route.path).slice(0, 2)) {
-      prefetchRoute(router, path);
-    }
-  });
+  if (!auth.account) return;
+  scheduleAutoPrefetch(
+    router,
+    COMMON_ROUTE_CANDIDATES.filter((candidate) => auth.canView(candidate.module)).map(
+      (candidate) => candidate.path,
+    ),
+  );
 }
 watch(fetching, (count) => {
   if (count === 0) warmCommonRoutes();
 });
+let requestsActive = hasActiveRequests();
+const stopRequestActivity = subscribeRequestActivity(() => {
+  const active = hasActiveRequests();
+  if (active === requestsActive) return;
+  requestsActive = active;
+  warmCommonRoutes();
+});
+watch(
+  () => auth.account?.id,
+  (accountId) => {
+    resetPrefetchState();
+    if (accountId) warmCommonRoutes();
+  },
+);
 const displayName = computed(() => auth.account?.displayName ?? '');
 const userInitial = computed(() => displayName.value.trim().slice(0, 1) || '瑞');
 const drawerOpen = ref(false);
@@ -328,6 +342,7 @@ watch(
 );
 
 onMounted(() => {
+  setScrollHost(layoutEl.value?.querySelector<HTMLElement>('.stage-main') ?? null);
   warmCommonRoutes();
   if (layoutEl.value) {
     layoutEl.value.style.setProperty('--rd-aside-width', asideWidth(collapsed.value));
@@ -338,7 +353,9 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  cancelIdlePrefetch?.();
+  setScrollHost(null);
+  stopRequestActivity();
+  resetPrefetchState();
   collapseTl?.kill();
   motionCtx?.revert();
 });

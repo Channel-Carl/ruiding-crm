@@ -153,12 +153,12 @@ watch(
                 <el-link type="primary" @click="router.push(`/inventory/items/${row.inventoryItemId}`)">
                   <strong>{{ row.itemSerialNo }}</strong>
                 </el-link>
-                <small v-if="row.itemModel" style="color: #909399; margin-left: 6px">({{ row.itemModel }})</small>
+                <small v-if="row.itemModel" style="color: var(--rd-muted); margin-left: 6px">({{ row.itemModel }})</small>
               </span>
               <span v-else-if="row.batchNo">
                 批次: <strong>{{ row.batchNo }}</strong>
               </span>
-              <span v-else style="color: #909399">-</span>
+              <span v-else style="color: var(--rd-muted)">-</span>
             </template>
           </el-table-column>
           <el-table-column label="数量" width="90" align="right">
@@ -214,19 +214,21 @@ watch(
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .page-head h1 {
   margin: 0 0 4px 0;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
-  color: #1d2129;
+  color: var(--rd-ink);
 }
 
 .hint {
   margin: 0;
   font-size: 13px;
-  color: #86909c;
+  color: var(--rd-muted);
 }
 
 .filter-card :deep(.el-card__body) {

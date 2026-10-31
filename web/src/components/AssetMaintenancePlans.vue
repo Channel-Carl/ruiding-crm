@@ -576,4 +576,15 @@ function openOpportunity(plan: MaintenancePlanPublic) {
 .el-switch + .maintenance-hint {
   margin-left: 12px;
 }
+@media (max-width: 767px) {
+  .maintenance-toolbar {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .maintenance-form-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
 </style>

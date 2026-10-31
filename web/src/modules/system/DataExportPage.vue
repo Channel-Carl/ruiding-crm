@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import { Download } from '@element-plus/icons-vue';
 import type { DataExportGroup, DataExportOptions, DataExportResult } from '@ruiding/shared';
+import { DATA_EXPORT_DATE_RULES, dataExportDateRangeSchema } from '@ruiding/shared';
 import ModuleNavTabs from '../../components/ModuleNavTabs.vue';
 import { getSystemTabs } from './system-tabs';
 import { useAuthStore } from '../../stores/auth';
@@ -14,6 +15,18 @@ const tabs = computed(() => getSystemTabs(auth.isAdmin));
 const options = ref<DataExportOptions>();
 const selected = ref<DataExportGroup[]>([]);
 const masked = ref(true);
+const startDate = ref('');
+const endDate = ref('');
+const dateRange = computed(() =>
+  startDate.value || endDate.value
+    ? { startDate: startDate.value, endDate: endDate.value }
+    : undefined,
+);
+const dateError = computed(() => {
+  if (!dateRange.value) return '';
+  const parsed = dataExportDateRangeSchema.safeParse(dateRange.value);
+  return parsed.success ? '' : '请填写完整、有效的起止日期，结束日期不能早于开始日期。';
+});
 const loading = ref(false);
 const generating = ref(false);
 const error = ref('');
@@ -26,7 +39,7 @@ const allSelected = computed(
   () => available.value.length > 0 && selected.value.length === available.value.length,
 );
 const hasBusinessRows = computed(() => (result.value?.totalRows ?? 0) > 0);
-watch([selected, masked], () => {
+watch([selected, masked, startDate, endDate], () => {
   result.value = undefined;
   files.value = undefined;
 });
@@ -47,14 +60,17 @@ function toggleAll() {
   selected.value = allSelected.value ? [] : available.value.slice();
 }
 async function generate() {
+  if (dateError.value) return;
   generating.value = true;
   error.value = '';
   result.value = undefined;
   files.value = undefined;
   try {
+    const range = dateRange.value ? dataExportDateRangeSchema.parse(dateRange.value) : undefined;
     const data = await generateDataExport({
       groups: selected.value.slice(),
       masked: masked.value,
+      ...(range ? { dateRange: range } : {}),
     });
     const workbooks = await createExportWorkbooks(data);
     result.value = data;
@@ -72,10 +88,7 @@ function download(identity: boolean) {
   if (!result.value || !files.value) return;
   if (identity) {
     if (!files.value.identities) return;
-    downloadExportFile(
-      files.value.identities,
-      `客户身份对照表-${result.value.batchId}.xlsx`,
-    );
+    downloadExportFile(files.value.identities, `客户身份对照表-${result.value.batchId}.xlsx`);
   } else {
     downloadExportFile(
       files.value.business,
@@ -129,54 +142,107 @@ onMounted(load);
           {{ group.label }}<span v-if="!group.allowed" class="permission-note">（无查看权限）</span>
         </el-checkbox>
       </el-checkbox-group>
+      <div class="export-date-range">
+        <label
+          >开始日期<input
+            v-model="startDate"
+            type="date"
+            aria-label="开始日期"
+            :max="endDate || undefined"
+            :disabled="generating"
+        /></label>
+        <span aria-hidden="true">至</span>
+        <label
+          >结束日期<input
+            v-model="endDate"
+            type="date"
+            aria-label="结束日期"
+            :min="startDate || undefined"
+            :disabled="generating"
+        /></label>
+        <el-button
+          text
+          :disabled="generating || !dateRange"
+          @click="
+            startDate = '';
+            endDate = '';
+          "
+          >全部时间</el-button
+        >
+        <span class="export-option-hint">不填日期导出全部，包含起止当天（北京时间）。</span>
+      </div>
+      <p v-if="dateError" class="date-error" role="alert">{{ dateError }}</p>
       <div class="export-options-bar">
         <el-checkbox v-model="masked" :disabled="generating">是否脱敏后导出</el-checkbox>
         <span class="export-option-hint">
           {{
             masked
-              ? '（默认勾选：将客户与联系人脱敏为代号，不导出地址、电话、正文与原单号，单独提供身份对照表）'
+              ? '（默认勾选：客户与联系人使用代号，保留合同单号，不导出地址、电话和正文，身份对照表单独下载）'
               : '（未勾选：导出未脱敏的原始数据，包含真实机构名称、联系人信息、单号及业务文本）'
           }}
         </span>
       </div>
       <div class="export-rules">
-        <p>导出全部所选记录，包含已归档、取消和作废的历史；合同金额等字段沿用当前查看权限。</p>
+        <p>
+          导出符合范围和日期条件的记录，包含已归档、取消和作废的历史；合同金额等字段沿用当前查看权限。
+        </p>
+        <p v-if="dateRange">{{ DATA_EXPORT_DATE_RULES }}</p>
         <p v-if="masked">
-          客户、联系人使用统一代号；不导出联系方式、详细地址、备注、跟进正文和附件。合同等标题与单号使用记录编号替代。
+          客户、联系人使用统一代号；不导出联系方式、详细地址、备注、跟进正文和附件。保留合同单号，标题及其他业务单号使用记录编号替代。
         </p>
         <p v-else>
           未脱敏导出将保留真实机构名称、联系人姓名、联系方式、地址、单号、标题及业务文本。
         </p>
-        <p v-if="masked">金额、产品型号、数量、日期和业务状态保留。生成后分别下载业务数据与身份对照表。</p>
-        <p v-else>金额、产品型号、数量、日期和业务状态保留。生成后可直接下载包含完整原始数据的 Excel 文件。</p>
+        <p v-if="masked">
+          金额、产品型号、数量、日期和业务状态保留。生成后分别下载业务数据与身份对照表。
+        </p>
+        <p v-else>
+          金额、产品型号、数量、日期和业务状态保留。生成后可直接下载包含完整原始数据的 Excel 文件。
+        </p>
       </div>
       <div class="export-action">
         <el-button
           type="primary"
           :loading="generating"
-          :disabled="selected.length === 0"
+          :disabled="selected.length === 0 || !!dateError"
           @click="generate"
-          >{{ generating ? (masked ? '正在生成两份文件…' : '正在生成原始数据文件…') : '生成导出文件' }}</el-button
+          >{{
+            generating ? (masked ? '正在生成两份文件…' : '正在生成原始数据文件…') : '生成导出文件'
+          }}</el-button
         ><span>已选择 {{ selected.length }} 项</span>
       </div>
       <div v-if="result && files" class="export-result" aria-live="polite">
         <h2>
           {{
             hasBusinessRows
-              ? (result.masked ? '两份文件已生成' : '原始数据文件已生成')
+              ? result.masked
+                ? '两份文件已生成'
+                : '原始数据文件已生成'
               : '所选范围暂无业务记录，已生成空表与说明'
           }}
         </h2>
         <p>
-          共 {{ result.sheets.length }} 张业务表、{{
-            result.totalRows
+          共 {{ result.sheets.length }} 张业务表、{{ result.totalRows }} 行数据。{{
+            result.masked ? '两份文件属于同一批次。' : ''
           }}
-          行数据。{{ result.masked ? '两份文件属于同一批次。' : '' }}
+        </p>
+        <p>
+          日期范围：{{
+            result.dateRange
+              ? `${result.dateRange.startDate} 至 ${result.dateRange.endDate}（含起止当天）`
+              : '全部时间'
+          }}
         </p>
         <div class="download-row">
           <div>
             <strong>{{ result.masked ? '脱敏业务数据.xlsx' : '原始业务数据.xlsx' }}</strong>
-            <p>{{ result.masked ? '用于分析或分享，包含所选业务及客户代号。' : '包含所选范围未脱敏的原始业务记录与真实身份信息。' }}</p>
+            <p>
+              {{
+                result.masked
+                  ? '用于分析或分享，包含所选业务及客户代号。'
+                  : '包含所选范围未脱敏的原始业务记录与真实身份信息。'
+              }}
+            </p>
           </div>
           <el-button type="primary" :icon="Download" @click="download(false)">
             {{ result.masked ? '下载业务数据' : '下载原始业务数据' }}
@@ -203,7 +269,7 @@ onMounted(load);
 
 <style scoped>
 .export-surface {
-  background: var(--rd-raised, #fff);
+  background: var(--rd-paper-raised);
   border: 1px solid var(--rd-line);
   border-radius: 8px;
   padding: 24px;
@@ -240,6 +306,31 @@ h2 {
   gap: 12px;
   padding: 14px 0;
   border-top: 1px solid var(--rd-line);
+}
+.export-date-range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--rd-line);
+}
+.export-date-range label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.export-date-range input {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--rd-line);
+  border-radius: 4px;
+  color: var(--rd-ink);
+  background: var(--rd-paper-raised);
+  font: inherit;
+}
+.date-error {
+  color: var(--el-color-danger);
 }
 .export-option-hint {
   color: var(--rd-muted);
@@ -288,5 +379,11 @@ h2 {
   padding: 40px;
   text-align: center;
   color: var(--rd-ink-soft);
+}
+@media (max-width: 640px) {
+  .export-surface { padding: 16px; }
+  .export-scopes { grid-template-columns: 1fr; }
+  .scope-heading, .export-action, .download-row { flex-wrap: wrap; }
+  .download-row > div { min-width: 0; overflow-wrap: anywhere; }
 }
 </style>

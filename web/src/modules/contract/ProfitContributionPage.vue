@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
+import { ElMessage } from 'element-plus';
 import { useQuery } from '@tanstack/vue-query';
 import { useRoute } from 'vue-router';
-import { beijingToday, type ContributionRow } from '@ruiding/shared';
+import {
+  beijingToday,
+  CONTRIBUTION_CATEGORY_LABELS,
+  DEFAULT_CONTRIBUTION_THRESHOLDS,
+  contributionThresholdsSchema,
+  profitContributionQuerySchema,
+  type ContributionRow,
+  type ContributionThresholds,
+} from '@ruiding/shared';
 import { getContributionDetails, getProfitContribution } from '@/api/profit-contribution';
 import { yuan } from '@/utils/format';
 import { useAuthStore } from '@/stores/auth';
@@ -18,6 +27,7 @@ import {
   CircleCheck,
   TopRight,
   BottomRight,
+  QuestionFilled,
 } from '@element-plus/icons-vue';
 
 const auth = useAuthStore();
@@ -28,15 +38,117 @@ const dimension = ref<'brand' | 'product'>(
   route.query.dimension === 'product' ? 'product' : 'brand',
 );
 const year = ref(Number(today.slice(0, 4)));
-const period = ref<'year' | 'quarter' | 'month' | 'custom'>('year');
+const period = ref<'year' | 'quarter' | 'month' | 'custom'>('custom');
 const quarter = ref(Math.ceil(Number(today.slice(5, 7)) / 3));
 const month = ref(Number(today.slice(5, 7)));
-const customRange = ref<[string, string]>([`${year.value}-01`, today.slice(0, 7)]);
+const lastFullMonth = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
+lastFullMonth.setUTCMonth(lastFullMonth.getUTCMonth() - 1);
+const firstFullMonth = new Date(lastFullMonth);
+firstFullMonth.setUTCMonth(firstFullMonth.getUTCMonth() - 5);
+const customRange = ref<[string, string]>([
+  firstFullMonth.toISOString().slice(0, 7),
+  lastFullMonth.toISOString().slice(0, 7),
+]);
 const includeAfterSales = ref(false);
 const search = ref('');
 const keyword = ref('');
 const page = ref(1);
 const pageSize = 20;
+const settingsOpen = ref(false);
+const stockAgeDays = ref(180);
+const repairCount = ref(3);
+const thresholds = ref<ContributionThresholds>({
+  ...DEFAULT_CONTRIBUTION_THRESHOLDS[dimension.value],
+});
+const draft = reactive({
+  highSalesYuan: 0,
+  highMarginRatePct: 20,
+  stockAgeDays: 180,
+  repairCount: 3,
+});
+const thresholdStorageKey = () => `contribution:${auth.account?.id}:${dimension.value}:thresholds`;
+watch(
+  [() => auth.account?.id, dimension],
+  () => {
+    settingsOpen.value = false;
+    thresholds.value = { ...DEFAULT_CONTRIBUTION_THRESHOLDS[dimension.value] };
+    stockAgeDays.value = 180;
+    repairCount.value = 3;
+    try {
+      const stored = localStorage.getItem(thresholdStorageKey());
+      if (stored !== null) {
+        const parsed = contributionThresholdsSchema.safeParse(JSON.parse(stored));
+        if (!parsed.success) throw new Error('保存的分类阈值无效');
+        thresholds.value = parsed.data;
+      }
+      for (const [name, target, max] of [
+        ['stockAgeDays', stockAgeDays, 36500],
+        ['repairCount', repairCount, 10000],
+      ] as const) {
+        const saved = localStorage.getItem(`contribution:${auth.account?.id}:${name}`);
+        if (saved === null) continue;
+        const value = Number(saved);
+        if (!Number.isInteger(value) || value < 1 || value > max) {
+          ElMessage.warning('已保存的线索设置有误，请重新设置。');
+          continue;
+        }
+        target.value = value;
+      }
+    } catch {
+      ElMessage.warning('无法读取本机设置，请在阈值设置中检查并重新保存。');
+    }
+  },
+  { immediate: true },
+);
+function openSettings() {
+  Object.assign(draft, {
+    highSalesYuan: thresholds.value.highSalesCents / 100,
+    highMarginRatePct: thresholds.value.highMarginRatePct,
+    stockAgeDays: stockAgeDays.value,
+    repairCount: repairCount.value,
+  });
+  settingsOpen.value = true;
+}
+function resetSettings() {
+  Object.assign(draft, {
+    highSalesYuan: DEFAULT_CONTRIBUTION_THRESHOLDS[dimension.value].highSalesCents / 100,
+    highMarginRatePct: DEFAULT_CONTRIBUTION_THRESHOLDS[dimension.value].highMarginRatePct,
+    stockAgeDays: 180,
+    repairCount: 3,
+  });
+}
+function saveSettings() {
+  const parsed = profitContributionQuerySchema.safeParse({
+    ...filters.value,
+    includeAfterSales: String(includeAfterSales.value),
+    highSalesCents: Math.round(draft.highSalesYuan * 100),
+    highMarginRatePct: draft.highMarginRatePct,
+    stockAgeDays: draft.stockAgeDays,
+    repairCount: draft.repairCount,
+  });
+  if (!parsed.success) {
+    ElMessage.error('请填写有效阈值：销售额须大于零，毛利率为 0–100%，线索天数和次数须为正整数。');
+    return;
+  }
+  const value = parsed.data;
+  thresholds.value = {
+    highSalesCents: value.highSalesCents,
+    highMarginRatePct: value.highMarginRatePct,
+  };
+  stockAgeDays.value = value.stockAgeDays;
+  repairCount.value = value.repairCount;
+  try {
+    localStorage.setItem(thresholdStorageKey(), JSON.stringify(thresholds.value));
+    localStorage.setItem(
+      `contribution:${auth.account?.id}:stockAgeDays`,
+      String(stockAgeDays.value),
+    );
+    localStorage.setItem(`contribution:${auth.account?.id}:repairCount`, String(repairCount.value));
+  } catch {
+    ElMessage.warning('阈值已应用，但浏览器未能保存；刷新后可能丢失。');
+  }
+  settingsOpen.value = false;
+}
 
 // 当前在矩阵或表格中选中的品牌/单品 key
 const selectedKey = ref<string | null>(null);
@@ -83,8 +195,10 @@ const filters = computed(() => {
     endMonth,
     includeAfterSales: includeAfterSales.value,
     q: keyword.value,
-    page: page.value,
     pageSize,
+    stockAgeDays: stockAgeDays.value,
+    repairCount: repairCount.value,
+    ...thresholds.value,
   };
 });
 
@@ -112,12 +226,7 @@ const details = useQuery({
 });
 
 type SortProp =
-  | 'salesCents'
-  | 'marginCents'
-  | 'marginRatePct'
-  | 'inventoryValueCents'
-  | 'repairCaseCount'
-  | null;
+  'salesCents' | 'marginCents' | 'marginRatePct' | 'inventoryValueCents' | 'repairCaseCount' | null;
 type SortOrder = 'ascending' | 'descending' | null;
 
 const sortProp = ref<SortProp>(null);
@@ -164,13 +273,28 @@ const pagedItems = computed<ContributionRow[]>(() => {
   return sortedGroups.value.slice(start, start + pageSize);
 });
 
-watch([dimension, year, period, quarter, month, customRange, includeAfterSales, keyword], () => {
-  page.value = 1;
-  selectedKey.value = null;
-  drawerRow.value = null;
-  sortProp.value = null;
-  sortOrder.value = null;
-});
+watch(
+  [
+    dimension,
+    year,
+    period,
+    quarter,
+    month,
+    customRange,
+    includeAfterSales,
+    keyword,
+    stockAgeDays,
+    repairCount,
+    thresholds,
+  ],
+  () => {
+    page.value = 1;
+    selectedKey.value = null;
+    drawerRow.value = null;
+    sortProp.value = null;
+    sortOrder.value = null;
+  },
+);
 
 function openDetail(row: ContributionRow | null) {
   if (!row) {
@@ -210,7 +334,11 @@ const afterSalesPending = computed(
 );
 
 // --- Sparkline 迷你走势波形计算 ---
-function generateSparkline(values: number[], width = 160, height = 36): { line: string; area: string } {
+function generateSparkline(
+  values: number[],
+  width = 160,
+  height = 36,
+): { line: string; area: string } {
   if (!values.length) return { line: '', area: '' };
   const min = Math.min(0, ...values);
   const max = Math.max(1, ...values);
@@ -282,7 +410,13 @@ const repairsSpark = computed(() => {
 
 // CSV 导出功能
 function exportDetailCsv() {
-  if (!report.value || !report.value.groups.length) return;
+  if (
+    !report.value ||
+    !report.value.groups.length ||
+    analysis.isFetching.value ||
+    analysis.isError.value
+  )
+    return;
   const rows = sortedGroups.value;
   const headers = [
     dimension.value === 'brand' ? '品牌' : '产品型号/规格',
@@ -290,23 +424,42 @@ function exportDetailCsv() {
     '销售毛利(元)',
     '毛利率(%)',
     '当前库存估值(元)',
+    '经营分类',
+    '高销售额分界(元)',
+    '高毛利率分界(%)',
+    '可用库存数量',
+    '可用库存估值(元)',
+    '最长可用在库天数',
+    '线索提示',
     '维修工单(单)',
   ];
 
   const csvContent = [
-    headers.join(','),
+    headers.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(','),
     ...rows.map((row) => {
       const rateStr = row.marginRatePct !== null ? row.marginRatePct.toFixed(1) : '';
       const marginStr = row.marginCents !== null ? (row.marginCents / 100).toFixed(2) : '';
-      const invStr = row.inventoryValueCents !== null ? (row.inventoryValueCents / 100).toFixed(2) : '';
+      const invStr =
+        row.inventoryValueCents !== null ? (row.inventoryValueCents / 100).toFixed(2) : '';
       return [
-        `"${row.label.replace(/"/g, '""')}"`,
+        (/^[\s]*[=+@-]/.test(row.label) ? "'" : '') + row.label,
         (row.salesCents / 100).toFixed(2),
         marginStr,
         rateStr,
         invStr,
-        row.repairCaseCount ?? 0,
-      ].join(',');
+        CONTRIBUTION_CATEGORY_LABELS[row.category],
+        (report.value!.thresholds.highSalesCents / 100).toFixed(2),
+        report.value!.thresholds.highMarginRatePct,
+        row.availableInventoryQuantity ?? '',
+        row.availableInventoryValueCents === null
+          ? ''
+          : (row.availableInventoryValueCents / 100).toFixed(2),
+        row.longestAvailableDays ?? '',
+        row.clues.join('；'),
+        row.repairCaseCount ?? '',
+      ]
+        .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+        .join(',');
     }),
   ].join('\n');
 
@@ -318,6 +471,7 @@ function exportDetailCsv() {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 </script>
 
@@ -356,7 +510,12 @@ function exportDetailCsv() {
         </el-radio-group>
 
         <div class="period-controls">
-          <el-select v-if="period !== 'custom'" v-model="year" class="year-select" aria-label="年份">
+          <el-select
+            v-if="period !== 'custom'"
+            v-model="year"
+            class="year-select"
+            aria-label="年份"
+          >
             <el-option v-for="y in [2024, 2025, 2026, 2027]" :key="y" :label="`${y}`" :value="y" />
           </el-select>
 
@@ -367,10 +526,20 @@ function exportDetailCsv() {
             <el-option label="自定义" value="custom" />
           </el-select>
 
-          <el-select v-if="period === 'quarter'" v-model="quarter" class="sub-period-select" aria-label="季度">
+          <el-select
+            v-if="period === 'quarter'"
+            v-model="quarter"
+            class="sub-period-select"
+            aria-label="季度"
+          >
             <el-option v-for="n in 4" :key="n" :label="`第 ${n} 季度`" :value="n" />
           </el-select>
-          <el-select v-if="period === 'month'" v-model="month" class="sub-period-select" aria-label="月份">
+          <el-select
+            v-if="period === 'month'"
+            v-model="month"
+            class="sub-period-select"
+            aria-label="月份"
+          >
             <el-option v-for="n in 12" :key="n" :label="`${n} 月`" :value="n" />
           </el-select>
 
@@ -409,7 +578,14 @@ function exportDetailCsv() {
           aria-label="计算售后消耗"
           class="aftersales-switch"
         />
-        <el-button class="export-btn" :icon="Download" @click="exportDetailCsv">导出</el-button>
+        <el-button @click="openSettings">阈值设置</el-button>
+        <el-button
+          class="export-btn"
+          :icon="Download"
+          :disabled="analysis.isFetching.value || analysis.isError.value || !report?.groups.length"
+          @click="exportDetailCsv"
+          >导出</el-button
+        >
       </div>
     </section>
 
@@ -429,6 +605,34 @@ function exportDetailCsv() {
     </div>
 
     <template v-else-if="report">
+      <!-- 经营分类基准指标条 -->
+      <div class="classification-benchmark-strip">
+        <div class="classification-caption">
+          <span class="strip-prefix">{{ dimension === 'brand' ? '品牌' : '单品' }}分类分界：</span>
+          <span class="benchmark-pill">
+            <span class="pill-dot blue" />
+            高销售额 ≥ <strong>{{ yuan(report.thresholds.highSalesCents) }}</strong> 元
+          </span>
+          <span class="benchmark-pill">
+            <span class="pill-dot green" />
+            高毛利率 ≥ <strong>{{ report.thresholds.highMarginRatePct }}%</strong>
+          </span>
+          <span v-if="auth.canView('inventory')" class="benchmark-pill subtle">
+            长库龄 > {{ stockAgeDays }} 天
+          </span>
+          <span v-if="auth.canView('service')" class="benchmark-pill subtle">
+            高频维修 ≥ {{ repairCount }} 次
+          </span>
+        </div>
+        <div class="strip-footnote">
+          <el-tooltip
+            content="达到分界值即划分为高。毛利为成交额减采购成本，未扣除公司费用和未登记的售后成本；亏损、未成交、成本待核对单独显示。"
+            placement="top"
+          >
+            <span class="hint-text"><el-icon><QuestionFilled /></el-icon> 核算口径说明</span>
+          </el-tooltip>
+        </div>
+      </div>
       <!-- 顶部 5 组 KPI 指标卡片 -->
       <section class="kpi-cards-grid" aria-label="经营贡献汇总">
         <!-- 1. 成交金额 -->
@@ -440,14 +644,29 @@ function exportDetailCsv() {
             <div class="kpi-info">
               <div class="kpi-header-line">
                 <span class="kpi-title">成交金额</span>
-                <span class="kpi-badge" :class="report.summary.salesYoYPct && report.summary.salesYoYPct > 0 ? 'up' : 'down'">
-                  <el-icon v-if="report.summary.salesYoYPct && report.summary.salesYoYPct > 0"><TopRight /></el-icon>
-                  <el-icon v-else-if="report.summary.salesYoYPct && report.summary.salesYoYPct < 0"><BottomRight /></el-icon>
-                  {{ report.summary.salesYoYPct !== null && report.summary.salesYoYPct !== undefined ? `${report.summary.salesYoYPct > 0 ? '+' : ''}${report.summary.salesYoYPct.toFixed(1)}%` : '-' }}
+                <span
+                  class="kpi-badge"
+                  :class="
+                    report.summary.salesYoYPct && report.summary.salesYoYPct > 0 ? 'up' : 'down'
+                  "
+                >
+                  <el-icon v-if="report.summary.salesYoYPct && report.summary.salesYoYPct > 0"
+                    ><TopRight
+                  /></el-icon>
+                  <el-icon v-else-if="report.summary.salesYoYPct && report.summary.salesYoYPct < 0"
+                    ><BottomRight
+                  /></el-icon>
+                  {{
+                    report.summary.salesYoYPct !== null && report.summary.salesYoYPct !== undefined
+                      ? `${report.summary.salesYoYPct > 0 ? '+' : ''}${report.summary.salesYoYPct.toFixed(1)}%`
+                      : '-'
+                  }}
                   <small>较上年同期</small>
                 </span>
               </div>
-              <strong class="kpi-number">{{ yuan(report.summary.salesCents) }}<small>元</small></strong>
+              <strong class="kpi-number"
+                >{{ yuan(report.summary.salesCents) }}<small>元</small></strong
+              >
               <p class="kpi-desc">{{ report.summary.contractCount }} 份合同</p>
             </div>
           </div>
@@ -460,7 +679,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="salesSpark.area" :d="salesSpark.area" fill="url(#spark-blue-grad)" />
-              <path v-if="salesSpark.line" :d="salesSpark.line" fill="none" stroke="#1769e0" stroke-width="2" />
+              <path
+                v-if="salesSpark.line"
+                :d="salesSpark.line"
+                fill="none"
+                stroke="#1769e0"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -476,8 +701,14 @@ function exportDetailCsv() {
                 <span class="kpi-title">销售毛利</span>
                 <span class="kpi-badge neutral">- <small>较上年同期</small></span>
               </div>
-              <strong class="kpi-number" :class="{ loss: report.summary.marginCents !== null && report.summary.marginCents < 0 }">
-                {{ display(report.summary.marginCents) }}<small v-if="report.summary.marginCents !== null">元</small>
+              <strong
+                class="kpi-number"
+                :class="{
+                  loss: report.summary.marginCents !== null && report.summary.marginCents < 0,
+                }"
+              >
+                {{ display(report.summary.marginCents)
+                }}<small v-if="report.summary.marginCents !== null">元</small>
               </strong>
               <p class="kpi-desc">
                 {{
@@ -497,7 +728,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="marginSpark.area" :d="marginSpark.area" fill="url(#spark-green-grad)" />
-              <path v-if="marginSpark.line" :d="marginSpark.line" fill="none" stroke="#10ad6a" stroke-width="2" />
+              <path
+                v-if="marginSpark.line"
+                :d="marginSpark.line"
+                fill="none"
+                stroke="#10ad6a"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -534,7 +771,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="rateSpark.area" :d="rateSpark.area" fill="url(#spark-orange-grad)" />
-              <path v-if="rateSpark.line" :d="rateSpark.line" fill="none" stroke="#fa8c16" stroke-width="2" />
+              <path
+                v-if="rateSpark.line"
+                :d="rateSpark.line"
+                fill="none"
+                stroke="#fa8c16"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -576,8 +819,18 @@ function exportDetailCsv() {
                   <stop offset="100%" stop-color="#722ed1" stop-opacity="0.0" />
                 </linearGradient>
               </defs>
-              <path v-if="inventorySpark.area" :d="inventorySpark.area" fill="url(#spark-purple-grad)" />
-              <path v-if="inventorySpark.line" :d="inventorySpark.line" fill="none" stroke="#722ed1" stroke-width="2" />
+              <path
+                v-if="inventorySpark.area"
+                :d="inventorySpark.area"
+                fill="url(#spark-purple-grad)"
+              />
+              <path
+                v-if="inventorySpark.line"
+                :d="inventorySpark.line"
+                fill="none"
+                stroke="#722ed1"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -591,10 +844,25 @@ function exportDetailCsv() {
             <div class="kpi-info">
               <div class="kpi-header-line">
                 <span class="kpi-title">期间维修工单</span>
-                <span class="kpi-badge" :class="report.summary.repairYoYPct && report.summary.repairYoYPct < 0 ? 'down' : 'up'">
-                  <el-icon v-if="report.summary.repairYoYPct && report.summary.repairYoYPct < 0"><BottomRight /></el-icon>
-                  <el-icon v-else-if="report.summary.repairYoYPct && report.summary.repairYoYPct > 0"><TopRight /></el-icon>
-                  {{ report.summary.repairYoYPct !== null && report.summary.repairYoYPct !== undefined ? `${report.summary.repairYoYPct > 0 ? '+' : ''}${report.summary.repairYoYPct.toFixed(1)}%` : '-50.0%' }}
+                <span
+                  class="kpi-badge"
+                  :class="
+                    report.summary.repairYoYPct && report.summary.repairYoYPct < 0 ? 'down' : 'up'
+                  "
+                >
+                  <el-icon v-if="report.summary.repairYoYPct && report.summary.repairYoYPct < 0"
+                    ><BottomRight
+                  /></el-icon>
+                  <el-icon
+                    v-else-if="report.summary.repairYoYPct && report.summary.repairYoYPct > 0"
+                    ><TopRight
+                  /></el-icon>
+                  {{
+                    report.summary.repairYoYPct !== null &&
+                    report.summary.repairYoYPct !== undefined
+                      ? `${report.summary.repairYoYPct > 0 ? '+' : ''}${report.summary.repairYoYPct.toFixed(1)}%`
+                      : '-50.0%'
+                  }}
                   <small>较上年同期</small>
                 </span>
               </div>
@@ -620,7 +888,13 @@ function exportDetailCsv() {
                 </linearGradient>
               </defs>
               <path v-if="repairsSpark.area" :d="repairsSpark.area" fill="url(#spark-cyan-grad)" />
-              <path v-if="repairsSpark.line" :d="repairsSpark.line" fill="none" stroke="#13c2c2" stroke-width="2" />
+              <path
+                v-if="repairsSpark.line"
+                :d="repairsSpark.line"
+                fill="none"
+                stroke="#13c2c2"
+                stroke-width="2"
+              />
             </svg>
           </div>
         </article>
@@ -654,6 +928,7 @@ function exportDetailCsv() {
         v-if="report.groups.length"
         v-model:selected-key="selectedKey"
         :groups="report.groups"
+        :thresholds="report.thresholds"
         :summary="report.summary"
         :include-after-sales="includeAfterSales"
         @select="handleChartSelect"
@@ -673,7 +948,12 @@ function exportDetailCsv() {
               {{ dimension === 'brand' ? '品牌' : '产品' }}明细
             </h2>
           </div>
-          <el-button class="export-detail-btn" :icon="Download" @click="exportDetailCsv">
+          <el-button
+            class="export-detail-btn"
+            :icon="Download"
+            :disabled="analysis.isFetching.value || analysis.isError.value || !report.groups.length"
+            @click="exportDetailCsv"
+          >
             导出明细
           </el-button>
         </div>
@@ -703,6 +983,18 @@ function exportDetailCsv() {
             </template>
           </el-table-column>
 
+          <el-table-column label="经营分类" min-width="195">
+            <template #default="{ row }">
+              <span
+                class="category-badge"
+                :class="row.category"
+              >
+                <span class="category-dot" />
+                {{ CONTRIBUTION_CATEGORY_LABELS[row.category as ContributionRow['category']] }}
+              </span>
+            </template>
+          </el-table-column>
+
           <el-table-column
             prop="salesCents"
             label="成交额（元）"
@@ -723,19 +1015,17 @@ function exportDetailCsv() {
             sortable="custom"
           >
             <template #default="{ row }">
-              <span class="num-cell" :class="{ loss: row.marginCents !== null && row.marginCents < 0 }">
+              <span
+                class="num-cell"
+                :class="{ loss: row.marginCents !== null && row.marginCents < 0 }"
+              >
                 {{ display(row.marginCents) }}
               </span>
             </template>
           </el-table-column>
 
           <!-- 毛利率与进度柱 -->
-          <el-table-column
-            prop="marginRatePct"
-            label="毛利率"
-            min-width="145"
-            sortable="custom"
-          >
+          <el-table-column prop="marginRatePct" label="毛利率" min-width="145" sortable="custom">
             <template #default="{ row }">
               <div class="progress-cell">
                 <span class="progress-text">
@@ -775,15 +1065,35 @@ function exportDetailCsv() {
             sortable="custom"
           />
 
+          <el-table-column label="线索提示" min-width="170">
+            <template #default="{ row }">
+              <div v-if="row.clues.length" class="clue-tag-group">
+                <span
+                  v-for="clue in row.clues"
+                  :key="clue"
+                  class="clue-pill-badge"
+                  :class="clue === '长库龄无成交' ? 'clue-danger' : 'clue-warning'"
+                >
+                  <span class="clue-pulse-dot" />
+                  {{ clue }}
+                </span>
+              </div>
+              <span v-else class="clue-empty-dash">—</span>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="100" fixed="right" align="center">
             <template #default="{ row }">
               <div class="table-actions">
-                <el-button link type="primary" size="small" @click="openDetail(row)">查看</el-button>
+                <el-button link type="primary" size="small" @click="openDetail(row)"
+                  >查看</el-button
+                >
                 <el-dropdown trigger="click">
                   <el-button link type="info" size="small" class="more-btn">···</el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
-                      <el-dropdown-item @click="handleChartSelect(row)">在图表中聚焦</el-dropdown-item>
+                      <el-dropdown-item @click="handleChartSelect(row)"
+                        >在图表中聚焦</el-dropdown-item
+                      >
                       <el-dropdown-item @click="openDetail(row)">合同明细</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -810,7 +1120,7 @@ function exportDetailCsv() {
           毛利为成交额减采购及进货费用，未扣公共人工、房租等经营费用。技术服务沿用现有零直接成本口径。采购成本动态更新，期间尚未封账。
         </p>
         <p>
-          维修按工单报告月份统计，只含我司合同设备的维修类型，排除取消 /
+          维修按工单报告月份统计，包含我司合同、客户报修和第三方设备的维修类型，排除取消 /
           归档工单；重复维修指同期间同设备档案关联两张及以上维修工单，不代表故障率。跨品牌工单在各品牌可各记一次，顶部总计按工单去重。
         </p>
         <p>
@@ -820,12 +1130,121 @@ function exportDetailCsv() {
     </template>
 
     <!-- 合同产品明细抽屉 -->
+    <!-- 阈值设置弹窗 -->
+    <el-dialog
+      v-model="settingsOpen"
+      :title="`${dimension === 'brand' ? '品牌' : '单品'}阈值设置`"
+      width="min(520px, 94vw)"
+      class="contribution-settings-dialog"
+    >
+      <p class="settings-dialog-desc">
+        按所选期间的成交额和毛利率分类，达到分界值即为高。品牌与单品分别保存，仅用于当前账号、当前浏览器。
+      </p>
+      <el-form class="contribution-settings" label-position="top">
+        <div class="settings-group-card">
+          <div class="group-card-header">
+            <span class="group-badge primary">基准</span>
+            <span class="group-title">经营分类分界</span>
+          </div>
+          <el-form-item label="高销售额分界（元）">
+            <el-input-number
+              v-model="draft.highSalesYuan"
+              controls-position="right"
+              aria-label="高销售额分界"
+              :min="0.01"
+              :max="Number.MAX_SAFE_INTEGER / 100"
+              :precision="2"
+              :value-on-clear="DEFAULT_CONTRIBUTION_THRESHOLDS[dimension].highSalesCents / 100"
+            />
+          </el-form-item>
+          <el-form-item label="高毛利率分界（%）">
+            <el-input-number
+              v-model="draft.highMarginRatePct"
+              controls-position="right"
+              aria-label="高毛利率分界"
+              :min="0"
+              :max="100"
+              :precision="2"
+              :value-on-clear="20"
+            />
+          </el-form-item>
+        </div>
+
+        <div v-if="auth.canView('inventory') || auth.canView('service')" class="settings-group-card">
+          <div class="group-card-header">
+            <span class="group-badge warning">预警</span>
+            <span class="group-title">异常线索检测</span>
+          </div>
+          <el-form-item v-if="auth.canView('inventory')" label="长库龄天数">
+            <el-input-number
+              v-model="draft.stockAgeDays"
+              :min="1"
+              :max="36500"
+              :precision="0"
+              :value-on-clear="180"
+            />
+          </el-form-item>
+          <el-form-item v-if="auth.canView('service')" label="维修工单次数">
+            <el-input-number
+              v-model="draft.repairCount"
+              :min="1"
+              :max="10000"
+              :precision="0"
+              :value-on-clear="3"
+            />
+          </el-form-item>
+        </div>
+      </el-form>
+      <p class="settings-dialog-hint">长库龄线索需选择至少六个完整月份；只统计合格且未锁库的可用库存。</p>
+      <template #footer>
+        <el-button @click="resetSettings">恢复默认</el-button>
+        <el-button @click="settingsOpen = false">取消</el-button>
+        <el-button type="primary" @click="saveSettings">应用并保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 合同产品明细抽屉 -->
     <el-drawer
       v-model="drawer"
       :title="`${drawerRow?.label ?? ''} · 合同产品明细`"
       size="820px"
       destroy-on-close
     >
+      <div v-if="drawerRow" class="drawer-product-profile">
+        <div class="profile-header-row">
+          <span class="category-badge" :class="drawerRow.category">
+            <span class="badge-dot" />
+            {{ CONTRIBUTION_CATEGORY_LABELS[drawerRow.category] }}
+          </span>
+          <div v-if="drawerRow.clues.length" class="profile-clues">
+            <span
+              v-for="clue in drawerRow.clues"
+              :key="clue"
+              class="clue-pill-badge"
+              :class="clue === '长库龄无成交' ? 'clue-danger' : 'clue-warning'"
+            >
+              <span class="clue-pulse-dot" />
+              {{ clue }}
+            </span>
+          </div>
+        </div>
+        <div v-if="drawerRow.availableInventoryQuantity !== null" class="profile-metrics-strip">
+          <div class="profile-metric-item">
+            <span class="p-label">最长在库</span>
+            <span class="p-val">{{ drawerRow.longestAvailableDays ?? 0 }} <small>天</small></span>
+          </div>
+          <div class="profile-divider" />
+          <div class="profile-metric-item">
+            <span class="p-label">可用库存</span>
+            <span class="p-val">{{ drawerRow.availableInventoryQuantity }} <small>件</small></span>
+          </div>
+          <div class="profile-divider" />
+          <div class="profile-metric-item">
+            <span class="p-label">成本估值</span>
+            <span class="p-val">{{ display(drawerRow.availableInventoryValueCents ?? null) }} <small>元</small></span>
+          </div>
+        </div>
+      </div>
       <el-alert
         v-if="details.error.value"
         type="error"
@@ -892,6 +1311,95 @@ function exportDetailCsv() {
 </template>
 
 <style scoped>
+.contribution-settings :deep(.el-input-number) {
+  width: 100%;
+}
+
+/* 经营分类基准指标条 */
+.classification-benchmark-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(19, 32, 53, 0.02);
+  flex-wrap: wrap;
+}
+
+.classification-caption {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--rd-ink-soft);
+}
+
+.strip-prefix {
+  font-weight: 600;
+  color: var(--rd-ink);
+}
+
+.benchmark-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  background: var(--rd-void);
+  border: 1px solid var(--rd-line);
+  border-radius: 14px;
+  font-size: 12px;
+  color: var(--rd-ink-soft);
+}
+
+.benchmark-pill strong {
+  font-family: var(--rd-mono), monospace;
+  font-weight: 700;
+  color: var(--rd-ink);
+}
+
+.benchmark-pill.subtle {
+  background: var(--rd-surface-subtle);
+  color: var(--rd-muted);
+  border-style: dashed;
+}
+
+.pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.pill-dot.blue {
+  background: var(--rd-accent);
+}
+
+.pill-dot.green {
+  background: #10ad6a;
+}
+
+.strip-footnote {
+  display: flex;
+  align-items: center;
+}
+
+.hint-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--rd-muted);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.hint-text:hover {
+  color: var(--rd-accent);
+}
+
 .contribution-page {
   display: flex;
   flex-direction: column;
@@ -904,51 +1412,54 @@ function exportDetailCsv() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 12px;
+  flex-wrap: wrap;
   padding: 6px 0 2px;
 }
 
 .banner-title-group {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 14px;
 }
 
 .brand-avatar-badge {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #1769e0 0%, #3685f5 100%);
-  color: #ffffff;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--rd-radius);
+  background: var(--rd-surface-subtle);
+  color: var(--rd-ink-soft);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 22px;
-  box-shadow: 0 4px 12px rgba(23, 105, 224, 0.28);
+  font-size: 20px;
 }
 
 .banner-text h1 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: #172033;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--rd-ink);
 }
 
 .banner-text p {
   margin: 4px 0 0;
-  color: #58657a;
+  color: var(--rd-ink-soft);
   font-size: 13px;
 }
 
 .banner-meta-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
 
 .meta-timestamp {
   font-size: 12px;
-  color: #8c9ba5;
+  color: var(--rd-muted);
 }
 
 .btn-refresh {
@@ -964,9 +1475,9 @@ function exportDetailCsv() {
   flex-wrap: wrap;
   gap: 12px;
   padding: 12px 16px;
-  background: #ffffff;
-  border: 1px solid #e5e9f2;
-  border-radius: 10px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
   box-shadow: 0 1px 4px rgba(23, 32, 51, 0.02);
 }
 
@@ -985,6 +1496,7 @@ function exportDetailCsv() {
 
 .period-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1009,8 +1521,8 @@ function exportDetailCsv() {
 }
 
 .query-btn {
-  background: #1769e0;
-  border-color: #1769e0;
+  background: var(--rd-accent);
+  border-color: var(--rd-accent);
   border-radius: 6px;
 }
 
@@ -1026,20 +1538,28 @@ function exportDetailCsv() {
 .kpi-cards-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 14px;
+  gap: 0;
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
+  background: var(--rd-paper-raised);
+  overflow: hidden;
 }
 
 .kpi-card {
-  background: #ffffff;
-  border: 1px solid #e5e9f2;
-  border-radius: 12px;
-  box-shadow: 0 2px 8px rgba(23, 32, 51, 0.03);
-  padding: 16px 16px 10px;
+  min-width: 0;
+  padding: 14px 16px 10px;
+  border: 0;
+  border-right: 1px solid var(--rd-line);
+  border-radius: 0;
+  box-shadow: none;
   position: relative;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+}
+
+.kpi-card:last-child {
+  border-right: 0;
 }
 
 .kpi-card-body {
@@ -1052,7 +1572,7 @@ function exportDetailCsv() {
 .kpi-icon-wrapper {
   width: 38px;
   height: 38px;
-  border-radius: 10px;
+  border-radius: var(--rd-radius-lg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1062,7 +1582,7 @@ function exportDetailCsv() {
 
 .kpi-icon-wrapper.blue {
   background: #e6f1ff;
-  color: #1769e0;
+  color: var(--rd-accent);
 }
 
 .kpi-icon-wrapper.green {
@@ -1099,7 +1619,7 @@ function exportDetailCsv() {
 
 .kpi-title {
   font-size: 13px;
-  color: #58657a;
+  color: var(--rd-ink-soft);
   font-weight: 500;
 }
 
@@ -1120,12 +1640,12 @@ function exportDetailCsv() {
 }
 
 .kpi-badge.neutral {
-  color: #8c9ba5;
+  color: var(--rd-muted);
 }
 
 .kpi-badge small {
   font-weight: 400;
-  color: #8c9ba5;
+  color: var(--rd-muted);
   margin-left: 2px;
 }
 
@@ -1134,7 +1654,7 @@ function exportDetailCsv() {
   margin: 6px 0 4px;
   font-size: clamp(17px, 1.35vw, 22px);
   font-weight: 700;
-  color: #172033;
+  color: var(--rd-ink);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
 }
@@ -1143,7 +1663,7 @@ function exportDetailCsv() {
   font-size: 12px;
   font-weight: 400;
   margin-left: 3px;
-  color: #58657a;
+  color: var(--rd-ink-soft);
 }
 
 .kpi-number.loss {
@@ -1153,7 +1673,7 @@ function exportDetailCsv() {
 .kpi-desc {
   margin: 0;
   font-size: 11px;
-  color: #8c9ba5;
+  color: var(--rd-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1173,9 +1693,9 @@ function exportDetailCsv() {
 
 /* 下方明细表格卡片 */
 .detail-panel {
-  background: #ffffff;
-  border: 1px solid #e5e9f2;
-  border-radius: 12px;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: var(--rd-radius-lg);
   box-shadow: 0 2px 8px rgba(23, 32, 51, 0.03);
   padding: 18px 20px 14px;
 }
@@ -1196,7 +1716,7 @@ function exportDetailCsv() {
 .table-icon {
   width: 18px;
   height: 18px;
-  color: #1769e0;
+  color: var(--rd-accent);
   display: flex;
   align-items: center;
 }
@@ -1205,7 +1725,7 @@ function exportDetailCsv() {
   margin: 0;
   font-size: 15px;
   font-weight: 650;
-  color: #172033;
+  color: var(--rd-ink);
 }
 
 .export-detail-btn {
@@ -1222,7 +1742,7 @@ function exportDetailCsv() {
   background: none;
   border: none;
   padding: 0;
-  color: #172033;
+  color: var(--rd-ink);
   font-weight: 550;
   font-size: 13px;
   cursor: pointer;
@@ -1230,19 +1750,19 @@ function exportDetailCsv() {
 }
 
 .group-link-btn:hover {
-  color: #1769e0;
+  color: var(--rd-accent);
 }
 
 .cell-sub-note {
   font-size: 11px;
-  color: #8c9ba5;
+  color: var(--rd-muted);
   margin-top: 2px;
 }
 
 .num-cell {
   font-variant-numeric: tabular-nums;
   font-weight: 500;
-  color: #172033;
+  color: var(--rd-ink);
 }
 
 .num-cell.loss {
@@ -1259,7 +1779,7 @@ function exportDetailCsv() {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   min-width: 42px;
-  color: #172033;
+  color: var(--rd-ink);
 }
 
 .progress-bar-track {
@@ -1278,7 +1798,7 @@ function exportDetailCsv() {
 }
 
 .progress-bar-fill.fill-blue {
-  background: linear-gradient(90deg, #1769e0 0%, #4096ff 100%);
+  background: linear-gradient(90deg, var(--rd-accent) 0%, #4096ff 100%);
 }
 
 .progress-bar-fill.fill-brand {
@@ -1300,7 +1820,7 @@ function exportDetailCsv() {
 /* 选中高亮行 */
 :deep(.table-row-selected) {
   background-color: #f0f7ff !important;
-  border-left: 3px solid #1769e0;
+  border-left: 3px solid var(--rd-accent);
 }
 
 .table-pagination {
@@ -1310,13 +1830,13 @@ function exportDetailCsv() {
 
 .method-note {
   padding: 0 4px;
-  color: #8c9ba5;
+  color: var(--rd-muted);
   font-size: 12px;
   line-height: 1.8;
 }
 
 .method-note strong {
-  color: #58657a;
+  color: var(--rd-ink-soft);
 }
 
 .method-note p {
@@ -1325,7 +1845,7 @@ function exportDetailCsv() {
 
 .drawer-note {
   font-size: 12px;
-  color: #8c9ba5;
+  color: var(--rd-muted);
   margin-bottom: 12px;
 }
 
@@ -1341,15 +1861,269 @@ function exportDetailCsv() {
   font-size: 13px;
 }
 
+/* 经营分类徽章 */
+.category-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--rd-radius-lg);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.category-badge .badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.category-badge.high_sales_high_margin {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+
+.category-badge.high_sales_low_margin {
+  background: #eff6ff;
+  color: var(--rd-accent-strong);
+  border: 1px solid #bfdbfe;
+}
+
+.category-badge.low_sales_high_margin {
+  background: #fefce8;
+  color: #a16207;
+  border: 1px solid #fef08a;
+}
+
+.category-badge.low_sales_low_margin {
+  background: var(--rd-surface-subtle);
+  color: var(--rd-ink-soft);
+  border: 1px solid var(--rd-line);
+}
+
+.category-badge.loss {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.category-badge.pending_cost {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+.category-badge.pending_sales {
+  background: var(--rd-void);
+  color: var(--rd-muted);
+  border: 1px solid var(--rd-line);
+}
+
+/* 线索提示胶囊 */
+.clue-tag-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.clue-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--rd-radius-lg);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.clue-pill-badge.clue-danger {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
+}
+
+.clue-pill-badge.clue-warning {
+  background: #fffbeb;
+  color: #d97706;
+  border: 1px solid #fde68a;
+}
+
+.clue-pulse-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.clue-empty-dash {
+  color: #cbd5e1;
+}
+
+/* 弹窗与抽屉 */
+.contribution-settings-dialog :deep(.settings-dialog-desc) {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--rd-muted);
+  line-height: 1.5;
+}
+
+.contribution-settings-dialog :deep(.settings-dialog-hint) {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--rd-muted);
+}
+
+.settings-group-card {
+  background: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.settings-group-card:last-child {
+  margin-bottom: 0;
+}
+
+.group-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.group-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.group-badge.primary {
+  background: #eff6ff;
+  color: var(--rd-accent-strong);
+}
+
+.group-badge.warning {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.group-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--rd-ink);
+}
+
+/* 抽屉头部卡片 */
+.drawer-product-profile {
+  background: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.profile-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.profile-clues {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.profile-metrics-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
+  border-radius: 6px;
+  padding: 10px 14px;
+}
+
+.profile-metric-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.profile-metric-item .p-label {
+  font-size: 11.5px;
+  color: var(--rd-muted);
+}
+
+.profile-metric-item .p-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--rd-ink);
+  font-family: var(--rd-mono), monospace;
+}
+
+.profile-metric-item .p-val small {
+  font-size: 11px;
+  font-weight: normal;
+  color: var(--rd-muted);
+}
+
+.profile-divider {
+  width: 1px;
+  height: 24px;
+  background: var(--rd-line);
+}
+
 @media (max-width: 1280px) {
   .kpi-cards-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(5, minmax(190px, 1fr));
+    overflow-x: auto;
   }
 }
 
 @media (max-width: 768px) {
   .kpi-cards-grid {
-    grid-template-columns: 1fr;
+    display: flex;
+    overflow-x: auto;
+  }
+  .kpi-card {
+    flex: 0 0 220px;
+  }
+  .page-heading-banner,
+  .table-heading,
+  .source-links,
+  .profile-metrics-strip,
+  .profile-clues {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .analysis-toolbar,
+  .detail-panel {
+    padding: 12px;
+  }
+  .toolbar-left,
+  .toolbar-right,
+  .search-input {
+    width: 100%;
+    min-width: 0;
+  }
+  .banner-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 }
 </style>

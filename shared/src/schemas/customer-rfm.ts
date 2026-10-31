@@ -6,9 +6,13 @@ export const DEFAULT_RFM_THRESHOLDS = {
   recentDays: 180,
   frequentCount: 2,
   highAmountCents: 10_000_000,
+  silentDays: 300,
+  declinePercent: 50,
 } as const;
 
 export const rfmThresholdsSchema = z.object({
+  silentDays: z.coerce.number().int().min(1).max(36500).default(300),
+  declinePercent: z.coerce.number().min(0).max(100).default(50),
   recentDays: z.coerce.number().int().min(1).max(36500),
   frequentCount: z.coerce.number().int().min(1).max(1_000_000),
   highAmountCents: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
@@ -53,6 +57,8 @@ export const customerRfmQuerySchema = z
     highAmountCents: rfmThresholdsSchema.shape.highAmountCents.default(
       DEFAULT_RFM_THRESHOLDS.highAmountCents,
     ),
+    silentDays: rfmThresholdsSchema.shape.silentDays,
+    declinePercent: rfmThresholdsSchema.shape.declinePercent,
     segment: z
       .string()
       .trim()
@@ -94,6 +100,9 @@ export interface RfmCustomer {
   frequency: number;
   monetaryCents: number;
   segment: RfmSegment;
+  lifetimeMonetaryCents: number;
+  clues: string[];
+  annualDeclinePercent: number | null;
 }
 
 export interface CustomerRfmReport {
@@ -101,6 +110,12 @@ export interface CustomerRfmReport {
   startDate: string;
   endDate: string;
   thresholds: RfmThresholds;
+  concentration: { topCustomerCount: number; salesSharePercent: number | null };
+  clueCoverage: {
+    annualComparisonReady: boolean;
+    annualStart: string;
+    annualEnd: string;
+  };
   summary: {
     customerCount: number;
     recentCustomerCount: number;

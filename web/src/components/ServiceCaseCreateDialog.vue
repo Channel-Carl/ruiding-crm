@@ -1,14 +1,25 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { SERVICE_CASE_TYPE_LABELS } from '@ruiding/shared';
+import {
+  SERVICE_CASE_TYPE_LABELS,
+  type OrganizationUnitPublic,
+  type ProductPublic,
+} from '@ruiding/shared';
 import {
   createServiceCase,
   listServiceCaseAssetOptions,
   type ServiceCaseAssetOption,
 } from '../api/service-case';
 import { formatApiError } from '../lib/api-error';
+import { fetchOrganizationSuggestions, type OrgSearchOption } from '../lib/org-search';
 import { serviceScheduleUtc } from '../lib/service-schedule';
+import ProductPicker from './ProductPicker.vue';
+import ProductQuickCreateDialog from './ProductQuickCreateDialog.vue';
+import OrgQuickCreateDialog from './OrgQuickCreateDialog.vue';
+import ContactPicker from './ContactPicker.vue';
+import ContactQuickCreateDialog from './ContactQuickCreateDialog.vue';
+import type { ContactDetail } from '../api/contact';
 
 const props = withDefaults(
   defineProps<{
@@ -24,6 +35,8 @@ const emit = defineEmits<{
   created: [value: Awaited<ReturnType<typeof createServiceCase>>];
 }>();
 
+type CreateMode = 'existing' | 'noContract';
+
 const loadingOptions = ref(false);
 const saving = ref(false);
 const errorMessage = ref('');
@@ -31,6 +44,17 @@ const options = ref<ServiceCaseAssetOption[]>([]);
 const optionMap = ref(new Map<number, ServiceCaseAssetOption>());
 const initialContractOptions = ref<ServiceCaseAssetOption[]>([]);
 const optionRequestId = ref(0);
+const mode = ref<CreateMode>('existing');
+const productId = ref<number | null>(null);
+const serialNo = ref('');
+const legacyContractNo = ref('');
+const customerId = ref<number | null>(null);
+const customerLabel = ref('');
+const quickProductOpen = ref(false);
+const quickCustomerOpen = ref(false);
+const contactId = ref<number | null>(null);
+const contactLabel = ref('');
+const quickContactOpen = ref(false);
 const form = ref({
   assetIds: [] as number[],
   type: 'other',
@@ -53,6 +77,14 @@ const selectedOptions = computed(() =>
     .map((id) => optionMap.value.get(id))
     .filter((item): item is ServiceCaseAssetOption => Boolean(item)),
 );
+const effectiveOrgId = computed(() => {
+  if (mode.value === 'noContract') return customerId.value;
+  return selectedOptions.value[0]?.customerOrganizationUnitId ?? null;
+});
+const effectiveOrgLabel = computed(() => {
+  if (mode.value === 'noContract') return customerLabel.value;
+  return selectedOptions.value[0]?.customerName ?? '';
+});
 function toggleAsset(assetId: number) {
   form.value.assetIds = form.value.assetIds.includes(assetId)
     ? form.value.assetIds.filter((id) => id !== assetId)
@@ -62,7 +94,8 @@ function toggleAsset(assetId: number) {
 function optionLabel(item: ServiceCaseAssetOption): string {
   const contract = item.contractNo ?? '无合同设备';
   const serial = item.serialNo || '序列号未填写';
-  return `${contract}｜${item.brand} ${item.model}｜${serial}`;
+  const customer = item.contractId === null ? `｜${item.customerName}` : '';
+  return `${contract}${customer}｜${item.brand} ${item.model}｜${serial}`;
 }
 
 function rememberOptions(items: ServiceCaseAssetOption[]) {
@@ -101,6 +134,14 @@ async function initialize() {
   options.value = [];
   optionMap.value = new Map();
   initialContractOptions.value = [];
+  mode.value = 'existing';
+  productId.value = null;
+  serialNo.value = '';
+  legacyContractNo.value = '';
+  customerId.value = null;
+  customerLabel.value = '';
+  contactId.value = null;
+  contactLabel.value = '';
   form.value = {
     assetIds: [],
     type: 'other',
@@ -133,17 +174,64 @@ watch(
   },
 );
 
+function switchMode(next: CreateMode) {
+  mode.value = next;
+  errorMessage.value = '';
+}
+
+function onCustomerInput(value: string) {
+  customerLabel.value = value;
+  if (customerId.value) customerId.value = null;
+}
+
+function onPickCustomer(item: OrgSearchOption) {
+  customerId.value = item.id;
+  customerLabel.value = item.value;
+}
+
+function onCustomerCreated(org: OrganizationUnitPublic) {
+  customerId.value = org.id;
+  customerLabel.value = org.name;
+}
+
+function onProductCreated(product: ProductPublic) {
+  productId.value = product.id;
+}
+
+function onContactCreated(contact: ContactDetail) {
+  contactId.value = contact.id;
+  contactLabel.value = contact.name;
+}
+
 async function submit() {
-  if (!form.value.assetIds.length) {
+  if (mode.value === 'existing' && !form.value.assetIds.length) {
     errorMessage.value = '请至少选择一台服务设备';
+    return;
+  }
+  if (mode.value === 'noContract' && !productId.value) {
+    errorMessage.value = '请选择产品型号';
+    return;
+  }
+  if (mode.value === 'noContract' && customerLabel.value.trim() && !customerId.value) {
+    errorMessage.value = '请从下拉列表选择客户，或点击“新建客户”；暂不填写请清空客户名称';
     return;
   }
   saving.value = true;
   errorMessage.value = '';
   try {
     const created = await createServiceCase({
-      assetIds: form.value.assetIds,
+      ...(mode.value === 'noContract'
+        ? {
+            newDevice: {
+              productId: productId.value,
+              serialNo: serialNo.value.trim() || null,
+              customerOrganizationUnitId: customerId.value,
+            },
+            legacyContractNo: legacyContractNo.value.trim() || null,
+          }
+        : { assetIds: form.value.assetIds }),
       type: form.value.type,
+      reportedByContactId: contactId.value,
       subject: form.value.subject.trim() || '未填主题',
       problemDescription: form.value.problemDescription.trim() || '未填写',
       scheduledAt: serviceScheduleUtc(form.value.scheduledAt),
@@ -177,58 +265,123 @@ async function submit() {
       class="dialog-alert"
     />
     <el-form label-position="top" class="service-create-form">
-      <section v-if="initialContractOptions.length" class="contract-context">
-        <div>
-          <strong>{{ initialContractOptions[0]?.contractNo }}</strong>
-          <span>
-            {{ initialContractOptions[0]?.buyerName || '甲方未填写' }} ·
-            {{ initialContractOptions[0]?.endUserName || '实际使用者未填写' }}
-          </span>
-        </div>
-        <button
-          v-for="item in initialContractOptions"
-          :key="item.assetId"
-          type="button"
-          class="contract-asset-choice"
-          :class="{ selected: form.assetIds.includes(item.assetId) }"
-          @click="toggleAsset(item.assetId)"
-        >
-          <span>{{ item.brand }} {{ item.model }}</span>
-          <small>{{ item.serialNo || '序列号未填写' }}</small>
-        </button>
-      </section>
-      <el-form-item label="服务设备">
-        <el-select
-          v-model="form.assetIds"
-          multiple
-          filterable
-          remote
-          collapse-tags
-          collapse-tags-tooltip
-          :max-collapse-tags="3"
-          :remote-method="loadOptions"
-          :loading="loadingOptions"
-          placeholder="搜索合同号、甲方、实际使用者、型号或序列号"
-          style="width: 100%"
-        >
-          <el-option
-            v-for="item in options"
-            :key="item.assetId"
-            :label="optionLabel(item)"
-            :value="item.assetId"
-          />
-        </el-select>
+      <el-form-item label="售后来源">
+        <el-radio-group :model-value="mode" @update:model-value="switchMode($event as CreateMode)">
+          <el-radio-button value="existing">选择合同或已有设备</el-radio-button>
+          <el-radio-button value="noContract">没有合同，新建设备</el-radio-button>
+        </el-radio-group>
       </el-form-item>
 
-      <div v-if="selectedOptions.length" class="selected-assets">
-        <div v-for="item in selectedOptions" :key="item.assetId" class="selected-asset">
-          <strong>{{ item.contractNo || '无合同设备' }}</strong>
-          <span
-            >{{ item.buyerName || '甲方未填写' }} · {{ item.endUserName || '使用者未填写' }}</span
+      <template v-if="mode === 'existing'">
+        <section v-if="initialContractOptions.length" class="contract-context">
+          <div>
+            <strong>{{ initialContractOptions[0]?.contractNo }}</strong>
+            <span>
+              {{ initialContractOptions[0]?.buyerName || '甲方未填写' }} ·
+              {{ initialContractOptions[0]?.endUserName || '实际使用者未填写' }}
+            </span>
+          </div>
+          <button
+            v-for="item in initialContractOptions"
+            :key="item.assetId"
+            type="button"
+            class="contract-asset-choice"
+            :class="{ selected: form.assetIds.includes(item.assetId) }"
+            @click="toggleAsset(item.assetId)"
           >
-          <span>{{ item.brand }} {{ item.model }} · {{ item.serialNo || '序列号未填写' }}</span>
+            <span>{{ item.brand }} {{ item.model }}</span>
+            <small>{{ item.serialNo || '序列号未填写' }}</small>
+          </button>
+        </section>
+        <el-form-item label="服务设备">
+          <el-select
+            v-model="form.assetIds"
+            multiple
+            filterable
+            remote
+            collapse-tags
+            collapse-tags-tooltip
+            :max-collapse-tags="3"
+            :remote-method="loadOptions"
+            :loading="loadingOptions"
+            placeholder="搜索合同号、甲方、实际使用者、型号或序列号"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in options"
+              :key="item.assetId"
+              :label="optionLabel(item)"
+              :value="item.assetId"
+            />
+          </el-select>
+        </el-form-item>
+
+        <div v-if="selectedOptions.length" class="selected-assets">
+          <div v-for="item in selectedOptions" :key="item.assetId" class="selected-asset">
+            <strong>{{ item.contractNo || '无合同设备' }}</strong>
+            <span
+              >{{ item.buyerName || '甲方未填写' }} · {{ item.endUserName || '使用者未填写' }}</span
+            >
+            <span>{{ item.brand }} {{ item.model }} · {{ item.serialNo || '序列号未填写' }}</span>
+          </div>
         </div>
-      </div>
+      </template>
+
+      <template v-else>
+        <el-form-item label="客户（选填）">
+          <div class="inline-field">
+            <el-autocomplete
+              v-model="customerLabel"
+              :fetch-suggestions="fetchOrganizationSuggestions"
+              placeholder="搜索客户名称"
+              clearable
+              style="flex: 1"
+              @input="onCustomerInput"
+              @select="onPickCustomer"
+            />
+            <el-button @click="quickCustomerOpen = true">新建客户</el-button>
+          </div>
+        </el-form-item>
+        <el-form-item label="产品型号" required>
+          <ProductPicker v-model="productId" placeholder="搜索品牌、型号或产品名称" />
+          <el-button link type="primary" class="inline-link" @click="quickProductOpen = true">
+            找不到？新建产品
+          </el-button>
+        </el-form-item>
+        <div class="form-row">
+          <el-form-item label="序列号（选填）" class="grow">
+            <el-input v-model="serialNo" maxlength="100" placeholder="没有可不填" />
+          </el-form-item>
+          <el-form-item label="历史合同号/备注（选填）" class="grow">
+            <el-input
+              v-model="legacyContractNo"
+              maxlength="200"
+              placeholder="例如 2025 年原合同号"
+            />
+          </el-form-item>
+        </div>
+        <el-alert
+          class="new-device-hint"
+          type="info"
+          :closable="false"
+          show-icon
+          title="提交后会在设备台账自动建一条“客户口述”设备，并关联到本售后。"
+        />
+      </template>
+
+      <el-form-item label="联系人（选填）">
+        <div class="inline-field">
+          <ContactPicker
+            v-model="contactId"
+            v-model:label="contactLabel"
+            :organization-unit-id="effectiveOrgId"
+            allow-global
+            placeholder="搜索联系人姓名"
+            style="flex: 1"
+          />
+          <el-button @click="quickContactOpen = true">新建联系人</el-button>
+        </div>
+      </el-form-item>
 
       <div class="form-row">
         <el-form-item label="服务主题" class="grow">
@@ -285,6 +438,26 @@ async function submit() {
       <el-button type="primary" :loading="saving" @click="submit">创建售后</el-button>
     </template>
   </el-dialog>
+
+  <ProductQuickCreateDialog
+    v-model="quickProductOpen"
+    context="售后设备"
+    @created="onProductCreated"
+  />
+  <OrgQuickCreateDialog
+    v-model="quickCustomerOpen"
+    context="售后客户"
+    :initial-name="customerLabel"
+    @created="onCustomerCreated"
+  />
+  <ContactQuickCreateDialog
+    v-model="quickContactOpen"
+    context="售后联系人"
+    :initial-name="contactLabel"
+    :default-org-id="effectiveOrgId ?? undefined"
+    :default-org-label="effectiveOrgLabel"
+    @created="onContactCreated"
+  />
 </template>
 
 <style scoped>
@@ -297,9 +470,9 @@ async function submit() {
   gap: 8px;
   margin-bottom: 14px;
   padding: 12px;
-  border: 1px solid #dbe7f7;
+  border: 1px solid var(--rd-line);
   border-radius: 8px;
-  background: #f7faff;
+  background: var(--rd-surface-subtle);
 }
 .contract-context > div {
   display: grid;
@@ -316,7 +489,7 @@ async function submit() {
   padding: 8px 10px;
   border: 1px solid var(--rd-line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--rd-paper-raised);
   color: var(--rd-ink);
   text-align: left;
   cursor: pointer;
@@ -328,10 +501,17 @@ async function submit() {
 .contract-asset-choice small {
   color: var(--rd-muted);
 }
-.service-create-form {
-  max-height: min(68vh, 680px);
-  overflow-y: auto;
-  padding-right: 4px;
+.inline-field {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.inline-link {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+.new-device-hint {
+  margin-bottom: 14px;
 }
 .form-row {
   display: flex;
@@ -351,7 +531,7 @@ async function submit() {
   padding: 8px 10px;
   border: 1px solid var(--rd-line);
   border-radius: 6px;
-  background: #f8faff;
+  background: var(--rd-surface-subtle);
 }
 .selected-asset strong {
   color: var(--rd-ink);

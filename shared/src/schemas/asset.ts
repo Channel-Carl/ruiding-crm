@@ -1,8 +1,5 @@
 import { z } from 'zod';
-import {
-  ASSET_LIFECYCLE_STATUSES,
-  ASSET_SOURCE_TYPES,
-} from '../enums/asset-service';
+import { ASSET_LIFECYCLE_STATUSES, ASSET_SOURCE_TYPES } from '../enums/asset-service';
 import { businessDateSchema, rowVersionSchema } from './common';
 
 export const assetSourceTypeSchema = z.enum(ASSET_SOURCE_TYPES);
@@ -68,6 +65,7 @@ const createFields = {
 export const createAssetRequestSchema = z.object(createFields);
 
 const patchFields = {
+  ownerOrganizationUnitId: z.number().int().positive(),
   brand: z.string().min(1).max(100),
   model: z.string().min(1).max(100),
   serialNo: z.string().max(100).nullable(),

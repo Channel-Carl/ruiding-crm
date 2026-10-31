@@ -171,4 +171,7 @@ async function onSave(confirmSimilar = false) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 16px;
 }
+@media (max-width: 640px) {
+  .form-grid { grid-template-columns: 1fr; }
+}
 </style>

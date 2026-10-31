@@ -16,6 +16,8 @@ const props = defineProps<{
   canRegister: boolean;
   saving: boolean;
   error: string;
+  loading?: boolean;
+  loadError?: string;
 }>();
 
 const emit = defineEmits<{
@@ -29,6 +31,7 @@ const emit = defineEmits<{
       idempotencyKey: string;
     },
   ): void;
+  (e: 'retry'): void;
 }>();
 
 const METHOD_OPTIONS = (
@@ -117,23 +120,35 @@ defineExpose({
       <span>未收 {{ yuan(outstandingCents) }} 元</span>
     </div>
     <div class="payment-progress"><i :style="{ transform: `scaleX(${Math.min(100, Math.max(0, paymentProgress)) / 100})` }" /></div>
-    <el-table v-if="receipts.length" :data="receipts" size="small" class="detail-table">
-      <el-table-column prop="receivedDate" label="日期" width="110" />
-      <el-table-column label="金额（元）" min-width="110">
-        <template #default="{ row }">{{ yuan(receiptAmountCents(row)) }}</template>
-      </el-table-column>
-      <el-table-column label="方式" min-width="100">
-        <template #default="{ row }">{{ labelOf(PAYMENT_METHOD_LABELS, row.method) }}</template>
-      </el-table-column>
-      <el-table-column label="性质" min-width="100">
-        <template #default="{ row }">{{ receiptNature(row) }}</template>
-      </el-table-column>
-    <RelatedQueryColumn entity-type="payment_receipt" />
-    </el-table>
-    <p v-else class="empty-copy">暂无到款记录</p>
-    <div v-if="canRegister" class="panel-actions">
-      <el-button size="small" type="primary" @click="openDialog">登记到款</el-button>
-    </div>
+    <el-skeleton v-if="loading" :rows="2" animated />
+    <el-alert
+      v-else-if="loadError"
+      :title="loadError"
+      type="error"
+      :closable="false"
+      show-icon
+    >
+      <el-button link type="primary" size="small" @click="emit('retry')">重试</el-button>
+    </el-alert>
+    <template v-else>
+      <el-table v-if="receipts.length" :data="receipts" size="small" class="detail-table">
+        <el-table-column prop="receivedDate" label="日期" width="110" />
+        <el-table-column label="金额（元）" min-width="110">
+          <template #default="{ row }">{{ yuan(receiptAmountCents(row)) }}</template>
+        </el-table-column>
+        <el-table-column label="方式" min-width="100">
+          <template #default="{ row }">{{ labelOf(PAYMENT_METHOD_LABELS, row.method) }}</template>
+        </el-table-column>
+        <el-table-column label="性质" min-width="100">
+          <template #default="{ row }">{{ receiptNature(row) }}</template>
+        </el-table-column>
+        <RelatedQueryColumn entity-type="payment_receipt" />
+      </el-table>
+      <p v-else class="empty-copy">暂无到款记录</p>
+      <div v-if="canRegister" class="panel-actions">
+        <el-button size="small" type="primary" @click="openDialog">登记到款</el-button>
+      </div>
+    </template>
 
     <el-dialog v-model="dialogOpen" title="登记到款" width="400px" append-to-body>
       <el-alert

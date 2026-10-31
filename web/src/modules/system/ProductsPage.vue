@@ -828,6 +828,7 @@ async function openDetail(row: ProductPublic) {
 }
 
 .page-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -836,8 +837,8 @@ async function openDetail(row: ProductPublic) {
 
 .page-head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 
@@ -887,7 +888,7 @@ async function openDetail(row: ProductPublic) {
 
 .supplier-name-text {
   font-size: 13px;
-  color: var(--rd-text);
+  color: var(--rd-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -974,7 +975,7 @@ async function openDetail(row: ProductPublic) {
 
 .product-sales-qty {
   font-size: 13px;
-  color: var(--rd-text);
+  color: var(--rd-ink);
 }
 
 .product-sales-qty strong {
@@ -985,5 +986,14 @@ async function openDetail(row: ProductPublic) {
 .product-sales-price {
   font-size: 12px;
   color: var(--rd-muted);
+}
+@media (max-width: 640px) {
+  .empty-supplier-box, .empty-supplier-box > div, .supplier-channel-row, .add-channel-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .channel-select-group { flex-basis: 100%; min-width: 0; }
+  .channel-select-group .el-select { min-width: 0; }
+  .add-channel-actions .el-button + .el-button { margin-left: 0; }
 }
 </style>

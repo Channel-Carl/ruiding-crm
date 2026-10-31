@@ -34,6 +34,17 @@ export class MonthlyProfitRepository {
     return rows.results;
   }
 
+  async historyStartMonth(): Promise<string | null> {
+    const row = await this.db
+      .prepare(
+        `SELECT MIN(substr(contract_no, 3, 4)) AS first_month FROM contract WHERE status IN ('signed', 'performing', 'completed')`,
+      )
+      .first<{ first_month: string | null }>();
+    return row?.first_month
+      ? `20${row.first_month.slice(0, 2)}-${row.first_month.slice(2, 4)}`
+      : null;
+  }
+
   async contracts(startMonth: string, endMonth: string) {
     const range = contractNumberMonthRange(startMonth, endMonth);
     const rows = await this.db

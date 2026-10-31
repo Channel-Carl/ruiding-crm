@@ -20,6 +20,8 @@ export const serviceCaseAssetPublicSchema = z.object({
   serialNo: z.string().nullable(),
   contractId: z.number().int().positive().nullable(),
   contractNo: z.string().nullable(),
+  customerOrganizationUnitId: z.number().int().positive(),
+  customerName: z.string(),
 });
 export type ServiceCaseAssetPublic = z.infer<typeof serviceCaseAssetPublicSchema>;
 
@@ -34,6 +36,7 @@ export type ServiceCaseContractPublic = z.infer<typeof serviceCaseContractPublic
 export const serviceCasePublicSchema = z.object({
   id: z.number().int().positive(),
   caseNo: z.string(),
+  legacyContractNo: z.string().nullable(),
   assetId: z.number().int().positive(),
   relatedCaseId: z.number().int().positive().nullable(),
   reportedByContactId: z.number().int().positive().nullable(),
@@ -62,6 +65,9 @@ export const serviceCasePublicSchema = z.object({
   city: z.string().nullable().optional(),
   address: z.string().nullable().optional(),
   isOnline: z.boolean().nullable().optional(),
+  contactName: z.string().nullable().optional(),
+  contactPhone: z.string().nullable().optional(),
+  contactEmail: z.string().nullable().optional(),
   assets: z.array(serviceCaseAssetPublicSchema),
   contracts: z.array(serviceCaseContractPublicSchema),
 });
@@ -76,9 +82,20 @@ export const serviceCaseStatsSchema = z.object({
 });
 export type ServiceCaseStats = z.infer<typeof serviceCaseStatsSchema>;
 
+const newDeviceFields = {
+  productId: z.number().int().positive(),
+  serialNo: z.string().max(100).nullable().optional(),
+  customerOrganizationUnitId: z.number().int().positive().nullable().optional(),
+};
+
+export const newServiceDeviceSchema = z.object(newDeviceFields);
+export type NewServiceDevice = z.infer<typeof newServiceDeviceSchema>;
+
 const createFields = {
   assetId: z.number().int().positive().optional(),
   assetIds: z.array(z.number().int().positive()).min(1).max(50).optional(),
+  newDevice: newServiceDeviceSchema.optional(),
+  legacyContractNo: z.string().max(200).nullable().optional(),
   relatedCaseId: z.number().int().positive().nullable().optional(),
   reportedByContactId: z.number().int().positive().nullable().optional(),
   type: serviceCaseTypeSchema.optional(),
@@ -96,11 +113,18 @@ const createFields = {
 export const createServiceCaseRequestSchema = z
   .object(createFields)
   .superRefine((value, context) => {
-    if (!value.assetId && !value.assetIds?.length) {
+    if (!value.assetId && !value.assetIds?.length && !value.newDevice) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: '请至少选择一台服务设备',
         path: ['assetIds'],
+      });
+    }
+    if (value.newDevice && (value.assetId || value.assetIds?.length)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '新建设备和选择现有设备不能同时提交',
+        path: ['newDevice'],
       });
     }
     if (value.assetIds && new Set(value.assetIds).size !== value.assetIds.length) {
@@ -137,6 +161,8 @@ export const serviceCaseAssetOptionsQuerySchema = z.object({
 });
 
 const patchFields = {
+  legacyContractNo: z.string().max(200).nullable(),
+  reportedByContactId: z.number().int().positive().nullable(),
   type: serviceCaseTypeSchema,
   priority: z.enum(TASK_PRIORITIES),
   subject: z.string().min(1).max(200),

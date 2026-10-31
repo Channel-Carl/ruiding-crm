@@ -553,3 +553,95 @@ test('4F-4: users without asset/service permission are denied server-side', asyn
   });
   expect(serviceCreate.status()).toBe(403);
 });
+
+test('4F-2C: creates a service case without a system contract from a product model', async ({
+  page,
+}) => {
+  await ensureBootstrap(page);
+  await login(page, ADMIN.username, ADMIN.password);
+  const releasePopup = page.getByRole('dialog', { name: '系统更新', exact: true });
+  await releasePopup.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
+  if (await releasePopup.isVisible().catch(() => false)) {
+    await releasePopup.getByRole('button', { name: '我知道了' }).click();
+    await expect(releasePopup).toBeHidden();
+  }
+  const stamp = Date.now();
+  const org = await api<{ data: { id: number } }>(page, '/api/v1/organization-units', {
+    method: 'POST',
+    data: { type: 'university', name: `NC客户${stamp}` },
+  });
+  expect(org.status).toBe(201);
+  const product = await api<{ data: { id: number } }>(page, '/api/v1/products', {
+    method: 'POST',
+    data: {
+      brand: `NCBrand${stamp}`,
+      model: `NCModel${stamp}`,
+      name: `无合同设备${stamp}`,
+      category: '测试',
+      inventoryMode: 'serial',
+    },
+  });
+  expect(product.status).toBe(201);
+
+  await page.goto('/service-cases?create=1');
+  const dialog = page.locator('.el-dialog:visible').filter({ hasText: '发起售后服务' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByText('没有合同，新建设备').click();
+
+  const productItem = dialog.locator('.el-form-item').filter({ hasText: '产品型号' });
+  await productItem.locator('input').click();
+  await productItem.locator('input').fill(`NCModel${stamp}`);
+  const productOption = page.getByRole('option', { name: new RegExp(`NCModel${stamp}`) }).first();
+  await expect(productOption).toBeVisible();
+  await productOption.click();
+
+  // Typing without selecting must not silently discard the customer.
+  await dialog.getByPlaceholder('搜索客户名称').fill(`NC客户${stamp}`);
+  await dialog.getByRole('button', { name: '创建售后' }).click();
+  await expect(
+    dialog.getByText('请从下拉列表选择客户，或点击“新建客户”；暂不填写请清空客户名称'),
+  ).toBeVisible();
+  await dialog.getByPlaceholder('搜索客户名称').click();
+  await page.getByRole('option', { name: `NC客户${stamp}`, exact: true }).click({ timeout: 10000 });
+  const serial = `SN-NC-${stamp}`;
+  await dialog.getByPlaceholder('没有可不填').fill(serial);
+  await dialog.getByPlaceholder('例如 2025 年原合同号').fill('2025-HT-E2E');
+  const subject = `无合同售后-${stamp}`;
+  await dialog
+    .locator('.el-form-item')
+    .filter({ hasText: '服务主题' })
+    .locator('input')
+    .fill(subject);
+  await dialog.getByRole('button', { name: '创建售后' }).click();
+
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/service-cases\/\d+$/);
+  await expect(page.getByText('历史合同号/备注')).toBeVisible();
+  await expect(page.getByText('2025-HT-E2E')).toBeVisible();
+  await expect(page.getByText(serial)).toBeVisible();
+  await expect(page.getByText(`客户：NC客户${stamp}`, { exact: true })).toBeVisible();
+  const correctedName = `补录客户${stamp}`;
+  const corrected = await api<{ data: { id: number } }>(page, '/api/v1/organization-units', {
+    method: 'POST',
+    data: { type: 'university', name: correctedName },
+  });
+  expect(corrected.status).toBe(201);
+  await page.getByRole('button', { name: '补录/修改客户', exact: true }).click();
+  const customerDialog = page.getByRole('dialog', { name: '补录/修改客户', exact: true });
+  await customerDialog.getByPlaceholder('搜索客户名称').fill(correctedName);
+  await page.getByRole('option', { name: correctedName, exact: true }).click();
+  await customerDialog.getByRole('button', { name: '保存客户', exact: true }).click();
+  await expect(customerDialog).toBeHidden();
+  await expect(page.getByText(`客户：${correctedName}`, { exact: true })).toBeVisible();
+  await page.goto(`/service-cases?q=${encodeURIComponent(correctedName)}`);
+  await expect(
+    page.getByRole('row').filter({ hasText: subject }).getByText(correctedName, { exact: true }),
+  ).toBeVisible();
+
+  const rows = await api<{ data: { items: Array<{ subject: string; legacyContractNo: string }> } }>(
+    page,
+    `/api/v1/service-cases?q=${encodeURIComponent(subject)}`,
+  );
+  const created = rows.data.data.items.find((item) => item.subject === subject);
+  expect(created?.legacyContractNo).toBe('2025-HT-E2E');
+});

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useQueryClient } from '@tanstack/vue-query';
+import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowLeft, CircleCheck, Document, FolderOpened, Headset } from '@element-plus/icons-vue';
 import type {
@@ -22,6 +22,7 @@ import {
   archiveContract,
   cancelContract,
   completeContract,
+  contractDetailQueryKey,
   createReceipt,
   ensureDefaultInstallmentPlan,
   getContract,
@@ -35,7 +36,9 @@ import {
   signContract,
   startPerformance,
   updateWarranty,
+  type ContractDetail,
 } from '../../api/contract';
+import { clearContractReads, type ContractChangeScope } from '../../api/contract-refresh';
 import { listContacts, getContact, type ContactDetail } from '../../api/contact';
 import { listServiceCases } from '../../api/service-case';
 import { getOrg } from '../../api/organization';
@@ -66,6 +69,8 @@ const route = useRoute();
 const router = useRouter();
 const queryClient = useQueryClient();
 const auth = useAuthStore();
+const pageAccountId = auth.account?.id;
+let pageActive = true;
 const canEdit = computed(() => auth.canEdit('contract'));
 const canViewAmount = computed(() => auth.canViewContractField('canViewAmount'));
 const canViewActualAmount = computed(() => auth.canViewContractField('canViewActualAmount'));
@@ -99,11 +104,30 @@ type ProductRow = {
   unitPriceYuan: string;
 };
 
-const detail = ref<Awaited<ReturnType<typeof getContract>> | null>(null);
-const loading = ref(false);
-const errorMessage = ref('');
-const forbiddenEmpty = ref(false);
-const notFound = ref(false);
+const contractId = computed(() => Number(route.params.id));
+const {
+  data: contractDetail,
+  isPending: detailPending,
+  error: detailError,
+  refetch: refetchDetail,
+} = useQuery({
+  queryKey: computed(() => contractDetailQueryKey(contractId.value)),
+  queryFn: ({ signal }) => getContract(contractId.value, signal),
+});
+
+const detail = computed(() => contractDetail.value ?? null);
+const notFound = computed(
+  () => detailError.value instanceof ApiClientError && detailError.value.status === 404,
+);
+const loadFailure = computed(() =>
+  detailError.value
+    ? parseContentLoadFailure(detailError.value, '无法加载合同详情')
+    : { errorMessage: '', forbiddenEmpty: false },
+);
+const errorMessage = computed(() => loadFailure.value.errorMessage);
+const forbiddenEmpty = computed(() => loadFailure.value.forbiddenEmpty);
+let syncedContractId = 0;
+const baselineEditSnapshot = ref('');
 
 const editTitle = ref('');
 const editPaymentTerms = ref('');
@@ -120,9 +144,8 @@ const linkedOpportunityLabel = ref('');
 const productRows = ref<ProductRow[]>([]);
 const draftSaving = ref(false);
 const signing = ref(false);
-let draftSavePromise: Promise<void> | null = null;
-let productSavePromise: Promise<void> | null = null;
-const productSectionRef = ref<InstanceType<typeof ContractProductSection> | null>(null);
+let draftSavePromise: Promise<ContractDetail> | null = null;
+let productSavePromise: Promise<ContractDetail> | null = null;
 const contractAssetCount = ref(0);
 const warrantyStart = ref('');
 const warrantyEnd = ref('');
@@ -188,22 +211,30 @@ function todayInShanghai(): string {
   return beijingToday();
 }
 
-function syncFromDetail() {
-  if (!detail.value) return;
+function syncFromDetail(current = detail.value) {
+  if (!current) return;
   endUserSelection.invalidate();
-  editTitle.value = detail.value.title;
-  editPaymentTerms.value = detail.value.paymentTerms ?? '';
+  editTitle.value = current.title;
+  editPaymentTerms.value = current.paymentTerms ?? '';
 
-  editAmountYuan.value = detail.value.amountCents ? String(detail.value.amountCents / 100) : '';
-  editActualAmountYuan.value = String(detail.value.actualAmountCents / 100);
-  const buyer = detail.value.parties.find((p) => p.role === 'buyer');
-  const endUser = detail.value.parties.find((p) => p.role === 'end_user');
+  editAmountYuan.value = current.amountCents ? String(current.amountCents / 100) : '';
+  editActualAmountYuan.value = String(current.actualAmountCents / 100);
+  const buyer = current.parties.find((p) => p.role === 'buyer');
+  const endUser = current.parties.find((p) => p.role === 'end_user');
   buyerOrgId.value = buyer?.organizationUnitId ?? 0;
   buyerOrgLabel.value = buyer?.nameSnapshot ?? '';
   endUserOrgId.value = endUser?.organizationUnitId ?? 0;
   endUserOrgLabel.value = endUser?.nameSnapshot ?? '';
   endUserContactId.value = 0;
-  productRows.value = detail.value.items.map((item) => ({
+  const opportunityId = current.opportunityIds[0] ?? null;
+  const opportunityChanged =
+    syncedContractId !== current.id || linkedOpportunityId.value !== opportunityId;
+  linkedOpportunityId.value = opportunityId;
+  if (opportunityChanged) {
+    linkedOpportunityLabel.value = '';
+    void resolveLinkedOpportunity();
+  }
+  productRows.value = current.items.map((item) => ({
     seqNo: item.seqNo,
     productId: item.productId,
     brandSnapshot: item.brandSnapshot,
@@ -212,7 +243,7 @@ function syncFromDetail() {
     quantity: item.quantity,
     unitPriceYuan: item.unitPriceCents ? String(item.unitPriceCents / 100) : '',
   }));
-  const firstItem = detail.value.items[0];
+  const firstItem = current.items[0];
   warrantyStart.value = firstItem?.specifiedWarrantyStartDate ?? '';
   if (firstItem?.specifiedWarrantyStartDate && firstItem.warrantyMonths) {
     warrantyEnd.value = addMonthsToBusinessDate(
@@ -222,7 +253,7 @@ function syncFromDetail() {
   } else {
     warrantyEnd.value = '';
   }
-  shipmentRows.value = (detail.value.shipments ?? []).map((row) => ({
+  shipmentRows.value = (current.shipments ?? []).map((row) => ({
     id: row.id,
     deliveryNo: row.deliveryNo,
     status: row.status,
@@ -235,119 +266,266 @@ function syncFromDetail() {
     remark: row.remark ?? '',
     rowVersion: row.rowVersion,
   }));
+  syncedContractId = current.id;
+  baselineEditSnapshot.value = currentEditSnapshot();
 }
 
-async function resolveLinkedOpportunity() {
+let paymentToken = 0;
+let serviceToken = 0;
+let opportunityToken = 0;
+let backgroundRefreshToken = 0;
+
+const paymentLoading = ref(false);
+const paymentError = ref('');
+const linkedOpportunityLoading = ref(false);
+const linkedOpportunityError = ref('');
+const serviceCaseError = ref('');
+const backgroundRefreshError = ref('');
+
+// These must exist before immediate detail watchers can consume prefetched data.
+const buyerSelection = createAutocompleteSelection(() => {
+  buyerOrgId.value = 0;
+});
+const endUserSelection = createAutocompleteSelection(() => {
+  endUserContactId.value = 0;
+  endUserOrgId.value = 0;
+});
+const opportunitySelection = createAutocompleteSelection(() => {
+  opportunityToken += 1;
   linkedOpportunityId.value = null;
-  linkedOpportunityLabel.value = '';
-  const oppId = detail.value?.opportunityIds[0];
-  if (!oppId) return;
+  linkedOpportunityLoading.value = false;
+  linkedOpportunityError.value = '';
+});
+
+async function resolveLinkedOpportunity() {
+  const id = contractId.value;
+  const oppId = linkedOpportunityId.value;
+  const token = ++opportunityToken;
+  linkedOpportunityError.value = '';
+  if (!oppId) {
+    linkedOpportunityLoading.value = false;
+    return;
+  }
+  linkedOpportunityLoading.value = true;
   try {
     const opp = await getOpp(oppId);
-    linkedOpportunityId.value = opp.id;
+    if (
+      token !== opportunityToken ||
+      id !== contractId.value ||
+      oppId !== linkedOpportunityId.value
+    )
+      return;
     linkedOpportunityLabel.value = opp.title;
-  } catch {
-    /* optional */
+  } catch (error) {
+    if (
+      token !== opportunityToken ||
+      id !== contractId.value ||
+      oppId !== linkedOpportunityId.value
+    )
+      return;
+    linkedOpportunityError.value = formatApiError(error, '关联销售机会读取失败');
+  } finally {
+    if (token === opportunityToken) linkedOpportunityLoading.value = false;
   }
 }
 
 async function loadReceipts() {
-  if (!detail.value || !canViewPayment.value) {
+  const current = detail.value;
+  const token = ++paymentToken;
+  if (!current || !canViewPayment.value) {
     installments.value = [];
     receipts.value = [];
+    paymentLoading.value = false;
+    paymentError.value = '';
     return;
   }
-  const feed = await getContractPaymentFeed(detail.value.id);
-  installments.value = feed.installments;
-  receipts.value = feed.receipts.filter((receipt) => !receipt.voidedAt);
+  paymentLoading.value = true;
+  paymentError.value = '';
+  try {
+    const feed = await getContractPaymentFeed(current.id);
+    if (token !== paymentToken) return;
+    installments.value = feed.installments;
+    receipts.value = feed.receipts.filter((receipt) => !receipt.voidedAt);
+  } catch (error) {
+    if (token !== paymentToken) return;
+    installments.value = [];
+    receipts.value = [];
+    paymentError.value = formatApiError(error, '到款记录加载失败');
+  } finally {
+    if (token === paymentToken) paymentLoading.value = false;
+  }
 }
 
 async function loadContractServiceCases() {
-  if (!detail.value || !canViewService.value) {
+  const current = detail.value;
+  const token = ++serviceToken;
+  if (!current || !canViewService.value) {
     serviceCases.value = [];
     serviceCaseTotal.value = 0;
+    serviceCaseLoading.value = false;
+    serviceCaseError.value = '';
     return;
   }
   serviceCaseLoading.value = true;
+  serviceCaseError.value = '';
   try {
     const feed = await listServiceCases({
-      contractId: detail.value.id,
+      contractId: current.id,
       sort: 'contractRecent',
       page: 1,
       pageSize: 5,
     });
+    if (token !== serviceToken) return;
     serviceCases.value = feed.items;
     serviceCaseTotal.value = feed.total;
-  } catch {
+  } catch (error) {
+    if (token !== serviceToken) return;
     serviceCases.value = [];
     serviceCaseTotal.value = 0;
+    serviceCaseError.value = formatApiError(error, '售后记录加载失败');
   } finally {
-    serviceCaseLoading.value = false;
+    if (token === serviceToken) serviceCaseLoading.value = false;
   }
 }
 
-async function load() {
-  loading.value = true;
-  notFound.value = false;
-  errorMessage.value = '';
-  forbiddenEmpty.value = false;
-  try {
-    detail.value = await getContract(Number(route.params.id));
-    syncFromDetail();
-    await Promise.all([resolveLinkedOpportunity(), loadReceipts(), loadContractServiceCases()]);
-  } catch (error) {
-    if (error instanceof ApiClientError && error.status === 404) notFound.value = true;
-    else {
-      const failure = parseContentLoadFailure(error, '无法加载合同详情');
-      errorMessage.value = failure.errorMessage;
-      forbiddenEmpty.value = failure.forbiddenEmpty;
-    }
-  } finally {
-    loading.value = false;
-  }
-}
+watch(
+  () => contractDetail.value?.id,
+  (id) => {
+    paymentToken += 1;
+    serviceToken += 1;
+    backgroundRefreshToken += 1;
+    receipts.value = [];
+    installments.value = [];
+    serviceCases.value = [];
+    serviceCaseTotal.value = 0;
+    paymentError.value = '';
+    serviceCaseError.value = '';
+    backgroundRefreshError.value = '';
+    if (!id) return;
+    void loadReceipts();
+    void loadContractServiceCases();
+  },
+  { immediate: true },
+);
 
-onMounted(load);
-
-function invalidateContractViews() {
-  return Promise.all([
-    queryClient.invalidateQueries({ queryKey: ['contracts'] }),
-    queryClient.invalidateQueries({ queryKey: ['assets'] }),
-    queryClient.invalidateQueries({ queryKey: ['inventory'] }),
-    queryClient.invalidateQueries({ queryKey: ['service-cases'] }),
-    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-  ]).then(() => {
-    productSectionRef.value?.refresh();
+function currentEditSnapshot(): string {
+  return JSON.stringify({
+    title: editTitle.value,
+    paymentTerms: editPaymentTerms.value,
+    amountYuan: canViewAmount.value ? editAmountYuan.value : null,
+    actualAmountYuan: canViewActualAmount.value ? editActualAmountYuan.value : null,
+    buyerOrgId: buyerOrgId.value,
+    endUserOrgId: endUserOrgId.value,
+    opportunityId: linkedOpportunityId.value,
+    warrantyStart: warrantyStart.value,
+    warrantyEnd: warrantyEnd.value,
+    products: productRows.value.map((row) => [
+      row.seqNo,
+      row.productId,
+      row.brandSnapshot,
+      row.modelSnapshot,
+      row.description,
+      row.quantity,
+      row.unitPriceYuan,
+    ]),
   });
 }
 
-async function onShipmentCreated() {
-  await invalidateContractViews();
-  ElMessage.success('发货记录已保存');
-  await load();
-}
+const hasPendingEdits = computed(() => currentEditSnapshot() !== baselineEditSnapshot.value);
 
-async function onShipmentUpdated() {
-  await invalidateContractViews();
-  await load();
-}
-
-/** 补挂产品后刷新合同详情，让该行切回正常的供应/发货流程。 */
-async function onItemLinked() {
-  await invalidateContractViews();
-  await load();
-}
-
-async function run(action: () => Promise<unknown>, successText: string) {
-  try {
-    try {
-      await action();
-    } finally {
-      // Multi-step saves can persist earlier writes even if a later write fails.
-      await invalidateContractViews();
+watch(
+  contractDetail,
+  (value) => {
+    if (!value) return;
+    if (value.id !== syncedContractId) {
+      baselineEditSnapshot.value = '';
+      syncFromDetail(value);
+      return;
     }
+    if (!hasPendingEdits.value) syncFromDetail(value);
+  },
+  { immediate: true },
+);
+
+function applyContractDetail(next: ContractDetail, syncEditable: boolean) {
+  if (!pageActive || auth.account?.id !== pageAccountId) return;
+  backgroundRefreshToken += 1;
+  const queryKey = contractDetailQueryKey(next.id);
+  // Cancellation is synchronous; use the default revert before setting the saved result.
+  void queryClient.cancelQueries({ queryKey, exact: true });
+  queryClient.setQueryData(queryKey, next);
+  if (next.id !== contractId.value) return;
+  if (syncEditable) syncFromDetail(next);
+}
+
+async function refreshDetailInBackground() {
+  const id = contractId.value;
+  if (!id) return;
+  const token = ++backgroundRefreshToken;
+  try {
+    const next = await getContract(id);
+    if (
+      token !== backgroundRefreshToken ||
+      id !== contractId.value ||
+      !pageActive ||
+      auth.account?.id !== pageAccountId
+    )
+      return;
+    backgroundRefreshError.value = '';
+    applyContractDetail(next, !hasPendingEdits.value);
+  } catch (error) {
+    if (
+      token !== backgroundRefreshToken ||
+      id !== contractId.value ||
+      !pageActive ||
+      auth.account?.id !== pageAccountId
+    )
+      return;
+    backgroundRefreshError.value = formatApiError(error, '合同最新状态刷新失败');
+  }
+}
+
+function retryBackgroundRefresh() {
+  backgroundRefreshError.value = '';
+  void refreshDetailInBackground();
+  void loadReceipts();
+  void loadContractServiceCases();
+}
+
+function onShipmentCreated() {
+  void clearContractReads(queryClient, 'shipment');
+  void refreshDetailInBackground();
+}
+
+function onShipmentUpdated() {
+  void clearContractReads(queryClient, 'shipment');
+  void refreshDetailInBackground();
+}
+
+/** 补挂产品后直接使用接口返回的权威详情，避免再次读取整页。 */
+function onItemLinked(next: ContractDetail) {
+  applyContractDetail(next, true);
+  void clearContractReads(queryClient, 'item-link');
+}
+
+async function run(
+  action: () => Promise<ContractDetail | null | undefined>,
+  successText: string,
+  scope: ContractChangeScope,
+) {
+  try {
+    let next: ContractDetail | null | undefined;
+    try {
+      next = await action();
+    } catch (error) {
+      // Multi-step saves can persist earlier writes even if a later write fails.
+      void clearContractReads(queryClient, scope);
+      void refreshDetailInBackground();
+      throw error;
+    }
+    if (next) applyContractDetail(next, true);
     ElMessage.success(successText);
-    await load();
+    void clearContractReads(queryClient, scope);
   } catch (error) {
     ElMessage.error(formatApiError(error, '操作失败'));
   }
@@ -389,16 +567,6 @@ async function searchEndUserContact(
 
 const quickBuyerOrgOpen = ref(false);
 const quickEndUserOpen = ref(false);
-const buyerSelection = createAutocompleteSelection(() => {
-  buyerOrgId.value = 0;
-});
-const endUserSelection = createAutocompleteSelection(() => {
-  endUserContactId.value = 0;
-  endUserOrgId.value = 0;
-});
-const opportunitySelection = createAutocompleteSelection(() => {
-  linkedOpportunityId.value = null;
-});
 
 function onBuyerOrgCreated(org: OrganizationUnitPublic) {
   buyerOrgId.value = org.id;
@@ -420,17 +588,20 @@ function onPickBuyer(item: { id: number; value: string }) {
 
 async function onPickEndUser(item: { contactId: number; value: string }) {
   try {
-    await endUserSelection.resolve(() => getContact(item.contactId), (contact) => {
-      const orgId = primaryOrgIdFromContact(contact);
-      if (!orgId) {
-        ElMessage.warning('该联系人没有任职机构，无法设为实际使用者');
-        endUserOrgLabel.value = '';
-        return;
-      }
-      endUserContactId.value = contact.id;
-      endUserOrgId.value = orgId;
-      endUserOrgLabel.value = item.value;
-    });
+    await endUserSelection.resolve(
+      () => getContact(item.contactId),
+      (contact) => {
+        const orgId = primaryOrgIdFromContact(contact);
+        if (!orgId) {
+          ElMessage.warning('该联系人没有任职机构，无法设为实际使用者');
+          endUserOrgLabel.value = '';
+          return;
+        }
+        endUserContactId.value = contact.id;
+        endUserOrgId.value = orgId;
+        endUserOrgLabel.value = item.value;
+      },
+    );
   } catch (error) {
     ElMessage.error(formatApiError(error, '读取联系人失败'));
   }
@@ -458,6 +629,7 @@ async function searchOpportunity(
 }
 
 function onPickOpportunity(item: { id: number; value: string }) {
+  opportunitySelection.invalidate();
   linkedOpportunityId.value = item.id;
   linkedOpportunityLabel.value = item.value;
 }
@@ -494,30 +666,33 @@ function productItemsForSave() {
   });
 }
 
-async function persistProductRows() {
-  if (!detail.value || !canViewAmount.value) return;
+async function persistProductRows(): Promise<ContractDetail | null> {
+  const current = detail.value;
+  if (!current || !canViewAmount.value) return current;
   if (productSavePromise) return productSavePromise;
 
-  const contractId = detail.value.id;
-  const rowVersion = detail.value.rowVersion;
-  const save = (async () => {
-    detail.value = await putItems(contractId, productItemsForSave(), rowVersion);
-    syncFromDetail();
-  })();
+  const currentContractId = current.id;
+  const rowVersion = current.rowVersion;
+  const save = putItems(currentContractId, productItemsForSave(), rowVersion).then((next) => {
+    applyContractDetail(next, true);
+    return next;
+  });
   productSavePromise = save;
   try {
-    await save;
+    return await save;
   } finally {
     if (productSavePromise === save) productSavePromise = null;
   }
 }
 
-async function persistDraft() {
-  if (!detail.value) return;
+async function persistDraft(): Promise<ContractDetail> {
+  if (!detail.value) throw new Error('合同尚未加载');
   if (draftSavePromise) return draftSavePromise;
 
   const save = (async () => {
-    let rowVersion = detail.value!.rowVersion;
+    if (productSavePromise) await productSavePromise;
+    const current = detail.value;
+    if (!current) throw new Error('合同尚未加载');
     const actualAmountCents = Math.round(Number(editActualAmountYuan.value) * 100);
     if (
       canViewActualAmount.value &&
@@ -525,7 +700,7 @@ async function persistDraft() {
     ) {
       throw new Error('实际合同额必须是有效的非负金额');
     }
-    detail.value = await patchContract(detail.value!.id, {
+    let next = await patchContract(current.id, {
       title: editTitle.value.trim() || '未命名合同',
       paymentTerms: editPaymentTerms.value.trim() || null,
 
@@ -537,11 +712,11 @@ async function persistDraft() {
           }
         : {}),
       ...(canViewActualAmount.value ? { actualAmountCents } : {}),
-      rowVersion,
+      rowVersion: current.rowVersion,
     });
-    rowVersion = detail.value.rowVersion;
+    let rowVersion = next.rowVersion;
 
-    const parties = detail.value.parties
+    const parties = next.parties
       .filter((party) => !['buyer', 'end_user', 'seller'].includes(party.role))
       .map((party) => ({
         organizationUnitId: party.organizationUnitId,
@@ -570,7 +745,7 @@ async function persistDraft() {
         endUserOrgLabel.value.split(' — ')[0] ??
         '';
       // 未重新选择联系人时保留已存的联系方式快照，避免保存时被清空。
-      const existingEndUser = detail.value.parties.find((p) => p.role === 'end_user');
+      const existingEndUser = next.parties.find((p) => p.role === 'end_user');
       parties.push({
         organizationUnitId: endUserOrgId.value,
         role: 'end_user',
@@ -581,23 +756,25 @@ async function persistDraft() {
           : (existingEndUser?.contactSnapshot ?? null),
       });
     }
-    detail.value = await putParties(detail.value.id, parties, rowVersion);
-    rowVersion = detail.value.rowVersion;
+    next = await putParties(current.id, parties, rowVersion);
+    rowVersion = next.rowVersion;
 
-    detail.value = await putOpportunities(
-      detail.value.id,
+    next = await putOpportunities(
+      current.id,
       linkedOpportunityId.value ? [linkedOpportunityId.value] : [],
       rowVersion,
     );
-    rowVersion = detail.value.rowVersion;
+    rowVersion = next.rowVersion;
 
-    await persistProductRows();
-    syncFromDetail();
+    if (canViewAmount.value) {
+      next = await putItems(current.id, productItemsForSave(), rowVersion);
+    }
+    return next;
   })();
   draftSavePromise = save;
   draftSaving.value = true;
   try {
-    await save;
+    return await save;
   } finally {
     if (draftSavePromise === save) {
       draftSavePromise = null;
@@ -607,38 +784,41 @@ async function persistDraft() {
 }
 
 async function onSaveBasics() {
-  await run(persistDraft, '已保存');
+  await run(persistDraft, '已保存', 'draft');
 }
 
 async function onSaveActualAmount() {
   if (!detail.value) return;
-  await run(async () => {
-    const actualAmountCents = Math.round(Number(editActualAmountYuan.value) * 100);
-    if (!Number.isSafeInteger(actualAmountCents) || actualAmountCents < 0) {
-      throw new Error('实际合同额必须是有效的非负金额');
-    }
-    detail.value = await patchContract(detail.value!.id, {
-      actualAmountCents,
-      rowVersion: detail.value!.rowVersion,
-    });
-    syncFromDetail();
-  }, '实际合同额已保存');
+  await run(
+    async () => {
+      const actualAmountCents = Math.round(Number(editActualAmountYuan.value) * 100);
+      if (!Number.isSafeInteger(actualAmountCents) || actualAmountCents < 0) {
+        throw new Error('实际合同额必须是有效的非负金额');
+      }
+      return patchContract(detail.value!.id, {
+        actualAmountCents,
+        rowVersion: detail.value!.rowVersion,
+      });
+    },
+    '实际合同额已保存',
+    'actual-amount',
+  );
 }
 
 async function onUpdateWarranty() {
   if (!detail.value || warrantySaving.value) return;
   warrantySaving.value = true;
   try {
-    await updateWarranty(detail.value.id, {
-      warrantyStart: warrantyStart.value || null,
-      warrantyEnd: warrantyEnd.value || null,
-      rowVersion: detail.value.rowVersion,
-    });
-    await invalidateContractViews();
-    ElMessage.success('质保信息已更新');
-    await load();
-  } catch (error) {
-    ElMessage.error(formatApiError(error, '更新质保信息失败'));
+    await run(
+      () =>
+        updateWarranty(detail.value!.id, {
+          warrantyStart: warrantyStart.value || null,
+          warrantyEnd: warrantyEnd.value || null,
+          rowVersion: detail.value!.rowVersion,
+        }),
+      '质保信息已更新',
+      'warranty',
+    );
   } finally {
     warrantySaving.value = false;
   }
@@ -680,10 +860,13 @@ async function onRegisterReceipt(payload: {
       idempotencyKey: payload.idempotencyKey,
     });
     paymentSectionRef.value?.closeDialog();
-    await invalidateContractViews();
     ElMessage.success('到款已登记');
-    await load();
+    void clearContractReads(queryClient, 'receipt');
+    void refreshDetailInBackground();
+    void loadReceipts();
   } catch (error) {
+    void refreshDetailInBackground();
+    void loadReceipts();
     receiptError.value = formatApiError(error, '登记失败');
   } finally {
     receiptSaving.value = false;
@@ -719,18 +902,19 @@ async function onSign(newSignDate: string | null) {
     // 产品明细在本地编辑，签署前必须先提交，并使用最新版本号。
     // 不顺带覆盖合同方、关联商机等其他编辑区，避免签署动作改写未编辑的关联数据。
     if (draftSavePromise) await draftSavePromise;
-    await persistProductRows();
-    if (!detail.value) return;
-    await signContract(detail.value.id, {
+    const withProducts = await persistProductRows();
+    if (!withProducts) return;
+    const signed = await signContract(withProducts.id, {
       signDate: newSignDate,
       markLinkedOpportunitiesWon: true,
-      rowVersion: detail.value.rowVersion,
+      rowVersion: withProducts.rowVersion,
     });
     signDialogOpen.value = false;
-    await invalidateContractViews();
+    applyContractDetail(signed, true);
     ElMessage.success('已签署');
-    await load();
+    void clearContractReads(queryClient, 'sign');
   } catch (error) {
+    void refreshDetailInBackground();
     ElMessage.error(formatApiError(error, '操作失败'));
   } finally {
     signing.value = false;
@@ -739,7 +923,11 @@ async function onSign(newSignDate: string | null) {
 
 async function onStart() {
   if (!detail.value) return;
-  await run(() => startPerformance(detail.value!.id, detail.value!.rowVersion), '已开始执行');
+  await run(
+    () => startPerformance(detail.value!.id, detail.value!.rowVersion),
+    '已开始执行',
+    'start',
+  );
 }
 
 async function onComplete() {
@@ -778,15 +966,15 @@ async function confirmCompletion(payload?: { note: string; override: boolean }) 
   }
   completionSaving.value = true;
   try {
-    await completeContract(detail.value.id, {
+    const completed = await completeContract(detail.value.id, {
       rowVersion,
       completionNote: note || undefined,
       ...(payment.settled ? {} : { overrideUnmetConditions: true }),
     });
     completionCheckOpen.value = false;
-    await invalidateContractViews();
+    applyContractDetail(completed, true);
     ElMessage.success('已完成');
-    await load();
+    void clearContractReads(queryClient, 'complete');
   } catch (error) {
     ElMessage.error(formatApiError(error, '完成合同失败，请重新检查后再试'));
   } finally {
@@ -798,24 +986,31 @@ async function onCancel() {
   if (!detail.value) return;
   const reason = await promptInput('作废原因：', /.+/, '必须填写原因');
   if (reason === null) return;
-  await run(async () => {
-    try {
-      await cancelContract(detail.value!.id, { rowVersion: detail.value!.rowVersion, reason });
-    } catch (error) {
-      const code = error instanceof ApiClientError ? error.envelope.error.code : '';
-      if (!auth.isAdmin || code !== 'CONTRACT_HAS_EFFECTIVE_RECEIPTS') throw error;
-      await ElMessageBox.confirm(
-        '该合同已有有效到款。继续作废不会删除财务记录，确认以管理员身份强制作废？',
-        '高风险操作确认',
-        { type: 'warning', confirmButtonText: '确认强制作废' },
-      );
-      await cancelContract(detail.value!.id, {
-        rowVersion: detail.value!.rowVersion,
-        reason,
-        forceWithOutstandingFinancialRecords: true,
-      });
-    }
-  }, '已作废');
+  await run(
+    async () => {
+      try {
+        return await cancelContract(detail.value!.id, {
+          rowVersion: detail.value!.rowVersion,
+          reason,
+        });
+      } catch (error) {
+        const code = error instanceof ApiClientError ? error.envelope.error.code : '';
+        if (!auth.isAdmin || code !== 'CONTRACT_HAS_EFFECTIVE_RECEIPTS') throw error;
+        await ElMessageBox.confirm(
+          '该合同已有有效到款。继续作废不会删除财务记录，确认以管理员身份强制作废？',
+          '高风险操作确认',
+          { type: 'warning', confirmButtonText: '确认强制作废' },
+        );
+        return cancelContract(detail.value!.id, {
+          rowVersion: detail.value!.rowVersion,
+          reason,
+          forceWithOutstandingFinancialRecords: true,
+        });
+      }
+    },
+    '已作废',
+    'cancel',
+  );
 }
 
 async function onArchive() {
@@ -823,10 +1018,10 @@ async function onArchive() {
   const reason = await promptInput('归档原因：', /.+/, '必须填写原因');
   if (reason === null) return;
   try {
-    detail.value = await archiveContract(detail.value.id, detail.value.rowVersion, reason);
-    syncFromDetail();
-    await invalidateContractViews();
+    const archived = await archiveContract(detail.value.id, detail.value.rowVersion, reason);
+    applyContractDetail(archived, true);
     ElMessage.success('已归档');
+    void clearContractReads(queryClient, 'archive');
   } catch (error) {
     ElMessage.error(formatApiError(error, '归档失败'));
   }
@@ -837,10 +1032,10 @@ async function onRestore() {
   const reason = await promptInput('恢复原因：', /.+/, '必须填写原因');
   if (reason === null) return;
   try {
-    detail.value = await restoreContract(detail.value.id, detail.value.rowVersion, reason);
-    syncFromDetail();
-    await invalidateContractViews();
+    const restored = await restoreContract(detail.value.id, detail.value.rowVersion, reason);
+    applyContractDetail(restored, true);
     ElMessage.success('已恢复');
+    void clearContractReads(queryClient, 'archive');
   } catch (error) {
     ElMessage.error(formatApiError(error, '恢复失败'));
   }
@@ -907,10 +1102,10 @@ const canCreateContractService = computed(
   () => canEditService.value && contractAssetCount.value > 0 && !detail.value?.archivedAt,
 );
 
-async function onContractServiceCreated() {
-  await invalidateContractViews();
+function onContractServiceCreated() {
   ElMessage.success('售后服务已创建');
-  await loadContractServiceCases();
+  void clearContractReads(queryClient, 'service-case');
+  void loadContractServiceCases();
 }
 const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'danger'>(() => {
   switch (detail.value?.status) {
@@ -926,10 +1121,17 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
       return 'info';
   }
 });
+onUnmounted(() => {
+  pageActive = false;
+  backgroundRefreshToken += 1;
+  opportunityToken += 1;
+  paymentToken += 1;
+  serviceToken += 1;
+});
 </script>
 
 <template>
-  <div v-loading="loading" class="contract-detail-page">
+  <div v-loading="detailPending" class="contract-detail-page">
     <div v-if="notFound" class="page-state">
       <el-empty description="找不到这份合同，可能已归档或链接失效。请返回合同列表。" />
       <el-button @click="router.back()">返回合同列表</el-button>
@@ -937,13 +1139,10 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
     <div v-else-if="forbiddenEmpty" class="page-state">
       <el-empty description="暂无" />
     </div>
-    <el-alert
-      v-else-if="errorMessage"
-      :title="errorMessage"
-      type="error"
-      :closable="false"
-      show-icon
-    />
+    <div v-else-if="errorMessage" class="page-state">
+      <el-alert :title="errorMessage" type="error" :closable="false" show-icon />
+      <el-button @click="refetchDetail()">重新加载</el-button>
+    </div>
 
     <template v-else-if="detail">
       <header class="contract-hero">
@@ -1012,6 +1211,19 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
           show-icon
         />
       </div>
+
+      <el-alert
+        v-if="backgroundRefreshError"
+        :title="backgroundRefreshError"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="background-refresh-alert"
+      >
+        <el-button link type="primary" size="small" @click="retryBackgroundRefresh"
+          >重试刷新</el-button
+        >
+      </el-alert>
 
       <ContractSummaryCards
         :amount-cents="detail.amountCents"
@@ -1103,7 +1315,29 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                       @select="onPickOpportunity"
                     />
                     <div v-else class="static-field static-field--read-only">
-                      {{ linkedOpportunityLabel || '未关联' }}
+                      <template v-if="linkedOpportunityLoading">读取中…</template>
+                      <template v-else-if="linkedOpportunityError">
+                        <span class="field-error">{{ linkedOpportunityError }}</span>
+                        <el-button
+                          link
+                          type="primary"
+                          size="small"
+                          @click="resolveLinkedOpportunity()"
+                          >重试</el-button
+                        >
+                      </template>
+                      <template v-else>{{ linkedOpportunityLabel || '未关联' }}</template>
+                    </div>
+                    <div v-if="isEditable && linkedOpportunityLoading">关联名称读取中…</div>
+                    <div v-else-if="isEditable && linkedOpportunityError" class="field-error">
+                      {{ linkedOpportunityError }}
+                      <el-button
+                        link
+                        type="primary"
+                        size="small"
+                        @click="resolveLinkedOpportunity()"
+                        >重试</el-button
+                      >
                     </div>
                   </el-form-item>
                 </div>
@@ -1180,8 +1414,16 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
                     </div>
                   </el-form-item>
                   <el-form-item label="付款条件及其他" class="span-2">
-                    <el-input v-if="isEditable" v-model="editPaymentTerms" type="textarea" :rows="2" maxlength="2000" />
-                    <div v-else class="static-field static-field--read-only">{{ detail.paymentTerms || '未填写' }}</div>
+                    <el-input
+                      v-if="isEditable"
+                      v-model="editPaymentTerms"
+                      type="textarea"
+                      :rows="2"
+                      maxlength="2000"
+                    />
+                    <div v-else class="static-field static-field--read-only">
+                      {{ detail.paymentTerms || '未填写' }}
+                    </div>
                   </el-form-item>
                   <el-form-item label="币种" class="span-2">
                     <div class="static-field static-field--currency">人民币（CNY）</div>
@@ -1202,7 +1444,6 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
           </section>
 
           <ContractProductSection
-            ref="productSectionRef"
             v-model="productRows"
             :contract="detail"
             :is-editable="isProductEditable"
@@ -1225,7 +1466,10 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
             :can-register="canRegisterPayment"
             :saving="receiptSaving"
             :error="receiptError"
+            :loading="paymentLoading"
+            :load-error="paymentError"
             @register="onRegisterReceipt"
+            @retry="loadReceipts"
           />
         </div>
 
@@ -1299,6 +1543,17 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
               animated
               class="service-card__loading"
             />
+            <el-alert
+              v-else-if="serviceCaseError"
+              :title="serviceCaseError"
+              type="error"
+              :closable="false"
+              show-icon
+            >
+              <el-button link type="primary" size="small" @click="loadContractServiceCases"
+                >重试</el-button
+              >
+            </el-alert>
             <div v-else-if="serviceCases.length" class="service-case-list">
               <button
                 v-for="item in serviceCases"
@@ -1415,8 +1670,8 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
 .contract-hero h1 {
   margin: 0;
   color: #101c31;
-  font-size: clamp(23px, 2vw, 28px);
-  font-weight: 720;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.025em;
 }
 
@@ -1935,7 +2190,7 @@ const statusTagType = computed<'success' | 'warning' | 'info' | 'primary' | 'dan
 
 @media (max-width: 520px) {
   .contract-hero h1 {
-    font-size: 21px;
+    font-size: 18px;
   }
 
   .section-nav button {

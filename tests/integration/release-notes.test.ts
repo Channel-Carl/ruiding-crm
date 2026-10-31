@@ -11,6 +11,7 @@ const manifest: ReleaseDefinition[] = [
       {
         id: 'general',
         category: 'feature',
+        title: 'general-title',
         content: 'general',
         access: { requiredModules: [], requiresAdmin: false, requiredContractFields: [] },
       },
@@ -23,6 +24,7 @@ const manifest: ReleaseDefinition[] = [
       {
         id: 'admin',
         category: 'feature',
+        title: 'ADMIN_TITLE_SENTINEL',
         content: 'ADMIN_SENTINEL',
         access: { requiredModules: [], requiresAdmin: true, requiredContractFields: [] },
       },
@@ -39,12 +41,14 @@ describe('release read facts', () => {
         {
           id: 'public',
           category: 'feature',
+          title: 'visible-title',
           content: 'visible',
           access: { requiredModules: [], requiresAdmin: false, requiredContractFields: [] },
         },
         {
           id: 'contract',
           category: 'feature',
+          title: 'restricted-title',
           content: 'restricted',
           access: {
             requiredModules: ['contract'],
@@ -87,6 +91,8 @@ describe('release read facts', () => {
     expect(visible.status).toBe(200);
     expect(visible.headers.get('Cache-Control')).toBe('private, no-store');
     const data = (await visible.json()).data;
+    const pendingBefore = (await (await call('releases/pending', a.cookie)).json()).data.total;
+    expect(data.items[0].items[0].title).toBeTruthy();
     expect(data.items[0].items.map((i: { id: string }) => i.id)).not.toContain('feedback-handling');
     expect(JSON.stringify(data)).not.toMatch(
       /requiredModules|requiresAdmin|requiredContractFields/,
@@ -103,11 +109,15 @@ describe('release read facts', () => {
         })
       ).status,
     ).toBe(422);
-    expect((await (await call('releases/pending', a.cookie)).json()).data.total).toBe(1);
+    expect((await (await call('releases/pending', a.cookie)).json()).data.total).toBe(
+      pendingBefore,
+    );
     expect(
       (await call('releases/read', a.cookie, { releaseIds: [data.items[0].releaseId] })).status,
     ).toBe(200);
-    expect((await (await call('releases/pending', a.cookie)).json()).data.total).toBe(0);
+    expect((await (await call('releases/pending', a.cookie)).json()).data.total).toBe(
+      pendingBefore - 1,
+    );
   });
   it('older visible unread is found; per-account read is idempotent with no duplicate audit', async () => {
     const a = await feedbackAccount(),

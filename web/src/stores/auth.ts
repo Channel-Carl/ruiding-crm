@@ -5,6 +5,8 @@ import { getMe, login as loginRequest, logout as logoutRequest } from '../api/au
 import { queryClient } from '../api/query-client';
 import { invalidateOrgChildren } from '../api/organization';
 import { setTraceAccount } from '../lib/feedback-trace';
+import { resetPrefetchState } from '../lib/route-data-prefetch';
+import { resetListScrollRestore } from '../lib/list-scroll-store';
 
 export const useAuthStore = defineStore('auth', () => {
   const account = ref<AccountPublic | null>(null);
@@ -40,15 +42,30 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function clearSessionData(): Promise<void> {
+    resetPrefetchState();
+    resetListScrollRestore();
     await queryClient.cancelQueries();
     queryClient.clear();
     invalidateOrgChildren();
+  }
+
+  function accountAccessChanged(previous: AccountPublic, next: AccountPublic): boolean {
+    return (
+      previous.isAdmin !== next.isAdmin ||
+      JSON.stringify(previous.permissions) !== JSON.stringify(next.permissions) ||
+      JSON.stringify(previous.contractFieldPermissions) !==
+        JSON.stringify(next.contractFieldPermissions)
+    );
   }
 
   async function refreshAccount(): Promise<void> {
     const generation = sessionGeneration;
     const value = await getMe();
     if (generation !== sessionGeneration) return;
+    if (account.value && accountAccessChanged(account.value, value)) {
+      await clearSessionData();
+      if (generation !== sessionGeneration) return;
+    }
     account.value = value;
     setTraceAccount(value.id);
     loaded.value = true;

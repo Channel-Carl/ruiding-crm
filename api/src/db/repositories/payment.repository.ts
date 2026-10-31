@@ -227,7 +227,7 @@ export class PaymentRepository {
           );
           break;
         case 'overdue':
-          where.push('i.cancelled_at IS NULL AND COALESCE(eff.total, 0) = 0 AND i.due_date < ?');
+          where.push('i.cancelled_at IS NULL AND COALESCE(eff.total, 0) < i.amount_cents AND i.due_date < ?');
           params.push(input.todayShanghai);
           break;
         case 'due':
@@ -315,5 +315,5 @@ export function deriveStatus(input: {
   if (input.receivedCents === 0) {
     return { status: 'upcoming', outstandingCents: outstanding, overdueDays: 0 };
   }
-  return { status: 'partial', outstandingCents: outstanding, overdueDays: 0 };
+  return { status: 'partial', outstandingCents: outstanding, overdueDays: Math.max(0, -diff) };
 }

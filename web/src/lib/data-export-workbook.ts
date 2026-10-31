@@ -1,4 +1,10 @@
-import { DATA_EXPORT_GROUPS, type DataExportResult, type DataExportSheet, type ExportCell } from '@ruiding/shared';
+import {
+  DATA_EXPORT_GROUPS,
+  DATA_EXPORT_DATE_RULES,
+  type DataExportResult,
+  type DataExportSheet,
+  type ExportCell,
+} from '@ruiding/shared';
 import type { Cell, Sheet } from 'write-excel-file/universal';
 
 export function workbookSheets(result: DataExportResult, identity: boolean): Sheet<Blob>[] {
@@ -7,6 +13,13 @@ export function workbookSheets(result: DataExportResult, identity: boolean): She
     ['导出批次', result.batchId],
     ['生成时间（UTC）', result.generatedAt],
     [
+      '日期范围（北京时间，含起止当天）',
+      result.dateRange
+        ? `${result.dateRange.startDate} 至 ${result.dateRange.endDate}`
+        : '全部时间',
+    ],
+    ...(result.dateRange ? [['时间筛选规则', DATA_EXPORT_DATE_RULES]] : []),
+    [
       '业务范围',
       DATA_EXPORT_GROUPS.filter((group) => result.groups.includes(group.key))
         .map((group) => group.label)
@@ -14,7 +27,7 @@ export function workbookSheets(result: DataExportResult, identity: boolean): She
     ],
     [
       '记录范围',
-      '包含所选业务的全部记录及归档、取消、冲销、作废历史；以各表状态区分，不是当前页。',
+      '包含所选范围及日期条件内的归档、取消、冲销、作废历史；以各表状态区分，不是当前页。',
     ],
     ['金额', '金额列按表头币种以元表示；采购原币与人民币成本不可直接混加。'],
   ];
@@ -23,7 +36,7 @@ export function workbookSheets(result: DataExportResult, identity: boolean): She
       ['代号', '客户、联系人按记录身份统一编号；所有工作表使用相同代号，重名记录保持分开。'],
       [
         '隐私处理',
-        '不含联系方式、详细地址、备注、跟进正文、附件、登录凭据和操作日志；标题及业务单号用记录编号代替。',
+        '不含联系方式、详细地址、备注、跟进正文、附件、登录凭据和操作日志；保留合同单号，标题及其他业务单号用记录编号代替。',
       ],
       [
         '文件用途',
@@ -78,9 +91,10 @@ export function workbookSheets(result: DataExportResult, identity: boolean): She
 export async function createExportWorkbooks(result: DataExportResult) {
   const { default: writeExcelFile } = await import('write-excel-file/universal');
   const business = await writeExcelFile(workbookSheets(result, false)).toBlob();
-  const identities = result.identitySheets.length > 0
-    ? await writeExcelFile(workbookSheets(result, true)).toBlob()
-    : null;
+  const identities =
+    result.identitySheets.length > 0
+      ? await writeExcelFile(workbookSheets(result, true)).toBlob()
+      : null;
   return { business, identities };
 }
 

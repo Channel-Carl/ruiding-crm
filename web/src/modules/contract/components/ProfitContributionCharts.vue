@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { ContributionRow, ContributionTrendPoint, ProfitContribution } from '@ruiding/shared';
+import {
+  CONTRIBUTION_CATEGORY_LABELS,
+  type ContributionThresholds,
+  type ContributionRow,
+  type ContributionTrendPoint,
+  type ProfitContribution,
+} from '@ruiding/shared';
 import { yuan } from '@/utils/format';
 import { QuestionFilled, Close } from '@element-plus/icons-vue';
 
 const props = defineProps<{
   groups: ContributionRow[];
+  thresholds: ContributionThresholds;
   summary: ProfitContribution['summary'];
   includeAfterSales: boolean;
   selectedKey?: string | null;
@@ -40,11 +47,13 @@ function getGroupColor(index: number, row: ContributionRow): string {
 
 // 散点矩阵数据过滤
 const matrixPoints = computed(() =>
-  props.groups.map((row, index) => ({
-    ...row,
-    color: getGroupColor(index, row),
-    rateVal: row.salesCents > 0 && row.marginCents !== null ? (row.marginCents / row.salesCents) * 100 : 0,
-  })),
+  props.groups
+    .filter((row) => row.marginRatePct !== null)
+    .map((row, index) => ({
+      ...row,
+      color: getGroupColor(index, row),
+      rateVal: row.marginRatePct!,
+    })),
 );
 
 // 活跃/选中的品牌或单品
@@ -78,16 +87,24 @@ const CUTOFF_MAX_RATE = 50;
 
 // 矩阵 X/Y 轴范围
 const matrixBounds = computed(() => {
-  const maxSales = Math.max(10000, ...matrixPoints.value.map((r) => r.salesCents));
+  const maxSales = Math.max(
+    10000,
+    props.thresholds.highSalesCents,
+    ...matrixPoints.value.map((r) => r.salesCents),
+  );
   const rates = matrixPoints.value.map((r) => r.rateVal);
   const minRate = Math.min(0, ...rates);
-  const rawMaxRate = Math.max(10, ...rates);
+  const rawMaxRate = Math.max(10, props.thresholds.highMarginRatePct, ...rates);
   const hasOverflow = rates.some((r) => r > CUTOFF_MAX_RATE);
 
   const effectiveMinRate = Math.min(0, Math.floor(minRate / 10) * 10);
   let effectiveMaxRate = 100;
 
-  if (yCutoffEnabled.value && hasOverflow) {
+  if (
+    yCutoffEnabled.value &&
+    hasOverflow &&
+    props.thresholds.highMarginRatePct <= CUTOFF_MAX_RATE
+  ) {
     effectiveMaxRate = CUTOFF_MAX_RATE;
   } else {
     effectiveMaxRate = Math.max(50, Math.ceil(rawMaxRate / 25) * 25);
@@ -97,7 +114,7 @@ const matrixBounds = computed(() => {
     maxX: maxSales * 1.15,
     minY: effectiveMinRate,
     maxY: effectiveMaxRate,
-    hasOverflow: yCutoffEnabled.value && hasOverflow,
+    hasOverflow: yCutoffEnabled.value && hasOverflow && effectiveMaxRate === CUTOFF_MAX_RATE,
   };
 });
 
@@ -168,7 +185,7 @@ const matrixXTicks = computed(() => {
   if (scaleMode.value === 'sqrt') {
     // 视觉等分 0, 25%, 50%, 75%, 100%
     return [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-      const val = max * (ratio ** 2);
+      const val = max * ratio ** 2;
       return {
         x: 64 + ratio * 540,
         val,
@@ -199,7 +216,7 @@ function formatTrendMonth(monthStr: string): string {
 }
 
 // 矩阵悬停 Tooltip
-const hoveredPoint = ref<typeof matrixPoints.value[number] | null>(null);
+const hoveredPoint = ref<(typeof matrixPoints.value)[number] | null>(null);
 
 // --- 右侧：趋势图状态与数据 ---
 type TrendMetric = 'sales' | 'margin' | 'rate';
@@ -345,8 +362,6 @@ const rateLinePath = computed(() => {
   return buildSmoothPath(valid);
 });
 
-
-
 // 趋势图悬停点状态
 const hoveredMonthIndex = ref<number | null>(null);
 const hoveredMonthData = computed(() =>
@@ -376,7 +391,12 @@ const hoveredMonthData = computed(() =>
           </el-tooltip>
         </div>
         <div class="header-actions">
-          <el-radio-group v-model="scaleMode" size="small" class="scale-mode-toggle" aria-label="坐标拉伸方式">
+          <el-radio-group
+            v-model="scaleMode"
+            size="small"
+            class="scale-mode-toggle"
+            aria-label="坐标拉伸方式"
+          >
             <el-radio-button value="sqrt">展开分布</el-radio-button>
             <el-radio-button value="linear">真实比例</el-radio-button>
           </el-radio-group>
@@ -462,13 +482,35 @@ const hoveredMonthData = computed(() =>
             {{ tick.label }}
           </text>
 
+          <g
+            class="classification-boundaries"
+            stroke="var(--el-text-color-secondary)"
+            stroke-dasharray="6 4"
+            pointer-events="none"
+          >
+            <line
+              :x1="mX(thresholds.highSalesCents)"
+              :x2="mX(thresholds.highSalesCents)"
+              y1="36"
+              y2="250"
+            />
+            <line
+              x1="64"
+              x2="604"
+              :y1="mY(thresholds.highMarginRatePct)"
+              :y2="mY(thresholds.highMarginRatePct)"
+            />
+          </g>
+          <!-- 4 象限轻量背景标注 -->
+          <g class="quadrant-labels" pointer-events="none">
+            <text x="592" y="50" text-anchor="end" class="quadrant-watermark">高销 · 高利</text>
+            <text x="592" y="238" text-anchor="end" class="quadrant-watermark">高销 · 低利</text>
+            <text x="76" y="50" text-anchor="start" class="quadrant-watermark">低销 · 高利</text>
+            <text x="76" y="238" text-anchor="start" class="quadrant-watermark">低销 · 低利</text>
+          </g>
           <!-- 气泡图元素 -->
           <g class="bubbles-layer">
-            <g
-              v-for="point in matrixPoints"
-              :key="point.key"
-              class="bubble-group"
-            >
+            <g v-for="point in matrixPoints" :key="point.key" class="bubble-group">
               <circle
                 :cx="mX(point.salesCents)"
                 :cy="mY(point.rateVal)"
@@ -522,13 +564,44 @@ const hoveredMonthData = computed(() =>
             <strong>{{ hoveredPoint.label }}</strong>
           </div>
           <div class="tooltip-grid">
+            <span>经营分类：{{ CONTRIBUTION_CATEGORY_LABELS[hoveredPoint.category] }}</span>
             <span>成交金额：{{ yuan(hoveredPoint.salesCents) }} 元</span>
-            <span>销售毛利：{{ hoveredPoint.marginCents !== null ? `${yuan(hoveredPoint.marginCents)} 元` : '待核对' }}</span>
+            <span
+              >销售毛利：{{
+                hoveredPoint.marginCents !== null
+                  ? `${yuan(hoveredPoint.marginCents)} 元`
+                  : '待核对'
+              }}</span
+            >
             <span>
-              毛利率：{{ hoveredPoint.marginRatePct !== null ? `${hoveredPoint.marginRatePct.toFixed(1)}%` : '待核对' }}
-              <strong v-if="matrixBounds.hasOverflow && hoveredPoint.rateVal > matrixBounds.maxY" class="cutoff-hint">(服务类)</strong>
+              毛利率：{{
+                hoveredPoint.marginRatePct !== null
+                  ? `${hoveredPoint.marginRatePct.toFixed(1)}%`
+                  : '待核对'
+              }}
+              <strong
+                v-if="matrixBounds.hasOverflow && hoveredPoint.rateVal > matrixBounds.maxY"
+                class="cutoff-hint"
+                >(服务类)</strong
+              >
             </span>
-            <span>库存估值：{{ hoveredPoint.inventoryValueCents !== null ? `${yuan(hoveredPoint.inventoryValueCents)} 元` : '待核对' }}</span>
+            <span v-if="hoveredPoint.availableInventoryQuantity !== null"
+              >最长在库 {{ hoveredPoint.longestAvailableDays ?? 0 }} 天，可用库存
+              {{ hoveredPoint.availableInventoryQuantity }} 件（成本估值
+              {{
+                hoveredPoint.availableInventoryValueCents === null
+                  ? '待核对'
+                  : `${yuan(hoveredPoint.availableInventoryValueCents)} 元`
+              }}）</span
+            >
+            <span v-for="clue in hoveredPoint.clues" :key="clue">{{ clue }}</span>
+            <span
+              >库存估值：{{
+                hoveredPoint.inventoryValueCents !== null
+                  ? `${yuan(hoveredPoint.inventoryValueCents)} 元`
+                  : '待核对'
+              }}</span
+            >
           </div>
           <small class="tooltip-hint">点击可锁定联动右侧趋势</small>
         </div>
@@ -781,13 +854,17 @@ const hoveredMonthData = computed(() =>
           <div class="tooltip-row">
             <span class="label">毛利额：</span>
             <span class="value">{{
-              hoveredMonthData.marginCents !== null ? `${yuan(hoveredMonthData.marginCents)} 元` : '待核对'
+              hoveredMonthData.marginCents !== null
+                ? `${yuan(hoveredMonthData.marginCents)} 元`
+                : '待核对'
             }}</span>
           </div>
           <div class="tooltip-row">
             <span class="label">毛利率：</span>
             <span class="value">{{
-              hoveredMonthData.marginRatePct !== null ? `${hoveredMonthData.marginRatePct.toFixed(1)}%` : '待核对'
+              hoveredMonthData.marginRatePct !== null
+                ? `${hoveredMonthData.marginRatePct.toFixed(1)}%`
+                : '待核对'
             }}</span>
           </div>
         </div>
@@ -968,13 +1045,24 @@ h2 {
   fill: #58657a;
 }
 
+.quadrant-watermark {
+  font-size: 11px;
+  font-weight: 700;
+  fill: #94a3b8;
+  opacity: 0.45;
+  letter-spacing: 1.5px;
+}
+
 /* 气泡样式 */
 .matrix-bubble {
   cursor: pointer;
   stroke: #ffffff;
   stroke-width: 2;
   fill-opacity: 0.82;
-  transition: transform 0.2s ease, opacity 0.2s ease, stroke-width 0.2s ease;
+  transition:
+    transform 0.2s ease,
+    opacity 0.2s ease,
+    stroke-width 0.2s ease;
   transform-origin: center;
 }
 
@@ -988,11 +1076,11 @@ h2 {
   fill-opacity: 1;
   stroke: #1769e0;
   stroke-width: 3.5;
-  filter: drop-shadow(0 0 6px rgba(23, 105, 224, 0.45));
+  filter: drop-shadow(0 0 8px rgba(23, 105, 224, 0.5));
 }
 
 .matrix-bubble.is-dimmed {
-  opacity: 0.25;
+  opacity: 0.22;
 }
 
 /* 矩阵悬停 Tooltip */
@@ -1000,15 +1088,17 @@ h2 {
   position: absolute;
   top: 10px;
   right: 14px;
-  background: #ffffff;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border: 1px solid #dbe3ee;
   border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(17, 26, 44, 0.12);
-  padding: 10px 14px;
+  box-shadow: 0 8px 24px rgba(17, 26, 44, 0.12);
+  padding: 12px 14px;
   font-size: 12px;
   z-index: 10;
   pointer-events: none;
-  min-width: 170px;
+  min-width: 180px;
 }
 
 .tooltip-header {
@@ -1169,5 +1259,4 @@ h2 {
   font-weight: 600;
   margin-left: 2px;
 }
-
 </style>

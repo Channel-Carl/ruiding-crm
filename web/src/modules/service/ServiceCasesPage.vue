@@ -33,6 +33,10 @@ import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import ServiceCaseCreateDialog from '../../components/ServiceCaseCreateDialog.vue';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 
 type StatCard = {
   key: string;
@@ -100,13 +104,12 @@ const {
   queryKey: computed(() => ['service-cases', listFilters.value]),
   queryFn: ({ signal }) => {
     const filters = listFilters.value;
-    const scheduledBounds =
-      filters.scheduledFrom
-        ? beijingBusinessDateRangeToUtcBounds(
-            filters.scheduledFrom,
-            filters.scheduledTo || filters.scheduledFrom,
-          )
-        : null;
+    const scheduledBounds = filters.scheduledFrom
+      ? beijingBusinessDateRangeToUtcBounds(
+          filters.scheduledFrom,
+          filters.scheduledTo || filters.scheduledFrom,
+        )
+      : null;
     return listServiceCases(
       {
         q: filters.q,
@@ -139,6 +142,11 @@ const listFailure = computed(() => {
 });
 const errorMessage = computed(() => listFailure.value.errorMessage);
 const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => !listPending.value && !!listResult.value,
+  table: listTableRef,
+});
 
 watch([listResult, page], () => {
   const data = listResult.value;
@@ -172,7 +180,10 @@ function contractSummary(row: ServiceCasePublic): string {
 }
 
 function partySummary(row: ServiceCasePublic): string {
-  const names = row.contracts.flatMap((item) => [item.buyerName, item.endUserName]).filter(Boolean);
+  const names = [
+    ...row.contracts.flatMap((item) => [item.buyerName, item.endUserName]),
+    ...row.assets.filter((item) => item.contractId === null).map((item) => item.customerName),
+  ].filter(Boolean);
   return [...new Set(names)].join(' / ') || '未填写';
 }
 
@@ -366,8 +377,10 @@ function onCreated(created: ServiceCasePublic) {
         />
         <el-table
           v-else
+          ref="listTableRef"
           :data="items"
           class="svc-table"
+          @scroll="onTableScroll"
           @row-click="(row: ServiceCasePublic) => router.push(`/service-cases/${row.id}`)"
         >
           <template v-for="col in serviceColsDisplay" :key="col.key">
@@ -384,7 +397,9 @@ function onCreated(created: ServiceCasePublic) {
                 >
                   {{ row.caseNo }} · {{ row.subject }}
                 </button>
-                <el-tag v-if="row.archivedAt" size="small" type="info" effect="plain">已归档</el-tag>
+                <el-tag v-if="row.archivedAt" size="small" type="info" effect="plain"
+                  >已归档</el-tag
+                >
               </template>
             </el-table-column>
             <el-table-column
@@ -452,7 +467,7 @@ function onCreated(created: ServiceCasePublic) {
               </template>
             </el-table-column>
           </template>
-        <RelatedQueryColumn entity-type="service_case" />
+          <RelatedQueryColumn entity-type="service_case" />
         </el-table>
 
         <div v-if="total > 0" class="table-foot">
@@ -489,13 +504,14 @@ function onCreated(created: ServiceCasePublic) {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
 .page-head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   color: var(--rd-ink);
 }
 
@@ -540,7 +556,9 @@ function onCreated(created: ServiceCasePublic) {
   border-radius: var(--rd-radius);
   background: var(--rd-surface-subtle);
   color: var(--rd-ink-soft);
-  transition: background-color 160ms ease, color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
 }
 
 .stat-card__body {

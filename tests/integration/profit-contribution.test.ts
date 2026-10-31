@@ -96,7 +96,7 @@ async function allocate(itemId: number, batchId: number, quantity: number) {
     NOW,
   );
 }
-async function asset(productId: number, itemId: number, source = 'our_contract') {
+async function asset(productId: number, itemId: number | null, source = 'our_contract') {
   return insert(
     `INSERT INTO asset (source_type,contract_item_id,product_id,brand,brand_normalized,model,model_normalized,owner_organization_unit_id,installed_organization_unit_id,created_at,updated_at)
     SELECT ?,?,id,brand,brand_normalized,model,model_normalized,?,?,?,? FROM product WHERE id=?`,
@@ -201,7 +201,8 @@ describe('品牌与单品贡献：共同成本、成交价、独立聚合和权�
     await service([assetA], 'calibration');
     await service([assetA], 'repair', 'cancelled');
     await service([assetA], 'repair', 'new', '2026-09-01T00:00:00Z');
-    await service([await asset(productA, firstItem, 'competitor')]);
+    await service([await asset(productA, null, 'competitor')]);
+    await service([await asset(productA, null, 'customer_reported')]);
   });
 
   it('按成交单价乘数量计算，品牌/产品合计守恒，且不随合同实际总额分摊', async () => {
@@ -222,6 +223,10 @@ describe('品牌与单品贡献：共同成本、成交价、独立聚合和权�
       pendingContractCount: 1,
     });
     expect(result.summary.monthly).toHaveLength(1);
+    expect(result.groups.find((row) => row.label === 'PC-C')!.category).toBe('loss');
+    expect(result.groups.find((row) => row.pendingContractCount > 0)!.category).toBe(
+      'pending_cost',
+    );
     expect(result.summary.monthly[0]).toMatchObject({
       month: '2026-10',
       salesCents: 36000,
@@ -244,16 +249,16 @@ describe('品牌与单品贡献：共同成本、成交价、独立聚合和权�
     );
   });
 
-  it('维修按工单及设备去重，排除校准、取消、其他期间和非我司销售设备', async () => {
+  it('维修按工单及设备去重，覆盖无合同及第三方设备，排除校准、取消及其他期间', async () => {
     const result = await new ProfitContributionService(env.DB).get(query());
     expect(result.summary).toMatchObject({
-      repairCaseCount: 2,
-      repairAssetCount: 3,
+      repairCaseCount: 4,
+      repairAssetCount: 5,
       repeatRepairAssetCount: 1,
     });
     expect(result.groups.find((row) => row.label === 'PC-A')).toMatchObject({
-      repairCaseCount: 2,
-      repairAssetCount: 2,
+      repairCaseCount: 4,
+      repairAssetCount: 4,
       repeatRepairAssetCount: 1,
     });
     expect(result.groups.find((row) => row.label === 'PC-B')).toMatchObject({
@@ -313,6 +318,12 @@ describe('品牌与单品贡献：共同成本、成交价、独立聚合和权�
     const suffix = '?startMonth=2026-10&endMonth=2026-10';
     expect((await request(suffix)).status).toBe(401);
     expect((await request(suffix, DENIED)).status).toBe(403);
+    for (const invalid of ['highSalesCents=0', 'highSalesCents=1.1', 'highMarginRatePct=101']) {
+      expect((await request(`${suffix}&${invalid}`, ADMIN)).status).toBe(422);
+      expect(
+        (await request(`/details${suffix}&groupKey=brand:pc-b&${invalid}`, ADMIN)).status,
+      ).toBe(422);
+    }
     const response = await request(suffix, READER);
     expect(response.status).toBe(200);
     const { data } = (await response.json()) as { data: ProfitContribution };
@@ -340,6 +351,100 @@ describe('品牌与单品贡献：共同成本、成交价、独立聚合和权�
       query({ startMonth: '2027-10', endMonth: '2027-10', q: 'PC-Archived' }),
     );
     expect(report.groups[0]).toMatchObject({ salesCents: 900, marginCents: 900, contractCount: 1 });
+  });
+
+  it('经营分类不随搜索改变；可用库存排除锁库且短期间不报半年无成交', async () => {
+    const full = await new ProfitContributionService(env.DB).get(query());
+    const filtered = await new ProfitContributionService(env.DB).get(query({ q: 'PC-B' }));
+    expect(filtered.groups[0]!.category).toBe(
+      full.groups.find((row) => row.label === 'PC-B')!.category,
+    );
+    expect(full.groups.every((row) => !('abcClass' in row))).toBe(true);
+    const target = full.groups.find((row) => row.label === 'PC-B')!;
+    const changed = await new ProfitContributionService(env.DB).get(
+      query({
+        q: 'PC-B',
+        highSalesCents: target.salesCents,
+        highMarginRatePct: target.marginRatePct,
+      }),
+    );
+    expect(changed.groups[0]!.category).toBe('high_sales_high_margin');
+    const below = await new ProfitContributionService(env.DB).get(
+      query({
+        q: 'PC-B',
+        highSalesCents: target.salesCents + 1,
+        highMarginRatePct: target.marginRatePct! + 1,
+      }),
+    );
+    expect(below.groups[0]!.category).toBe('low_sales_low_margin');
+    const productId = await product('PC-AgeOnly');
+    const batchId = await batch(productId, 500);
+    await env.DB.prepare(
+      "UPDATE inventory_batch SET allocated_quantity=4,inbound_date='2025-01-01' WHERE id=?",
+    )
+      .bind(batchId)
+      .run();
+    const report = await new ProfitContributionService(env.DB).get(
+      query({ startMonth: '2026-01', endMonth: '2026-09', q: 'PC-AgeOnly' }),
+    );
+    expect(report.groups[0]).toMatchObject({
+      availableInventoryQuantity: 6,
+      availableInventoryValueCents: 3000,
+      category: 'no_sales',
+      clues: ['长库龄无成交'],
+    });
+    const short = await new ProfitContributionService(env.DB).get(query({ q: 'PC-AgeOnly' }));
+    expect(short.groups[0]!.clues).toEqual([]);
+    await env.DB.prepare('UPDATE inventory_batch SET allocated_quantity=10 WHERE id=?')
+      .bind(batchId)
+      .run();
+    const locked = await new ProfitContributionService(env.DB).get(
+      query({ startMonth: '2026-01', endMonth: '2026-09', q: 'PC-AgeOnly' }),
+    );
+    expect(locked.groups[0]).toMatchObject({
+      availableInventoryQuantity: 0,
+      availableInventoryValueCents: 0,
+      clues: [],
+    });
+  });
+
+  it('维修阈值由服务端计算，无售后权限不泄露线索', async () => {
+    const report = await new ProfitContributionService(env.DB).get(query({ repairCount: 2 }));
+    expect(report.groups.find((row) => row.label === 'PC-A')!.clues).toContain('维修频次偏高');
+    const restricted = await new ProfitContributionService(env.DB).get(query({ repairCount: 1 }), {
+      inventory: false,
+      repairs: false,
+    });
+    expect(
+      restricted.groups.every(
+        (row) => row.clues.length === 0 && row.availableInventoryQuantity === null,
+      ),
+    ).toBe(true);
+    expect(
+      profitContributionQuerySchema.safeParse({
+        startMonth: '2026-01',
+        endMonth: '2026-09',
+        repairCount: 0,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('无合同客户报修计入同期和去年同期，权限不变', async () => {
+    const productId = await product('PC-ReportedRepair');
+    const assetId = await asset(productId, null, 'customer_reported');
+    await service([assetId], 'repair', 'new', '2026-07-01T00:00:00Z');
+    await service([assetId], 'repair', 'new', '2025-07-01T00:00:00Z');
+    const report = await new ProfitContributionService(env.DB).get(
+      query({ startMonth: '2026-07', endMonth: '2026-07', q: 'PC-ReportedRepair', repairCount: 1 }),
+    );
+    expect(report.summary.repairYoYPct).toBe(0);
+    expect(report.groups[0]).toMatchObject({ repairCaseCount: 1, clues: ['维修频次偏高'] });
+    const hidden = await new ProfitContributionService(env.DB).get(
+      query({ startMonth: '2026-07', endMonth: '2026-07', q: 'PC-ReportedRepair', repairCount: 1 }),
+      { inventory: false, repairs: false },
+    );
+    expect(hidden.summary.repairYoYPct).toBeNull();
+    expect(hidden.groups).toEqual([]);
   });
 
   it('校验月份、维度、开关和分页，不接受反向期间或注入枚举', async () => {

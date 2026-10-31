@@ -53,7 +53,7 @@ function onBatchExpand(_batch: InventoryBatchPublic, expanded: InventoryBatchPub
       </el-table-column>
       <el-table-column label="可用数量" width="110" align="right">
         <template #default="{ row }">
-          <strong :style="{ color: row.availableQuantity > 0 ? '#67C23A' : '#909399' }">
+          <strong :style="{ color: row.availableQuantity > 0 ? 'var(--rd-success-ink)' : 'var(--rd-muted)' }">
             {{ row.availableQuantity }} {{ row.productUnit || '件' }}
           </strong>
         </template>
@@ -111,7 +111,7 @@ function onBatchExpand(_batch: InventoryBatchPublic, expanded: InventoryBatchPub
 }
 
 .batch-cost {
-  color: #0284c7;
+  color: var(--rd-ink);
   font-weight: 600;
 }
 

@@ -8,7 +8,11 @@ export interface ContributionFilters {
   endMonth: string;
   includeAfterSales: boolean;
   q: string;
-  page: number;
+  stockAgeDays?: number;
+  repairCount?: number;
+  highSalesCents?: number;
+  highMarginRatePct?: number;
+  page?: number;
   pageSize?: number;
 }
 export function getProfitContribution(filters: ContributionFilters, signal?: AbortSignal) {

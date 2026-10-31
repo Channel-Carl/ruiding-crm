@@ -605,6 +605,7 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 }
 
 .page-head {
+  flex-wrap: wrap;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -612,8 +613,8 @@ function handleQuickMove(childKey: string, sourceGroupId: string, targetGroupId:
 }
 
 .page-title {
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
   color: var(--rd-ink);
   margin: 0;

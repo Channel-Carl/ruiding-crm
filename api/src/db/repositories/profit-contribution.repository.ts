@@ -62,7 +62,6 @@ export class ProfitContributionRepository {
       JOIN service_case_asset sca ON sca.service_case_id = sc.id
       JOIN asset a ON a.id = sca.asset_id
       WHERE sc.archived_at IS NULL AND sc.status <> 'cancelled' AND sc.type = 'repair'
-        AND a.source_type = 'our_contract'
         AND substr(datetime(sc.reported_at, '+8 hours'), 1, 7) BETWEEN ? AND ?
     `,
       )
@@ -123,6 +122,38 @@ export class ProfitContributionRepository {
     return rows.results;
   }
 
+  async availableInventory() {
+    const rows = await this.db
+      .prepare(
+        `
+      WITH available AS (
+        SELECT i.product_id, 1 AS quantity, i.inbound_cost_cents AS unit_cost, i.inbound_date
+        FROM inventory_item i
+        WHERE i.archived_at IS NULL AND i.ownership='company' AND i.custody_status='company'
+          AND i.intended_use='sale' AND i.quality_status='qualified'
+          AND NOT EXISTS (SELECT 1 FROM supply_allocation sa WHERE sa.inventory_item_id=i.id
+            AND sa.status='active' AND sa.allocation_source_type='on_hand_item')
+        UNION ALL
+        SELECT product_id, on_hand_quantity-allocated_quantity, inbound_cost_cents, inbound_date
+        FROM inventory_batch
+        WHERE ownership='company' AND custody_status='company' AND intended_use='sale'
+          AND quality_status='qualified' AND on_hand_quantity>allocated_quantity
+      ) SELECT product_id, SUM(quantity) AS quantity,
+        SUM(CASE WHEN unit_cost>0 THEN quantity*unit_cost ELSE 0 END) AS known_value,
+        SUM(CASE WHEN unit_cost>0 THEN 0 ELSE quantity END) AS pending_quantity,
+        MIN(inbound_date) AS oldest_date FROM available GROUP BY product_id
+    `,
+      )
+      .all<{
+        product_id: number;
+        quantity: number;
+        known_value: number;
+        pending_quantity: number;
+        oldest_date: string;
+      }>();
+    return rows.results;
+  }
+
   async repairs(startMonth: string, endMonth: string) {
     const rows = await this.db
       .prepare(
@@ -132,7 +163,6 @@ export class ProfitContributionRepository {
       JOIN service_case_asset sca ON sca.service_case_id=sc.id
       JOIN asset a ON a.id=sca.asset_id
       WHERE sc.archived_at IS NULL AND sc.status<>'cancelled' AND sc.type='repair'
-        AND a.source_type='our_contract'
         AND substr(datetime(sc.reported_at, '+8 hours'),1,7) BETWEEN ? AND ?
     `,
       )

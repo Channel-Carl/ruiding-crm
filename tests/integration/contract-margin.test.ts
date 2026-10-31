@@ -1002,4 +1002,25 @@ describe('合同毛利：实际合同额、来源数量与完整性', () => {
       44000,
     );
   });
+  it('月报拆解和CSV遵守独立查看权限，导出全月且防公式注入', async () => {
+    const first = await seedContract(1, 25000, '2044-02');
+    await seedContract(1, 35000, '2044-02');
+    await env.DB.prepare('UPDATE contract SET title=? WHERE id=?')
+      .bind('=SUM(1,2),"测试"', first.contractId)
+      .run();
+    expect((await monthlyApi('/export?month=2044-02', undefined, VIEWER)).status).toBe(403);
+    expect((await monthlyApi('/decomposition?month=2044-02', undefined, VIEWER)).status).toBe(403);
+    expect((await monthlyApi('/decomposition?month=2044-02')).status).toBe(200);
+    expect((await monthlyApi('/decomposition?month=bad')).status).toBe(422);
+    const response = await monthlyApi('/export?month=2044-02&pageSize=1&q=does-not-match');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain('text/csv');
+    const csv = await response.text();
+    expect(csv).toContain(`'=SUM(1,2),""测试""`);
+    expect(csv).toContain('250');
+    expect(csv).toContain('350');
+    expect(csv).toContain('全月经营费用');
+    expect(csv).toContain('不分摊到合同');
+    expect(csv.split('\r\n')).toHaveLength(4);
+  });
 });

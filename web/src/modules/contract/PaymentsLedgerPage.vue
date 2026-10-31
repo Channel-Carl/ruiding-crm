@@ -12,16 +12,21 @@ const {
   saveAsSystemDefault: savePaymentSystem,
   isSavingSystem: isPaymentSavingSystem,
 } = useListColumns('payment-list', getListDefaultColumns('payment-list'));
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import { Download, RefreshRight } from '@element-plus/icons-vue';
 import type { ContractReceivablePublic } from '@ruiding/shared';
 import { useRoute, useRouter } from 'vue-router';
 import { useListRouteQuery } from '../../composables/useListRouteQuery';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 import { getContractReceivableSummary, listContractReceivables } from '../../api/contract';
 import { contentEmptyDescription, parseContentLoadFailure } from '../../lib/api-error';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { useAuthStore } from '../../stores/auth';
+import { contractReceivablesQuerySchema } from '@ruiding/shared';
 import { yuan as formatYuan } from '../../utils/format';
 
 const route = useRoute();
@@ -37,6 +42,55 @@ const canViewPaymentStatus = computed(
 );
 /** 应收、未收、回款进度都派生自合同金额，须与合同金额同权限；到款笔数等归回款权限。 */
 const canViewReceivable = computed(() => canViewAmount.value && canViewPaymentStatus.value);
+const thresholdDialog = ref(false);
+const thresholdKey = computed(() => `crm:receivable-clues:${auth.account?.id}`);
+const thresholds = ref({ planOverdueDays: 1, deliveredUnpaidDays: 60 });
+const thresholdError = ref('');
+function loadThresholds() {
+  try {
+    const stored = localStorage.getItem(thresholdKey.value);
+    if (!stored) return;
+    const parsed = contractReceivablesQuerySchema.safeParse(JSON.parse(stored));
+    if (parsed.success)
+      thresholds.value = {
+        planOverdueDays: parsed.data.planOverdueDays,
+        deliveredUnpaidDays: parsed.data.deliveredUnpaidDays,
+      };
+    else thresholdError.value = '保存的线索设置无效，请重新设置。';
+  } catch {
+    thresholdError.value = '保存的线索设置无法读取，请重新设置。';
+  }
+}
+watch(
+  thresholdKey,
+  () => {
+    thresholds.value = { planOverdueDays: 1, deliveredUnpaidDays: 60 };
+    thresholdError.value = '';
+    loadThresholds();
+  },
+  { immediate: true },
+);
+const draftThresholds = ref({ ...thresholds.value });
+function saveThresholds() {
+  const parsed = contractReceivablesQuerySchema.safeParse(draftThresholds.value);
+  if (!parsed.success) {
+    thresholdError.value = '请输入 1 至 3650 的整数天数。';
+    return;
+  }
+  const next = {
+    planOverdueDays: parsed.data.planOverdueDays,
+    deliveredUnpaidDays: parsed.data.deliveredUnpaidDays,
+  };
+  try {
+    localStorage.setItem(thresholdKey.value, JSON.stringify(next));
+  } catch {
+    thresholdError.value = '设置保存失败，请检查浏览器存储是否可用。';
+    return;
+  }
+  thresholds.value = next;
+  thresholdError.value = '';
+  thresholdDialog.value = false;
+}
 const selectedCollectionPeriod = ref<'year' | 'month' | 'week'>('year');
 const hoveredMonth = ref<string | null>(null);
 const outstandingOnly = computed(
@@ -85,6 +139,7 @@ function resetFilters() {
   setQuery({ q: undefined, outstandingOnly: undefined, page: undefined });
 }
 const listFilters = computed(() => ({
+  ...thresholds.value,
   q: q.value || undefined,
   outstandingOnly: outstandingOnly.value ? 'true' : 'false',
   page: page.value,
@@ -111,6 +166,11 @@ const failure = computed(() => {
 });
 const errorMessage = computed(() => failure.value.errorMessage);
 const forbiddenEmpty = computed(() => failure.value.forbiddenEmpty);
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => !ledger.isPending.value && !!ledger.data.value,
+  table: listTableRef,
+});
 function yuan(cents: number): string {
   return formatYuan(cents, { minimumFractionDigits: 0 });
 }
@@ -140,25 +200,57 @@ const STATUS_LABELS = { settled: '已收清', partial: '部分收款', outstandi
 const COLLECTION_PERIODS = ['year', 'month', 'week'] as const;
 function exportCurrentRows() {
   const headers = ['合同号', '标题'];
-  if (canViewBuyer.value) headers.push('合同甲方');
-  if (canViewAmount.value) headers.push('合同金额（元）');
-  if (canViewActualAmount.value) headers.push('实际合同额（元）');
-  if (canViewAmount.value) headers.push('未收（元）');
-  headers.push('已到款（元）', '状态', '签约日');
+  if (canViewBuyer.value) headers.push('买方');
+  if (canViewAmount.value) headers.push('合同金额（元）', '未收余额（元）');
+  headers.push('已收金额（元）');
+  if (canViewAmount.value)
+    headers.push(
+      '逾期期次与到期日',
+      '逾期金额（元）',
+      '逾期天数',
+      '签收日期',
+      '交付未收天数',
+      '线索提示',
+    );
+  const csv = (value: unknown) => {
+    const text = String(value ?? '');
+    const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
   const lines = [
-    headers.join(','),
+    headers.map(csv).join(','),
     ...rows.value.map((row) =>
       [
         row.contractNo,
-        `"${row.title.replaceAll('"', '""')}"`,
-        ...(canViewBuyer.value ? [`"${(row.buyerName ?? '').replaceAll('"', '""')}"`] : []),
-        ...(canViewAmount.value ? [yuan(row.amountCents)] : []),
-        ...(canViewActualAmount.value ? [yuan(row.actualAmountCents)] : []),
-        ...(canViewAmount.value ? [yuan(row.outstandingCents)] : []),
-        yuan(row.receivedTotalCents),
-        canViewAmount.value ? STATUS_LABELS[receivableStatus(row)] : '—',
-        row.signDate ?? '',
-      ].join(','),
+        row.title,
+        ...(canViewBuyer.value ? [row.buyerName] : []),
+        ...(canViewAmount.value
+          ? [(row.amountCents / 100).toFixed(2), (row.outstandingCents / 100).toFixed(2)]
+          : []),
+        (row.receivedTotalCents / 100).toFixed(2),
+        ...(canViewAmount.value
+          ? [
+              row.clues?.overdueInstallments
+                .map(
+                  (i) =>
+                    `第${i.seqNo}期 ${i.name} ${i.dueDate} 未收${(i.outstandingCents / 100).toFixed(2)}元`,
+                )
+                .join('；'),
+              row.clues ? (row.clues.overdueCents / 100).toFixed(2) : '',
+              row.clues?.overdueDays,
+              row.clues?.receiptDate,
+              row.clues?.deliveredUnpaidDays,
+              [
+                row.clues?.planOverdue ? '按付款计划逾期' : '',
+                row.clues?.deliveredUnpaid ? '交付后未收时长' : '',
+              ]
+                .filter(Boolean)
+                .join('；'),
+            ]
+          : []),
+      ]
+        .map(csv)
+        .join(','),
     ),
   ];
   const url = URL.createObjectURL(
@@ -166,7 +258,7 @@ function exportCurrentRows() {
   );
   const link = document.createElement('a');
   link.href = url;
-  link.download = `应收货款-${summary.value?.asOf ?? '导出'}.csv`;
+  link.download = `应收货款-本页-${summary.value?.asOf ?? '导出'}.csv`;
   link.click();
   URL.revokeObjectURL(url);
 }
@@ -180,6 +272,14 @@ function exportCurrentRows() {
         <p>管理合同回款，集中查看待收金额与回款进度。</p>
       </div>
       <div class="heading-actions">
+        <el-button
+          v-if="canViewAmount"
+          @click="
+            draftThresholds = { ...thresholds };
+            thresholdDialog = true;
+          "
+          >线索设置</el-button
+        >
         <el-button :icon="Download" @click="exportCurrentRows">导出本页</el-button>
         <el-button v-if="canViewContract" type="primary" @click="router.push('/contracts')"
           >查看合同台账</el-button
@@ -187,6 +287,39 @@ function exportCurrentRows() {
       </div>
     </header>
 
+    <el-dialog v-model="thresholdDialog" title="应收线索设置" width="min(440px, 95vw)">
+      <el-form label-position="top">
+        <el-form-item label="计划逾期预警天数（达到即提示）"
+          ><el-input-number
+            v-model="draftThresholds.planOverdueDays"
+            :min="1"
+            :max="3650"
+            :precision="0"
+        /></el-form-item>
+        <el-form-item label="交付未收关注天数（超过才提示）"
+          ><el-input-number
+            v-model="draftThresholds.deliveredUnpaidDays"
+            :min="1"
+            :max="3650"
+            :precision="0"
+        /></el-form-item>
+      </el-form>
+      <el-alert v-if="thresholdError" :title="thresholdError" type="error" :closable="false" />
+      <template #footer
+        ><el-button @click="thresholdDialog = false">取消</el-button
+        ><el-button type="primary" @click="saveThresholds">保存</el-button></template
+      >
+    </el-dialog>
+    <section
+      v-if="canViewAmount && canViewBuyer && ledger.data.value?.buyerExposure.length"
+      class="analytics-card exposure-card"
+    >
+      <h2>买方垫资敞口 Top 5</h2>
+      <p>按已签收合同的未收余额汇总；多个买方的合同待明确金额归属，暂不纳入。</p>
+      <p v-for="buyer in ledger.data.value.buyerExposure" :key="buyer.buyerId">
+        {{ buyer.buyerName }}：¥{{ yuan(buyer.outstandingCents) }}
+      </p>
+    </section>
     <MotionReveal
       :content-key="summaryQuery.isPending.value ? 'summary-loading' : `summary-${summary?.asOf}`"
     >
@@ -375,8 +508,10 @@ function exportCurrentRows() {
         />
         <template v-else>
           <el-table
+            ref="listTableRef"
             :data="rows"
             class="receivables-table"
+            @scroll="onTableScroll"
             @row-click="
               (row: ContractReceivablePublic) =>
                 canViewContract && router.push(`/contracts/${row.id}`)
@@ -470,6 +605,23 @@ function exportCurrentRows() {
               />
             </template>
 
+            <el-table-column v-if="canViewAmount" label="线索与签收" min-width="240">
+              <template #default="{ row }">
+                <template v-if="row.clues">
+                  <el-tag v-if="row.clues.planOverdue" type="danger" size="small"
+                    >按付款计划逾期 {{ row.clues.overdueDays }} 天</el-tag
+                  >
+                  <el-tag v-if="row.clues.deliveredUnpaid" type="warning" size="small"
+                    >交付后未收 {{ row.clues.deliveredUnpaidDays }} 天</el-tag
+                  >
+                  <div v-for="i in row.clues.overdueInstallments" :key="i.seqNo">
+                    第{{ i.seqNo }}期 · {{ i.dueDate }} · 未收 ¥{{ yuan(i.outstandingCents) }}
+                  </div>
+                  <div v-if="row.clues.receiptDate">首次签收 {{ row.clues.receiptDate }}</div>
+                  <span v-if="!row.clues.planOverdue && !row.clues.deliveredUnpaid">—</span>
+                </template>
+              </template>
+            </el-table-column>
             <RelatedQueryColumn entity-type="contract" />
           </el-table>
           <footer class="ledger-footer">
@@ -490,11 +642,24 @@ function exportCurrentRows() {
 </template>
 
 <style scoped>
+.exposure-card {
+  padding: 16px 20px;
+  margin-bottom: 12px;
+}
+.exposure-card h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.exposure-card p {
+  margin: 6px 0;
+  font-size: 13px;
+}
+
 .receivables-page {
-  --collection-navy: #172b4d;
-  --collection-blue: #1369e8;
+  --collection-navy: var(--rd-ink);
+  --collection-blue: var(--rd-accent);
   --collection-pale: #a9d0ff;
-  --collection-line: #e4ebf5;
+  --collection-line: var(--rd-line);
   color: var(--collection-navy);
 }
 .page-heading {
@@ -506,7 +671,7 @@ function exportCurrentRows() {
 }
 .page-heading h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: 18px;
   letter-spacing: -0.04em;
 }
 .page-heading p {
@@ -911,7 +1076,7 @@ function exportCurrentRows() {
     flex-direction: column;
   }
   .page-heading h1 {
-    font-size: 23px;
+    font-size: 18px;
   }
   .analytics-grid {
     grid-template-columns: 1fr;

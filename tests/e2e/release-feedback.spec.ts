@@ -40,7 +40,13 @@ test('release acknowledgment, private feedback, administrator handling and saved
   await login(page, testAdmin.username, testAdmin.password);
   const popup = page.getByRole('dialog', { name: '系统更新', exact: true });
   await expect(popup).toBeVisible();
+  const handling = popup.locator('summary').filter({ hasText: '管理员可以处理反馈' });
+  await expect(handling).toBeVisible();
+  await expect(popup.getByText('意见反馈中可查看全部提交', { exact: false })).not.toBeVisible();
+  await handling.click();
   await expect(popup.getByText('意见反馈中可查看全部提交', { exact: false })).toBeVisible();
+  await handling.press('Enter');
+  await expect(popup.getByText('意见反馈中可查看全部提交', { exact: false })).not.toBeVisible();
   // A failed read write leaves the dialog visible and allows retry.
   await page.route('**/api/v1/system/releases/read', (route) =>
     route.fulfill({
@@ -117,6 +123,7 @@ test('release acknowledgment, private feedback, administrator handling and saved
   await page.getByTestId('change-confirm').fill('FeedbackChanged123!');
   await page.getByTestId('change-submit').click();
   await expect(popup).toBeVisible();
+  await expect(popup.getByText('管理员可以处理反馈', { exact: true })).not.toBeVisible();
   await expect(popup.getByText('意见反馈中可查看全部提交', { exact: false })).not.toBeVisible();
   await popup.getByRole('button', { name: '我知道了' }).click();
   await page.goto('/system/feedback');

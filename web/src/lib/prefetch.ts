@@ -37,6 +37,10 @@ export function prefetchWhenIdle(task: () => void): () => void {
   return () => window.clearTimeout(id);
 }
 
+export function resetRouteLoads(): void {
+  routeLoads.clear();
+}
+
 export function prefetchRoute(router: Router, path: string): void {
   if (!canIdlePrefetch() || routeLoads.has(path)) return;
   const resolved = router.resolve(path);

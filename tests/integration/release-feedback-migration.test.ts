@@ -3,9 +3,11 @@ import { env } from 'cloudflare:workers';
 import { describe, it, expect } from 'vitest';
 describe('0038 release and feedback migration', () => {
   it('applies fresh and incremental migrations without altering previous records', async () => {
-    const before = env.TEST_MIGRATIONS.slice(0, -1),
-      last = env.TEST_MIGRATIONS.slice(-1);
-    expect(last[0].name).toContain('0038');
+    const releaseFeedbackIndex = env.TEST_MIGRATIONS.findIndex((migration) =>
+      migration.name.includes('0038'),
+    );
+    expect(releaseFeedbackIndex).toBeGreaterThanOrEqual(0);
+    const before = env.TEST_MIGRATIONS.slice(0, releaseFeedbackIndex);
     await applyD1Migrations(env.MIGRATION_FRESH, env.TEST_MIGRATIONS);
     await applyD1Migrations(env.MIGRATION_INCR, before);
     await env.MIGRATION_INCR.prepare(

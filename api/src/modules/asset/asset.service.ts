@@ -650,6 +650,7 @@ export class AssetService {
       brand?: string;
       model?: string;
       serialNo?: string | null;
+      ownerOrganizationUnitId?: number;
       installedOrganizationUnitId?: number;
       custodianContactId?: number | null;
       quantity?: number;
@@ -666,7 +667,22 @@ export class AssetService {
     },
   ) {
     const current = await this.loadMutable(input.id, input.rowVersion);
+    if (input.ownerOrganizationUnitId !== undefined && current.contract_item_id !== null) {
+      throw new AppError('VALIDATION_ERROR', '合同设备的所属客户不能在这里修改');
+    }
+    for (const orgId of new Set([
+      input.ownerOrganizationUnitId,
+      input.installedOrganizationUnitId,
+    ])) {
+      if (orgId === undefined) continue;
+      const org = await this.db
+        .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
+        .bind(orgId)
+        .first();
+      if (!org) throw new AppError('VALIDATION_ERROR', '客户不存在或已归档，请重新选择');
+    }
     const next = {
+      ownerOrganizationUnitId: input.ownerOrganizationUnitId ?? current.owner_organization_unit_id,
       brand: input.brand ?? current.brand,
       model: input.model ?? current.model,
       serialNo: input.serialNo === undefined ? current.serial_no : input.serialNo,
@@ -791,7 +807,7 @@ export class AssetService {
     const update = this.db
       .prepare(
         `UPDATE asset SET brand=?, brand_normalized=?, model=?, model_normalized=?,
-           serial_no=?, serial_no_normalized=?, installed_organization_unit_id=?, custodian_contact_id=?,
+           serial_no=?, serial_no_normalized=?, owner_organization_unit_id=?, installed_organization_unit_id=?, custodian_contact_id=?,
            quantity=?, purchase_date=?, delivery_date=?, install_date=?, acceptance_date=?,
            warranty_start_date=?, warranty_until=?, lifecycle_status=?, service_owner_account_id=?,
            condition_note=?, remark=?, updated_at=?, row_version=row_version+1
@@ -804,6 +820,7 @@ export class AssetService {
         modelNorm,
         next.serialNo,
         serialNorm,
+        next.ownerOrganizationUnitId,
         next.installedOrganizationUnitId,
         next.custodianContactId,
         next.quantity,

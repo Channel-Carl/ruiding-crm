@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQueryClient } from '@tanstack/vue-query';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -74,45 +74,80 @@ const LABEL_BY_SOURCE_ENUM: Record<string, string> = {
 };
 const activities = ref<ActivityPublic[]>([]);
 const contracts = ref<ContractListItem[]>([]);
+const activitiesLoading = ref(false);
+const activitiesError = ref('');
+const contractsLoading = ref(false);
+const contractsError = ref('');
 const trackForm = ref({ content: '', nextFollowUpAt: '' });
+let detailToken = 0;
+let activitiesToken = 0;
+let contractsToken = 0;
 
 function sourceLabelOf(row: OpportunityDetail): string {
   if (row.sourceLabel) return row.sourceLabel;
   return LABEL_BY_SOURCE_ENUM[row.source] ?? '未填写';
 }
 
-async function loadActivities() {
-  if (!detail.value) return;
-  const feed = await listActivities({
-    opportunityId: detail.value.id,
-    pageSize: 20,
-  });
-  activities.value = feed.items;
+async function loadActivities(expectedId = detail.value?.id) {
+  if (!expectedId) return;
+  const token = ++activitiesToken;
+  activitiesLoading.value = true;
+  activitiesError.value = '';
+  try {
+    const feed = await listActivities({
+      opportunityId: expectedId,
+      pageSize: 20,
+    });
+    if (token !== activitiesToken || detail.value?.id !== expectedId) return;
+    activities.value = feed.items;
+  } catch (error) {
+    if (token !== activitiesToken) return;
+    activities.value = [];
+    activitiesError.value = formatApiError(error, '无法加载跟进动态');
+  } finally {
+    if (token === activitiesToken) activitiesLoading.value = false;
+  }
 }
 
-async function loadContracts() {
-  if (!detail.value || !canContract.value) {
+async function loadContracts(expectedId = detail.value?.id) {
+  const token = ++contractsToken;
+  contractsError.value = '';
+  if (!expectedId || !canContract.value) {
     contracts.value = [];
+    contractsLoading.value = false;
     return;
   }
+  contractsLoading.value = true;
   try {
-    const data = await listContracts({ opportunityId: detail.value.id, pageSize: 20 });
+    const data = await listContracts({ opportunityId: expectedId, pageSize: 20 });
+    if (token !== contractsToken || detail.value?.id !== expectedId) return;
     contracts.value = data.items;
-  } catch {
+  } catch (error) {
+    if (token !== contractsToken) return;
     contracts.value = [];
+    contractsError.value = formatApiError(error, '无法加载关联合同');
+  } finally {
+    if (token === contractsToken) contractsLoading.value = false;
   }
 }
 
 async function load() {
+  const id = Number(route.params.id);
+  const token = ++detailToken;
   loading.value = true;
   notFound.value = false;
   errorMessage.value = '';
   forbiddenEmpty.value = false;
   try {
-    detail.value = await getOpp(Number(route.params.id));
-    hydrateForm(detail.value);
-    await Promise.all([loadActivities(), loadContracts()]);
+    const result = await getOpp(id);
+    if (token !== detailToken) return;
+    detail.value = result;
+    hydrateForm(result);
+    void loadActivities(id);
+    void loadContracts(id);
   } catch (error) {
+    if (token !== detailToken) return;
+    detail.value = null;
     if (error instanceof ApiClientError && error.status === 404) {
       notFound.value = true;
     } else {
@@ -121,9 +156,25 @@ async function load() {
       forbiddenEmpty.value = failure.forbiddenEmpty;
     }
   } finally {
-    loading.value = false;
+    if (token === detailToken) loading.value = false;
   }
 }
+
+watch(
+  () => route.params.id,
+  () => {
+    activitiesToken += 1;
+    contractsToken += 1;
+    activities.value = [];
+    contracts.value = [];
+    activitiesError.value = '';
+    contractsError.value = '';
+    activitiesLoading.value = false;
+    contractsLoading.value = false;
+    void load();
+  },
+  { immediate: true },
+);
 
 function hydrateForm(row: OpportunityDetail) {
   editTitle.value = row.title ?? '';
@@ -168,13 +219,12 @@ function ownerName(ownerAccountId: number): string {
 }
 
 onMounted(() => {
-  void load();
   void listAccountOptions()
     .then((data) => {
       owners.value = data;
     })
-    .catch(() => {
-      owners.value = [];
+    .catch((error) => {
+      ElMessage.warning(formatApiError(error, '负责人列表加载失败，稍后可刷新页面重试'));
     });
 });
 
@@ -202,10 +252,12 @@ function onOrganizationClear() {
 }
 
 function invalidateOpportunityViews() {
-  return Promise.all([
-    queryClient.invalidateQueries({ queryKey: ['opportunities'] }),
-    queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
-  ]);
+  queryClient.removeQueries({ queryKey: ['opportunities'] });
+  queryClient.removeQueries({ queryKey: ['dashboard'] });
+}
+
+function invalidateOpportunityViewsInBackground() {
+  invalidateOpportunityViews();
 }
 
 async function promptReason(title: string): Promise<string | null> {
@@ -309,8 +361,8 @@ async function onSave() {
 
     detail.value = await patchOpp(detail.value.id, payload);
     hydrateForm(detail.value);
-    await invalidateOpportunityViews();
     ElMessage.success('已保存');
+    invalidateOpportunityViewsInBackground();
   } catch (error) {
     ElMessage.error(formatApiError(error, '保存失败'));
   } finally {
@@ -349,10 +401,16 @@ async function onAddTracking() {
         : null,
     });
     trackForm.value = { content: '', nextFollowUpAt: '' };
-    await invalidateOpportunityViews();
     ElMessage.success('已记录');
-    await loadActivities();
-    detail.value = await getOpp(detail.value.id);
+    invalidateOpportunityViewsInBackground();
+    void loadActivities();
+    void getOpp(detail.value.id)
+      .then((latest) => {
+        if (latest.id === detail.value?.id) detail.value = latest;
+      })
+      .catch((error) => {
+        ElMessage.warning(formatApiError(error, '跟进已记录，但机会最新状态刷新失败'));
+      });
   } catch (error) {
     ElMessage.error(formatApiError(error, '记录失败'));
   }
@@ -364,8 +422,8 @@ async function onArchive() {
   if (reason === null) return;
   try {
     detail.value = await archiveOpp(detail.value.id, detail.value.rowVersion, reason, false);
-    await invalidateOpportunityViews();
     ElMessage.success('已归档');
+    invalidateOpportunityViewsInBackground();
   } catch (error) {
     ElMessage.error(formatApiError(error, '归档失败'));
   }
@@ -377,8 +435,8 @@ async function onRestore() {
   if (reason === null) return;
   try {
     detail.value = await archiveOpp(detail.value.id, detail.value.rowVersion, reason, true);
-    await invalidateOpportunityViews();
     ElMessage.success('已恢复');
+    invalidateOpportunityViewsInBackground();
   } catch (error) {
     ElMessage.error(formatApiError(error, '恢复失败'));
   }
@@ -404,7 +462,8 @@ async function submitReopenFollowUp() {
       nextActionSummary: reopenForm.value.nextActionSummary.trim() || undefined,
       nextActionDueDate: reopenForm.value.nextActionDueDate || undefined,
     });
-    await invalidateOpportunityViews(); reopenOpen.value=false;
+    invalidateOpportunityViewsInBackground();
+    reopenOpen.value = false;
     ElMessage.success('已创建后续机会');
     void router.push(`/opportunities/${created.id}`);
   } catch (error) { reopenError.value=formatApiError(error,'操作失败，请检查后重试'); }
@@ -422,13 +481,10 @@ async function submitReopenFollowUp() {
     <MotionReveal :content-key="detail?.id ?? (notFound ? 'missing' : 'idle')">
       <el-empty v-if="notFound" description="找不到这个销售机会，可能已归档或链接失效。请返回列表。" />
       <el-empty v-else-if="forbiddenEmpty" description="暂无权限查看此销售机会" />
-      <el-alert
-        v-else-if="errorMessage"
-        :title="errorMessage"
-        type="error"
-        :closable="false"
-        show-icon
-      />
+      <div v-else-if="errorMessage" class="detail-load-error">
+        <el-alert :title="errorMessage" type="error" :closable="false" show-icon />
+        <el-button @click="load()">重新加载</el-button>
+      </div>
       <template v-else-if="detail">
         <header class="opp-hero">
           <div class="opp-hero__main">
@@ -780,7 +836,19 @@ async function submitReopenFollowUp() {
                   <span class="card-badge mono-num">{{ activities.length }}</span>
                 </div>
               </template>
-              <el-timeline v-if="activities.length" class="feed">
+              <el-skeleton v-if="activitiesLoading" :rows="3" animated />
+              <el-alert
+                v-else-if="activitiesError"
+                :title="activitiesError"
+                type="error"
+                :closable="false"
+                show-icon
+              >
+                <el-button link type="primary" size="small" @click="loadActivities()"
+                  >重试</el-button
+                >
+              </el-alert>
+              <el-timeline v-else-if="activities.length" class="feed">
                 <el-timeline-item
                   v-for="item in activities"
                   :key="item.id"
@@ -799,7 +867,19 @@ async function submitReopenFollowUp() {
                   <span class="card-badge mono-num">{{ contracts.length }}</span>
                 </div>
               </template>
-              <p v-if="contracts.length === 0" class="hint">尚未关联合同</p>
+              <el-skeleton v-if="contractsLoading" :rows="2" animated />
+              <el-alert
+                v-else-if="contractsError"
+                :title="contractsError"
+                type="error"
+                :closable="false"
+                show-icon
+              >
+                <el-button link type="primary" size="small" @click="loadContracts()"
+                  >重试</el-button
+                >
+              </el-alert>
+              <p v-else-if="contracts.length === 0" class="hint">尚未关联合同</p>
               <ul v-else class="contract-list">
                 <li v-for="item in contracts" :key="item.id">
                   <el-button link type="primary" @click="router.push(`/contracts/${item.id}`)">
@@ -882,8 +962,8 @@ async function submitReopenFollowUp() {
 
 .opp-hero__title-row h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
   color: var(--rd-ink);
   line-height: 1.2;
 }

@@ -157,8 +157,8 @@ const errorTitle = computed(() => {
 
 .greet-title {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
@@ -285,7 +285,7 @@ const errorTitle = computed(() => {
   }
 
   .greet-title {
-    font-size: 22px;
+    font-size: 18px;
   }
 }
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowLeft, Edit } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
@@ -23,6 +23,7 @@ import {
   getInventoryItem,
   listInventoryMovements,
 } from '../../api/inventory';
+import { formatApiError } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 
@@ -50,6 +51,13 @@ const movements = ref<InventoryMovementPublic[]>([]);
 
 const loading = ref(false);
 const errorMessage = ref('');
+const movementsLoading = ref(false);
+const movementsError = ref('');
+const serialHistoryRefreshing = ref(false);
+const serialHistoryError = ref('');
+let detailToken = 0;
+let movementsToken = 0;
+let serialHistoryToken = 0;
 
 // Serial Correction dialog
 const correctVisible = ref(false);
@@ -59,27 +67,81 @@ const correctForm = ref({
   reason: '',
 });
 
-async function loadDetail() {
-  if (!itemId.value) return;
+async function loadItem() {
+  const id = itemId.value;
+  if (!id) return;
+  const token = ++detailToken;
   loading.value = true;
   errorMessage.value = '';
   try {
-    const res = await getInventoryItem(itemId.value);
+    const res = await getInventoryItem(id);
+    if (token !== detailToken || itemId.value !== id) return;
     item.value = res.item;
     serialHistory.value = res.serialHistory;
-
-    const moveRes = await listInventoryMovements({
-      page: 1,
-      inventoryItemId: itemId.value,
-      pageSize: 50,
-    });
-    movements.value = moveRes.items;
-  } catch (err: any) {
-    errorMessage.value = err.message || '加载实物设备详情失败';
+  } catch (error) {
+    if (token !== detailToken || itemId.value !== id) return;
+    item.value = null;
+    serialHistory.value = [];
+    errorMessage.value = formatApiError(error, '加载实物设备详情失败');
   } finally {
-    loading.value = false;
+    if (token === detailToken) loading.value = false;
   }
 }
+
+async function loadMovements() {
+  const id = itemId.value;
+  if (!id) return;
+  const token = ++movementsToken;
+  movementsLoading.value = true;
+  movementsError.value = '';
+  try {
+    const res = await listInventoryMovements({
+      page: 1,
+      inventoryItemId: id,
+      pageSize: 50,
+    });
+    if (token !== movementsToken || itemId.value !== id) return;
+    movements.value = res.items;
+  } catch (error) {
+    if (token !== movementsToken || itemId.value !== id) return;
+    movementsError.value = formatApiError(error, '无法加载库存流转明细');
+  } finally {
+    if (token === movementsToken) movementsLoading.value = false;
+  }
+}
+
+async function refreshSerialHistory(expectedId = item.value?.id) {
+  if (!expectedId || item.value?.id !== expectedId) return;
+  const id = expectedId;
+  const token = ++serialHistoryToken;
+  serialHistoryRefreshing.value = true;
+  serialHistoryError.value = '';
+  try {
+    const res = await getInventoryItem(id);
+    if (token !== serialHistoryToken || item.value?.id !== id) return;
+    serialHistory.value = res.serialHistory;
+  } catch (error) {
+    if (token !== serialHistoryToken || item.value?.id !== id) return;
+    serialHistoryError.value = formatApiError(error, '序列号纠正历史刷新失败');
+  } finally {
+    if (token === serialHistoryToken) serialHistoryRefreshing.value = false;
+  }
+}
+
+function loadPage() {
+  item.value = null;
+  serialHistory.value = [];
+  movements.value = [];
+  errorMessage.value = '';
+  movementsError.value = '';
+  serialHistoryError.value = '';
+  serialHistoryRefreshing.value = false;
+  correctVisible.value = false;
+  void loadItem();
+  void loadMovements();
+}
+
+watch(itemId, loadPage, { immediate: true });
 
 function openCorrectDialog() {
   if (!item.value) return;
@@ -100,36 +162,38 @@ async function submitCorrect() {
     ElMessage.warning('请输入序列号更正原因');
     return;
   }
+  const id = item.value.id;
+  const rowVersion = item.value.rowVersion;
   correctSubmitting.value = true;
   try {
-    const updated = await correctItemSerial(item.value.id, {
+    const updated = await correctItemSerial(id, {
       newSerialNo: correctForm.value.newSerialNo.trim(),
       reason: correctForm.value.reason.trim(),
-      rowVersion: item.value.rowVersion,
+      rowVersion,
     });
-    item.value = updated;
+    if (item.value?.id === id) {
+      item.value = updated;
+      correctVisible.value = false;
+      void refreshSerialHistory(id);
+    }
     ElMessage.success('序列号更正成功');
-    correctVisible.value = false;
-    void loadDetail();
   } catch (err: any) {
     ElMessage.error(err.message || '序列号更正失败');
   } finally {
     correctSubmitting.value = false;
   }
 }
-
-onMounted(() => {
-  void loadDetail();
-});
 </script>
 
 <template>
   <div class="inventory-detail-page">
     <div class="top-nav">
-      <el-button link :icon="ArrowLeft" @click="router.push('/inventory')">返回库存台账</el-button>
+      <el-button link :icon="ArrowLeft" @click="router.back()">返回库存台账</el-button>
     </div>
 
-    <el-alert v-if="errorMessage" type="error" :title="errorMessage" show-icon style="margin-bottom: 16px" />
+    <el-alert v-if="errorMessage" type="error" :title="errorMessage" show-icon style="margin-bottom: 16px">
+      <el-button link type="primary" @click="loadItem">重新加载</el-button>
+    </el-alert>
 
     <div v-if="item" v-loading="loading" class="detail-container">
       <MotionReveal :content-key="item ? `item-head-${item.id}` : 'loading'">
@@ -159,7 +223,7 @@ onMounted(() => {
               <span>逻辑保管位置：{{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, item.custodyStatus) }}</span>
               <span>用途：{{ labelOf(INVENTORY_INTENDED_USE_LABELS, item.intendedUse) }}</span>
               <span>入库日期：{{ item.inboundDate || '-' }}</span>
-              <span v-if="canViewCost && item.inboundCostCents !== undefined" style="color: #0284c7; font-weight: 600">
+              <span v-if="canViewCost && item.inboundCostCents !== undefined" style="color: var(--rd-ink); font-weight: 600">
                 进货成本：¥{{ (item.inboundCostCents / 100).toFixed(2) }}
               </span>
               <span v-if="item.isAllocated && item.allocatedContractId">
@@ -206,11 +270,11 @@ onMounted(() => {
                 设备台账 #{{ item.activeAssetId }}
               </el-link>
             </p>
-            <p v-if="item.activeAssetCustomerName" style="color: #606266">
+            <p v-if="item.activeAssetCustomerName" style="color: var(--rd-ink-soft)">
               使用机构：{{ item.activeAssetCustomerName }}
             </p>
           </div>
-          <div v-else style="color: #909399">
+          <div v-else style="color: var(--rd-muted)">
             当前实物设备处于公司在库状态，尚未交付并绑定任何客户现场设备台账。
           </div>
         </el-card>
@@ -219,7 +283,23 @@ onMounted(() => {
       <!-- Serial Correction History -->
       <MotionReveal :content-key="`item-serial-hist-${item.id}`" :delay="60">
         <el-card shadow="never" header="序列号纠正历史" style="margin-top: 16px">
-          <el-table :data="serialHistory" empty-text="无更正记录（出厂原始序列号）" style="width: 100%">
+          <el-alert
+            v-if="serialHistoryError"
+            type="error"
+            :title="serialHistoryError"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+          >
+            <el-button link type="primary" @click="refreshSerialHistory()">重试</el-button>
+          </el-alert>
+          <el-table
+            v-else
+            v-loading="serialHistoryRefreshing"
+            :data="serialHistory"
+            empty-text="无更正记录（出厂原始序列号）"
+            style="width: 100%"
+          >
             <el-table-column prop="previousSerialNo" label="更正前序列号" min-width="160" />
             <el-table-column prop="newSerialNo" label="更正后序列号" min-width="160">
               <template #default="{ row }">
@@ -240,7 +320,23 @@ onMounted(() => {
       <!-- Movement Ledger for Item -->
       <MotionReveal :content-key="`item-movements-${item.id}`" :delay="90">
         <el-card shadow="never" header="不可变库存流转明细" style="margin-top: 16px">
-          <el-table :data="movements" empty-text="暂无流转记录" style="width: 100%">
+          <el-alert
+            v-if="movementsError"
+            type="error"
+            :title="movementsError"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+          >
+            <el-button link type="primary" @click="loadMovements">重试</el-button>
+          </el-alert>
+          <el-table
+            v-else
+            v-loading="movementsLoading"
+            :data="movements"
+            empty-text="暂无流转记录"
+            style="width: 100%"
+          >
             <el-table-column prop="id" label="流水号" width="90" />
             <el-table-column label="动作类型" width="110">
               <template #default="{ row }">
@@ -324,27 +420,30 @@ onMounted(() => {
 }
 
 .head-card {
-  background: #fff;
+  background: var(--rd-paper-raised);
   border-radius: 8px;
-  border: 1px solid #e5e6eb;
+  border: 1px solid var(--rd-line);
   padding: 20px 24px;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .title-row {
   display: flex;
   align-items: center;
-  gap: 12px;
   margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .title-row h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
-  color: #1d2129;
+  color: var(--rd-ink);
 }
 
 .meta-row {
@@ -352,7 +451,7 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 20px;
   font-size: 13px;
-  color: #4e5969;
+  color: var(--rd-ink-soft);
 }
 
 .asset-linked-info p {

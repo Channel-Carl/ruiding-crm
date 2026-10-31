@@ -46,7 +46,15 @@ for (const path of ['/customer-rfm', '/customer-rfm/*']) {
 }
 customerRfmRoutes.get('/customer-rfm', async (c) => {
   const query = parseQuery(customerRfmQuerySchema, await effectiveRfmQuery(c));
-  return c.json(success(await new CustomerRfmService(c.env.DB).get(query), c.get('requestId')));
+  return c.json(
+    success(
+      await new CustomerRfmService(c.env.DB).get(
+        query,
+        (await loadContractFieldAccess(c.env.DB, c.get('account'))).buyer,
+      ),
+      c.get('requestId'),
+    ),
+  );
 });
 customerRfmRoutes.get('/customer-rfm/details', async (c) => {
   const query = parseQuery(customerRfmDetailsQuerySchema, await effectiveRfmQuery(c));

@@ -48,6 +48,9 @@ function onSelect(tab: NavTabItem) {
 <style scoped>
 .module-nav-tabs {
   display: inline-flex;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-x: auto;
   align-items: center;
   gap: 2px;
   padding: 3px;
@@ -60,6 +63,7 @@ function onSelect(tab: NavTabItem) {
 
 .module-nav-tab {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   height: 30px;

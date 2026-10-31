@@ -28,7 +28,7 @@ export function visibleReleases(
                 (f) => access.modules.has('contract') && access.fields[f],
               )),
         )
-        .map(({ id, category, content }) => ({ id, category, content })),
+        .map(({ id, category, title, content }) => ({ id, category, title, content })),
     }))
     .filter((r) => r.items.length > 0)
     .sort(

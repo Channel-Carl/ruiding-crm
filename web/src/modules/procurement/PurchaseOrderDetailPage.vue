@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
-import { ref, onMounted, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -23,17 +23,22 @@ import {
   formatCurrencyAmount,
   type CurrencyCode,
 } from '@ruiding/shared';
+import { formatApiError } from '../../lib/api-error';
 import { useAuthStore } from '../../stores/auth';
 import PurchaseOrderEditDialog from './PurchaseOrderEditDialog.vue';
 
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
-const poId = Number(route.params.id);
+const poId = computed(() => Number(route.params.id));
 
 const loading = ref(false);
 const data = ref<PurchaseOrderDetailData | null>(null);
 const showEditDialog = ref(false);
+const loadError = ref('');
+const refreshing = ref(false);
+const refreshError = ref('');
+let detailRequestId = 0;
 
 const isArchived = computed(() => Boolean(data.value?.order.archived_at));
 
@@ -93,29 +98,67 @@ const receiptItems = ref<Array<{
 }>>([]);
 
 async function loadData() {
+  const id = poId.value;
+  const token = ++detailRequestId;
   loading.value = true;
+  loadError.value = '';
+  refreshError.value = '';
   try {
-    const res = await getPurchaseOrder(poId);
+    const res = await getPurchaseOrder(id);
+    if (token !== detailRequestId || poId.value !== id) return;
     data.value = res;
-  } catch (err: any) {
-    ElMessage.error(err.message || '加载采购单详情失败');
+  } catch (error) {
+    if (token !== detailRequestId || poId.value !== id) return;
+    data.value = null;
+    loadError.value = formatApiError(error, '加载采购单详情失败');
   } finally {
-    loading.value = false;
+    if (token === detailRequestId) loading.value = false;
   }
 }
 
+async function refreshDetail(expectedId = poId.value) {
+  if (!expectedId || poId.value !== expectedId) return;
+  const token = ++detailRequestId;
+  refreshing.value = true;
+  refreshError.value = '';
+  try {
+    const res = await getPurchaseOrder(expectedId);
+    if (token !== detailRequestId || poId.value !== expectedId) return;
+    data.value = res;
+  } catch (error) {
+    if (token !== detailRequestId || poId.value !== expectedId) return;
+    refreshError.value = formatApiError(error, '采购单信息刷新失败');
+  } finally {
+    if (token === detailRequestId) refreshing.value = false;
+  }
+}
+
+function loadPage() {
+  data.value = null;
+  loadError.value = '';
+  refreshError.value = '';
+  refreshing.value = false;
+  showEditDialog.value = false;
+  showReceiptDialog.value = false;
+  void loadData();
+}
+
+watch(poId, loadPage, { immediate: true });
+
 async function handleOrder() {
   if (!data.value) return;
+  const id = data.value.order.id;
+  const rowVersion = data.value.order.row_version;
   try {
     await ElMessageBox.confirm('确认向供应商正式下单吗？下单后将锁定采购明细并开放收货。', '提示', {
       type: 'info',
     });
-    await orderPurchaseOrder(poId, {
+    await orderPurchaseOrder(id, {
       orderDate: beijingToday(),
-      rowVersion: data.value.order.row_version,
+      rowVersion,
     });
     ElMessage.success('已确认下单');
-    loadData();
+    void refreshDetail(id);
   } catch (err: any) {
     if (err !== 'cancel') ElMessage.error(err.message || '下单失败');
   }
@@ -123,17 +166,19 @@ async function handleOrder() {
 
 async function handleCancel() {
   if (!data.value) return;
+  const id = data.value.order.id;
+  const rowVersion = data.value.order.row_version;
   try {
     const { value: reason } = await ElMessageBox.prompt('请输入取消原因：', '取消采购单', {
       inputPattern: /\S+/,
       inputErrorMessage: '取消原因不能为空',
     });
-    await cancelPurchaseOrder(poId, {
+    await cancelPurchaseOrder(id, {
       reason,
-      rowVersion: data.value.order.row_version,
+      rowVersion,
     });
     ElMessage.success('采购单已取消');
-    loadData();
+    void refreshDetail(id);
   } catch (err: any) {
     if (err !== 'cancel') ElMessage.error(err.message || '取消失败');
   }
@@ -141,15 +186,18 @@ async function handleCancel() {
 
 async function handleArchive() {
   if (!data.value) return;
+  const id = data.value.order.id;
+  const rowVersion = data.value.order.row_version;
+  const orderNo = data.value.order.order_no;
   try {
     await ElMessageBox.confirm(
-      `归档采购单「${data.value.order.order_no}」后，该采购单将转为已归档，历史明细与收货记录依然保留。确认归档？`,
+      `归档采购单「${orderNo}」后，该采购单将转为已归档，历史明细与收货记录依然保留。确认归档？`,
       '归档采购单确认',
       { type: 'warning', confirmButtonText: '确认归档', confirmButtonClass: 'el-button--danger' },
     );
-    await archivePurchaseOrder(poId, data.value.order.row_version);
+    const updated = await archivePurchaseOrder(id, rowVersion);
+    if (data.value?.order.id === id) data.value = updated;
     ElMessage.success('采购单已归档');
-    await loadData();
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error(error instanceof Error ? error.message : '归档失败');
@@ -159,15 +207,18 @@ async function handleArchive() {
 
 async function handleRestore() {
   if (!data.value) return;
+  const id = data.value.order.id;
+  const rowVersion = data.value.order.row_version;
+  const orderNo = data.value.order.order_no;
   try {
     const { value: reason } = await ElMessageBox.prompt(
       '请输入恢复原因（选填）：',
-      `恢复采购单「${data.value.order.order_no}」`,
+      `恢复采购单「${orderNo}」`,
       { confirmButtonText: '确认恢复', cancelButtonText: '取消' },
     );
-    await restorePurchaseOrder(poId, data.value.order.row_version, reason?.trim() || undefined);
+    const updated = await restorePurchaseOrder(id, rowVersion, reason?.trim() || undefined);
+    if (data.value?.order.id === id) data.value = updated;
     ElMessage.success('采购单已恢复');
-    await loadData();
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error(error instanceof Error ? error.message : '恢复失败');
@@ -259,7 +310,7 @@ async function handleReverseReceipt(row: PurchaseOrderDetailData['goodsReceipts'
     });
     pendingActionKeys.delete(`reverse-receipt:${row.id}`);
     ElMessage.success('收货已冲销');
-    await loadData();
+    void refreshDetail();
   } catch (err: any) {
     if (err !== 'cancel') ElMessage.error(err.message || '冲销收货失败');
   }
@@ -311,10 +362,11 @@ async function submitReceipt() {
     }
   }
 
+  const id = poId.value;
   receiptSubmitting.value = true;
   try {
     const createRes = await createGoodsReceipt({
-      purchaseOrderId: poId,
+      purchaseOrderId: id,
       receiptDate: receiptDate.value,
       idempotencyKey: receiptIdempotencyKey.value || (receiptIdempotencyKey.value = crypto.randomUUID()),
       items: activeItems.map((it) => ({
@@ -340,21 +392,31 @@ async function submitReceipt() {
     ElMessage.success('收货确认成功，已自动转入公司库存并记录流水！');
     receiptIdempotencyKey.value = '';
     showReceiptDialog.value = false;
-    loadData();
+    void refreshDetail(id);
   } catch (err: any) {
     ElMessage.error(err.message || '收货失败');
   } finally {
     receiptSubmitting.value = false;
   }
 }
-
-onMounted(() => {
-  loadData();
-});
 </script>
 
 <template>
   <div v-loading="loading" class="detail-page">
+    <div v-if="loadError" class="detail-load-error">
+      <el-alert :title="loadError" type="error" :closable="false" show-icon />
+      <el-button @click="loadData">重新加载</el-button>
+    </div>
+    <el-alert
+      v-else-if="refreshError"
+      :title="refreshError"
+      type="warning"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 12px"
+    >
+      <el-button link type="primary" @click="refreshDetail()">重试刷新</el-button>
+    </el-alert>
     <div v-if="data" class="header-card">
       <div class="header-top">
         <div>
@@ -431,7 +493,7 @@ onMounted(() => {
           <span class="label">采购币种：</span>
           <span class="val">
             {{ data.order.currency }}
-            <span v-if="data.order.currency" style="color: #6b7280; font-size: 12px">
+            <span v-if="data.order.currency" style="color: var(--rd-muted); font-size: 12px">
               ({{ CURRENCY_CONFIG[data.order.currency as CurrencyCode]?.name || '' }})
             </span>
           </span>
@@ -451,7 +513,7 @@ onMounted(() => {
         </div>
         <div v-if="data.order.other_cost_cents" class="meta-item">
           <span class="label">其他杂费：</span>
-          <span class="val mono" style="color: #0284c7">
+          <span class="val mono" style="color: var(--rd-ink)">
             ¥{{ (data.order.other_cost_cents / 100).toFixed(2) }}
           </span>
         </div>
@@ -482,7 +544,7 @@ onMounted(() => {
           <template #default="{ row }">
             <div>
               <strong>{{ row.product_brand }} {{ row.product_model }}</strong>
-              <span v-if="row.product_name" style="font-size: 12px; color: #6b7280; margin-left: 6px">({{ row.product_name }})</span>
+              <span v-if="row.product_name" style="font-size: 12px; color: var(--rd-muted); margin-left: 6px">({{ row.product_name }})</span>
             </div>
             <!-- 第二行：序列号（大于两个可折叠） -->
             <div
@@ -554,7 +616,7 @@ onMounted(() => {
         <el-table-column prop="ordered_quantity" label="采购数量" width="100" align="right" />
         <el-table-column prop="received_quantity" label="已收数量" width="100" align="right">
           <template #default="{ row }">
-            <span :style="{ color: row.received_quantity >= row.ordered_quantity ? '#10b981' : '#f59e0b', fontWeight: 'bold' }">
+            <span :style="{ color: row.received_quantity >= row.ordered_quantity ? 'var(--rd-success-ink)' : 'var(--rd-warning-ink)', fontWeight: 'bold' }">
               {{ row.received_quantity }}
             </span>
           </template>
@@ -605,7 +667,7 @@ onMounted(() => {
           align="right"
         >
           <template #default="{ row }">
-            <span v-if="row.landed_unit_cost_cents !== undefined" class="mono" style="color: #0284c7; font-weight: 600">
+            <span v-if="row.landed_unit_cost_cents !== undefined" class="mono" style="color: var(--rd-ink); font-weight: 600">
               ¥{{ (row.landed_unit_cost_cents / 100).toFixed(2) }}
             </span>
             <span v-else class="mono">-</span>
@@ -670,7 +732,7 @@ onMounted(() => {
                 批次: {{ b.batch_no }}
               </el-tag>
             </div>
-            <span v-else style="color: #9ca3af">—</span>
+            <span v-else style="color: var(--rd-muted)">—</span>
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="150" />
@@ -767,11 +829,11 @@ onMounted(() => {
 
 <style scoped>
 .detail-page {
-  padding: 24px;
+  min-width: 0;
 }
 .header-card {
-  background: #fff;
-  border: 1px solid #e5e7eb;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
   border-radius: 8px;
   padding: 20px;
   margin-bottom: 20px;
@@ -781,21 +843,23 @@ onMounted(() => {
   justify-content: space-between;
   align-items: flex-start;
   margin-bottom: 16px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .breadcrumb {
   font-size: 13px;
-  color: #6b7280;
+  color: var(--rd-muted);
   margin-bottom: 6px;
 }
 .breadcrumb a {
-  color: #2563eb;
+  color: var(--rd-accent-strong);
   text-decoration: none;
 }
 .order-no {
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  color: #111827;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--rd-ink);
 }
 .actions {
   display: flex;
@@ -803,11 +867,13 @@ onMounted(() => {
 }
 .meta-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px 24px;
   font-size: 14px;
 }
 .meta-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
 }
@@ -820,19 +886,19 @@ onMounted(() => {
   word-break: break-word;
 }
 .meta-item .label {
-  color: #6b7280;
-  width: 80px;
+  color: var(--rd-muted);
+  flex: 0 0 80px;
 }
 .meta-item .val {
-  color: #1f2937;
+  color: var(--rd-ink);
   font-weight: 500;
 }
 .mono {
-  font-family: monospace;
+  font-family: var(--rd-mono);
 }
 .content-section {
-  background: #fff;
-  border: 1px solid #e5e7eb;
+  background: var(--rd-paper-raised);
+  border: 1px solid var(--rd-line);
   border-radius: 8px;
   padding: 20px;
   margin-bottom: 20px;
@@ -841,11 +907,11 @@ onMounted(() => {
   margin: 0 0 16px;
   font-size: 16px;
   font-weight: 600;
-  color: #1f2937;
+  color: var(--rd-ink);
 }
 .receipt-item-box {
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  background: var(--rd-surface-subtle);
+  border: 1px solid var(--rd-line);
   border-radius: 6px;
   padding: 12px;
   margin-bottom: 12px;
@@ -853,23 +919,25 @@ onMounted(() => {
 .box-title {
   font-size: 14px;
   margin-bottom: 8px;
-  color: #1f2937;
+  color: var(--rd-ink);
 }
 .serial-entry-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .serial-entry-title {
   font-size: 13px;
-  color: #374151;
+  color: var(--rd-ink-soft);
   font-weight: 600;
 }
 .serial-entry-tip {
   margin-top: 2px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--rd-muted);
 }
 .serial-entry-row {
   display: flex;
@@ -886,20 +954,20 @@ onMounted(() => {
   justify-content: center;
   border-radius: 50%;
   background: #eaf2ff;
-  color: #2563eb;
+  color: var(--rd-accent-strong);
   font-size: 12px;
   font-weight: 600;
 }
 .rmb-highlight {
-  color: #059669;
+  color: var(--rd-success-ink);
   font-weight: 600;
 }
 .rmb-text {
-  color: #059669;
+  color: var(--rd-success-ink);
   font-weight: 500;
 }
 .pending-text {
-  color: #d97706;
+  color: var(--rd-warning-ink);
   font-size: 12px;
 }
 .serial-tag-list {
@@ -908,7 +976,7 @@ onMounted(() => {
   gap: 4px;
 }
 .clickable-serial-tag {
-  font-family: monospace;
+  font-family: var(--rd-mono);
   font-weight: 600;
   cursor: pointer;
 }
@@ -923,7 +991,7 @@ onMounted(() => {
 }
 .serial-lbl {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--rd-muted);
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -931,5 +999,15 @@ onMounted(() => {
   padding: 0 4px;
   font-size: 11px;
   height: auto;
+}
+@media (max-width: 900px) {
+  .meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .meta-grid { grid-template-columns: minmax(0, 1fr); }
+  .header-card, .content-section { padding: 16px; }
+}
+.actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

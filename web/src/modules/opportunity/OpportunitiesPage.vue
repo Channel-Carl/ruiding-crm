@@ -35,6 +35,10 @@ import MotionReveal from '../../components/MotionReveal.vue';
 import OrgQuickCreateDialog from '../../components/OrgQuickCreateDialog.vue';
 import ContactPicker from '../../components/ContactPicker.vue';
 import { useListRouteQuery, useStablePageMeta } from '../../composables/useListRouteQuery';
+import {
+  useListScrollRestore,
+  type TableInstanceLike,
+} from '../../composables/useListScrollRestore';
 import { fetchOrganizationSuggestions } from '../../lib/org-search';
 
 const route = useRoute();
@@ -154,6 +158,11 @@ const listFailure = computed(() => {
 });
 const errorMessage = computed(() => listFailure.value.errorMessage);
 const forbiddenEmpty = computed(() => listFailure.value.forbiddenEmpty);
+const listTableRef = ref<TableInstanceLike | null>(null);
+const { onTableScroll } = useListScrollRestore({
+  ready: () => !listPending.value && !!listResult.value,
+  table: listTableRef,
+});
 
 watch([listResult, page], () => {
   const data = listResult.value;
@@ -552,7 +561,9 @@ async function onCreate() {
         />
         <template v-else>
           <el-table
+            ref="listTableRef"
             :data="items"
+            @scroll="onTableScroll"
             @row-click="(row: OpportunityListItem) => router.push(`/opportunities/${row.id}`)"
           >
             <template v-for="col in oppColsDisplay" :key="col.key">
@@ -771,8 +782,8 @@ async function onCreate() {
 
 .page-head h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 650;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.03em;
 }
 
@@ -851,7 +862,7 @@ async function onCreate() {
 }
 
 .kpi-delta.down {
-  color: #00b42a;
+  color: var(--rd-success-ink);
 }
 
 .kpi-delta.flat {
@@ -1049,7 +1060,7 @@ async function onCreate() {
 
 @media (max-width: 640px) {
   .page-head h1 {
-    font-size: 24px;
+    font-size: 18px;
   }
 
   .kpi-strip {
