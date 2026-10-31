@@ -1,5 +1,9 @@
 import { Hono } from 'hono';
 import {
+  createServiceContactRequestSchema,
+  createServiceOrganizationRequestSchema,
+  serviceContactOptionsQuerySchema,
+  serviceOrganizationOptionsQuerySchema,
   archiveServiceCaseRequestSchema,
   cancelServiceCaseRequestSchema,
   changeServiceStatusRequestSchema,
@@ -23,6 +27,8 @@ import { parseQuery } from '../../lib/parse-query';
 import { nowUtc } from '../../lib/constants';
 import { loadActor, requestIpHash } from '../../lib/actor';
 import { requireAuth, requireModule } from '../../middleware/session';
+import { ContactService } from '../contact/contact.service';
+import { OrganizationService } from '../organization/organization.service';
 import { ServiceCaseService } from './service-case.service';
 
 export const serviceCaseRoutes = new Hono<AppBindings>();
@@ -92,6 +98,65 @@ serviceCaseRoutes.post('/service-cases', requireAuth, edit, async (c) => {
   const created = await new ServiceCaseService(c.env.DB).create({
     actor,
     ...body,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(created, c.get('requestId')), 201);
+});
+
+// 售后编辑可使用基础候选及新增；客户管理接口仍保持原权限。
+serviceCaseRoutes.get('/service-cases/contact-options', requireAuth, edit, async (c) => {
+  const query = parseQuery(serviceContactOptionsQuerySchema, {
+    q: c.req.query('q'),
+    organizationUnitId: c.req.query('organizationUnitId'),
+  });
+  const data = await new ContactService(c.env.DB).list({
+    ...query,
+    includeDescendants: true,
+    includeArchived: false,
+    limit: 20,
+  });
+  const items = data.items.map(({ id, name, title, primaryOrganizationPath }) => ({
+    id,
+    name,
+    title,
+    primaryOrganizationPath,
+  }));
+  return c.json(success({ items }, c.get('requestId')));
+});
+
+serviceCaseRoutes.get('/service-cases/organization-options', requireAuth, edit, async (c) => {
+  const query = parseQuery(serviceOrganizationOptionsQuerySchema, { q: c.req.query('q') });
+  const data = await new OrganizationService(c.env.DB).search({
+    ...query,
+    includeArchived: false,
+    includeInternal: false,
+    limit: 10,
+  });
+  const items = data.items.map(({ id, name, path }) => ({ id, name, path }));
+  return c.json(success({ items }, c.get('requestId')));
+});
+
+serviceCaseRoutes.post('/service-cases/contacts', requireAuth, edit, async (c) => {
+  const body = await parseJson(c.req.raw, createServiceContactRequestSchema);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const created = await new ContactService(c.env.DB).create({
+    ...body,
+    actor,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(created, c.get('requestId')), 201);
+});
+
+serviceCaseRoutes.post('/service-cases/organizations', requireAuth, edit, async (c) => {
+  const body = await parseJson(c.req.raw, createServiceOrganizationRequestSchema);
+  const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+  const created = await new OrganizationService(c.env.DB).create({
+    ...body,
+    actor,
     now: nowUtc(),
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),

@@ -426,15 +426,13 @@ export class ServiceCaseService {
     if (product.inventory_mode === 'none') {
       throw new AppError('VALIDATION_ERROR', '该产品是非库存服务项，不能作为售后设备');
     }
-    const customerOrganizationUnitId = device.customerOrganizationUnitId ?? null;
-    if (customerOrganizationUnitId !== null) {
-      const customer = await this.db
-        .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
-        .bind(customerOrganizationUnitId)
-        .first<{ id: number }>();
-      if (!customer) {
-        throw new AppError('VALIDATION_ERROR', '客户不存在或已归档，请重新选择');
-      }
+    const customerOrganizationUnitId = device.customerOrganizationUnitId;
+    const customer = await this.db
+      .prepare('SELECT id FROM organization_unit WHERE id = ? AND archived_at IS NULL')
+      .bind(customerOrganizationUnitId)
+      .first<{ id: number }>();
+    if (!customer) {
+      throw new AppError('VALIDATION_ERROR', '客户不存在或已归档，请重新选择');
     }
     const asset = await new AssetService(this.db).create({
       ...input,
@@ -443,8 +441,8 @@ export class ServiceCaseService {
       brand: product.brand,
       model: product.model,
       serialNo: device.serialNo?.trim() || null,
-      ownerOrganizationUnitId: customerOrganizationUnitId ?? undefined,
-      installedOrganizationUnitId: customerOrganizationUnitId ?? undefined,
+      ownerOrganizationUnitId: customerOrganizationUnitId,
+      installedOrganizationUnitId: customerOrganizationUnitId,
     });
     return asset;
   }

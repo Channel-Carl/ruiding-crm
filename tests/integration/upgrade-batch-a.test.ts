@@ -75,10 +75,18 @@ describe('upgrade backlog batch A (U-05, U-06, U-02 — before U-07)', () => {
     expect(assetResponse.status).toBe(201);
     const assetId = ((await assetResponse.json()) as { data: { id: number } }).data.id;
 
+    const contactResponse = await call('/api/v1/contacts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ name: '售后必填测试联系人' }),
+    });
+    expect(contactResponse.status).toBe(201);
+    const contactId = ((await contactResponse.json()) as { data: { id: number } }).data.id;
     const serviceResponse = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: `${keyword}-售后`,
@@ -102,7 +110,10 @@ describe('upgrade backlog batch A (U-05, U-06, U-02 — before U-07)', () => {
     };
     expect(body.data.items).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: 'service_case', href: expect.stringMatching(/^\/service-cases\//) }),
+        expect.objectContaining({
+          type: 'service_case',
+          href: expect.stringMatching(/^\/service-cases\//),
+        }),
         expect.objectContaining({ type: 'task', href: expect.stringContaining('taskId=') }),
       ]),
     );
@@ -129,29 +140,25 @@ describe('upgrade backlog batch A (U-05, U-06, U-02 — before U-07)', () => {
     const accountId = ((await me.json()) as { data: { id: number } }).data.id;
     const stamp = Date.now();
 
-    const org = (
-      await (
-        await call('/api/v1/organization-units', {
-          method: 'POST',
-          headers: { Cookie: cookie },
-          body: JSON.stringify({ type: 'university', name: `批次A机构-${stamp}` }),
-        })
-      ).json()
-    ) as { data: { id: number } };
+    const org = (await (
+      await call('/api/v1/organization-units', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({ type: 'university', name: `批次A机构-${stamp}` }),
+      })
+    ).json()) as { data: { id: number } };
 
-    const opp = (
-      await (
-        await call('/api/v1/opportunities', {
-          method: 'POST',
-          headers: { Cookie: cookie },
-          body: JSON.stringify({
-            organizationUnitId: org.data.id,
-            title: `缺下一步-${stamp}`,
-            source: 'outbound',
-          }),
-        })
-      ).json()
-    ) as { data: { id: number } };
+    const opp = (await (
+      await call('/api/v1/opportunities', {
+        method: 'POST',
+        headers: { Cookie: cookie },
+        body: JSON.stringify({
+          organizationUnitId: org.data.id,
+          title: `缺下一步-${stamp}`,
+          source: 'outbound',
+        }),
+      })
+    ).json()) as { data: { id: number } };
 
     const now = new Date().toISOString();
     await env.DB.prepare(
@@ -160,13 +167,7 @@ describe('upgrade backlog batch A (U-05, U-06, U-02 — before U-07)', () => {
          dedup_key, remind_at, created_at
        ) VALUES (?, 'opportunity_stale', '历史停滞', '应被退役', 'opportunity', ?, ?, ?, ?)`,
     )
-      .bind(
-        accountId,
-        opp.data.id,
-        `opportunity_stale:opportunity:${opp.data.id}:legacy`,
-        now,
-        now,
-      )
+      .bind(accountId, opp.data.id, `opportunity_stale:opportunity:${opp.data.id}:legacy`, now, now)
       .run();
 
     const scheduledTime = Date.parse('2026-09-08T23:00:00.000Z');

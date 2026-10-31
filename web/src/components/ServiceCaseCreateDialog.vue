@@ -1,8 +1,16 @@
 <script setup lang="ts">
+import {
+  listServiceContacts,
+  fetchServiceOrganizationSuggestions,
+  createServiceContact,
+  createServiceOrganization,
+} from '../api/service-case';
 import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   SERVICE_CASE_TYPE_LABELS,
+  createServiceCaseRequestSchema,
+  formatZodIssues,
   type OrganizationUnitPublic,
   type ProductPublic,
 } from '@ruiding/shared';
@@ -12,7 +20,7 @@ import {
   type ServiceCaseAssetOption,
 } from '../api/service-case';
 import { formatApiError } from '../lib/api-error';
-import { fetchOrganizationSuggestions, type OrgSearchOption } from '../lib/org-search';
+import { type OrgSearchOption } from '../lib/org-search';
 import { serviceScheduleUtc } from '../lib/service-schedule';
 import ProductPicker from './ProductPicker.vue';
 import ProductQuickCreateDialog from './ProductQuickCreateDialog.vue';
@@ -212,14 +220,10 @@ async function submit() {
     errorMessage.value = '请选择产品型号';
     return;
   }
-  if (mode.value === 'noContract' && customerLabel.value.trim() && !customerId.value) {
-    errorMessage.value = '请从下拉列表选择客户，或点击“新建客户”；暂不填写请清空客户名称';
-    return;
-  }
   saving.value = true;
   errorMessage.value = '';
   try {
-    const created = await createServiceCase({
+    const parsed = createServiceCaseRequestSchema.safeParse({
       ...(mode.value === 'noContract'
         ? {
             newDevice: {
@@ -240,6 +244,11 @@ async function submit() {
       city: form.value.isOnline === false ? form.value.city.trim() || null : null,
       address: form.value.isOnline === false ? form.value.address.trim() || null : null,
     });
+    if (!parsed.success) {
+      errorMessage.value = formatZodIssues(parsed.error.issues).message;
+      return;
+    }
+    const created = await createServiceCase(parsed.data);
     const withWarnings = created as typeof created & { schedulingWarnings?: string[] };
     if (withWarnings.schedulingWarnings?.length) {
       ElMessage.warning(withWarnings.schedulingWarnings.join('；'));
@@ -328,11 +337,11 @@ async function submit() {
       </template>
 
       <template v-else>
-        <el-form-item label="客户（选填）">
+        <el-form-item label="客户" required>
           <div class="inline-field">
             <el-autocomplete
               v-model="customerLabel"
-              :fetch-suggestions="fetchOrganizationSuggestions"
+              :fetch-suggestions="fetchServiceOrganizationSuggestions"
               placeholder="搜索客户名称"
               clearable
               style="flex: 1"
@@ -369,11 +378,12 @@ async function submit() {
         />
       </template>
 
-      <el-form-item label="联系人（选填）">
+      <el-form-item label="联系人" required>
         <div class="inline-field">
           <ContactPicker
             v-model="contactId"
             v-model:label="contactLabel"
+            :search-contacts="listServiceContacts"
             :organization-unit-id="effectiveOrgId"
             allow-global
             placeholder="搜索联系人姓名"
@@ -446,12 +456,15 @@ async function submit() {
   />
   <OrgQuickCreateDialog
     v-model="quickCustomerOpen"
+    :create-organization="createServiceOrganization"
     context="售后客户"
     :initial-name="customerLabel"
     @created="onCustomerCreated"
   />
   <ContactQuickCreateDialog
     v-model="quickContactOpen"
+    :submit-contact="createServiceContact"
+    :fetch-organizations="fetchServiceOrganizationSuggestions"
     context="售后联系人"
     :initial-name="contactLabel"
     :default-org-id="effectiveOrgId ?? undefined"

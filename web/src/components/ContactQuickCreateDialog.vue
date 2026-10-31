@@ -8,6 +8,8 @@ import { fetchOrganizationSuggestions } from '../lib/org-search';
 import { createAutocompleteSelection } from '../lib/autocomplete-selection';
 
 const props = defineProps<{
+  submitContact?: typeof createContact;
+  fetchOrganizations?: typeof fetchOrganizationSuggestions;
   modelValue: boolean;
   /** 弹窗标题里的业务上下文，例如"合同实际使用者"、"销售机会"。 */
   context?: string;
@@ -76,7 +78,7 @@ function onPickOrganization(item: { value: string; id: number }) {
 }
 
 async function doCreate(confirmDuplicate = false) {
-  return createContact({
+  return (props.submitContact ?? createContact)({
     name: form.value.name.trim(),
     title: form.value.title.trim() || null,
     wechat: form.value.wechat.trim() || null,
@@ -150,18 +152,13 @@ async function onSubmit() {
     />
     <el-form label-position="top">
       <el-form-item label="姓名" required>
-        <el-input
-          v-model="form.name"
-          placeholder="例如：李教授、张老师"
-          maxlength="50"
-          clearable
-        />
+        <el-input v-model="form.name" placeholder="例如：李教授、张老师" maxlength="50" clearable />
       </el-form-item>
       <el-form-item label="所属机构（选填）">
         <el-autocomplete
           v-model="form.organizationLabel"
           v-bind="organizationSelection.events"
-          :fetch-suggestions="fetchOrganizationSuggestions"
+          :fetch-suggestions="props.fetchOrganizations ?? fetchOrganizationSuggestions"
           placeholder="搜索机构名称"
           clearable
           style="width: 100%"

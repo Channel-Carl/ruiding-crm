@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import {
+  listServiceContacts,
+  fetchServiceOrganizationSuggestions,
+  createServiceContact,
+} from '../../api/service-case';
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useQueryClient } from '@tanstack/vue-query';
@@ -55,7 +60,7 @@ import { beijingDateTimeInput, formatBeijingDateTime } from '../../lib/beijing-t
 import { useAuthStore } from '../../stores/auth';
 import MotionReveal from '../../components/MotionReveal.vue';
 import { getAsset, patchAsset, type AssetDetail } from '../../api/asset';
-import { fetchOrganizationSuggestions, type OrgSearchOption } from '../../lib/org-search';
+import type { OrgSearchOption } from '../../lib/org-search';
 import ContactPicker from '../../components/ContactPicker.vue';
 import ContactQuickCreateDialog from '../../components/ContactQuickCreateDialog.vue';
 import type { ContactDetail } from '../../api/contact';
@@ -698,7 +703,7 @@ async function onVoidAction(action: ServiceActionPublic) {
       <el-form-item label="客户" required>
         <el-autocomplete
           v-model="customerLabel"
-          :fetch-suggestions="fetchOrganizationSuggestions"
+          :fetch-suggestions="fetchServiceOrganizationSuggestions"
           placeholder="搜索客户名称"
           clearable
           style="width: 100%"
@@ -719,6 +724,8 @@ async function onVoidAction(action: ServiceActionPublic) {
 
   <ContactQuickCreateDialog
     v-model="quickContactOpen"
+    :submit-contact="createServiceContact"
+    :fetch-organizations="fetchServiceOrganizationSuggestions"
     context="售后联系人"
     :initial-name="editForm.contactLabel"
     :default-org-id="effectiveOrgId ?? undefined"
@@ -1013,6 +1020,7 @@ async function onVoidAction(action: ServiceActionPublic) {
                     <ContactPicker
                       v-model="editForm.reportedByContactId"
                       v-model:label="editForm.contactLabel"
+                      :search-contacts="listServiceContacts"
                       :organization-unit-id="effectiveOrgId"
                       allow-global
                       placeholder="搜索或输入联系人姓名"

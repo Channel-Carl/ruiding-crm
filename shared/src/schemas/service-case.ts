@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { createContactRequestSchema } from './contact';
+import { createOrganizationRequestSchema } from './organization';
 import {
   CHARGE_TYPES,
   SERVICE_ACTION_TYPES,
@@ -85,7 +87,7 @@ export type ServiceCaseStats = z.infer<typeof serviceCaseStatsSchema>;
 const newDeviceFields = {
   productId: z.number().int().positive(),
   serialNo: z.string().max(100).nullable().optional(),
-  customerOrganizationUnitId: z.number().int().positive().nullable().optional(),
+  customerOrganizationUnitId: z.number({ error: '请选择客户' }).int().positive('请选择客户'),
 };
 
 export const newServiceDeviceSchema = z.object(newDeviceFields);
@@ -97,7 +99,7 @@ const createFields = {
   newDevice: newServiceDeviceSchema.optional(),
   legacyContractNo: z.string().max(200).nullable().optional(),
   relatedCaseId: z.number().int().positive().nullable().optional(),
-  reportedByContactId: z.number().int().positive().nullable().optional(),
+  reportedByContactId: z.number({ error: '请选择联系人' }).int().positive('请选择联系人'),
   type: serviceCaseTypeSchema.optional(),
   priority: z.enum(TASK_PRIORITIES).optional(),
   subject: z.string().max(200).optional(),
@@ -300,3 +302,26 @@ export const archiveServiceCaseRequestSchema = z.object({
   rowVersion: rowVersionSchema,
   reason: z.string().min(1).max(500),
 });
+
+// 售后录入仅选择/新增基础资料，不授予客户资料管理权限。
+export type ServiceContactOption = {
+  id: number;
+  name: string;
+  title: string | null;
+  primaryOrganizationPath?: string[];
+};
+export type ServiceOrganizationOption = { id: number; name: string; path: string[] };
+
+export const serviceContactOptionsQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  organizationUnitId: z.coerce.number().int().positive().optional(),
+});
+export const serviceOrganizationOptionsQuerySchema = serviceContactOptionsQuerySchema.omit({
+  organizationUnitId: true,
+});
+export const createServiceContactRequestSchema = createContactRequestSchema
+  .omit({ ownerAccountId: true })
+  .strict();
+export const createServiceOrganizationRequestSchema = createOrganizationRequestSchema
+  .omit({ ownerAccountId: true, isInternal: true })
+  .strict();

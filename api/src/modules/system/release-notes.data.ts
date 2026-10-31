@@ -508,4 +508,64 @@ export const RELEASE_NOTES = releaseManifestSchema.parse([
       },
     ],
   },
+  {
+    releaseId: '2026-10-31.3',
+    releasedAt: '2026-10-31T11:23:52.159Z',
+    items: [
+      {
+        id: 'service-contact-organization-entry',
+        category: 'fix',
+        title: '售后可直接选择和新增联系人、机构',
+        content:
+          '有售后编辑权限即可在售后中搜索、选择和新增联系人；无合同新建设备时也可选择、新增客户机构。新增后自动选用，仍保留查重提示。无需开放客户与机构模块权限，也不会获得该模块的修改、归档权限。',
+        access: { requiredModules: ['service'], requiresAdmin: false, requiredContractFields: [] },
+      },
+    ],
+  },
+  {
+    releaseId: '2026-10-31.4',
+    releasedAt: '2026-10-31T11:34:45.072Z',
+    items: [
+      {
+        id: 'service-global-contact-search',
+        category: 'fix',
+        title: '修复无合同售后搜不到联系人的问题',
+        content:
+          '有售后编辑权限时，选择客户后仍可按姓名搜索并选择已有联系人，不再因联系人未登记在该客户机构下而被过滤。新建联系人仍默认填入所选机构，账号原有权限不变。',
+        access: { requiredModules: ['service'], requiresAdmin: false, requiredContractFields: [] },
+      },
+    ],
+  },
+  {
+    releaseId: '2026-10-31.5',
+    releasedAt: '2026-10-31T11:43:00.008Z',
+    items: [
+      {
+        id: 'service-required-customer-contact',
+        category: 'optimize',
+        title: '新建售后须填写客户和联系人',
+        content:
+          '有售后编辑权限新建售后时，选择合同或已有设备后必须选择联系人；无合同新建设备时，客户和联系人均为必填。请从下拉框选择或新建成功后选用，仅输入名称不能提交。历史记录及详情修改不强制补填，原账号权限不变。',
+        access: { requiredModules: ['service'], requiresAdmin: false, requiredContractFields: [] },
+      },
+    ],
+  },
+  {
+    releaseId: '2026-10-31.7',
+    releasedAt: '2026-10-31T12:02:27.151Z',
+    items: [
+      {
+        id: 'service-entry-approved',
+        category: 'optimize',
+        title: '售后客户与联系人录入优化',
+        content:
+          '新建售后时，可直接搜索、选择或新增客户和联系人，新增后自动选用。选择客户后，仍可按姓名搜索已有联系人。\n\n已有合同或设备的售后，联系人为必填；无合同新建设备时，客户和联系人均为必填。请从下拉列表选择或新建后选用，仅输入名称不能提交。历史记录不要求补填。',
+        access: {
+          requiredModules: ['service'],
+          requiresAdmin: false,
+          requiredContractFields: [],
+        },
+      },
+    ],
+  },
 ]);

@@ -54,6 +54,7 @@ export const router = createRouter({
           path: 'system/data-export',
           name: 'data-export',
           component: () => import('../modules/system/DataExportPage.vue'),
+          meta: { admin: true },
         },
         {
           path: 'system/accounts',

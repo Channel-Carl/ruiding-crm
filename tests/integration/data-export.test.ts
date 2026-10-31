@@ -313,52 +313,22 @@ describe('customer data export', () => {
     expect(audit!.after_json).toContain('"masked":false');
   });
 
-  it('keeps contract-only access, removes forbidden amount columns and does not reveal the buyer mapping', async () => {
-    const options = await call('options', reader.cookie);
+  it('denies ordinary accounts both options and generation even with business access', async () => {
+    for (const groups of [['catalog'], ['contracts'], ['customers']]) {
+      expect((await call('generate', reader.cookie, { groups })).status).toBe(403);
+    }
+    expect((await call('options', reader.cookie)).status).toBe(403);
+    const options = await call('options', admin.cookie);
+    expect(options.status).toBe(200);
     expect(options.headers.get('Cache-Control')).toBe('no-store');
-    const result = await generate(reader.cookie, ['contracts']);
-    expect(objectRows(result, '合同').find((row) => row['合同编号'] === contract)).toMatchObject({
-      合同单号: 'RD261024981',
-    });
-    expect(sheet(result, '合同').columns).not.toContain('合同金额（元）');
-    expect(sheet(result, '合同').columns).not.toContain('实际合同额（元）');
-    expect(sheet(result, '合同产品').columns).not.toContain('单价（元）');
-    expect(objectRows(result, '合同参与机构').some((row) => row['参与角色'] === 'buyer')).toBe(
-      false,
-    );
-    const identities = JSON.stringify(result.identitySheets);
-    expect(identities).toContain('隐私测试大学');
-    expect(identities).not.toContain('只对买方权限可见机构');
-    expect(identities).not.toContain('同名老师');
-    expect((await call('generate', reader.cookie, { groups: ['customers'] })).status).toBe(403);
   });
 
-  it('payment-only access exports actual receipts while hiding planned contract amounts', async () => {
-    const user = await account(false);
-    await insert(
-      `INSERT INTO account_permission (account_id, module, can_view, updated_at, updated_by_account_id) VALUES (?, 'payment', 1, ?, ?)`,
-      user.id,
-      now,
-      admin.id,
-    );
-    const result = await generate(user.cookie, ['payments']);
-    expect(sheet(result, '回款计划').columns).not.toContain('计划金额（元）');
-    expect(objectRows(result, '实际回款')[0]!['金额（元）']).toBe(100);
-  });
-
-  it('rechecks permission on generation even if the range was previously available', async () => {
-    const user = await account(false);
-    await insert(
-      `INSERT INTO account_permission (account_id, module, can_view, updated_at, updated_by_account_id) VALUES (?, 'asset', 1, ?, ?)`,
-      user.id,
-      now,
-      admin.id,
-    );
+  it('rechecks administrator status after options were retrieved', async () => {
+    const user = await account(true);
     expect((await call('options', user.cookie)).status).toBe(200);
-    await env.DB.prepare(`UPDATE account_permission SET can_view = 0 WHERE account_id = ?`)
-      .bind(user.id)
-      .run();
-    expect((await call('generate', user.cookie, { groups: ['assets'] })).status).toBe(403);
+    await env.DB.prepare('UPDATE account SET is_admin = 0 WHERE id = ?').bind(user.id).run();
+    expect((await call('options', user.cookie)).status).toBe(403);
+    expect((await call('generate', user.cookie, { groups: ['catalog'] })).status).toBe(403);
   });
 
   it('does not return files if audit recording fails', async () => {
@@ -526,15 +496,6 @@ describe('customer data export', () => {
     expect(objectRows(all, '合同').map((r) => r['合同编号'])).toEqual(
       expect.arrayContaining([first, last, old, future, missing]),
     );
-    const restricted = await generate(reader.cookie, ['contracts'], true, range);
-    expect(sheet(restricted, '合同').columns).not.toContain('合同金额（元）');
-    expect(objectRows(restricted, '合同参与机构').some((r) => r['参与角色'] === 'buyer')).toBe(
-      false,
-    );
-    expect(objectRows(restricted, '合同参与机构').some((r) => r['参与角色'] === 'end_user')).toBe(
-      true,
-    );
-    expect(JSON.stringify(restricted.identitySheets)).not.toContain('只对买方权限可见机构');
     // These outside-period records must not re-enter through a period-due plan or order.
     const receipts = await generate(admin.cookie, ['payments'], false, range);
     for (const id of [excludedReceipt, duePlanFutureReceipt])

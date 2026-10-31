@@ -61,7 +61,7 @@ for (const masked of [true, false]) {
             id: 1,
             username: 'synthetic-export',
             displayName: '导出验证',
-            isAdmin: false,
+            isAdmin: true,
             isActive: true,
             mustChangePassword: false,
             permissions: [],

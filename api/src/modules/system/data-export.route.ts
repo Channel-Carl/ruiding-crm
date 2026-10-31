@@ -4,11 +4,11 @@ import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
 import { requestOperationContext } from '../../lib/actor';
-import { requireAuth } from '../../middleware/session';
+import { requireAdmin, requireAuth } from '../../middleware/session';
 import { DataExportService } from './data-export.service';
 
 export const dataExportRoutes = new Hono<AppBindings>();
-dataExportRoutes.use('/system/data-export/*', requireAuth);
+dataExportRoutes.use('/system/data-export/*', requireAuth, requireAdmin);
 dataExportRoutes.get('/system/data-export/options', async (c) => {
   const data = await new DataExportService(c.env.DB).options(c.get('account')!);
   c.header('Cache-Control', 'no-store');

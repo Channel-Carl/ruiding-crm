@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
+import { ElMessage } from 'element-plus';
+import { formatApiError } from '../lib/api-error';
+import type { ServiceContactOption } from '@ruiding/shared';
 import { listContacts } from '../api/contact';
 
 type ContactSuggestion = {
@@ -9,6 +12,9 @@ type ContactSuggestion = {
 
 const props = withDefaults(
   defineProps<{
+    searchContacts?: (
+      params: Record<string, string | undefined>,
+    ) => Promise<{ items: ServiceContactOption[] }>;
     modelValue: number | null;
     label: string;
     organizationUnitId?: number | null;
@@ -17,6 +23,7 @@ const props = withDefaults(
     placeholder?: string;
   }>(),
   {
+    searchContacts: listContacts,
     organizationUnitId: null,
     allowGlobal: false,
     disabled: false,
@@ -49,19 +56,19 @@ function formatLabel(contact: {
   return details ? `${contact.name} — ${details}` : contact.name;
 }
 
-async function fetchSuggestions(
-  query: string,
-  callback: (items: ContactSuggestion[]) => void,
-) {
+async function fetchSuggestions(query: string, callback: (items: ContactSuggestion[]) => void) {
   if (!props.organizationUnitId && !props.allowGlobal) {
     callback([]);
     return;
   }
   try {
-    const data = await listContacts({
+    const data = await props.searchContacts({
       q: query.trim() || undefined,
-      organizationUnitId: props.organizationUnitId ? String(props.organizationUnitId) : undefined,
-      includeDescendants: props.organizationUnitId ? 'true' : undefined,
+      organizationUnitId:
+        !props.allowGlobal && props.organizationUnitId
+          ? String(props.organizationUnitId)
+          : undefined,
+      includeDescendants: !props.allowGlobal && props.organizationUnitId ? 'true' : undefined,
       pageSize: '20',
     });
     callback(
@@ -70,8 +77,9 @@ async function fetchSuggestions(
         contactId: contact.id,
       })),
     );
-  } catch {
+  } catch (error) {
     callback([]);
+    ElMessage.error(formatApiError(error, '无法加载联系人，请重试'));
   }
 }
 

@@ -233,6 +233,7 @@ describe('slice-06 organization overview (customer map 360)', () => {
     const assetId = assetRows.results[0]?.id ?? 0;
     expect(assetId).toBeGreaterThan(0);
     const caseResponse = await post<{ data: { id: number } }>('/api/v1/service-cases', {
+      reportedByContactId: contact.id,
       assetId,
       type: 'repair',
       subject: `总览售后-${stamp}`,
@@ -376,11 +377,19 @@ describe('slice-06 organization overview (customer map 360)', () => {
         }),
       })
     ).json()) as { data: { id: number } };
+    const contactResponse = await call('/api/v1/contacts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ name: `售后联系人-${stamp}` }),
+    });
+    expect(contactResponse.status).toBe(201);
+    const contactId = ((await contactResponse.json()) as { data: { id: number } }).data.id;
     const serviceCase = (await (
       await call('/api/v1/service-cases', {
         method: 'POST',
         headers: { Cookie: cookie },
         body: JSON.stringify({
+          reportedByContactId: contactId,
           assetId: asset.data.id,
           type: 'repair',
           subject: `售后可见工单-${stamp}`,

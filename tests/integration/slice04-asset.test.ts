@@ -567,10 +567,18 @@ describe('slice-4 asset module', () => {
     });
     const asset = (await created.json()) as { data: { id: number; rowVersion: number } };
 
+    const contactResponse = await call('/api/v1/contacts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ name: '售后必填测试联系人' }),
+    });
+    expect(contactResponse.status).toBe(201);
+    const contactId = ((await contactResponse.json()) as { data: { id: number } }).data.id;
     const serviceCase = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId: asset.data.id,
         type: 'repair',
         subject: '无法开机',
@@ -735,7 +743,8 @@ describe('slice-4 asset module', () => {
     const cookie = await adminCookie();
     let rowVersion = await contractRowVersion(cookie, data.contractId);
 
-    await env.DB.prepare(`
+    await env.DB.prepare(
+      `
       INSERT INTO delivery_order (
         delivery_no, contract_id, status, carrier_name, tracking_no, shipped_date,
         shipping_address, recipient_name, recipient_phone, row_version, created_at, updated_at
@@ -744,7 +753,10 @@ describe('slice-4 asset module', () => {
         '北京市海淀区测试路 1 号', '测试收件人', '13800000000', 1,
         '2026-01-15T00:00:00.000Z', '2026-01-15T00:00:00.000Z'
       )
-    `).bind(data.contractId).run();
+    `,
+    )
+      .bind(data.contractId)
+      .run();
 
     const warranty = await call(`/api/v1/contracts/${data.contractId}/warranty`, {
       method: 'PUT',

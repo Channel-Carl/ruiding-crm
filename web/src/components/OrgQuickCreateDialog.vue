@@ -16,6 +16,7 @@ import { ApiClientError } from '../api/client';
 import { formatApiError } from '../lib/api-error';
 
 const props = defineProps<{
+  createOrganization?: typeof createOrg;
   modelValue: boolean;
   /** 弹窗标题里的业务上下文，例如"合同甲方"、"销售机会"。 */
   context?: string;
@@ -71,7 +72,7 @@ watch(
 );
 
 async function doCreate(confirmSimilar = false) {
-  return createOrg({
+  return (props.createOrganization ?? createOrg)({
     name: form.value.name.trim(),
     shortName: form.value.shortName.trim() || null,
     type: form.value.type,

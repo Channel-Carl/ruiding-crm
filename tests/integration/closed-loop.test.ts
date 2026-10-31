@@ -740,6 +740,13 @@ describe('closed-loop fixes', () => {
       )
     ).data.id;
 
+    const contactResponse = await call('/api/v1/contacts', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+      body: JSON.stringify({ name: '售后必填测试联系人' }),
+    });
+    expect(contactResponse.status).toBe(201);
+    const contactId = ((await contactResponse.json()) as { data: { id: number } }).data.id;
     const created = await json<{
       data: { id: number; rowVersion: number; scheduledAt: string | null };
     }>(
@@ -747,6 +754,7 @@ describe('closed-loop fixes', () => {
         method: 'POST',
         headers: { Cookie: cookie },
         body: JSON.stringify({
+          reportedByContactId: contactId,
           assetId,
           type: 'repair',
           subject: '闭环售后',

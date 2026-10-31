@@ -1,3 +1,5 @@
+import { ElMessage } from 'element-plus';
+import { formatApiError } from '../lib/api-error';
 import type {
   ListResult,
   ServiceActionPublic,
@@ -131,4 +133,48 @@ export async function voidServiceAction(actionId: number, rowVersion: number, re
     method: 'POST',
     body: JSON.stringify({ rowVersion, reason }),
   });
+}
+
+export async function listServiceContacts(params: Record<string, string | undefined>) {
+  const query = new URLSearchParams();
+  for (const key of ['q', 'organizationUnitId']) {
+    if (params[key]) query.set(key, params[key]!);
+  }
+  return apiRequest<{ items: import('@ruiding/shared').ServiceContactOption[] }>(
+    `/api/v1/service-cases/contact-options?${query}`,
+  );
+}
+
+export async function fetchServiceOrganizationSuggestions(
+  query: string,
+  callback: (items: import('../lib/org-search').OrgSearchOption[]) => void,
+) {
+  try {
+    const data = await apiRequest<{ items: import('@ruiding/shared').ServiceOrganizationOption[] }>(
+      `/api/v1/service-cases/organization-options?q=${encodeURIComponent(query.trim())}`,
+    );
+    callback(
+      data.items.map((item) => ({ id: item.id, value: item.path.join(' / ') || item.name })),
+    );
+  } catch (error) {
+    callback([]);
+    ElMessage.error(formatApiError(error, '无法加载机构，请重试'));
+  }
+}
+
+export function createServiceContact(input: Record<string, unknown>) {
+  return apiRequest<import('./contact').ContactDetail>('/api/v1/service-cases/contacts', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function createServiceOrganization(input: Record<string, unknown>) {
+  return apiRequest<import('@ruiding/shared').OrganizationUnitPublic>(
+    '/api/v1/service-cases/organizations',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
 }

@@ -57,12 +57,11 @@ describe('export workbook', () => {
     expect(files.business).toBeDefined();
     expect(files.identities).toBeNull();
   });
-  it('makes the data export tab available to ordinary accounts alongside UI settings', () => {
+  it('shows the data export tab only to administrators', () => {
     expect(getSystemTabs(false).map((tab) => tab.path)).toEqual([
       '/system/ui',
       '/system/releases',
       '/system/feedback',
-      '/system/data-export',
     ]);
     expect(getSystemTabs(true).some((tab) => tab.path === '/system/data-export')).toBe(true);
   });

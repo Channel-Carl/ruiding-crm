@@ -51,7 +51,7 @@ async function adminCookie(): Promise<string> {
   return adminCookieValue;
 }
 
-async function fixture(): Promise<{ orgId: number; assetId: number }> {
+async function fixture(): Promise<{ orgId: number; assetId: number; contactId: number }> {
   const cookie = await adminCookie();
   const stamp = `${Date.now()}-${Math.random()}`;
 
@@ -75,7 +75,17 @@ async function fixture(): Promise<{ orgId: number; assetId: number }> {
   });
   expect(assetResponse.status).toBe(201);
   const assetId = ((await assetResponse.json()) as { data: { id: number } }).data.id;
-  return { orgId, assetId };
+  const contactResponse = await call('/api/v1/contacts', {
+    method: 'POST',
+    headers: { Cookie: cookie },
+    body: JSON.stringify({
+      name: `售后联系人-${stamp}`,
+      affiliation: { organizationUnitId: orgId },
+    }),
+  });
+  expect(contactResponse.status).toBe(201);
+  const contactId = ((await contactResponse.json()) as { data: { id: number } }).data.id;
+  return { orgId, assetId, contactId };
 }
 
 async function contractAsset(
@@ -138,7 +148,7 @@ async function contractAsset(
 
 describe('slice-4 service case module', () => {
   it('creates and adjusts a cross-contract multi-device service case with stable filters', async () => {
-    const { orgId } = await fixture();
+    const { orgId, contactId } = await fixture();
     const cookie = await adminCookie();
     const first = await contractAsset(orgId, 'A');
     const second = await contractAsset(orgId, 'B');
@@ -147,6 +157,7 @@ describe('slice-4 service case module', () => {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetIds: [first.assetId, second.assetId],
         type: 'training',
         subject: '跨合同培训',
@@ -236,13 +247,14 @@ describe('slice-4 service case module', () => {
   });
 
   it('4C01/4C02: create with SV number and valid status transitions', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
 
     const created = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '无法开机',
@@ -284,13 +296,14 @@ describe('slice-4 service case module', () => {
   });
 
   it('4C02/4C06: resolve, close, cancel and closed immutability', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
 
     const created = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '结案测试',
@@ -353,6 +366,7 @@ describe('slice-4 service case module', () => {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'maintenance',
         subject: '取消测试',
@@ -372,13 +386,14 @@ describe('slice-4 service case module', () => {
   });
 
   it('4C03/4C04/4C05: follow-up, actions with task, parts and void', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
 
     const created = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '复发测试',
@@ -504,12 +519,13 @@ describe('slice-4 service case module', () => {
   });
 
   it('archives and restores a service case with a reason, audit trail, and list filtering', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
     const created = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'inspection',
         subject: '归档售后测试',
@@ -564,7 +580,7 @@ describe('slice-4 service case module', () => {
   });
 
   it('U-03: scheduled date filters accept Beijing UTC bounds and return matching rows', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
     const scheduledAt = '2026-09-08T06:00:00.000Z';
 
@@ -572,6 +588,7 @@ describe('slice-4 service case module', () => {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '日期筛选回归',
@@ -599,13 +616,14 @@ describe('slice-4 service case module', () => {
   });
 
   it('U-03: Beijing same-day scheduling conflict covers midnight Beijing appointments', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
 
     const first = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '北京凌晨预约',
@@ -618,6 +636,7 @@ describe('slice-4 service case module', () => {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '北京深夜预约',
@@ -630,13 +649,14 @@ describe('slice-4 service case module', () => {
   });
 
   it('U-11: service action create/void require parent rowVersion and reject stale writes', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
 
     const created = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '并发守卫回归',
@@ -721,7 +741,7 @@ describe('slice-4 service case module', () => {
   });
 
   it('creates a legacy service case without a system contract and auto-creates the device', async () => {
-    const { orgId } = await fixture();
+    const { orgId, contactId } = await fixture();
     const cookie = await adminCookie();
     const stamp = `${Date.now()}-${Math.random()}`;
     const productResponse = await call('/api/v1/products', {
@@ -746,6 +766,7 @@ describe('slice-4 service case module', () => {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         newDevice: {
           productId: product.id,
           serialNo: `SN-LEGACY-${stamp}`,
@@ -852,7 +873,8 @@ describe('slice-4 service case module', () => {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
-        newDevice: { productId: product.id },
+        reportedByContactId: contactId,
+        newDevice: { productId: product.id, customerOrganizationUnitId: orgId },
         assetId: body.data.assetId,
         type: 'repair',
       }),
@@ -861,13 +883,18 @@ describe('slice-4 service case module', () => {
   });
 
   it('reads and searches the no-contract customer, and corrects it with asset permissions, audit and versions', async () => {
-    const { orgId, assetId } = await fixture();
+    const { orgId, assetId, contactId } = await fixture();
     const { orgId: correctedOrgId } = await fixture();
     const cookie = await adminCookie();
     const created = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
-      body: JSON.stringify({ assetId, type: 'repair', subject: '补录客户' }),
+      body: JSON.stringify({
+        reportedByContactId: contactId,
+        assetId,
+        type: 'repair',
+        subject: '补录客户',
+      }),
     });
     expect(created.status).toBe(201);
     const service = (
@@ -979,13 +1006,14 @@ describe('slice-4 service case module', () => {
   });
 
   it('round4: closing a repair case writes the asset service summary and defaults undecided charge to free service', async () => {
-    const { assetId } = await fixture();
+    const { assetId, contactId } = await fixture();
     const cookie = await adminCookie();
 
     const created = await call('/api/v1/service-cases', {
       method: 'POST',
       headers: { Cookie: cookie },
       body: JSON.stringify({
+        reportedByContactId: contactId,
         assetId,
         type: 'repair',
         subject: '结案回写',

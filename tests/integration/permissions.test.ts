@@ -575,3 +575,191 @@ describe('slice 1 permission matrix', () => {
     ).toBe(true);
   });
 });
+
+describe('售后基础资料权限', () => {
+  it('售后编辑可选择和新增联系人机构，不能进入客户管理；只读和未授权账号被拒绝', async () => {
+    const admin = await adminCookie();
+    const engineer = await limitedUser(admin, 'service.lookup.edit', [
+      { module: 'service', canView: true, canEdit: true, canArchive: false },
+      { module: 'asset', canView: true, canEdit: true, canArchive: false },
+    ]);
+    const viewer = await limitedUser(admin, 'service.lookup.view', [
+      { module: 'service', canView: true, canEdit: false, canArchive: false },
+    ]);
+    const unrelated = await limitedUser(admin, 'service.lookup.none', []);
+    const endpoints = [
+      '/service-cases/contact-options',
+      '/service-cases/organization-options',
+      '/service-cases/contacts',
+      '/service-cases/organizations',
+    ];
+    for (const endpoint of endpoints) {
+      const mutation = endpoint.endsWith('/contacts') || endpoint.endsWith('/organizations');
+      for (const [cookie, status] of [
+        [undefined, 401],
+        [viewer, 403],
+        [unrelated, 403],
+      ] as const) {
+        const response = await call(`/api/v1${endpoint}`, {
+          method: mutation ? 'POST' : 'GET',
+          headers: cookie ? { Cookie: cookie } : {},
+          ...(mutation ? { body: JSON.stringify({ name: '不得创建' }) } : {}),
+        });
+        expect(response.status).toBe(status);
+      }
+    }
+    const headers = { Cookie: engineer };
+    const orgRes = await call('/api/v1/service-cases/organizations', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: '售后专用测试机构', type: 'university' }),
+    });
+    expect(orgRes.status).toBe(201);
+    const org = ((await orgRes.json()) as { data: { id: number } }).data;
+    const contactRes = await call('/api/v1/service-cases/contacts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: '售后测试联系人',
+        phone: '13800138012',
+        affiliation: { organizationUnitId: org.id, isPrimary: true },
+      }),
+    });
+    expect(contactRes.status).toBe(201);
+    const contact = ((await contactRes.json()) as { data: { id: number } }).data;
+    for (const suffix of ['', `?organizationUnitId=${org.id}`]) {
+      const res = await call(`/api/v1/service-cases/contact-options${suffix}`, { headers });
+      expect(res.status).toBe(200);
+      const items = ((await res.json()) as { data: { items: Array<Record<string, unknown>> } }).data
+        .items;
+      const selected = items.find((item) => item.id === contact.id)!;
+      expect(selected).toBeDefined();
+      expect(Object.keys(selected).sort()).toEqual([
+        'id',
+        'name',
+        'primaryOrganizationPath',
+        'title',
+      ]);
+    }
+    const orgs = await call('/api/v1/service-cases/organization-options?q=售后专用测试机构', {
+      headers,
+    });
+    expect(orgs.status).toBe(200);
+    expect(((await orgs.json()) as { data: { items: unknown[] } }).data.items).toEqual([
+      { id: org.id, name: '售后专用测试机构', path: ['售后专用测试机构'] },
+    ]);
+    for (const [path, method] of [
+      ['/contacts', 'GET'],
+      ['/organization-units/search', 'GET'],
+      ['/contacts', 'POST'],
+      ['/organization-units', 'POST'],
+      [`/contacts/${contact.id}`, 'PATCH'],
+      [`/organization-units/${org.id}/archive`, 'POST'],
+    ] as const) {
+      expect(
+        (
+          await call(`/api/v1${path}`, {
+            method,
+            headers,
+            ...(method !== 'GET' ? { body: '{}' } : {}),
+          })
+        ).status,
+      ).toBe(403);
+    }
+    expect(
+      (
+        await call('/api/v1/service-cases/organizations', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ name: '非法内部机构', isInternal: true }),
+        })
+      ).status,
+    ).toBe(422);
+    expect(
+      (await call('/api/v1/service-cases/contact-options?organizationUnitId=bad', { headers }))
+        .status,
+    ).toBe(422);
+    const productRes = await call('/api/v1/products', {
+      method: 'POST',
+      headers: { Cookie: admin },
+      body: JSON.stringify({
+        brand: '权限测试',
+        model: '服务录入',
+        name: '服务设备',
+        inventoryMode: 'serial',
+      }),
+    });
+    expect(productRes.status).toBe(201);
+    const product = ((await productRes.json()) as { data: { id: number } }).data;
+    const newCaseRes = await call('/api/v1/service-cases', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        newDevice: { productId: product.id, customerOrganizationUnitId: org.id },
+        reportedByContactId: contact.id,
+        type: 'other',
+        subject: '无合同权限测试',
+        problemDescription: '测试',
+      }),
+    });
+    expect(newCaseRes.status, await newCaseRes.clone().text()).toBe(201);
+    const newCase = (
+      (await newCaseRes.json()) as { data: { id: number; assets: Array<{ assetId: number }> } }
+    ).data;
+    const caseDetail = await call(`/api/v1/service-cases/${newCase.id}`, { headers });
+    expect(
+      ((await caseDetail.json()) as { data: { reportedByContactId: number } }).data
+        .reportedByContactId,
+    ).toBe(contact.id);
+    expect(
+      (
+        await call('/api/v1/service-cases', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            assetIds: [newCase.assets[0]!.assetId],
+            reportedByContactId: contact.id,
+            type: 'other',
+            subject: '已有设备权限测试',
+            problemDescription: '测试',
+          }),
+        })
+      ).status,
+    ).toBe(201);
+    const beforeAssets = await env.DB.prepare('SELECT COUNT(*) AS n FROM asset').first<{
+      n: number;
+    }>();
+    for (const reportedByContactId of [undefined, null, 0]) {
+      const response = await call('/api/v1/service-cases', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ assetIds: [newCase.assets[0]!.assetId], reportedByContactId }),
+      });
+      expect(response.status).toBe(422);
+      const body = (await response.json()) as { error: { fields: Record<string, string> } };
+      expect(body.error.fields.reportedByContactId).toBeDefined();
+    }
+    for (const customerOrganizationUnitId of [undefined, null, 0]) {
+      const response = await call('/api/v1/service-cases', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          newDevice: { productId: product.id, customerOrganizationUnitId },
+          reportedByContactId: contact.id,
+        }),
+      });
+      expect(response.status).toBe(422);
+      const body = (await response.json()) as { error: { fields: Record<string, string> } };
+      expect(body.error.fields['newDevice.customerOrganizationUnitId']).toBeDefined();
+    }
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM asset').first<{ n: number }>()).toEqual(
+      beforeAssets,
+    );
+    const audits = await env.DB.prepare(
+      "SELECT action FROM audit_log WHERE entity_id = ? AND action = 'contact.create'",
+    )
+      .bind(contact.id)
+      .all();
+    expect(audits.results).toHaveLength(1);
+  });
+});

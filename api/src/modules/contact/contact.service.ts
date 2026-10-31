@@ -70,7 +70,10 @@ function affiliationSnapshot(isPrimary?: number) {
 export class ContactService {
   constructor(private readonly db: D1Database) {}
 
-  private toPublic(row: ContactRow, extras?: Record<string, unknown>) {
+  private toPublic(
+    row: ContactRow,
+    extras?: { primaryOrganizationPath?: string[]; topicIds?: number[] },
+  ) {
     return {
       id: row.id,
       name: row.name,
@@ -379,7 +382,7 @@ export class ContactService {
     }
     const results = await runGuardedBatch(this.db, statements);
     const contactId = Number(results[0]!.meta.last_row_id);
-    return { ...(await this.get(contactId)),  };
+    return { ...(await this.get(contactId)) };
   }
 
   async patch(input: {
@@ -467,11 +470,8 @@ export class ContactService {
         params: [input.id],
       },
     });
-    await runGuardedBatch(this.db, [
-      update,
-      this.db.prepare(audit.sql).bind(...audit.params),
-    ]);
-    return { ...(await this.get(input.id)),  };
+    await runGuardedBatch(this.db, [update, this.db.prepare(audit.sql).bind(...audit.params)]);
+    return { ...(await this.get(input.id)) };
   }
 
   async setArchived(input: {
