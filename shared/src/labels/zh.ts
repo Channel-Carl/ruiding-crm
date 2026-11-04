@@ -162,6 +162,11 @@ export const CONTRACT_STATUS_LABELS: Record<string, string> = {
   cancelled: '已作废',
 };
 
+export const CONTRACT_INVOICE_TYPE_LABELS: Record<string, string> = {
+  special: '专票',
+  ordinary: '普票',
+};
+
 export const CONTRACT_PARTY_ROLE_LABELS: Record<string, string> = {
   seller: '销售方',
   buyer: '购买方',

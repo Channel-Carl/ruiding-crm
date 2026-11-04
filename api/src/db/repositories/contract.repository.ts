@@ -1,4 +1,4 @@
-import type { ContractStatus } from '@ruiding/shared';
+import type { ContractInvoiceType, ContractStatus } from '@ruiding/shared';
 import {
   CONTRACT_RECEIVABLE_TARGET_SQL,
   EFFECTIVE_CONTRACT_RECEIVED_SQL,
@@ -16,6 +16,9 @@ export type ContractRow = {
   status: string;
   sign_date: string | null;
   effective_date: string | null;
+  invoice_date: string | null;
+  invoice_type: ContractInvoiceType | null;
+  invoice_number: string | null;
   amount_cents: number;
   actual_amount_cents: number;
   owner_account_id: number;

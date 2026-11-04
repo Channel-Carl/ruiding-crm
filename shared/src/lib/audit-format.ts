@@ -5,6 +5,7 @@ import {
   OPPORTUNITY_STAGE_LABELS,
   OPPORTUNITY_STATUS_LABELS,
   CONTRACT_STATUS_LABELS,
+  CONTRACT_INVOICE_TYPE_LABELS,
   SERVICE_STATUS_LABELS,
   INSTALLMENT_STATUS_LABELS,
   formatDisplayValue,
@@ -108,6 +109,9 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   signedAt: '签署时间',
   effective_date: '生效日期',
   effectiveDate: '生效日期',
+  invoiceDate: '开票时间',
+  invoiceType: '发票类型',
+  invoiceNumber: '发票号',
   expiry_date: '到期日期',
   expiryDate: '到期日期',
   warranty_months: '质保期限（月）',
@@ -548,6 +552,9 @@ export function formatAuditDiffValue(field: string, value: unknown): string {
   // Cent amounts formatting: e.g. amountCents, total_amount_cents, itemTotalCents
   const leafField = field.split('.').at(-1)!;
   const lowerField = leafField.replaceAll('_', '').toLowerCase();
+  if (lowerField === 'invoicetype' && typeof value === 'string') {
+    return labelOf(CONTRACT_INVOICE_TYPE_LABELS, value);
+  }
   if (
     typeof value === 'number' &&
     (/cents$/i.test(leafField) ||

@@ -660,6 +660,9 @@ CHECK：
 | status | TEXT NOT NULL DEFAULT `draft` CHECK IN (`draft`,`signed`,`performing`,`completed`,`cancelled`) |
 | sign_date | TEXT NULL |
 | effective_date | TEXT NULL |
+| invoice_date | TEXT NULL；选填开票日期，`YYYY-MM-DD` |
+| invoice_type | TEXT NULL CHECK IN (`special`,`ordinary`)；专票/普票，可单独留空 |
+| invoice_number | TEXT NULL CHECK 长度 <= 100；文本保留前导零，可单独留空 |
 | amount_cents | INTEGER NOT NULL CHECK >= 0 |
 | actual_amount_cents | INTEGER NOT NULL CHECK >= 0；默认由服务层取 `amount_cents`，可独立编辑；作为回款计划、应收、结清与逾期口径 |
 | owner_account_id | INTEGER NOT NULL FK account RESTRICT |
@@ -683,6 +686,8 @@ CHECK：
 - `idx_contract_sign_date(sign_date DESC, id DESC)`。
 - `idx_contract_owner_status(owner_account_id, status, sign_date DESC)`。
 - Partial `idx_contract_active(status, sign_date DESC) WHERE archived_at IS NULL AND status IN ('signed','performing')`。
+
+2026-11-03 用户明确增补：合同详情右侧在质保上方登记一组发票资料；仅记录日期、类型和号码，三个字段分别选填，不影响签署、完成、回款或质保校验。复用合同 PATCH 的编辑权限、终态限制、版本检查和原子审计；未传字段保留，传 null 清空。migration `0040_contract_invoice_info.sql` 仅新增三个可空列，不回填旧资料。
 
 ### 8.3 contract_opportunity
 

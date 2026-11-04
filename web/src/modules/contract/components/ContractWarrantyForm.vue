@@ -70,13 +70,7 @@ function onSave() {
       </div>
     </dl>
     <div v-if="canUpdate" class="warranty-pane__footer">
-      <el-button
-        size="small"
-        type="primary"
-        :loading="saving"
-        :disabled="saving"
-        @click="onSave"
-      >
+      <el-button size="small" type="primary" :loading="saving" :disabled="saving" @click="onSave">
         更新质保
       </el-button>
     </div>
@@ -88,7 +82,6 @@ function onSave() {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  border-left: 1px solid var(--rd-line);
   background: #fcfdff;
 }
 
@@ -195,12 +188,5 @@ function onSave() {
 
 .date-control {
   width: 100%;
-}
-
-@media (max-width: 760px) {
-  .warranty-pane {
-    border-top: 1px solid var(--rd-line);
-    border-left: 0;
-  }
 }
 </style>

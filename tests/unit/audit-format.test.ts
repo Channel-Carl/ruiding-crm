@@ -9,6 +9,14 @@ import {
 import { resolveAuditEntityLink } from '../../web/src/lib/entity-link';
 
 describe('audit-format utilities', () => {
+  it('labels invoice references without converting invoice numbers to numbers', () => {
+    expect(formatAuditFieldLabel('invoiceDate')).toBe('开票时间');
+    expect(formatAuditFieldLabel('invoiceType')).toBe('发票类型');
+    expect(formatAuditFieldLabel('invoiceNumber')).toBe('发票号');
+    expect(formatAuditDiffValue('invoiceType', 'special')).toBe('专票');
+    expect(formatAuditDiffValue('invoiceType', 'ordinary')).toBe('普票');
+    expect(formatAuditDiffValue('invoiceNumber', '00012345678901234567')).toBe('00012345678901234567');
+  });
   it('keeps identifiers and free text intact while labeling actual audit fields',()=>{
     expect(formatAuditDiffValue('parentId',101)).toBe('101');
     expect(formatAuditDiffValue('source.parentId',101)).toBe('101');

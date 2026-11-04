@@ -9,6 +9,9 @@ export const CONTRACT_STATUSES = [
 ] as const;
 export type ContractStatus = (typeof CONTRACT_STATUSES)[number];
 
+export const CONTRACT_INVOICE_TYPES = ['special', 'ordinary'] as const;
+export type ContractInvoiceType = (typeof CONTRACT_INVOICE_TYPES)[number];
+
 export const CONTRACT_PARTY_ROLES = [
   'seller',
   'buyer',

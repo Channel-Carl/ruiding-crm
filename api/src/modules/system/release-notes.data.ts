@@ -568,4 +568,22 @@ export const RELEASE_NOTES = releaseManifestSchema.parse([
       },
     ],
   },
+  {
+    releaseId: '2026-11-03.1',
+    releasedAt: '2026-11-03T02:43:12.000Z',
+    items: [
+      {
+        id: 'contract-invoice-info',
+        category: 'feature',
+        title: '合同新增发票信息',
+        content:
+          '合同详情的质保信息上方新增发票信息，可填写开票时间、选择专票或普票，并记录发票号。三项均为选填，保存后可继续修改或清空。',
+        access: {
+          requiredModules: ['contract'],
+          requiresAdmin: false,
+          requiredContractFields: [],
+        },
+      },
+    ],
+  },
 ]);

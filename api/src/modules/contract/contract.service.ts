@@ -13,6 +13,7 @@ import {
   formatYuan,
   labelOf,
   type ContractStatus,
+  type ContractInvoiceType,
 } from '@ruiding/shared';
 import { AppError } from '../../lib/errors';
 import { defaultText } from '../../lib/form-defaults';
@@ -136,6 +137,9 @@ export function toPublicContract(row: ContractRow) {
     status: row.status as ContractStatus,
     signDate: row.sign_date,
     effectiveDate: row.effective_date,
+    invoiceDate: row.invoice_date,
+    invoiceType: row.invoice_type,
+    invoiceNumber: row.invoice_number,
     amountCents: row.amount_cents,
     actualAmountCents: row.actual_amount_cents,
     ownerAccountId: row.owner_account_id,
@@ -214,6 +218,9 @@ const CONTRACT_AUDIT_COLUMNS = {
   status: 'status',
   signDate: 'sign_date',
   effectiveDate: 'effective_date',
+  invoiceDate: 'invoice_date',
+  invoiceType: 'invoice_type',
+  invoiceNumber: 'invoice_number',
   amountCents: 'amount_cents',
   actualAmountCents: 'actual_amount_cents',
   ownerAccountId: 'owner_account_id',
@@ -831,6 +838,9 @@ export class ContractService {
     input: ServiceBase & {
       id: number;
       title?: string;
+      invoiceDate?: string | null;
+      invoiceType?: ContractInvoiceType | null;
+      invoiceNumber?: string | null;
       ownerAccountId?: number;
       paymentTerms?: string | null;
       deliveryRequirement?: string | null;
@@ -894,6 +904,7 @@ export class ContractService {
         .prepare(
           `UPDATE contract SET title = ?, owner_account_id = ?, payment_terms = ?,
              delivery_requirement = ?, acceptance_requirement = ?, completion_note = ?,
+             invoice_date = ?, invoice_type = ?, invoice_number = ?,
              amount_cents = ?, actual_amount_cents = ?, updated_at = ?, row_version = row_version + 1
            WHERE id = ? AND row_version = ? AND archived_at IS NULL`,
         )
@@ -912,6 +923,11 @@ export class ContractService {
           input.completionNote === undefined
             ? current.completion_note
             : input.completionNote?.trim() || null,
+          input.invoiceDate === undefined ? current.invoice_date : input.invoiceDate,
+          input.invoiceType === undefined ? current.invoice_type : input.invoiceType,
+          input.invoiceNumber === undefined
+            ? current.invoice_number
+            : input.invoiceNumber?.trim() || null,
           nextAmountCents,
           nextActualAmountCents,
           input.now,

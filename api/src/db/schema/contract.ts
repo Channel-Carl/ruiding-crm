@@ -41,6 +41,9 @@ export const contract = sqliteTable(
     status: text('status').notNull().default('draft'),
     signDate: text('sign_date'),
     effectiveDate: text('effective_date'),
+    invoiceDate: text('invoice_date'),
+    invoiceType: text('invoice_type'),
+    invoiceNumber: text('invoice_number'),
     amountCents: integer('amount_cents').notNull(),
     actualAmountCents: integer('actual_amount_cents').notNull().default(0),
     ownerAccountId: integer('owner_account_id')
@@ -76,6 +79,8 @@ export const contract = sqliteTable(
     check('contract_amount_non_negative', sql`${table.amountCents} >= 0`),
     check('contract_actual_amount_non_negative', sql`${table.actualAmountCents} >= 0`),
     check('contract_row_version', sql`${table.rowVersion} >= 1`),
+    check('contract_invoice_type', sql`${table.invoiceType} IN ('special','ordinary')`),
+    check('contract_invoice_number_length', sql`length(${table.invoiceNumber}) <= 100`),
     check(
       'contract_status_fields',
       sql`CASE ${table.status}

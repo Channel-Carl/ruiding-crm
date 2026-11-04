@@ -4,6 +4,7 @@ export type ContractChangeScope =
   | 'draft'
   | 'actual-amount'
   | 'warranty'
+  | 'invoice'
   | 'sign'
   | 'start'
   | 'complete'
@@ -18,6 +19,7 @@ const AFFECTED_QUERY_KEYS: Record<ContractChangeScope, readonly string[]> = {
   draft: ['contracts', 'dashboard', 'customer-rfm', 'profit-contribution', 'opportunities'],
   'actual-amount': ['contracts', 'dashboard', 'customer-rfm', 'profit-contribution'],
   warranty: ['contracts', 'assets'],
+  invoice: ['contracts'],
   sign: ['contracts', 'dashboard', 'opportunities', 'assets'],
   start: ['contracts', 'dashboard'],
   complete: ['contracts', 'dashboard', 'assets', 'service-cases', 'inventory'],

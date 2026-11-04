@@ -6,6 +6,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowLeft, CircleCheck, Document, FolderOpened, Headset } from '@element-plus/icons-vue';
 import type {
   ContractCompletionCheck,
+  ContractInvoiceType,
   InstallmentWithDerived,
   PaymentMethod,
   ReceiptPublic,
@@ -13,6 +14,8 @@ import type {
 } from '@ruiding/shared';
 import {
   CONTRACT_STATUS_LABELS,
+  CONTRACT_INVOICE_TYPES,
+  CONTRACT_INVOICE_TYPE_LABELS,
   SERVICE_CASE_TYPE_LABELS,
   SERVICE_STATUS_LABELS,
   labelOf,
@@ -149,6 +152,10 @@ let productSavePromise: Promise<ContractDetail> | null = null;
 const contractAssetCount = ref(0);
 const warrantyStart = ref('');
 const warrantyEnd = ref('');
+const invoiceDate = ref('');
+const invoiceType = ref<ContractInvoiceType | ''>('');
+const invoiceNumber = ref('');
+const invoiceSaving = ref(false);
 const shipmentRows = ref<ShipmentRow[]>([]);
 
 const receipts = ref<ReceiptPublic[]>([]);
@@ -216,6 +223,9 @@ function syncFromDetail(current = detail.value) {
   endUserSelection.invalidate();
   editTitle.value = current.title;
   editPaymentTerms.value = current.paymentTerms ?? '';
+  invoiceDate.value = current.invoiceDate ?? '';
+  invoiceType.value = current.invoiceType ?? '';
+  invoiceNumber.value = current.invoiceNumber ?? '';
 
   editAmountYuan.value = current.amountCents ? String(current.amountCents / 100) : '';
   editActualAmountYuan.value = String(current.actualAmountCents / 100);
@@ -419,6 +429,9 @@ function currentEditSnapshot(): string {
     opportunityId: linkedOpportunityId.value,
     warrantyStart: warrantyStart.value,
     warrantyEnd: warrantyEnd.value,
+    invoiceDate: invoiceDate.value,
+    invoiceType: invoiceType.value,
+    invoiceNumber: invoiceNumber.value,
     products: productRows.value.map((row) => [
       row.seqNo,
       row.productId,
@@ -805,6 +818,26 @@ async function onSaveActualAmount() {
   );
 }
 
+async function onSaveInvoice() {
+  if (!detail.value || invoiceSaving.value) return;
+  invoiceSaving.value = true;
+  try {
+    await run(
+      () =>
+        patchContract(detail.value!.id, {
+          invoiceDate: invoiceDate.value || null,
+          invoiceType: invoiceType.value || null,
+          invoiceNumber: invoiceNumber.value.trim() || null,
+          rowVersion: detail.value!.rowVersion,
+        }),
+      '发票信息已保存',
+      'invoice',
+    );
+  } finally {
+    invoiceSaving.value = false;
+  }
+}
+
 async function onUpdateWarranty() {
   if (!detail.value || warrantySaving.value) return;
   warrantySaving.value = true;
@@ -1058,6 +1091,14 @@ const isActualAmountEditable = computed(
     !['completed', 'cancelled'].includes(detail.value.status),
 );
 const isProductEditable = computed(() => Boolean(isEditable.value && canViewAmount.value));
+const canUpdateInvoice = computed(() =>
+  Boolean(
+    canEdit.value &&
+    detail.value &&
+    !detail.value.archivedAt &&
+    !['completed', 'cancelled'].includes(detail.value.status),
+  ),
+);
 const canUpdateWarranty = computed(() =>
   Boolean(
     canEdit.value &&
@@ -1475,10 +1516,7 @@ onUnmounted(() => {
 
         <div class="detail-column detail-column--secondary">
           <section id="contract-shipments" class="detail-panel delivery-card">
-            <div
-              class="delivery-warranty-grid"
-              :class="{ 'delivery-warranty-grid--single': !hasShipmentInfo }"
-            >
+            <div class="delivery-meta-grid">
               <ContractShipmentPanel
                 :model-value="shipmentRows"
                 :contract-id="detail.id"
@@ -1491,14 +1529,85 @@ onUnmounted(() => {
                 @updated="onShipmentUpdated"
               />
 
-              <ContractWarrantyForm
-                v-if="hasShipmentInfo"
-                v-model:warranty-start="warrantyStart"
-                v-model:warranty-end="warrantyEnd"
-                :can-update="canUpdateWarranty"
-                :saving="warrantySaving"
-                @save="onUpdateWarranty"
-              />
+              <div class="contract-meta-column">
+                <section class="invoice-pane" aria-labelledby="invoice-heading">
+                  <div class="pane-heading">
+                    <div>
+                      <span class="pane-heading__icon"><Document /></span>
+                      <h2 id="invoice-heading">发票信息</h2>
+                    </div>
+                  </div>
+                  <el-form
+                    v-if="canUpdateInvoice"
+                    label-position="top"
+                    class="invoice-form"
+                    :disabled="invoiceSaving"
+                    @submit.prevent="onSaveInvoice"
+                  >
+                    <el-form-item label="开票时间">
+                      <el-date-picker
+                        v-model="invoiceDate"
+                        type="date"
+                        format="YYYY/MM/DD"
+                        value-format="YYYY-MM-DD"
+                        placeholder="选择日期（选填）"
+                        popper-class="rd-date-popper"
+                        class="date-control"
+                      />
+                    </el-form-item>
+                    <el-form-item label="发票类型">
+                      <el-select v-model="invoiceType" placeholder="请选择（选填）" clearable>
+                        <el-option
+                          v-for="type in CONTRACT_INVOICE_TYPES"
+                          :key="type"
+                          :label="CONTRACT_INVOICE_TYPE_LABELS[type]"
+                          :value="type"
+                        />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="发票号">
+                      <el-input
+                        v-model="invoiceNumber"
+                        placeholder="填写发票号（选填）"
+                        :maxlength="100"
+                        clearable
+                      />
+                    </el-form-item>
+                    <div class="invoice-actions">
+                      <el-button
+                        native-type="submit"
+                        size="small"
+                        type="primary"
+                        :loading="invoiceSaving"
+                        :disabled="invoiceSaving"
+                        >保存发票信息</el-button
+                      >
+                    </div>
+                  </el-form>
+                  <dl v-else class="invoice-details">
+                    <div>
+                      <dt>开票时间</dt>
+                      <dd>{{ displayDate(detail.invoiceDate) }}</dd>
+                    </div>
+                    <div>
+                      <dt>发票类型</dt>
+                      <dd>{{ labelOf(CONTRACT_INVOICE_TYPE_LABELS, detail.invoiceType) }}</dd>
+                    </div>
+                    <div>
+                      <dt>发票号</dt>
+                      <dd>{{ detail.invoiceNumber || '—' }}</dd>
+                    </div>
+                  </dl>
+                </section>
+                <ContractWarrantyForm
+                  v-if="hasShipmentInfo"
+                  v-model:warranty-start="warrantyStart"
+                  v-model:warranty-end="warrantyEnd"
+                  :can-update="canUpdateWarranty"
+                  :saving="warrantySaving"
+                  @save="onUpdateWarranty"
+                />
+              </div>
             </div>
           </section>
 
@@ -1943,25 +2052,69 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-.delivery-warranty-grid {
+.delivery-meta-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(220px, 0.75fr);
 }
 
-.delivery-warranty-grid--single {
-  grid-template-columns: 1fr;
-}
-
 .delivery-pane,
-.warranty-pane {
+.contract-meta-column {
   display: flex;
   min-width: 0;
   flex-direction: column;
 }
 
-.warranty-pane {
+.contract-meta-column {
   border-left: 1px solid var(--rd-line);
   background: #fcfdff;
+}
+
+.invoice-pane {
+  border-bottom: 1px solid var(--rd-line);
+}
+
+.invoice-pane .pane-heading h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.invoice-form,
+.invoice-details {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 10px 14px;
+}
+
+.invoice-form :deep(.el-form-item) {
+  min-width: 0;
+  margin-bottom: 7px;
+}
+
+.invoice-form :deep(.el-form-item__label),
+.invoice-details dt {
+  margin-bottom: 3px;
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.invoice-details {
+  gap: 12px;
+}
+
+.invoice-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--rd-ink);
+  font-size: 13px;
+}
+
+.invoice-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 3px;
 }
 
 .pane-heading {
@@ -2178,11 +2331,11 @@ onUnmounted(() => {
     min-height: 0;
   }
 
-  .delivery-warranty-grid {
+  .delivery-meta-grid {
     grid-template-columns: 1fr;
   }
 
-  .warranty-pane {
+  .contract-meta-column {
     border-top: 1px solid var(--rd-line);
     border-left: 0;
   }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  CONTRACT_INVOICE_TYPES,
   CONTRACT_PARTY_ROLES,
   CONTRACT_STATUSES,
   EDITABLE_CONTRACT_PARTY_ROLES,
@@ -12,6 +13,7 @@ export const contractStatusSchema = z.enum(CONTRACT_STATUSES);
 export const contractPartyRoleSchema = z.enum(CONTRACT_PARTY_ROLES);
 export const warrantyStartRuleSchema = z.enum(WARRANTY_START_RULES);
 export const paymentMethodSchema = z.enum(PAYMENT_METHODS);
+export const contractInvoiceTypeSchema = z.enum(CONTRACT_INVOICE_TYPES);
 
 export const contractPublicSchema = z.object({
   id: z.number().int().positive(),
@@ -20,6 +22,9 @@ export const contractPublicSchema = z.object({
   status: contractStatusSchema,
   signDate: businessDateSchema.nullable(),
   effectiveDate: businessDateSchema.nullable(),
+  invoiceDate: businessDateSchema.nullable(),
+  invoiceType: contractInvoiceTypeSchema.nullable(),
+  invoiceNumber: z.string().nullable(),
   amountCents: nonNegativeCentsSchema,
   actualAmountCents: nonNegativeCentsSchema,
   ownerAccountId: z.number().int().positive(),
@@ -80,6 +85,9 @@ export type CreateContractRequest = z.infer<typeof createContractRequestSchema>;
 
 const patchFields = {
   title: z.string().min(1).max(200),
+  invoiceDate: businessDateSchema.nullable(),
+  invoiceType: contractInvoiceTypeSchema.nullable(),
+  invoiceNumber: z.string().trim().max(100).nullable(),
   ownerAccountId: z.number().int().positive(),
   paymentTerms: z.string().max(2000).nullable(),
   deliveryRequirement: z.string().max(2000).nullable(),
