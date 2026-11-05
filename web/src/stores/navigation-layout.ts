@@ -19,6 +19,10 @@ export interface NavGroupConfig {
 
 export const ALL_NAV_ITEMS: NavItemDef[] = [
   {
+    key: 'acquisition', title: '公开信息获客', route: '/acquisition', icon: 'Search',
+    canView: (auth) => auth.canView('opportunity') || auth.canView('research'),
+  },
+  {
     key: 'customer-map',
     title: '客户地图',
     route: '/customer-map',
@@ -169,7 +173,7 @@ export const DEFAULT_NAV_GROUPS: NavGroupConfig[] = [
     id: 'group-customer',
     title: '客户与商机',
     isCollapsible: false,
-    children: ['customer-map', 'contacts', 'opportunities'],
+    children: ['customer-map', 'contacts', 'opportunities', 'acquisition'],
   },
   {
     id: 'group-trade',

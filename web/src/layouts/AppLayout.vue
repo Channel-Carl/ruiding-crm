@@ -202,6 +202,7 @@ function toggleCollapse() {
 }
 
 const PAGE_TITLES: Array<readonly [string, string]> = [
+  ['/acquisition', '公开信息获客'],
   ['/customer-map', '客户地图'],
   ['/contacts', '联系人'],
   ['/opportunities', '销售机会'],

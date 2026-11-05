@@ -1782,3 +1782,20 @@ CREATE INDEX idx_cost_confirm_event_target ON cost_confirmation_event(target_typ
 - JSON允许范围相应新增此严格白名单诊断字段，最多15条；默认90天清空，仅反馈正文/答复保留，清理不推进业务版本。以0038 SQL及共享校验为精确约束依据。
 - 新增及处理与审计原子提交；审计不保存正文、答复或轨迹。普通账号只读本人，管理员读/处理全部。已有账号删除是停用并保留身份的逻辑删除，无需新增物理删除路径；FK继续保护历史。
 - 应用回退保留两张表，不删除数据、不重写已应用迁移。
+
+
+## 2026-11-04 增补：公开信息获客研究候选
+
+依据用户本轮明确要求完整接入每日公开研究、保存运行/项目包轮次/证据/来源/变化历史，本次增加独立研究域。物理定义见 `migrations/0041_public_acquisition.sql`，Drizzle见 `api/src/db/schema/acquisition.ts`，共享快照校验见 `shared/src/schemas/acquisition.ts`。新增 acquisition_run / acquisition_trace / acquisition_candidate / acquisition_observation / acquisition_group / acquisition_source 六表；不改正式客户、商机、合同及其状态机。研究快照与工具轨迹采用该域专用的经校验JSON列，这是本次明确需求的局部扩展，不改变其他领域JSON限制。
+
+run.request_id唯一且active可空唯一，防重复触发与并行写；candidate.identity_key唯一、project_key用于项目计数、row_version乐观锁；observation按run/candidate/group唯一并追加保留。前后轮关系在经校验快照保存，必须有原文关系证据；不做相似机构强并。每日开关复用system_setting，写入与审计原子执行。运行/轨迹/候选字段、空值、枚举、索引及验收范围详见 `docs/implementation/2026-11-04-public-acquisition.md`。本轮仅本地与测试库已迁移，未应用Preview/生产。
+
+同日后续用户决定本机研究后上传：继续使用上述六表，不新增/删除表、不改外键、冻结字段/枚举或0041迁移。上传属于origin=manual，active保持NULL；run保存本机研究时间、方法与模型，real_validated固定0。trace保存重编编号后的本机记录、review_report及upload_manifest（内容SHA256和服务器上传时间）。上传审计、run、trace、候选、观察及来源状态在同一受守卫D1 batch内提交；显式分配run/trace ID前检查两表最大ID未变，候选原版本守卫继续生效。原每日开关值及历史云端记录保留但不再读取或执行。0041已应用Preview的历史回执见原交付文档，本次无新迁移。
+
+### 2026-11-04 同日用户采用方案A：后续获客字段统一补齐
+
+用户明确只完善后续搜索、上传与展示，不补查、改写或重传既有结果。候选JSON可选增加region（目标客户/项目地省市）、contacts（公开工作联系信息及机构角色）、suppliers（中标/供货/渠道方及范围、成交总额/设备单价）、keySpecs（原文核心参数短摘），均附evidenceIds，复用原文、独立读取、编号映射及追加历史，后续缺失不清除已核内容；预算/阶段/发布日期继续使用facts。复用现有payload_json，不新增表、migration、状态机或权限。同步当前资源说明、代码生成JSON Schema、下载能力包、唯一共享skill及内置/本地模板；冻结v2.4原方法不改。列表按阶段与事项、客户与地区、项目、产品与指标、预算、时效组合，原文链接及新发现/有变化保留，联系及供货信息在详情。旧priority改为可选输入，不采用其分类或新增算法、操作列、跟进状态。说明与验证见docs/implementation/2026-11-04-acquisition-fields-plan-a.md。
+
+### 2026-11-05 增补：候选标签与本机综合定位
+
+继续复用 `acquisition_candidate.payload_json`，不新增表、列、索引或 migration。预算事实可选增加 `amountWan`，仅保存原文金额可直接换算的人民币万元数；截止事实可选增加 `date`（公历 `YYYY-MM-DD`）；候选可选增加 `productFit` 与带 `basis/evidenceIds` 的 `exclusionFlags.import_restricted`。原文 `value`、证据、独立读取和表格核验仍是事实依据，结构化值不得由前端解析文字猜出。候选合并与事实变化比较同时覆盖上述结构化值；缺失时保留已有已核内容。已截标由页面按 `deadline.date` 与当前日期实时判断，不持久化陈旧状态。

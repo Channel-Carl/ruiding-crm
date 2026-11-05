@@ -138,6 +138,10 @@ function toPublicMovement(row: InventoryMovementRow): InventoryMovementPublic {
 export class InventoryService {
   constructor(private readonly db: D1Database) {}
 
+  async productAvailability() {
+    return new InventoryRepository(this.db).productAvailability();
+  }
+
   async listItems(
     query: InventoryItemListQuery,
   ): Promise<{ items: InventoryItemPublic[]; total: number }> {

@@ -1,0 +1,31 @@
+{
+  "version": "v2.4",
+  "packagedAt": "2026-11-04",
+  "files": [
+    {
+      "file": "method.md",
+      "source": "01_执行输入/01_通用获客方法.md",
+      "sha256": "2299bd3e9997d0df2c211b481ae87d6ea6ec1765483e78dd291613ceb5e8cfdb"
+    },
+    {
+      "file": "task.md",
+      "source": "01_执行输入/02_执行任务.md",
+      "sha256": "800b76a5836d1a9e41f78397c239f51042b2294c14b337d61b72c0ccb52a8d87"
+    },
+    {
+      "file": "result-template.md",
+      "source": "01_执行输入/03_结果模板.md",
+      "sha256": "a380b9b46de6a6e5c9e1290f237335e06874892390aba36b0332188ae4e3a6f0"
+    },
+    {
+      "file": "catalog.json",
+      "source": "02_全品类资料/产品目录与用途.json",
+      "sha256": "f91f6403f71c07b1003d80fa26d0000b2387c9ae21368d405c0b46be85a4f771"
+    },
+    {
+      "file": "search-guide.md",
+      "source": "02_全品类资料/全品类搜索资料.md",
+      "sha256": "9b786bfc501ed475efdf552c09dde39b97cdd04ab7bb0affdbbe08ee77ba625d"
+    }
+  ]
+}

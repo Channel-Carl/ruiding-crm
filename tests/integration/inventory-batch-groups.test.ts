@@ -1,7 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { inventoryBatchGroupListResponseSchema } from '@ruiding/shared';
+import { inventoryBatchGroupListResponseSchema, type InventoryProductAvailability } from '@ruiding/shared';
 import worker from '../../api/src/index';
 import { sha256Hex } from '../../api/src/lib/crypto';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
@@ -75,6 +75,96 @@ beforeAll(async () => {
 });
 
 describe('数量批次台账按产品汇总', () => {
+  it('获客库存摘要与台账可售现货一致，不截断205个批次、不泄漏成本，沿用库存查看权限', async () => {
+    const response = await call('', VIEW_TOKEN, 'availability');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    const { data } = (await response.json()) as { data: InventoryProductAvailability[] };
+    const stock = data.find((row) => row.productId === PRODUCT)!;
+    const ledger = await groups(`productId=${PRODUCT}&sellableOnly=true`);
+    expect(stock.availableQuantity).toBe(211);
+    expect(stock.availableQuantity).toBe(ledger.items[0]?.availableQuantity);
+    expect(stock.inventoryMode).toBe('batch');
+    expect(stock.unit).toBe('盒');
+    expect(stock).not.toHaveProperty('inboundCostCents');
+    expect((await call('', '', 'availability')).status).toBe(401);
+    expect((await call('', DENIED_TOKEN, 'availability')).status).toBe(403);
+  });
+
+  it('序列号现货排除有效锁定/已出库/在途/非公司/维修/演示/归档，释放锁定后实时更新', async () => {
+    const productId = PRODUCT + 3;
+    await env.DB.prepare(
+      `INSERT INTO product (id,brand,brand_normalized,model,model_normalized,name,category,inventory_mode,created_at,updated_at)
+      VALUES (?,'FAKE','FAKE','SERIAL-STOCK','SERIAL-STOCK','虚构现货设备','测试','serial',?,?)`,
+    )
+      .bind(productId, NOW, NOW)
+      .run();
+    const states = [
+      ['company', 'company', 'sale', 'qualified', null],
+      ['company', 'company', 'sale', 'qualified', null],
+      ['company', 'customer', 'sale', 'qualified', null],
+      ['company', 'in_transit', 'sale', 'qualified', null],
+      ['supplier', 'company', 'sale', 'qualified', null],
+      ['company', 'company', 'sale', 'repair', null],
+      ['company', 'company', 'demo', 'qualified', null],
+      ['company', 'company', 'sale', 'qualified', NOW],
+    ];
+    await env.DB.batch(
+      states.map(([ownership, custody, use, quality, archived], index) =>
+        env.DB.prepare(
+          `
+      INSERT INTO inventory_item (id,brand,model,serial_no,normalized_serial_no,product_id,ownership,custody_status,intended_use,quality_status,archived_at,inbound_date,created_at,updated_at)
+      VALUES (?,'FAKE','SERIAL-STOCK',?,?, ?,?,?,?,?,?,'2026-10-06',?,?)
+    `,
+        ).bind(
+          99000 + index,
+          `FAKE-STOCK-${index}`,
+          `FAKE-STOCK-${index}`,
+          productId,
+          ownership,
+          custody,
+          use,
+          quality,
+          archived,
+          NOW,
+          NOW,
+        ),
+      ),
+    );
+    await env.DB.prepare(
+      `INSERT INTO contract (id,contract_no,title,amount_cents,owner_account_id,created_by_account_id,created_at,updated_at)
+       VALUES (99000,'RD261199000','虚构库存测试',0,98601,98601,?,?)`,
+    )
+      .bind(NOW, NOW)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO contract_item (id,contract_id,seq_no,product_id,brand_snapshot,model_snapshot,description,quantity,unit_price_cents,amount_cents,created_at,updated_at)
+      VALUES (99000,99000,1,?,'FAKE','SERIAL-STOCK','虚构库存测试',1,0,0,?,?)`,
+    )
+      .bind(productId, NOW, NOW)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO supply_allocation (id,contract_item_id,allocation_source_type,inventory_item_id,allocated_quantity,status,created_at,updated_at)
+      VALUES (99000,99000,'on_hand_item',99001,1,'active',?,?)`,
+    )
+      .bind(NOW, NOW)
+      .run();
+    const stock = async () => {
+      const response = await call('', VIEW_TOKEN, 'availability');
+      const { data } = (await response.json()) as { data: InventoryProductAvailability[] };
+      return data.find((row) => row.productId === productId);
+    };
+    expect((await stock())?.availableQuantity).toBe(1);
+    const response = await call(`productId=${productId}&sellableOnly=true`, VIEW_TOKEN, 'items');
+    expect(((await response.json()) as { data: { total: number } }).data.total).toBe(1);
+    await env.DB.prepare("UPDATE supply_allocation SET status='released' WHERE id=99000").run();
+    expect((await stock())?.availableQuantity).toBe(2);
+    await env.DB.prepare("UPDATE inventory_item SET custody_status='customer' WHERE product_id=?")
+      .bind(productId)
+      .run();
+    expect(await stock()).toBeUndefined();
+  });
+
   it('产品分页返回全部 205 个批次，复用现有批次可用数量和成本，不受批次页上限截断', async () => {
     const result = await groups(`productId=${PRODUCT}&pageSize=1`);
     expect(result.total).toBe(1);

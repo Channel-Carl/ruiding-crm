@@ -60,7 +60,7 @@ const totalBatchValueCents = computed(() => {
 
 const route = useRoute();
 const router = useRouter();
-const activeTab = ref<'serial' | 'batch'>((route.query.tab as 'serial' | 'batch') || 'serial');
+const activeTab = computed(() => route.query.tab === 'batch' ? 'batch' : 'serial');
 
 const page = computed(() => Number(route.query.page) || 1);
 const pageSize = computed(() => Number(route.query.pageSize) || 20);
@@ -68,11 +68,13 @@ const q = computed(() => (route.query.q as string) || '');
 const qualityStatus = computed(() => (route.query.qualityStatus as string) || '');
 const custodyStatus = computed(() => (route.query.custodyStatus as string) || '');
 const sellableOnly = computed(() => route.query.sellableOnly === 'true');
+const productId = computed(() => route.query.productId ? Number(route.query.productId) : undefined);
 
 const serialItems = ref<InventoryItemPublic[]>([]);
 const serialTotal = ref(0);
 const batchGroups = ref<InventoryBatchGroupPublic[]>([]);
 const expandedBatchProducts = ref<number[]>([]);
+const expandedSerialProducts = ref<string[]>([]);
 const batchTotal = ref(0);
 
 const loading = ref(false);
@@ -162,11 +164,13 @@ let loadRequest = 0;
 async function loadData() {
   const request = ++loadRequest;
   expandedBatchProducts.value = [];
+  expandedSerialProducts.value = [];
   loading.value = true;
   errorMessage.value = '';
   try {
     if (activeTab.value === 'serial') {
       const res = await loadAllSerialItems({
+        productId: productId.value,
         q: q.value || undefined,
         qualityStatus: qualityStatus.value
           ? (qualityStatus.value as InventoryItemListQuery['qualityStatus'])
@@ -179,8 +183,12 @@ async function loadData() {
       if (request !== loadRequest) return;
       serialItems.value = res.items;
       serialTotal.value = res.total;
+      if (route.query.expand === 'true' && res.items.some((item) => item.productId === productId.value)) {
+        expandedSerialProducts.value = [String(productId.value)];
+      }
     } else {
       const res = await listInventoryBatchGroups({
+        productId: productId.value,
         page: page.value,
         pageSize: pageSize.value,
         q: q.value || undefined,
@@ -191,6 +199,9 @@ async function loadData() {
       if (request !== loadRequest) return;
       batchGroups.value = res.items;
       batchTotal.value = res.total;
+      if (route.query.expand === 'true' && res.items.some((group) => group.productId === productId.value)) {
+        expandedBatchProducts.value = [productId.value!];
+      }
     }
   } catch (err: any) {
     if (request !== loadRequest) return;
@@ -218,8 +229,11 @@ watch(
 );
 
 function switchTab(tab: string | number) {
-  activeTab.value = tab as 'serial' | 'batch';
-  setQuery({ tab: activeTab.value, page: 1 });
+  setQuery({ tab: String(tab), page: 1 });
+}
+
+function onSerialExpand(_group: SerialItemGroup, expanded: SerialItemGroup[]) {
+  expandedSerialProducts.value = expanded.map((group) => group.key);
 }
 
 
@@ -267,6 +281,9 @@ async function onVerifyBatch(id: number) {
           </el-radio-group>
 
           <div class="inputs">
+            <el-button v-if="productId" @click="setQuery({ productId: undefined, expand: undefined, page: 1 })">
+              取消产品定位
+            </el-button>
             <el-input
               :model-value="q"
               placeholder="搜索序列号 / 批次号 / 品牌 / 型号"
@@ -392,9 +409,11 @@ async function onVerifyBatch(id: number) {
           v-loading="loading"
           :data="serialGroups"
           row-key="key"
+          :expand-row-keys="expandedSerialProducts"
           style="width: 100%"
           empty-text="暂无实物库存设备"
           @scroll="onTableScroll"
+          @expand-change="onSerialExpand"
         >
           <el-table-column type="expand">
             <template #default="{ row }">

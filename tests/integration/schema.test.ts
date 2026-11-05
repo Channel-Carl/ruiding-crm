@@ -30,6 +30,12 @@ interface IndexListRow {
 
 const drizzleTables = {
   account: schema.account,
+  acquisition_run: schema.acquisitionRun,
+  acquisition_trace: schema.acquisitionTrace,
+  acquisition_candidate: schema.acquisitionCandidate,
+  acquisition_observation: schema.acquisitionObservation,
+  acquisition_source: schema.acquisitionSource,
+  acquisition_group: schema.acquisitionGroup,
   account_permission: schema.accountPermission,
   session: schema.session,
   login_attempt: schema.loginAttempt,
@@ -86,6 +92,15 @@ describe('slice 1 schema', () => {
       ...SLICE04_TABLES,
       ...SUPPLY_CHAIN_TABLES,
       ...MAINTENANCE_TABLES,
+      // 0038 and 0041 are additive migrations; keep the exact-table assertion current.
+      'system_feedback',
+      'system_release_read',
+      'acquisition_run',
+      'acquisition_trace',
+      'acquisition_candidate',
+      'acquisition_observation',
+      'acquisition_source',
+      'acquisition_group',
     ];
     expect(rows.results.map((row) => row.name).sort()).toEqual(expected.sort());
   });

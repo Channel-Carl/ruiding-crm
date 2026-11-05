@@ -24,6 +24,12 @@ inventoryRoutes.use('/inventory/*', requireAuth);
 inventoryRoutes.use('/inventory-adjustments', requireAuth);
 inventoryRoutes.use('/inventory-adjustments/*', requireAuth);
 
+inventoryRoutes.get('/inventory/availability', requireModule('inventory', 'view'), async (c) => {
+  const data = await new InventoryService(c.env.DB).productAvailability();
+  c.header('Cache-Control', 'private, no-store');
+  return c.json(success(data, c.get('requestId')));
+});
+
 // --- Items ---
 inventoryRoutes.get('/inventory/items', requireModule('inventory', 'view'), async (c) => {
   const query = parseQuery(inventoryItemListQuerySchema, {

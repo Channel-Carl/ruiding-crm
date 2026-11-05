@@ -176,6 +176,18 @@ export const inventoryItemListQuerySchema = z.object({
 });
 export type InventoryItemListQuery = z.infer<typeof inventoryItemListQuerySchema>;
 
+/** Current sellable stock, grouped by concrete product and ledger track. */
+export type InventoryProductAvailability = {
+  productId: number;
+  brand: string;
+  model: string;
+  productName: string;
+  specification: string;
+  unit: string | null;
+  inventoryMode: 'serial' | 'batch';
+  availableQuantity: number;
+};
+
 export const inventoryBatchListQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().positive().max(200).default(20),

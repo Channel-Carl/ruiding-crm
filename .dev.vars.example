@@ -7,3 +7,6 @@
 # Pepper mixed into login/audit IP hashes. Required for preview/production;
 # local may omit it (falls back to a local-only constant).
 # IP_HASH_PEPPER=
+
+# Public acquisition research runs on your computer. Upload the result JSON through CRM.
+# Model/search/document-reader credentials are not needed by this Worker.

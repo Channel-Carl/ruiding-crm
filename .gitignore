@@ -32,6 +32,9 @@ backup*.sql
 *.sql.gz
 backups/
 *.bak
+00_导出数据/
+01_数据治理*/
+02_经营分析*/
 
 # Tests
 coverage/

@@ -16,6 +16,7 @@ import type {
   InventoryMovementListQuery,
   InventoryOwnership,
   InventoryQualityStatus,
+  InventoryProductAvailability,
   QueryInventoryAdjustmentInput,
   QueryOpeningBalanceInput,
 } from '@ruiding/shared';
@@ -29,9 +30,7 @@ function buildBatchFilter(filters: InventoryBatchListQuery) {
   const params: unknown[] = [];
 
   if (filters.sellableOnly) {
-    conditions.push(
-      "b.ownership = 'company' AND b.custody_status = 'company' AND b.intended_use = 'sale' AND b.quality_status = 'qualified' AND (b.on_hand_quantity - b.allocated_quantity) > 0",
-    );
+    conditions.push(SELLABLE_BATCH_SQL);
   }
   if (filters.productId) {
     conditions.push('b.product_id = ?');
@@ -86,6 +85,14 @@ const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
     AND active_allocation.status = 'active'
     AND active_allocation.allocation_source_type = 'on_hand_item'
 )`;
+
+// Shared by the ledger filters and the product availability summary.
+const SELLABLE_ITEM_SQL = `i.ownership = 'company' AND i.custody_status = 'company'
+  AND i.intended_use = 'sale' AND i.quality_status = 'qualified'
+  AND i.archived_at IS NULL AND NOT ${ACTIVE_ITEM_ALLOCATION_SQL}`;
+const SELLABLE_BATCH_SQL = `b.ownership = 'company' AND b.custody_status = 'company'
+  AND b.intended_use = 'sale' AND b.quality_status = 'qualified'
+  AND (b.on_hand_quantity - b.allocated_quantity) > 0`;
 
 const ALLOCATED_CONTRACT_INFO_SQL = `
   (SELECT c.id FROM supply_allocation sa
@@ -246,6 +253,28 @@ export type SerialHistoryRow = {
 export class InventoryRepository {
   constructor(private readonly db: D1Database) {}
 
+  async productAvailability(): Promise<InventoryProductAvailability[]> {
+    const result = await this.db
+      .prepare(
+        `
+      WITH stock AS (
+        SELECT i.product_id, 'serial' AS inventory_mode, COUNT(*) AS available_quantity
+        FROM inventory_item i WHERE ${SELLABLE_ITEM_SQL} GROUP BY i.product_id
+        UNION ALL
+        SELECT b.product_id, 'batch', SUM(b.on_hand_quantity - b.allocated_quantity)
+        FROM inventory_batch b WHERE ${SELLABLE_BATCH_SQL} GROUP BY b.product_id
+      )
+      SELECT p.id AS productId, p.brand, p.model, p.name AS productName,
+        p.specification, p.unit, stock.inventory_mode AS inventoryMode,
+        stock.available_quantity AS availableQuantity
+      FROM stock JOIN product p ON p.id = stock.product_id
+      ORDER BY p.brand, p.model, p.id, stock.inventory_mode
+    `,
+      )
+      .all<InventoryProductAvailability>();
+    return result.results;
+  }
+
   async findItemById(id: number): Promise<InventoryItemRow | null> {
     return this.db
       .prepare(
@@ -306,11 +335,7 @@ export class InventoryRepository {
       conditions.push('i.archived_at IS NULL');
     }
     if (filters.sellableOnly) {
-      conditions.push(
-        `i.ownership = 'company' AND i.custody_status = 'company'
-          AND i.intended_use = 'sale' AND i.quality_status = 'qualified'
-          AND i.archived_at IS NULL AND NOT ${ACTIVE_ITEM_ALLOCATION_SQL}`,
-      );
+      conditions.push(SELLABLE_ITEM_SQL);
     }
     if (filters.productId) {
       conditions.push('i.product_id = ?');

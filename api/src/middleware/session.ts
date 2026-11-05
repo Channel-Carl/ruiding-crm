@@ -4,6 +4,10 @@ import { SESSION_COOKIE_NAME, nowUtc } from '../lib/constants';
 import { sha256Hex } from '../lib/crypto';
 import { AppError } from '../lib/errors';
 import { SessionRepository } from '../db/repositories/account.repository';
+import {
+  ACQUISITION_MCP_PREFIX,
+  acquisitionMcpPathAllowed,
+} from '../modules/acquisition/mcp-access';
 
 const LAST_SEEN_WRITE_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -39,11 +43,20 @@ export const sessionGuard = createMiddleware<AppBindings>(async (c, next) => {
     return;
   }
 
-  const token = cookieToken(c.req.header('Cookie'));
+  const authorization = c.req.header('Authorization');
+  const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
+  const token = bearer ?? cookieToken(c.req.header('Cookie'));
   if (!token) {
     await next();
     return;
   }
+  if (bearer && !bearer.startsWith(ACQUISITION_MCP_PREFIX))
+    throw new AppError('UNAUTHENTICATED', '此接口不接受该访问凭据');
+  if (
+    token.startsWith(ACQUISITION_MCP_PREFIX) &&
+    !acquisitionMcpPathAllowed(c.req.method, c.req.path)
+  )
+    throw new AppError('FORBIDDEN', '本机MCP凭据仅可上传获客结果、查询回执和读取研究资料');
 
   const now = nowUtc();
   const tokenHash = await sha256Hex(token);
@@ -111,7 +124,8 @@ export async function hasModulePermission(
 ): Promise<boolean> {
   if (!account) return false;
   if (account.isAdmin === 1) return true;
-  const row = await db.prepare(
+  const row = await db
+    .prepare(
       `SELECT can_view, can_edit, can_archive FROM account_permission
        WHERE account_id = ? AND module = ?`,
     )
@@ -138,11 +152,7 @@ export function requireModule(moduleName: string, level: 'view' | 'edit' | 'arch
   });
 }
 
-export type ContractFieldPermission =
-  | 'amount'
-  | 'actualAmount'
-  | 'buyer'
-  | 'paymentStatus';
+export type ContractFieldPermission = 'amount' | 'actualAmount' | 'buyer' | 'paymentStatus';
 
 export type ContractFieldAccess = Record<ContractFieldPermission, boolean>;
 
@@ -178,8 +188,7 @@ export async function loadContractFieldAccess(
     amount: row?.can_view_contract_amount === 1,
     actualAmount: row?.can_view_actual_contract_amount === 1,
     buyer: row?.can_view_contract_buyer === 1,
-    paymentStatus:
-      row?.can_view_payment_status === 1 || row?.can_view_payment_module === 1,
+    paymentStatus: row?.can_view_payment_status === 1 || row?.can_view_payment_module === 1,
   };
 }
 

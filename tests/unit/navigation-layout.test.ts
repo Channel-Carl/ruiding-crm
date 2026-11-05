@@ -32,15 +32,15 @@ describe('navigation-layout store', () => {
     globalThis.localStorage.clear();
   });
 
-  it('default layout covers all 20 registered sub-modules without duplicates', () => {
+  it('default layout covers all 21 registered sub-modules without duplicates', () => {
     const allRegisteredKeys = ALL_NAV_ITEMS.map((item) => item.key);
-    expect(allRegisteredKeys.length).toBe(20);
+    expect(allRegisteredKeys.length).toBe(21);
 
     const keysInDefaultGroups = DEFAULT_NAV_GROUPS.flatMap((g) => g.children);
-    expect(keysInDefaultGroups.length).toBe(20);
+    expect(keysInDefaultGroups.length).toBe(21);
 
     const uniqueKeys = new Set(keysInDefaultGroups);
-    expect(uniqueKeys.size).toBe(20);
+    expect(uniqueKeys.size).toBe(21);
 
     for (const key of allRegisteredKeys) {
       expect(uniqueKeys.has(key)).toBe(true);
@@ -133,13 +133,13 @@ describe('navigation-layout store', () => {
 
     // All registered items must still be present across groups (missing ones recovered)
     const totalItems = store.groups.flatMap((g) => g.children);
-    expect(totalItems.length).toBe(20);
+    expect(totalItems.length).toBe(21);
     const set = new Set(totalItems);
-    expect(set.size).toBe(20);
+    expect(set.size).toBe(21);
   });
 
   it('adds independent entries to a saved layout without resetting user customization', () => {
-    const newKeys = ['opening-balances', 'inventory-movements', 'topics'];
+    const newKeys = ['opening-balances', 'inventory-movements', 'topics', 'acquisition'];
     const savedGroups = DEFAULT_NAV_GROUPS.map((group) => ({
       ...group,
       children: group.children.filter((key) => !newKeys.includes(key)),
@@ -155,10 +155,14 @@ describe('navigation-layout store', () => {
     expect(supplyGroup.title).toBe('我的库存采购');
     expect(supplyGroup.children).toContain('opening-balances');
     expect(supplyGroup.children).toContain('inventory-movements');
+    expect(
+      store.groups.find((group) => group.id === 'group-customer')?.children ??
+        store.groups.flatMap((group) => group.children),
+    ).toContain('acquisition');
     expect(store.groups.find((group) => group.id === 'group-product')!.children).toEqual([
       'products',
       'topics',
     ]);
-    expect(new Set(store.groups.flatMap((group) => group.children)).size).toBe(20);
+    expect(new Set(store.groups.flatMap((group) => group.children)).size).toBe(21);
   });
 });

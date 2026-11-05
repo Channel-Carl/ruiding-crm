@@ -11,7 +11,11 @@ import type {
   InventoryMovementListQuery,
   InventoryMovementPublic,
   OpeningBalanceListResponse,
+  InventoryProductAvailability,
 } from '@ruiding/shared';
+
+export const inventoryProductAvailability = () =>
+  apiRequest<InventoryProductAvailability[]>('/api/v1/inventory/availability');
 
 export async function listInventoryItems(
   query: InventoryItemListQuery,

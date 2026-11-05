@@ -61,3 +61,4 @@ export * from './schemas/list-column-settings';
 export * from './schemas/release-notes';
 export * from './schemas/feedback';
 export * from './build-info';
+export * from './schemas/acquisition';

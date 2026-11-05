@@ -46,3 +46,4 @@ export {
   deliveryReversal,
 } from './delivery';
 export { inventoryAdjustment, inventoryOpeningBalance } from './returns-adjustments';
+export * from './acquisition';

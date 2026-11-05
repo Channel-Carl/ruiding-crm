@@ -115,6 +115,12 @@ export const router = createRouter({
           component: () => import('../modules/research/ResearchRedirectPage.vue'),
         },
         {
+          path: 'acquisition',
+          name: 'acquisition',
+          component: () => import('../modules/acquisition/AcquisitionPage.vue'),
+          meta: { module: ['opportunity', 'research'] },
+        },
+        {
           path: 'opportunities',
           name: 'opportunities',
           component: () => import('../modules/opportunity/OpportunitiesPage.vue'),

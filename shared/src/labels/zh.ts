@@ -253,6 +253,7 @@ export const CHARGE_TYPE_LABELS: Record<string, string> = {
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
+  acquisition_run: '公开信息获客',
   data_export: '数据导出',
   organization_unit: '机构',
   contact: '联系人',
@@ -360,6 +361,11 @@ const AUDIT_ACTION_VERB_LABELS: Record<string, string> = {
 
 export function auditActionLabel(action: string): string {
   const mapped = {
+    'acquisition.start': '启动公开信息搜索',
+    'acquisition.finish': '记录获客研究结果',
+    'acquisition.observe': '保存候选与变化',
+    'acquisition.upload': '上传本机获客研究结果',
+    'acquisition.schedule': '调整每日获客运行',
     'organization.alias_add': '添加机构别名',
     'organization.alias_remove': '移除机构别名',
     'contact.affiliation_add': '添加任职',

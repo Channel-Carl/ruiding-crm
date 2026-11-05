@@ -586,4 +586,23 @@ export const RELEASE_NOTES = releaseManifestSchema.parse([
       },
     ],
   },
+  {
+    releaseId: '2026-11-04.1',
+    releasedAt: '2026-11-04T02:09:12.817Z',
+    items: [
+      {
+        id: 'public-acquisition-research',
+        category: 'feature',
+        title: '新增公开信息获客研究',
+        content:
+          '客户与商机中新增“公开信息获客”，可查看33组产品用途覆盖、待核实候选、来源证据、未知项、下一步和同一项目的变化历史。当前研究服务尚未配置，暂不能执行搜索；配置并完成两轮真实验证后，才可启用每日运行。',
+        access: {
+          requiredModules: [],
+          requiredAnyModules: ['opportunity', 'research'],
+          requiresAdmin: false,
+          requiredContractFields: [],
+        },
+      },
+    ],
+  },
 ]);

@@ -3,6 +3,7 @@ packages:
   - backup-worker
   - web
   - shared
+  - services/acquisition-mcp
 
 onlyBuiltDependencies:
   - esbuild
