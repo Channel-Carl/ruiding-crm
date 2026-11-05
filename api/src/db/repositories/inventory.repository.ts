@@ -79,7 +79,7 @@ const BATCH_LIST_SELECT_SQL = `
   JOIN product p ON p.id = b.product_id
   LEFT JOIN supplier s ON s.id = b.supplier_id`;
 
-const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
+export const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
   SELECT 1 FROM supply_allocation active_allocation
   WHERE active_allocation.inventory_item_id = i.id
     AND active_allocation.status = 'active'
@@ -87,11 +87,13 @@ const ACTIVE_ITEM_ALLOCATION_SQL = `EXISTS (
 )`;
 
 // Shared by the ledger filters and the product availability summary.
-const SELLABLE_ITEM_SQL = `i.ownership = 'company' AND i.custody_status = 'company'
+export const SELLABLE_ITEM_BASE_SQL = `i.ownership = 'company' AND i.custody_status = 'company'
   AND i.intended_use = 'sale' AND i.quality_status = 'qualified'
-  AND i.archived_at IS NULL AND NOT ${ACTIVE_ITEM_ALLOCATION_SQL}`;
-const SELLABLE_BATCH_SQL = `b.ownership = 'company' AND b.custody_status = 'company'
-  AND b.intended_use = 'sale' AND b.quality_status = 'qualified'
+  AND i.archived_at IS NULL`;
+export const SELLABLE_ITEM_SQL = `${SELLABLE_ITEM_BASE_SQL} AND NOT ${ACTIVE_ITEM_ALLOCATION_SQL}`;
+export const SELLABLE_BATCH_BASE_SQL = `b.ownership = 'company' AND b.custody_status = 'company'
+  AND b.intended_use = 'sale' AND b.quality_status = 'qualified'`;
+export const SELLABLE_BATCH_SQL = `${SELLABLE_BATCH_BASE_SQL}
   AND (b.on_hand_quantity - b.allocated_quantity) > 0`;
 
 const ALLOCATED_CONTRACT_INFO_SQL = `

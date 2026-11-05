@@ -128,6 +128,13 @@ export const ALL_NAV_ITEMS: NavItemDef[] = [
     canView: (auth) => auth.canView('inventory'),
   },
   {
+    key: 'inventory-aging',
+    title: '库存积压分析',
+    route: '/inventory-aging',
+    icon: 'DataAnalysis',
+    canView: (auth) => auth.canView('inventory'),
+  },
+  {
     key: 'opening-balances',
     title: '期初建账',
     route: '/inventory/opening-balances',
@@ -201,6 +208,7 @@ export const DEFAULT_NAV_GROUPS: NavGroupConfig[] = [
       'suppliers',
       'purchase-orders',
       'inventory',
+      'inventory-aging',
       'opening-balances',
       'inventory-movements',
       'deliveries',

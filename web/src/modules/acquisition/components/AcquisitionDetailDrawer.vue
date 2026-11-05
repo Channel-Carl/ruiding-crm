@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { CaretTop, CaretBottom, ArrowUp, ArrowDown, TopRight } from '@element-plus/icons-vue';
 import type { AcquisitionCandidate, AcquisitionRecord } from '@ruiding/shared';
+import { formatBudgetAmount } from '../utils/budget';
 import type { acquisitionDetail } from '../../../api/acquisition';
 
 type DetailData = Awaited<ReturnType<typeof acquisitionDetail>>;
@@ -81,13 +82,44 @@ const changeKindInfo = (kind: string) => changeKindNames[kind] ?? { label: kind,
 const fact = (candidate: AcquisitionCandidate | undefined, field: string) =>
   candidate?.facts.find((f) => f.field === field)?.value;
 
-const stageLabel = (candidate: AcquisitionCandidate | undefined) =>
-  candidate ? (stageNames[fact(candidate, 'stage') ?? ''] ?? '待定') : '-';
+const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 'intention' | 'early' | 'alert' | 'muted' }> = {
+  open: { label: '招标中', theme: 'open' },
+  result: { label: '中标/成交结果', theme: 'result' },
+  contract: { label: '合同公告', theme: 'result' },
+  intention: { label: '采购意向', theme: 'intention' },
+  early: { label: '早期立项', theme: 'early' },
+  changed: { label: '更正公告', theme: 'intention' },
+  retender: { label: '重新采购', theme: 'open' },
+  terminated: { label: '终止作废', theme: 'alert' },
+  failed: { label: '流标/废标', theme: 'alert' },
+  background: { label: '背景信息', theme: 'muted' },
+};
 
-const regionLabel = (candidate: AcquisitionCandidate | undefined) => {
-  if (!candidate?.region) return '-';
-  const parts = [candidate.region.province, candidate.region.city].filter(Boolean);
-  return parts.length ? parts.join(' · ') : '-';
+const stageMeta = (candidate: AcquisitionCandidate | undefined) => {
+  if (!candidate) return { label: '-', theme: 'muted' as const };
+  const val = fact(candidate, 'stage') || '';
+  return stageThemeMap[val] ?? { label: stageNames[val] || val || '待定', theme: 'muted' as const };
+};
+
+const stageLabel = (candidate: AcquisitionCandidate | undefined) =>
+  stageMeta(candidate).label;
+
+const regionLabel = (candidate: AcquisitionCandidate | undefined): string => {
+  if (!candidate) return '-';
+  if (candidate.region?.province) {
+    const parts = [candidate.region.province, candidate.region.city].filter(Boolean);
+    return parts.length ? parts.join(' · ') : '-';
+  }
+  // 健壮保底：若历史数据未结构化 region，尝试从 judgment 的【搜索线索·地区】解析
+  if (candidate.judgment) {
+    const match = candidate.judgment.match(/【(?:搜索线索[·\-])?地区】\s*([^\s。；，]+)(?:\s+([^\s。；，]+))?/);
+    if (match && match[1]) {
+      const p = match[1];
+      const c = match[2];
+      return c ? `${p} · ${c}` : p;
+    }
+  }
+  return '-';
 };
 
 const when = (v: string | null | undefined) =>
@@ -242,9 +274,10 @@ function getFactDiff(
           <div class="banner-meta-grid">
             <div class="meta-item">
               <span class="meta-label">公告阶段</span>
-              <el-tag size="small" effect="plain" type="info" class="meta-value-tag">
-                {{ stageLabel(detail.payload) }}
-              </el-tag>
+              <span class="stage-capsule" :class="`stage-${stageMeta(detail.payload).theme}`">
+                <span class="stage-dot" />
+                <span class="stage-text">{{ stageMeta(detail.payload).label }}</span>
+              </span>
             </div>
             <div class="meta-item">
               <span class="meta-label">所属地区</span>
@@ -253,7 +286,7 @@ function getFactDiff(
             <div class="meta-item">
               <span class="meta-label">预算规模</span>
               <strong class="meta-value budget-highlight">
-                {{ fact(detail.payload, 'budget') || '待核' }}
+                {{ formatBudgetAmount(detail.payload) || '待核' }}
               </strong>
             </div>
             <div class="meta-item">
@@ -286,28 +319,46 @@ function getFactDiff(
         <!-- 第二层：中部核心工作区（主体卡片） -->
         <main class="drawer-body-cards">
           <!-- 卡片 1 · 设备需求与核心参数对比 -->
-          <section class="body-card">
+          <section class="body-card instrument-section">
             <div class="card-title-row">
-              <h3>设备需求与核心参数</h3>
+              <div class="card-title-group">
+                <span class="section-icon">🔬</span>
+                <h3>设备需求与核心参数</h3>
+              </div>
               <span v-if="detail.payload.demands.length" class="card-count-badge">
                 {{ detail.payload.demands.length }} 项需求
               </span>
             </div>
 
-            <!-- 需求清单 -->
-            <ul v-if="detail.payload.demands.length" class="demand-pill-list">
-              <li
+            <!-- 需求清单：专业科研仪器卡片流 -->
+            <div v-if="detail.payload.demands.length" class="instrument-card-list">
+              <article
                 v-for="d in detail.payload.demands"
                 :key="`${d.group}:${d.name}`"
-                class="demand-pill-item"
+                class="instrument-card"
               >
-                <div class="demand-header">
-                  <span class="demand-name">{{ d.name }}</span>
-                  <span class="demand-group-badge">{{ d.group }}</span>
+                <div class="instrument-header">
+                  <div class="instrument-name-wrap">
+                    <span class="instrument-icon">⚗</span>
+                    <strong class="instrument-name">{{ d.name }}</strong>
+                  </div>
+                  <div class="instrument-badge-group">
+                    <span class="instrument-group-pill">{{ d.group }}</span>
+                    <span
+                      v-if="detail.payload.productFit === 'core_match'"
+                      class="fit-badge fit-core"
+                      title="核心主力品匹配"
+                    >
+                      核心匹配
+                    </span>
+                  </div>
                 </div>
-                <p v-if="d.basis" class="demand-basis">依据：{{ d.basis }}</p>
-              </li>
-            </ul>
+                <div v-if="d.basis" class="instrument-basis-box">
+                  <span class="basis-prefix">依据：</span>
+                  <span class="basis-text">{{ d.basis }}</span>
+                </div>
+              </article>
+            </div>
 
             <!-- 核心规格摘要 -->
             <div v-if="detail.payload.keySpecs" class="specs-box">
@@ -316,18 +367,20 @@ function getFactDiff(
               <small class="muted">出处：证据 {{ detail.payload.keySpecs.evidenceIds.join('、') }}</small>
             </div>
 
-            <!-- 结构化事实参数表 -->
-            <div v-if="detail.payload.facts.length" class="facts-kv-wrapper">
-              <div
-                v-for="f in detail.payload.facts"
-                :key="f.field"
-                class="facts-kv-row"
-              >
-                <span class="kv-key">{{ fieldLabel(f.field) }}</span>
-                <span class="kv-val">
-                  {{ f.field === 'stage' ? stageLabel(detail.payload) : f.value }}
-                  <small class="muted">（证据 {{ f.evidenceIds.join('、') }}）</small>
-                </span>
+            <!-- 结构化事实参数表（以微标签条展示） -->
+            <div v-if="detail.payload.facts.length" class="facts-meta-container">
+              <div class="facts-chips-wrapper">
+                <div
+                  v-for="f in detail.payload.facts"
+                  :key="f.field"
+                  class="fact-chip"
+                >
+                  <span class="fact-chip-key">{{ fieldLabel(f.field) }}</span>
+                  <span class="fact-chip-val">
+                    {{ f.field === 'stage' ? stageMeta(detail.payload).label : f.value }}
+                  </span>
+                  <span class="fact-chip-evidence">证据 {{ f.evidenceIds.join('、') }}</span>
+                </div>
               </div>
             </div>
           </section>
@@ -745,49 +798,234 @@ function getFactDiff(
   border: 1px solid var(--rd-line, #e2e8f0);
 }
 
-/* 需求清单 */
-.demand-pill-list {
-  list-style: none;
-  padding: 0;
-  margin: 0 0 12px;
+/* 状态胶囊徽章（Soft Semantic Capsule）- 替代生硬旧框 */
+.stage-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  transition: all 0.2s ease;
+}
+
+.stage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.stage-capsule.stage-open {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+.stage-capsule.stage-open .stage-dot {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+
+.stage-capsule.stage-result {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+.stage-capsule.stage-result .stage-dot {
+  background: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+.stage-capsule.stage-intention {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.stage-capsule.stage-intention .stage-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+}
+
+.stage-capsule.stage-early {
+  background: #faf5ff;
+  color: #6b21a8;
+  border-color: #e9d5ff;
+}
+.stage-capsule.stage-early .stage-dot {
+  background: #a855f7;
+  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.2);
+}
+
+.stage-capsule.stage-alert {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.stage-capsule.stage-alert .stage-dot {
+  background: #ef4444;
+}
+
+.stage-capsule.stage-muted {
+  background: #f8fafc;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+.stage-capsule.stage-muted .stage-dot {
+  background: #94a3b8;
+}
+
+/* 专业科研仪器卡片体系 (Instrument Feature Card) */
+.card-title-group {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
 }
 
-.demand-pill-item {
-  background: var(--rd-paper, #f8fafc);
-  border: 1px solid var(--rd-line, #e2e8f0);
-  border-radius: 6px;
-  padding: 8px 12px;
+.section-icon {
+  font-size: 16px;
 }
 
-.demand-header {
+.instrument-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.instrument-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid var(--rd-accent, #1468dc);
+  border-radius: 8px;
+  padding: 12px 14px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.instrument-card:hover {
+  box-shadow: 0 4px 12px rgba(20, 104, 220, 0.08);
+  border-color: #cbd5e1;
+  border-left-color: var(--rd-accent, #1468dc);
+}
+
+.instrument-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-.demand-name {
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--rd-ink, #132035);
+.instrument-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.demand-group-badge {
-  font-size: 11px;
+.instrument-icon {
   color: var(--rd-accent, #1468dc);
-  background: var(--rd-accent-soft, #eff6ff);
-  padding: 1px 6px;
+  font-size: 14px;
+  opacity: 0.85;
+}
+
+.instrument-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.01em;
+}
+
+.instrument-badge-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.instrument-group-pill {
+  font-size: 11px;
+  font-weight: 500;
+  color: #1e40af;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  white-space: nowrap;
+}
+
+.fit-badge.fit-core {
+  font-size: 10px;
+  font-weight: 600;
+  color: #047857;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 2px 6px;
   border-radius: 4px;
 }
 
-.demand-basis {
+.instrument-basis-box {
+  margin-top: 8px;
+  background: #f8fafc;
+  border-radius: 6px;
+  padding: 8px 10px;
+  border: 1px dashed #e2e8f0;
   font-size: 12px;
-  color: var(--rd-muted, #64748b);
-  margin: 4px 0 0;
-  line-height: 1.4;
+  line-height: 1.5;
+  color: #334155;
+}
+
+.basis-prefix {
+  font-weight: 600;
+  color: #64748b;
+  margin-right: 4px;
+}
+
+.basis-text {
+  color: #1e293b;
+}
+
+/* 事实线索胶囊条 */
+.facts-meta-container {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.facts-chips-wrapper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: #475569;
+}
+
+.fact-chip-key {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.fact-chip-val {
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.fact-chip-evidence {
+  color: #94a3b8;
+  font-size: 10px;
+  border-left: 1px solid #e2e8f0;
+  padding-left: 4px;
+  margin-left: 2px;
 }
 
 .specs-box {
@@ -818,31 +1056,7 @@ function getFactDiff(
   text-wrap: pretty;
 }
 
-.facts-kv-wrapper {
-  margin-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border-top: 1px dashed var(--rd-line, #e2e8f0);
-  padding-top: 10px;
-}
 
-.facts-kv-row {
-  display: flex;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.kv-key {
-  width: 90px;
-  flex-shrink: 0;
-  color: var(--rd-muted, #64748b);
-}
-
-.kv-val {
-  color: var(--rd-ink, #132035);
-  flex-grow: 1;
-}
 
 /* 联系人格栅 */
 .contact-grid {

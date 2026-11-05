@@ -241,6 +241,12 @@ export const router = createRouter({
           meta: { module: 'inventory' },
         },
         {
+          path: 'inventory-aging',
+          name: 'inventory-aging',
+          component: () => import('../modules/inventory/InventoryAgingPage.vue'),
+          meta: { module: 'inventory' },
+        },
+        {
           path: 'inventory/items/:id',
           name: 'inventory-item-detail',
           component: () => import('../modules/inventory/InventoryItemDetailPage.vue'),

@@ -26,6 +26,7 @@ import { useAuthStore } from '../../stores/auth';
 import { inventoryProductAvailability } from '../../api/inventory';
 import { inventoryProductLocation, matchesInventoryProduct } from './utils/inventory';
 import { isUtc8Today } from './utils/day';
+import { formatBudgetAmount } from './utils/budget';
 import { downloadExportFile } from '../../lib/data-export-workbook';
 import AcquisitionConfigDialog from './components/AcquisitionConfigDialog.vue';
 import AcquisitionDetailDrawer from './components/AcquisitionDetailDrawer.vue';
@@ -211,6 +212,96 @@ const stageNames: Record<string, string> = {
   background: '背景信息',
 };
 
+const fact = (c: AcquisitionCandidate, field: string) =>
+  c.facts.find((f) => f.field === field)?.value;
+
+const isSnippetFact = (c: AcquisitionCandidate, field: string) => {
+  const f = c.facts.find((item) => item.field === field);
+  if (!f) return false;
+  return !f.evidenceIds.some((id) => {
+    const ev = c.evidence.find((e) => e.id === id);
+    return ev && ['original', 'attachment'].includes(ev.kind);
+  });
+};
+
+const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 'intention' | 'early' | 'alert' | 'muted' }> = {
+  open: { label: '招标中', theme: 'open' },
+  result: { label: '中标/成交结果', theme: 'result' },
+  contract: { label: '合同公告', theme: 'result' },
+  intention: { label: '采购意向', theme: 'intention' },
+  early: { label: '早期立项', theme: 'early' },
+  changed: { label: '更正公告', theme: 'intention' },
+  retender: { label: '重新采购', theme: 'open' },
+  terminated: { label: '终止作废', theme: 'alert' },
+  failed: { label: '流标/废标', theme: 'alert' },
+  background: { label: '背景信息', theme: 'muted' },
+};
+
+const stageMeta = (c: AcquisitionCandidate) => {
+  const val = fact(c, 'stage') || '';
+  return stageThemeMap[val] ?? { label: stageNames[val] || val || '待定', theme: 'muted' as const };
+};
+
+const PROVINCE_KEYS = [
+  '北京', '天津', '上海', '重庆',
+  '河北', '山西', '辽宁', '吉林', '黑龙江',
+  '江苏', '浙江', '安徽', '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '海南',
+  '四川', '贵州', '云南', '陕西', '甘肃', '青海', '台湾',
+  '内蒙古', '广西', '西藏', '宁夏', '新疆',
+  '香港', '澳门',
+];
+
+function normalizeProvince(raw: string): string {
+  for (const key of PROVINCE_KEYS) {
+    if (raw.includes(key)) {
+      if (['北京', '天津', '上海', '重庆'].includes(key)) return `${key}市`;
+      if (['内蒙古', '广西', '西藏', '宁夏', '新疆', '香港', '澳门'].includes(key)) return `${key}自治区`;
+      return `${key}省`;
+    }
+  }
+  return raw;
+}
+
+function resolveCandidateProvince(c: AcquisitionCandidate): string | undefined {
+  if (c.region?.province) {
+    return normalizeProvince(c.region.province);
+  }
+  if (c.judgment) {
+    const match = c.judgment.match(/【(?:搜索线索[·\-])?地区】\s*([^\s。；，]+)/);
+    if (match && match[1]) {
+      return normalizeProvince(match[1]);
+    }
+  }
+  if (c.buyer) {
+    for (const key of PROVINCE_KEYS) {
+      if (c.buyer.includes(key)) {
+        return normalizeProvince(key);
+      }
+    }
+  }
+  return undefined;
+}
+
+const stageLabel = (c: AcquisitionCandidate) => stageMeta(c).label;
+const regionLabel = (c: AcquisitionCandidate): string => {
+  if (c.region?.province) {
+    return `${[c.region.province, c.region.city].filter(Boolean).join(' · ')}${c.region.subject === 'project' ? '（项目地）' : ''}`;
+  }
+  const prov = resolveCandidateProvince(c);
+  if (prov) {
+    if (c.judgment) {
+      const match = c.judgment.match(/【(?:搜索线索[·\-])?地区】\s*([^\s。；，]+)(?:\s+([^\s。；，]+))?/);
+      if (match && match[2] && match[2] !== prov && !prov.includes(match[2])) {
+        return `${prov} · ${match[2]}`;
+      }
+    }
+    return prov;
+  }
+  return '-';
+};
+
+const provinceSearch = ref('');
+
 const stageOptions = computed(() => {
   const presentStages = new Set(classifiedItems.value.map((item) => item.classification.stage));
   return Object.entries(stageNames)
@@ -218,13 +309,19 @@ const stageOptions = computed(() => {
     .map(([key, name]) => ({ id: key, name }));
 });
 
-const provinceOptions = computed(() => {
+const allProvinceOptions = computed(() => {
   const provinces = new Set<string>();
   for (const item of classifiedItems.value) {
-    const p = item.payload.region?.province;
+    const p = resolveCandidateProvince(item.payload);
     if (p) provinces.add(p);
   }
   return Array.from(provinces).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+});
+
+const displayedProvinceOptions = computed(() => {
+  const q = provinceSearch.value.trim().toLowerCase();
+  if (!q) return allProvinceOptions.value;
+  return allProvinceOptions.value.filter((prov) => prov.toLowerCase().includes(q));
 });
 
 const amountTierOptions = computed(() => [
@@ -337,8 +434,11 @@ const filteredAndSortedItems = computed(() => {
   }
   if (colFilters.value.province.length > 0) {
     result = result.filter((item) => {
-      const p = item.payload.region?.province;
-      return p ? colFilters.value.province.includes(p) : false;
+      const p = resolveCandidateProvince(item.payload);
+      if (!p) return false;
+      return colFilters.value.province.some((selected) => {
+        return p === selected || p.includes(selected) || selected.includes(p);
+      });
     });
   }
   if (colFilters.value.coreOnly) {
@@ -456,23 +556,7 @@ const supplierRoles: Record<string, string> = {
   channel: '渠道',
 };
 
-const fact = (c: AcquisitionCandidate, field: string) =>
-  c.facts.find((f) => f.field === field)?.value;
 
-const isSnippetFact = (c: AcquisitionCandidate, field: string) => {
-  const f = c.facts.find((item) => item.field === field);
-  if (!f) return false;
-  return !f.evidenceIds.some((id) => {
-    const ev = c.evidence.find((e) => e.id === id);
-    return ev && ['original', 'attachment'].includes(ev.kind);
-  });
-};
-
-const stageLabel = (c: AcquisitionCandidate) => stageNames[fact(c, 'stage') ?? ''] ?? '待定';
-const regionLabel = (c: AcquisitionCandidate) =>
-  c.region
-    ? `${[c.region.province, c.region.city].filter(Boolean).join(' · ')}${c.region.subject === 'project' ? '（项目地）' : ''}`
-    : '-';
 
 function contactBrief(c: AcquisitionCandidate) {
   const contact = c.contacts?.[0];
@@ -938,9 +1022,10 @@ watch(
           <template #default="{ row }">
             <div class="composite-cell-col1">
               <div class="row-stage">
-                <el-tag size="small" effect="plain" type="info" class="stage-tag-pill">
-                  {{ stageLabel(row.payload) }}
-                </el-tag>
+                <span class="stage-capsule mini" :class="`stage-${stageMeta(row.payload).theme}`">
+                  <span class="stage-dot" />
+                  <span class="stage-text">{{ stageMeta(row.payload).label }}</span>
+                </span>
               </div>
               <el-tooltip
                 :content="`建议动作：${row.classification.position.suggestedAction}`"
@@ -961,7 +1046,7 @@ watch(
             <div class="excel-header-cell">
               <span class="header-title">采购单位与项目</span>
               <div class="header-tools">
-                <el-popover trigger="click" width="200" placement="bottom-start">
+                <el-popover trigger="click" width="220" placement="bottom-start">
                   <template #reference>
                     <span
                       class="filter-box"
@@ -974,19 +1059,37 @@ watch(
                   </template>
                   <div class="excel-filter-panel">
                     <div class="panel-head">
-                      <span>筛选省份</span>
-                      <el-button link type="primary" size="small" @click="colFilters.province = []"
+                      <span>地区筛选</span>
+                      <el-button
+                        link
+                        type="primary"
+                        size="small"
+                        @click="colFilters.province = []; provinceSearch = ''"
                         >清空</el-button
                       >
                     </div>
+                    <div class="panel-search-box">
+                      <el-input
+                        v-model="provinceSearch"
+                        placeholder="搜索省份/地区..."
+                        size="small"
+                        clearable
+                        :prefix-icon="Search"
+                        class="panel-filter-search"
+                        @click.stop
+                      />
+                    </div>
                     <el-checkbox-group v-model="colFilters.province" class="panel-options">
                       <el-checkbox
-                        v-for="prov in provinceOptions"
+                        v-for="prov in displayedProvinceOptions"
                         :key="prov"
                         :value="prov"
                         class="panel-option"
                         >{{ prov }}</el-checkbox
                       >
+                      <div v-if="displayedProvinceOptions.length === 0" class="panel-empty-text">
+                        无匹配地区
+                      </div>
                     </el-checkbox-group>
                   </div>
                 </el-popover>
@@ -1029,42 +1132,22 @@ watch(
           </template>
         </el-table-column>
 
-        <!-- 3. 匹配产品与规模 -->
-        <el-table-column min-width="200">
+        <!-- 3. 匹配产品 -->
+        <el-table-column min-width="220">
           <template #header>
             <div class="excel-header-cell">
-              <span class="header-title">匹配产品与规模</span>
+              <span class="header-title">匹配产品</span>
               <div class="header-tools">
-                <span
-                  class="sort-box"
-                  :class="{ active: sortField === 'budget' }"
-                  title="点击按预算金额排序"
-                  @click.stop="toggleSort('budget')"
-                >
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'budget' && sortOrder === 'asc' }"
-                    ><CaretTop
-                  /></el-icon>
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'budget' && sortOrder === 'desc' }"
-                    ><CaretBottom
-                  /></el-icon>
-                </span>
-                <el-popover trigger="click" width="230" placement="bottom-start">
+                <el-popover trigger="click" width="220" placement="bottom-start">
                   <template #reference>
                     <button
                       type="button"
                       class="filter-box"
                       :class="{
-                        'is-filtered':
-                          colFilters.coreOnly ||
-                          colFilters.inStockOnly ||
-                          colFilters.amountTier.length > 0,
+                        'is-filtered': colFilters.coreOnly || colFilters.inStockOnly,
                       }"
-                      aria-label="产品与金额筛选"
-                      title="产品与金额筛选"
+                      aria-label="产品筛选"
+                      title="产品筛选"
                       @click.stop
                     >
                       <el-icon><Filter /></el-icon>
@@ -1095,7 +1178,92 @@ watch(
                         >仅看有未锁定现货</el-checkbox
                       >
                     </div>
-                    <div class="panel-head" style="margin-top: 12px">
+                  </div>
+                </el-popover>
+              </div>
+            </div>
+          </template>
+          <template #default="{ row }">
+            <div class="composite-cell-col3">
+              <div v-if="row.stockMatches.length" class="product-rows">
+                <div
+                  v-for="match in row.stockMatches"
+                  :key="`${match.demand.group}:${match.demand.name}`"
+                  class="product-row-item"
+                >
+                  <span
+                    class="product-tag-capsule"
+                    :title="match.demand.name"
+                  >
+                    <span class="product-capsule-icon">⚗</span>
+                    <span class="product-capsule-name">{{ match.demand.name }}</span>
+                  </span>
+                  <router-link
+                    v-for="product in match.products"
+                    :key="`${product.productId}:${product.inventoryMode}`"
+                    :to="inventoryProductLocation(product)"
+                    class="stock-link-mini"
+                    title="查看库存台账并展开该产品"
+                    @click.stop
+                  >
+                    现货 {{ product.availableQuantity }}{{ product.unit || '件' }}
+                  </router-link>
+                </div>
+              </div>
+              <span v-else class="muted">-</span>
+              <el-tag
+                v-if="row.classification.productFit === 'core_match'"
+                size="small"
+                type="success"
+                effect="light"
+                class="core-tag-badge"
+              >
+                核心主力品
+              </el-tag>
+            </div>
+          </template>
+        </el-table-column>
+
+        <!-- 4. 预算 -->
+        <el-table-column width="130">
+          <template #header>
+            <div class="excel-header-cell">
+              <span class="header-title">预算</span>
+              <div class="header-tools">
+                <span
+                  class="sort-box"
+                  :class="{ active: sortField === 'budget' }"
+                  title="点击按预算金额排序"
+                  @click.stop="toggleSort('budget')"
+                >
+                  <el-icon
+                    class="sort-arrow"
+                    :class="{ 'is-active': sortField === 'budget' && sortOrder === 'asc' }"
+                    ><CaretTop
+                  /></el-icon>
+                  <el-icon
+                    class="sort-arrow"
+                    :class="{ 'is-active': sortField === 'budget' && sortOrder === 'desc' }"
+                    ><CaretBottom
+                  /></el-icon>
+                </span>
+                <el-popover trigger="click" width="230" placement="bottom-start">
+                  <template #reference>
+                    <button
+                      type="button"
+                      class="filter-box"
+                      :class="{
+                        'is-filtered': colFilters.amountTier.length > 0,
+                      }"
+                      aria-label="金额筛选"
+                      title="金额筛选"
+                      @click.stop
+                    >
+                      <el-icon><Filter /></el-icon>
+                    </button>
+                  </template>
+                  <div class="excel-filter-panel">
+                    <div class="panel-head">
                       <span>金额档次</span>
                       <el-button
                         link
@@ -1120,53 +1288,14 @@ watch(
             </div>
           </template>
           <template #default="{ row }">
-            <div class="composite-cell-col3">
-              <div class="product-header-line">
-                <ul v-if="row.payload.demands.length" class="product-list-inline">
-                  <li
-                    v-for="match in row.stockMatches"
-                    :key="`${match.demand.group}:${match.demand.name}`"
-                    class="product-inline-item"
-                  >
-                    <el-tag
-                      size="small"
-                      type="info"
-                      effect="plain"
-                      class="product-tag-pill"
-                      :title="match.demand.name"
-                    >
-                      {{ match.demand.name }}
-                    </el-tag>
-                    <router-link
-                      v-for="product in match.products"
-                      :key="`${product.productId}:${product.inventoryMode}`"
-                      :to="inventoryProductLocation(product)"
-                      class="stock-link-mini"
-                      title="查看库存台账并展开该产品"
-                      @click.stop
-                    >
-                      现货 {{ product.availableQuantity }}{{ product.unit || '件' }}
-                    </router-link>
-                  </li>
-                </ul>
-                <span v-else class="muted">-</span>
-                <el-tag
-                  v-if="row.classification.productFit === 'core_match'"
-                  size="small"
-                  type="success"
-                  effect="light"
-                  class="core-tag-badge"
-                >
-                  核心主力品
-                </el-tag>
-              </div>
-              <div class="budget-scale-line">
-                <template v-if="fact(row.payload, 'budget')">
+            <div class="composite-cell-budget">
+              <template v-if="formatBudgetAmount(row.payload)">
+                <div class="budget-value-row">
                   <strong
                     class="budget-value"
                     :class="{ 'is-large': row.classification.amountTier === 'large' }"
                   >
-                    预算 {{ fact(row.payload, 'budget') }}
+                    {{ formatBudgetAmount(row.payload) }}
                   </strong>
                   <el-tag
                     v-if="isSnippetFact(row.payload, 'budget')"
@@ -1178,9 +1307,9 @@ watch(
                   >
                     摘要
                   </el-tag>
-                </template>
-                <span v-else class="muted-budget">预算待核</span>
-              </div>
+                </div>
+              </template>
+              <span v-else class="muted-budget">待核</span>
             </div>
           </template>
         </el-table-column>
@@ -1730,6 +1859,20 @@ watch(
   font-size: 12px;
   font-weight: 600;
 }
+.panel-search-box {
+  margin-top: 8px;
+  margin-bottom: 2px;
+}
+.panel-filter-search :deep(.el-input__wrapper) {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.panel-empty-text {
+  font-size: 12px;
+  color: var(--rd-muted, #94a3b8);
+  text-align: center;
+  padding: 12px 0;
+}
 .panel-options {
   display: flex;
   flex-direction: column;
@@ -1760,8 +1903,85 @@ watch(
   gap: 6px;
 }
 
-.stage-tag-pill {
+/* 状态胶囊徽章（Soft Semantic Capsule）- 列表视图 */
+.stage-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
   font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.stage-capsule.mini {
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.stage-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.stage-capsule.stage-open {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+.stage-capsule.stage-open .stage-dot {
+  background: #10b981;
+}
+
+.stage-capsule.stage-result {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+.stage-capsule.stage-result .stage-dot {
+  background: #3b82f6;
+}
+
+.stage-capsule.stage-intention {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.stage-capsule.stage-intention .stage-dot {
+  background: #f59e0b;
+}
+
+.stage-capsule.stage-early {
+  background: #faf5ff;
+  color: #6b21a8;
+  border-color: #e9d5ff;
+}
+.stage-capsule.stage-early .stage-dot {
+  background: #a855f7;
+}
+
+.stage-capsule.stage-alert {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.stage-capsule.stage-alert .stage-dot {
+  background: #ef4444;
+}
+
+.stage-capsule.stage-muted {
+  background: #f8fafc;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+.stage-capsule.stage-muted .stage-dot {
+  background: #94a3b8;
 }
 
 .position-soft-pill {
@@ -1941,43 +2161,60 @@ watch(
   text-underline-offset: 2px;
 }
 
-/* Col 3: 匹配产品与规模 */
+/* Col 3: 匹配产品 */
 .composite-cell-col3 {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  min-height: 44px;
+  justify-content: center;
 }
 
-.product-header-line {
+.product-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.product-row-item {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 20px;
   flex-wrap: wrap;
 }
 
-.product-list-inline {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.product-inline-item {
+.product-tag-capsule {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  background: #f1f5f9;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 100%;
+  line-height: 1.4;
+  transition: all 0.15s ease;
 }
 
-.product-tag-pill {
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  max-width: 160px;
-  vertical-align: middle;
-  display: inline-block;
-  line-height: 1.4;
+.product-tag-capsule:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.product-capsule-icon {
+  font-size: 11px;
+  color: #2563eb;
+  opacity: 0.8;
+}
+
+.product-capsule-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .stock-link-mini {
@@ -1986,16 +2223,29 @@ watch(
   text-decoration: underline;
   text-underline-offset: 2px;
   white-space: nowrap;
+  font-weight: 500;
 }
 
 .core-tag-badge {
   font-size: 11px;
+  align-self: flex-start;
+  margin-top: 2px;
 }
 
-.budget-scale-line {
+/* Col 4: 预算 */
+.composite-cell-budget {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 44px;
+  justify-content: center;
+}
+
+.budget-value-row {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .budget-value {
@@ -2003,6 +2253,7 @@ watch(
   font-variant-numeric: tabular-nums;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .budget-value.is-large {
@@ -2013,8 +2264,9 @@ watch(
 
 .evidence-tag-snippet {
   font-size: 11px;
-  transform: scale(0.9);
   padding: 0 4px;
+  height: 18px;
+  line-height: 16px;
 }
 
 .muted-budget {

@@ -5,6 +5,7 @@ import {
   createInventoryAdjustmentSchema,
   createOpeningBalanceSchema,
   inventoryBatchListQuerySchema,
+  inventoryBacklogQuerySchema,
   inventoryItemListQuerySchema,
   inventoryMovementListQuerySchema,
   queryInventoryAdjustmentSchema,
@@ -14,9 +15,15 @@ import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
 import { parseJson } from '../../lib/parse-json';
 import { parseQuery } from '../../lib/parse-query';
-import { requireAdmin, requireAuth, requireModule } from '../../middleware/session';
+import {
+  hasModulePermission,
+  requireAdmin,
+  requireAuth,
+  requireModule,
+} from '../../middleware/session';
 import { loadActor, requestOperationContext } from '../../lib/actor';
 import { InventoryService } from './inventory.service';
+import { InventoryAgingService } from './inventory-aging.service';
 
 export const inventoryRoutes = new Hono<AppBindings>();
 
@@ -29,6 +36,28 @@ inventoryRoutes.get('/inventory/availability', requireModule('inventory', 'view'
   c.header('Cache-Control', 'private, no-store');
   return c.json(success(data, c.get('requestId')));
 });
+
+inventoryRoutes.get('/inventory/backlog', requireModule('inventory', 'view'), async (c) => {
+  const query = parseQuery(inventoryBacklogQuerySchema, {
+    salesWindowMonths: c.req.query('salesWindowMonths'),
+    overdueAllocationDays: c.req.query('overdueAllocationDays'),
+  });
+  const canViewCost = await hasModulePermission(c.env.DB, c.get('account'), 'procurement', 'view');
+  const data = await new InventoryAgingService(c.env.DB).backlog(query, canViewCost);
+  c.header('Cache-Control', 'private, no-store');
+  return c.json(success(data, c.get('requestId')));
+});
+
+inventoryRoutes.get(
+  '/inventory/backlog/targets',
+  requireModule('inventory', 'view'),
+  requireModule('procurement', 'view'),
+  async (c) => {
+    const data = await new InventoryAgingService(c.env.DB).targets();
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(success(data, c.get('requestId')));
+  },
+);
 
 // --- Items ---
 inventoryRoutes.get('/inventory/items', requireModule('inventory', 'view'), async (c) => {

@@ -33,6 +33,7 @@ export * from './schemas/pricing-analysis';
 export * from './schemas/supplier';
 export * from './enums/inventory';
 export * from './schemas/inventory';
+export * from './schemas/inventory-aging';
 export * from './lib/inventory-rules';
 export * from './lib/normalize';
 export * from './lib/service-case-region';

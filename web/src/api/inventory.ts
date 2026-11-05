@@ -12,10 +12,24 @@ import type {
   InventoryMovementPublic,
   OpeningBalanceListResponse,
   InventoryProductAvailability,
+  InventoryBacklogQuery,
+  InventoryBacklogResponse,
+  InventoryBacklogTargetsResponse,
 } from '@ruiding/shared';
 
 export const inventoryProductAvailability = () =>
   apiRequest<InventoryProductAvailability[]>('/api/v1/inventory/availability');
+
+export const getInventoryBacklog = (query: InventoryBacklogQuery) =>
+  apiRequest<InventoryBacklogResponse>(
+    `/api/v1/inventory/backlog${buildQuery({
+      salesWindowMonths: query.salesWindowMonths,
+      overdueAllocationDays: query.overdueAllocationDays,
+    })}`,
+  );
+
+export const getInventoryBacklogTargets = () =>
+  apiRequest<InventoryBacklogTargetsResponse>('/api/v1/inventory/backlog/targets');
 
 export async function listInventoryItems(
   query: InventoryItemListQuery,
@@ -92,6 +106,7 @@ export async function getInventoryBatch(id: number, signal?: AbortSignal): Promi
   return apiRequest(`/api/v1/inventory/batches/${id}`, { signal });
 }
 
+
 export async function verifyBatchBalance(id: number): Promise<{
   batchId: number;
   currentOnHand: number;
@@ -146,4 +161,3 @@ export async function confirmOpeningBalance(
     body: JSON.stringify(payload),
   });
 }
-
