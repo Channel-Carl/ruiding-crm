@@ -72,12 +72,19 @@ const savingDeliveryDate = ref<number | null>(null);
 watch(
   () => props.contract?.items,
   (items, previous) => {
-    const previousDates = new Map((previous ?? []).map((item) => [item.id, item.requiredDeliveryDate ?? '']));
+    const previousDates = new Map(
+      (previous ?? []).map((item) => [item.id, item.requiredDeliveryDate ?? '']),
+    );
     deliveryDates.value = Object.fromEntries(
-      (items ?? []).map((item) => [item.id,
-        deliveryDates.value[item.id] !== undefined && deliveryDates.value[item.id] !== previousDates.get(item.id)
-          ? deliveryDates.value[item.id] : item.requiredDeliveryDate ?? '',
-      ]),
+      (items ?? []).map((item) => {
+        const draft = deliveryDates.value[item.id];
+        return [
+          item.id,
+          draft !== undefined && draft !== previousDates.get(item.id)
+            ? draft
+            : (item.requiredDeliveryDate ?? ''),
+        ];
+      }),
     );
   },
   { immediate: true },

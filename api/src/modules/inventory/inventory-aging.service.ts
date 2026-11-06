@@ -239,7 +239,12 @@ export class InventoryAgingService {
         ),
         futureDeliveryQuantity: safeSum(
           demands
-            .filter((d) => d.overdue === false && d.requiredDeliveryDate !== null && d.requiredDeliveryDate > asOfDate)
+            .filter(
+              (d) =>
+                d.overdue === false &&
+                d.requiredDeliveryDate !== null &&
+                d.requiredDeliveryDate > asOfDate,
+            )
             .map((d) => d.pendingQuantity),
         ),
         issues: [...new Set(issues)],
