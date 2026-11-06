@@ -145,6 +145,15 @@ export const putContractItemsRequestSchema = z.object({
   rowVersion: rowVersionSchema,
 });
 
+/** Date corrections do not reopen signed product/quantity editing. */
+export const updateContractItemDeliveryDateSchema = z
+  .object({
+    requiredDeliveryDate: businessDateSchema.nullable(),
+    reason: z.string().trim().min(1).max(500),
+    rowVersion: rowVersionSchema,
+  })
+  .strict();
+
 /** 已签署合同只补产品关联：不允许改数量、单价或任何快照。 */
 export const linkContractItemProductRequestSchema = z.object({
   productId: z.number().int().positive(),
@@ -253,19 +262,27 @@ export const putContractShipmentsRequestSchema = z.object({
 });
 
 export const receivableCluesSchema = z.object({
-  overdueInstallments: z.array(z.object({
-    seqNo: z.number().int(), name: z.string(), dueDate: businessDateSchema,
-    outstandingCents: nonNegativeCentsSchema, overdueDays: z.number().int().nonnegative(),
-  })),
+  overdueInstallments: z.array(
+    z.object({
+      seqNo: z.number().int(),
+      name: z.string(),
+      dueDate: businessDateSchema,
+      outstandingCents: nonNegativeCentsSchema,
+      overdueDays: z.number().int().nonnegative(),
+    }),
+  ),
   overdueCents: nonNegativeCentsSchema,
   overdueDays: z.number().int().nonnegative(),
   receiptDate: businessDateSchema.nullable(),
   deliveredUnpaidDays: z.number().int().nonnegative(),
-  planOverdue: z.boolean(), deliveredUnpaid: z.boolean(),
+  planOverdue: z.boolean(),
+  deliveredUnpaid: z.boolean(),
 });
 export type ReceivableClues = z.infer<typeof receivableCluesSchema>;
 export const buyerExposureSchema = z.object({
-  buyerId: z.number().int(), buyerName: z.string(), outstandingCents: nonNegativeCentsSchema,
+  buyerId: z.number().int(),
+  buyerName: z.string(),
+  outstandingCents: nonNegativeCentsSchema,
 });
 export type BuyerExposure = z.infer<typeof buyerExposureSchema>;
 

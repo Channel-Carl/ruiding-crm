@@ -174,6 +174,7 @@ export function toPublicItem(row: ContractItemRow) {
     warrantyMonths: row.warranty_months,
     warrantyStartRule: row.warranty_start_rule,
     specifiedWarrantyStartDate: row.specified_warranty_start_date,
+    requiredDeliveryDate: row.required_delivery_date,
     createsCustomerAsset:
       fulfillmentMode(row.inventory_mode, row.creates_customer_asset) === 'serial',
     shippedQuantity,
@@ -430,38 +431,67 @@ export class ContractService {
     });
     const partyNames = input.includeBuyer ? await repo.partyNames(rows.map((row) => row.id)) : null;
     const analysis = new ReceivableAnalysisRepository(this.db);
-    const facts = input.includeClues ? await analysis.facts(rows.map(row => row.id)) : null;
+    const facts = input.includeClues ? await analysis.facts(rows.map((row) => row.id)) : null;
     const today = shanghaiToday(input.nowIso ?? new Date().toISOString());
-    const buyerExposure = input.includeClues && input.includeBuyer ? await analysis.buyerExposure() : [];
+    const buyerExposure =
+      input.includeClues && input.includeBuyer ? await analysis.buyerExposure() : [];
     return {
       items: rows.map((row) => {
-        const outstandingCents = Math.max(0, contractReceivableTargetCents(row) - row.received_cents);
-        const overdueInstallments = (facts?.installments ?? []).filter(i => i.contract_id === row.id).flatMap(i => {
-          const state = deriveStatus({ cancelledAt: i.cancelled_at, dueDate: i.due_date,
-            amountCents: i.amount_cents, receivedCents: i.received, todayShanghai: today });
-          return state.overdueDays > 0 && state.outstandingCents > 0 ? [{
-            seqNo: i.seq_no, name: i.name, dueDate: i.due_date,
-            outstandingCents: state.outstandingCents, overdueDays: state.overdueDays,
-          }] : [];
-        });
-        const receiptDate = facts?.deliveries.find(d => d.contract_id === row.id)?.receipt_date ?? null;
-        const deliveredUnpaidDays = outstandingCents > 0 && receiptDate
-          ? Math.max(0, Math.round((Date.parse(today) - Date.parse(receiptDate)) / 86400000)) : 0;
-        const overdueDays = Math.max(0, ...overdueInstallments.map(i => i.overdueDays));
+        const outstandingCents = Math.max(
+          0,
+          contractReceivableTargetCents(row) - row.received_cents,
+        );
+        const overdueInstallments = (facts?.installments ?? [])
+          .filter((i) => i.contract_id === row.id)
+          .flatMap((i) => {
+            const state = deriveStatus({
+              cancelledAt: i.cancelled_at,
+              dueDate: i.due_date,
+              amountCents: i.amount_cents,
+              receivedCents: i.received,
+              todayShanghai: today,
+            });
+            return state.overdueDays > 0 && state.outstandingCents > 0
+              ? [
+                  {
+                    seqNo: i.seq_no,
+                    name: i.name,
+                    dueDate: i.due_date,
+                    outstandingCents: state.outstandingCents,
+                    overdueDays: state.overdueDays,
+                  },
+                ]
+              : [];
+          });
+        const receiptDate =
+          facts?.deliveries.find((d) => d.contract_id === row.id)?.receipt_date ?? null;
+        const deliveredUnpaidDays =
+          outstandingCents > 0 && receiptDate
+            ? Math.max(0, Math.round((Date.parse(today) - Date.parse(receiptDate)) / 86400000))
+            : 0;
+        const overdueDays = Math.max(0, ...overdueInstallments.map((i) => i.overdueDays));
         return {
-          ...toPublicContract(row), buyerName: partyNames?.buyerNames.get(row.id) ?? null,
-          receivedTotalCents: row.received_cents, outstandingCents,
-          clues: input.includeClues ? {
-            overdueInstallments, overdueDays,
-            overdueCents: overdueInstallments.reduce((sum,i) => sum+i.outstandingCents,0),
-            receiptDate, deliveredUnpaidDays,
-            planOverdue: overdueDays >= (input.planOverdueDays ?? 1),
-            deliveredUnpaid: deliveredUnpaidDays > (input.deliveredUnpaidDays ?? 60),
-          } : null,
+          ...toPublicContract(row),
+          buyerName: partyNames?.buyerNames.get(row.id) ?? null,
+          receivedTotalCents: row.received_cents,
+          outstandingCents,
+          clues: input.includeClues
+            ? {
+                overdueInstallments,
+                overdueDays,
+                overdueCents: overdueInstallments.reduce((sum, i) => sum + i.outstandingCents, 0),
+                receiptDate,
+                deliveredUnpaidDays,
+                planOverdue: overdueDays >= (input.planOverdueDays ?? 1),
+                deliveredUnpaid: deliveredUnpaidDays > (input.deliveredUnpaidDays ?? 60),
+              }
+            : null,
         };
       }),
       buyerExposure,
-      page: input.page, pageSize: input.pageSize, total,
+      page: input.page,
+      pageSize: input.pageSize,
+      total,
     };
   }
 
@@ -747,6 +777,7 @@ export class ContractService {
       entityId: number;
       rowVersion: number;
       operationId?: string;
+      reason?: string;
       requireCondition?: { sql: string; params: unknown[] };
     },
   ) {
@@ -756,6 +787,7 @@ export class ContractService {
       entityType: 'contract',
       entityId: input.entityId,
       metadata: { operationId: input.operationId },
+      reason: input.reason,
       before: contractStoredSnapshot(),
       after: contractStoredSnapshot({
         updatedAt: { sql: '?', params: [input.now] },
@@ -1150,6 +1182,19 @@ export class ContractService {
       );
     }
     const seenSeq = new Set<number>();
+    const normalizedItems: Array<{
+      seqNo: number;
+      productId: number;
+      brandSnapshot: string;
+      modelSnapshot: string;
+      description: string;
+      quantity: number;
+      unitPriceCents: number;
+      amountCents: number;
+      warrantyMonths: number;
+      warrantyStartRule: string;
+      specifiedWarrantyStartDate: string | null;
+    }> = [];
     let itemTotalCents = 0;
     for (const item of input.items) {
       if (seenSeq.has(item.seqNo)) {
@@ -1191,7 +1236,64 @@ export class ContractService {
         });
       }
       await this.assertLinkableProduct(item.productId, `第 ${item.seqNo} 行`);
+      const quantity = item.quantity ?? 1;
+      const unitPriceCents = item.unitPriceCents ?? 0;
+      const warrantyStartRule = item.warrantyStartRule ?? 'installation';
+      normalizedItems.push({
+        seqNo: item.seqNo,
+        productId: item.productId,
+        brandSnapshot: defaultText(item.brandSnapshot, '—'),
+        modelSnapshot: defaultText(item.modelSnapshot, '—'),
+        description: defaultText(item.description, '—'),
+        quantity,
+        unitPriceCents,
+        amountCents: quantity * unitPriceCents,
+        warrantyMonths: item.warrantyMonths ?? 0,
+        warrantyStartRule,
+        specifiedWarrantyStartDate:
+          warrantyStartRule === 'specified' ? item.specifiedWarrantyStartDate! : null,
+      });
     }
+    const previousItems = await this.repo().items(current.id);
+    const previousBySeq = new Map(previousItems.map((item) => [item.seq_no, item]));
+    const unchanged =
+      previousItems.length === normalizedItems.length &&
+      normalizedItems.every((item) => {
+        const previous = previousBySeq.get(item.seqNo);
+        return (
+          previous?.product_id === item.productId &&
+          previous.brand_snapshot === item.brandSnapshot &&
+          previous.model_snapshot === item.modelSnapshot &&
+          previous.description === item.description &&
+          previous.quantity === item.quantity &&
+          previous.unit_price_cents === item.unitPriceCents &&
+          previous.amount_cents === item.amountCents &&
+          previous.warranty_months === item.warrantyMonths &&
+          previous.warranty_start_rule === item.warrantyStartRule &&
+          previous.specified_warranty_start_date === item.specifiedWarrantyStartDate
+        );
+      });
+    if (unchanged) return this.get(input.id);
+
+    const removedItems = previousItems.filter((item) => !seenSeq.has(item.seq_no));
+    for (const item of removedItems) {
+      const referenced = await this.db
+        .prepare(
+          `SELECT
+        EXISTS(SELECT 1 FROM asset WHERE contract_item_id=?) OR
+        EXISTS(SELECT 1 FROM supply_allocation WHERE contract_item_id=?) OR
+        EXISTS(SELECT 1 FROM delivery_item WHERE contract_item_id=?) AS found`,
+        )
+        .bind(item.id, item.id, item.id)
+        .first<{ found: number }>();
+      if (referenced?.found) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          `第 ${item.seq_no} 行已有设备、库存分配或发货历史，不能删除。请保留该行并修改内容。`,
+        );
+      }
+    }
+
     const operationId = crypto.randomUUID();
     const statements: D1PreparedStatement[] = [
       ...releaseStockStatements(
@@ -1206,17 +1308,53 @@ export class ContractService {
         },
         true,
       ),
-      this.childAudit(input, operationId, 'contract_item', 'remove', 'r.contract_id=?', [
-        current.id,
-      ]),
-      this.db.prepare('DELETE FROM contract_item WHERE contract_id=?').bind(current.id),
     ];
-    for (const item of input.items) {
-      const brandSnapshot = defaultText(item.brandSnapshot, '—');
-      const modelSnapshot = defaultText(item.modelSnapshot, '—');
-      const description = defaultText(item.description, '—');
-      const quantity = item.quantity ?? 1;
-      const unitPriceCents = item.unitPriceCents ?? 0;
+    for (const item of removedItems) {
+      statements.push(
+        this.childAudit(input, operationId, 'contract_item', 'remove', 'r.id=?', [item.id]),
+        this.db
+          .prepare('DELETE FROM contract_item WHERE id=? AND contract_id=?')
+          .bind(item.id, current.id),
+      );
+    }
+    for (const item of normalizedItems) {
+      const previous = previousBySeq.get(item.seqNo);
+      if (previous) {
+        const fields = {
+          productId: item.productId,
+          brandSnapshot: item.brandSnapshot,
+          modelSnapshot: item.modelSnapshot,
+          description: item.description,
+          quantity: item.quantity,
+          unitPriceCents: item.unitPriceCents,
+          amountCents: item.amountCents,
+          warrantyMonths: item.warrantyMonths,
+          warrantyStartRule: item.warrantyStartRule,
+          specifiedWarrantyStartDate: item.specifiedWarrantyStartDate,
+          updatedAt: input.now,
+        };
+        statements.push(
+          this.childAudit(
+            input,
+            operationId,
+            'contract_item',
+            'update',
+            'r.id=?',
+            [previous.id],
+            Object.fromEntries(
+              Object.entries(fields).map(([key, value]) => [key, { sql: '?', params: [value] }]),
+            ),
+          ),
+          this.db
+            .prepare(
+              `UPDATE contract_item SET product_id=?, brand_snapshot=?, model_snapshot=?,
+            description=?, quantity=?, unit_price_cents=?, amount_cents=?, warranty_months=?,
+            warranty_start_rule=?, specified_warranty_start_date=?, updated_at=? WHERE id=? AND contract_id=?`,
+            )
+            .bind(...Object.values(fields), previous.id, current.id),
+        );
+        continue;
+      }
       statements.push(
         this.db
           .prepare(
@@ -1229,15 +1367,15 @@ export class ContractService {
             current.id,
             item.seqNo,
             item.productId,
-            brandSnapshot,
-            modelSnapshot,
-            description,
-            quantity,
-            unitPriceCents,
-            quantity * unitPriceCents,
-            item.warrantyMonths ?? 0,
-            item.warrantyStartRule ?? 'installation',
-            item.warrantyStartRule === 'specified' ? item.specifiedWarrantyStartDate! : null,
+            item.brandSnapshot,
+            item.modelSnapshot,
+            item.description,
+            item.quantity,
+            item.unitPriceCents,
+            item.amountCents,
+            item.warrantyMonths,
+            item.warrantyStartRule,
+            item.specifiedWarrantyStartDate,
             input.now,
             input.now,
           ),
@@ -1273,9 +1411,8 @@ export class ContractService {
       },
     });
     statements.unshift(this.db.prepare(audit.sql).bind(...audit.params));
-    const previousItems = await this.repo().items(current.id);
     const targets = [];
-    for (const item of input.items) {
+    for (const item of normalizedItems) {
       const product = await this.db
         .prepare('SELECT inventory_mode FROM product WHERE id=?')
         .bind(item.productId)
@@ -1284,7 +1421,7 @@ export class ContractService {
         targets.push({
           seqNo: item.seqNo,
           productId: item.productId,
-          remainingQuantity: item.quantity ?? 1,
+          remainingQuantity: item.quantity,
           activeLockedQuantity: 0,
         });
     }
@@ -1543,6 +1680,62 @@ export class ContractService {
     ];
     await runGuardedBatch(this.db, statements);
     return this.get(input.id);
+  }
+
+  async updateItemDeliveryDate(
+    input: ServiceBase & {
+      id: number;
+      itemId: number;
+      requiredDeliveryDate: string | null;
+      reason: string;
+      rowVersion: number;
+    },
+  ) {
+    const current = await this.loadMutable(input.id, input.rowVersion);
+    if (!['draft', 'signed', 'performing'].includes(current.status)) {
+      throw new AppError(
+        'CONTRACT_TERMINAL_EDIT_FORBIDDEN',
+        '已完成或已作废的合同不能修改交货日期。',
+      );
+    }
+    const item = (await this.repo().items(current.id)).find((line) => line.id === input.itemId);
+    if (!item) throw new AppError('NOT_FOUND', '该产品明细不属于这份合同。');
+    if (item.required_delivery_date === input.requiredDeliveryDate) return this.get(current.id);
+    const audit = this.guardedContractAudit({
+      ...input,
+      action: 'contract.delivery_date.update',
+      entityId: current.id,
+      requireCondition: {
+        sql: "c.status IN ('draft','signed','performing') AND EXISTS(SELECT 1 FROM contract_item WHERE id=? AND contract_id=c.id AND required_delivery_date IS ?)",
+        params: [item.id, item.required_delivery_date],
+      },
+    });
+    await runGuardedBatch(this.db, [
+      this.db.prepare(audit.sql).bind(...audit.params),
+      this.childAudit(
+        input,
+        audit.operationId,
+        'contract_item',
+        'update',
+        'r.id=? AND r.contract_id=?',
+        [item.id, current.id],
+        {
+          requiredDeliveryDate: { sql: '?', params: [input.requiredDeliveryDate] },
+          updatedAt: { sql: '?', params: [input.now] },
+        },
+      ),
+      this.db
+        .prepare(
+          'UPDATE contract_item SET required_delivery_date=?,updated_at=? WHERE id=? AND contract_id=?',
+        )
+        .bind(input.requiredDeliveryDate, input.now, item.id, current.id),
+      this.db
+        .prepare(
+          'UPDATE contract SET updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=? AND archived_at IS NULL',
+        )
+        .bind(input.now, current.id, input.rowVersion),
+    ]);
+    return this.get(current.id);
   }
 
   /** Deprecated: Replaced by Delivery module */

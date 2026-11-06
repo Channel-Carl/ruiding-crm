@@ -414,6 +414,7 @@ export const AUDIT_FIELD_LABELS: Record<string, string> = {
   sourceId: '来源对象',
   sourceLabel: '来源说明',
   specifiedWarrantyStartDate: '指定质保起算日',
+  requiredDeliveryDate: '约定交货日期',
   startDate: '开始日期',
   subject: '主题',
   targetId: '目标对象',

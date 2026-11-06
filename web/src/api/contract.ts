@@ -37,6 +37,7 @@ export interface ContractDetail extends ContractPublic {
     warrantyMonths: number;
     warrantyStartRule: string;
     specifiedWarrantyStartDate: string | null;
+    requiredDeliveryDate: string | null;
     createsCustomerAsset?: boolean;
     shippedQuantity?: number;
     remainingQuantity?: number;
@@ -136,6 +137,21 @@ export async function putParties(id: number, parties: unknown[], rowVersion: num
   return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/parties`, {
     method: 'PUT',
     body: JSON.stringify({ parties, rowVersion }),
+  });
+}
+
+export function updateContractItemDeliveryDate(
+  id: number,
+  itemId: number,
+  body: {
+    requiredDeliveryDate: string | null;
+    reason: string;
+    rowVersion: number;
+  },
+) {
+  return apiRequest<ContractDetail>(`/api/v1/contracts/${id}/items/${itemId}/delivery-date`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
   });
 }
 

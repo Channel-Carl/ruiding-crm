@@ -1,4 +1,4 @@
-import type { InventoryBacklogFactItem } from '@ruiding/shared';
+import { summarizeInventoryAging, type InventoryBacklogFactItem } from '@ruiding/shared';
 
 export type AgingBand = 'dead' | 'warning' | 'attention' | 'normal';
 export type CostBand = 'high' | 'medium' | 'normal';
@@ -30,7 +30,7 @@ export interface InventoryBacklogConfig {
 }
 
 export interface InventoryBacklogClassification {
-  urgency: UrgencyLevel;
+  urgency: UrgencyLevel | 'unassessed' | 'unavailable';
   urgencyName: string;
   action: string;
   agingBand: AgingBand;
@@ -39,15 +39,19 @@ export interface InventoryBacklogClassification {
   turnoverMonths: number | null;
   agingBandAvailableQuantity: number;
   agingBandAvailableRatio: number;
+  agingBandKnownValueCents: number | null;
+  riskQuantity: number;
+  riskKnownValueCents: number | null;
+  riskUnknownCostQuantity: number;
   tags: string[];
-  deliveryDelayed: boolean;
+  longLocked: boolean;
 }
 
 export const AGING_BAND_LABELS: Record<AgingBand, string> = {
-  dead: '超1年严重积压',
-  warning: '预警呆滞(半年+)',
-  attention: '关注期(90d+)',
-  normal: '正常周转',
+  dead: '严重积压档',
+  warning: '预警档',
+  attention: '关注档',
+  normal: '未到关注库龄',
 };
 
 export const COST_BAND_LABELS: Record<CostBand, string> = {
@@ -57,10 +61,10 @@ export const COST_BAND_LABELS: Record<CostBand, string> = {
 };
 
 export const MOTION_SIGNAL_LABELS: Record<MotionSignal, string> = {
-  zero: '窗口期零动销',
-  slow: '周转缓慢',
-  recent: '近期有出库',
-  pending: '有待履约合同',
+  zero: '窗口内零交付',
+  slow: '按历史交付节奏消化较慢',
+  recent: '近期有交付',
+  pending: '有未占供合同需求',
 };
 
 export const DEFAULT_INVENTORY_BACKLOG_CONFIG: InventoryBacklogConfig = {
@@ -81,18 +85,18 @@ export const DEFAULT_INVENTORY_BACKLOG_CONFIG: InventoryBacklogConfig = {
       matchMode: 'all-dimensions',
       agingBands: ['dead', 'warning'],
       costBands: ['high', 'medium'],
-      motionSignals: ['zero'],
-      inventoryModes: ['serial'],
+      motionSignals: [],
+      inventoryModes: [],
     },
     {
       id: 'P1',
       enabled: true,
       name: 'P1 重点去化',
       action: '纳入获客日常匹配池，遇到相似技术参数需求时优先匹配。',
-      matchMode: 'any-risk',
+      matchMode: 'all-dimensions',
       agingBands: ['dead', 'warning', 'attention'],
       costBands: ['high', 'medium'],
-      motionSignals: ['zero', 'slow'],
+      motionSignals: [],
       inventoryModes: [],
     },
     {
@@ -242,18 +246,18 @@ export function saveInventoryBacklogConfig(
 function matchesRule(
   rule: InventoryBacklogRule,
   item: InventoryBacklogFactItem,
-  agingBand: AgingBand,
+  agingMatch: boolean,
   costBand: CostBand | null,
   motionSignals: MotionSignal[],
 ) {
   if (!rule.enabled || item.availableQuantity <= 0) return false;
+  if (rule.id === 'P0' && item.unallocatedDemandQuantity !== 0) return false;
   if (rule.inventoryModes.length > 0 && !rule.inventoryModes.includes(item.inventoryMode)) {
     return false;
   }
   if (rule.costBands.length > 0 && (!costBand || !rule.costBands.includes(costBand))) {
     return false;
   }
-  const agingMatch = rule.agingBands.includes(agingBand);
   const motionMatch = rule.motionSignals.some((signal) => motionSignals.includes(signal));
   if (rule.matchMode === 'any-risk') {
     const hasRiskCondition = rule.agingBands.length > 0 || rule.motionSignals.length > 0;
@@ -269,76 +273,135 @@ export function classifyInventoryBacklog(
   inputConfig: InventoryBacklogConfig,
 ): InventoryBacklogClassification {
   const config = normalizeInventoryBacklogConfig(inputConfig);
-  const agingBand: AgingBand =
-    item.longestAgingDays >= config.deadAgingDays
+  const bandOf = (days: number): AgingBand =>
+    days >= config.deadAgingDays
       ? 'dead'
-      : item.longestAgingDays >= config.warningAgingDays
+      : days >= config.warningAgingDays
         ? 'warning'
-        : item.longestAgingDays >= config.attentionAgingDays
+        : days >= config.attentionAgingDays
           ? 'attention'
           : 'normal';
-  const knownValue = item.knownAvailableValueCents;
-  const costBand: CostBand | null =
-    knownValue === null
+  const agingBand = bandOf(item.longestAgingDays);
+  const thresholds = {
+    dead: config.deadAgingDays,
+    warning: config.warningAgingDays,
+    attention: config.attentionAgingDays,
+    normal: 0,
+  };
+  const currentBand = summarizeInventoryAging(item.details, thresholds[agingBand]);
+  const observedRisk = summarizeInventoryAging(item.details, config.attentionAgingDays);
+  const valueBand = (value: number | null, missing: number): CostBand | null =>
+    value === null
       ? null
-      : knownValue >= config.highTiedUpWan * 1_000_000
+      : value >= config.highTiedUpWan * 1_000_000
         ? 'high'
-        : knownValue >= config.mediumTiedUpWan * 1_000_000
+        : value >= config.mediumTiedUpWan * 1_000_000
           ? 'medium'
-          : 'normal';
-  const agingBandThreshold =
-    agingBand === 'dead'
-      ? config.deadAgingDays
-      : agingBand === 'warning'
-        ? config.warningAgingDays
-        : agingBand === 'attention'
-          ? config.attentionAgingDays
-          : 0;
-  const agingBandAvailableQuantity = item.details.reduce(
-    (sum, detail) =>
-      sum +
-      (detail.availableQuantity > 0 && detail.agingDays >= agingBandThreshold
-        ? detail.availableQuantity
-        : 0),
-    0,
-  );
-  const agingBandAvailableRatio =
-    item.availableQuantity > 0 ? agingBandAvailableQuantity / item.availableQuantity : 0;
+          : missing > 0
+            ? null
+            : 'normal';
   const turnoverMonths =
     item.recentShippedQuantity > 0
       ? item.availableQuantity / (item.recentShippedQuantity / config.salesWindowMonths)
       : null;
   const motionSignals: MotionSignal[] = [];
-  if (item.activeContractPendingQuantity > 0) motionSignals.push('pending');
-  if (item.recentShippedQuantity === 0 && item.activeContractPendingQuantity === 0) {
-    motionSignals.push('zero');
-  }
-  if (turnoverMonths !== null && turnoverMonths > config.slowTurnoverMonths) {
+  if (item.unallocatedDemandQuantity !== null && item.unallocatedDemandQuantity > 0)
+    motionSignals.push('pending');
+  if (item.recentShippedQuantity === 0) motionSignals.push('zero');
+  if (turnoverMonths !== null && turnoverMonths > config.slowTurnoverMonths)
     motionSignals.push('slow');
-  }
   if (item.recentShippedQuantity > 0) motionSignals.push('recent');
 
-  const matched =
-    config.rules.find(
-      (rule) => rule.id !== 'normal' && matchesRule(rule, item, agingBand, costBand, motionSignals),
-    ) ?? config.rules.find((rule) => rule.id === 'normal')!;
-  const tags = [AGING_BAND_LABELS[agingBand]];
-  if (costBand) tags.push(COST_BAND_LABELS[costBand]);
+  let risk = observedRisk;
+  let matched: InventoryBacklogRule | undefined;
+  if (
+    observedRisk.quantity > 0 &&
+    item.knownAvailableValueCents !== null &&
+    item.issues.length === 0
+  ) {
+    for (const rule of config.rules.filter((rule) => rule.id !== 'normal')) {
+      // Value and age conditions must refer to the same stock records, including non-contiguous selected bands.
+      const selectedAge = summarizeInventoryAging(
+        item.details.filter(
+          (detail) =>
+            detail.agingDays !== null &&
+            detail.agingDays >= config.attentionAgingDays &&
+            (rule.agingBands.length === 0 || rule.agingBands.includes(bandOf(detail.agingDays))),
+        ),
+      );
+      const subset =
+        rule.matchMode === 'any-risk' && selectedAge.quantity === 0 ? observedRisk : selectedAge;
+      if (
+        subset.quantity > 0 &&
+        matchesRule(
+          rule,
+          item,
+          selectedAge.quantity > 0,
+          valueBand(subset.knownValueCents, subset.unknownCostQuantity),
+          motionSignals,
+        )
+      ) {
+        if (rule.id === 'P2' && subset.unknownCostQuantity > 0) continue;
+        matched = rule;
+        risk = subset;
+        break;
+      }
+    }
+  }
+  let urgency: InventoryBacklogClassification['urgency'] = matched?.id ?? 'normal';
+  let urgencyName = matched?.name ?? config.rules.find((rule) => rule.id === 'normal')!.name;
+  let action = matched?.action ?? '未达到关注库龄的库存继续观察；近期交付节奏仅供参考。';
+  if (item.availableQuantity === 0) {
+    urgency = 'unavailable';
+    urgencyName = '无自由待售库存';
+    action = '查看已占用库存的交货日期和锁库情况。';
+  } else if (item.issues.length > 0 || item.unallocatedDemandQuantity === null) {
+    urgency = 'unassessed';
+    urgencyName = '数据待核对';
+    action = item.issues.join('；');
+  } else if (
+    item.knownAvailableValueCents === null ||
+    (!matched && observedRisk.unknownCostQuantity > 0)
+  ) {
+    urgency = 'unassessed';
+    urgencyName = '资金优先级未评估';
+    action = '库龄和数量仍可查看；成本不可见或待补，不能据此认定资金风险较低。';
+  }
+  const costBand =
+    item.knownAvailableValueCents === null
+      ? null
+      : valueBand(risk.knownValueCents, risk.unknownCostQuantity);
+  const tags = [
+    item.availableQuantity > 0
+      ? `${AGING_BAND_LABELS[agingBand]}（${thresholds[agingBand]}天起）`
+      : '无自由待售库存',
+  ];
+  if (costBand && observedRisk.quantity > 0) tags.push(COST_BAND_LABELS[costBand]);
   tags.push(...motionSignals.map((signal) => MOTION_SIGNAL_LABELS[signal]));
-  tags.push(item.inventoryMode === 'serial' ? '序列号管理' : '数量批次');
-  if (item.overdueAllocatedQuantity > 0) tags.push('存在超期锁库');
-
+  if (item.longLockedQuantity > 0) tags.push('存在长期锁库');
+  if (item.overduePendingQuantity > 0) tags.push('约定交期已过仍待发');
+  if (item.missingDeliveryDateQuantity > 0) tags.push('部分交货日期未填，逾期未知');
+  if (item.futureDeliveryQuantity > 0) tags.push('含未来交期需求');
+  if (item.unallocatedDemandQuantity !== null && item.unallocatedDemandQuantity > 0)
+    tags.push('未锁需求仅为型号潜在覆盖');
+  if (risk.unknownCostQuantity > 0) tags.push('超龄库存成本待补');
   return {
-    urgency: matched.id,
-    urgencyName: matched.name,
-    action: matched.action,
+    urgency,
+    urgencyName,
+    action,
     agingBand,
     costBand,
     motionSignals,
     turnoverMonths,
-    agingBandAvailableQuantity,
-    agingBandAvailableRatio,
+    agingBandAvailableQuantity: currentBand.quantity,
+    agingBandAvailableRatio:
+      item.availableQuantity > 0 ? currentBand.quantity / item.availableQuantity : 0,
+    agingBandKnownValueCents:
+      item.knownAvailableValueCents === null ? null : currentBand.knownValueCents,
+    riskQuantity: risk.quantity,
+    riskKnownValueCents: item.knownAvailableValueCents === null ? null : risk.knownValueCents,
+    riskUnknownCostQuantity: risk.unknownCostQuantity,
     tags,
-    deliveryDelayed: item.overdueAllocatedQuantity > 0,
+    longLocked: item.longLockedQuantity > 0,
   };
 }

@@ -59,6 +59,7 @@ export type ContractItemRow = {
   warranty_months: number;
   warranty_start_rule: string;
   specified_warranty_start_date: string | null;
+  required_delivery_date: string | null;
   creates_customer_asset?: number | null;
   inventory_mode?: string | null;
   shipped_quantity?: number;

@@ -6,7 +6,7 @@ import { ElMessage } from 'element-plus';
 import { useQueryClient } from '@tanstack/vue-query';
 import type { AssetPublic, DeliveryContractOption, ProductPublic } from '@ruiding/shared';
 import type { ContractDetail } from '../../../api/contract';
-import { linkContractItemProduct } from '../../../api/contract';
+import { linkContractItemProduct, updateContractItemDeliveryDate } from '../../../api/contract';
 import { listAssets, patchAsset } from '../../../api/asset';
 import { getDeliveryOptions } from '../../../api/delivery';
 import ProductQuickCreateDialog from '../../../components/ProductQuickCreateDialog.vue';
@@ -61,9 +61,57 @@ const emit = defineEmits<{
   (e: 'update:modelValue', val: ProductRow[]): void;
   (e: 'update:assetCount', count: number): void;
   (e: 'linked', contract: ContractDetail): void;
+  (e: 'delivery-date-updated', contract: ContractDetail): void;
 }>();
 
 const queryClient = useQueryClient();
+
+const deliveryDates = ref<Record<number, string>>({});
+const deliveryReasons = ref<Record<number, string>>({});
+const savingDeliveryDate = ref<number | null>(null);
+watch(
+  () => props.contract?.items,
+  (items, previous) => {
+    const previousDates = new Map((previous ?? []).map((item) => [item.id, item.requiredDeliveryDate ?? '']));
+    deliveryDates.value = Object.fromEntries(
+      (items ?? []).map((item) => [item.id,
+        deliveryDates.value[item.id] !== undefined && deliveryDates.value[item.id] !== previousDates.get(item.id)
+          ? deliveryDates.value[item.id] : item.requiredDeliveryDate ?? '',
+      ]),
+    );
+  },
+  { immediate: true },
+);
+const canEditDeliveryDate = computed(
+  () =>
+    props.canEditContract &&
+    !props.contract?.archivedAt &&
+    ['draft', 'signed', 'performing'].includes(props.contract?.status ?? ''),
+);
+async function saveDeliveryDate(itemId: number) {
+  if (!props.contract || savingDeliveryDate.value !== null) return;
+  const reason = deliveryReasons.value[itemId]?.trim();
+  if (!reason) {
+    ElMessage.warning('请填写交货日期的录入或调整原因');
+    return;
+  }
+  savingDeliveryDate.value = itemId;
+  try {
+    const updated = await updateContractItemDeliveryDate(props.contract.id, itemId, {
+      requiredDeliveryDate: deliveryDates.value[itemId] || null,
+      reason,
+      rowVersion: props.contract.rowVersion,
+    });
+    emit('delivery-date-updated', updated);
+    deliveryReasons.value[itemId] = '';
+    ElMessage.success('交货日期已保存');
+    await queryClient.invalidateQueries({ queryKey: ['contracts'] });
+  } catch (error) {
+    ElMessage.error(formatApiError(error, '交货日期保存失败，请刷新合同后重试'));
+  } finally {
+    savingDeliveryDate.value = null;
+  }
+}
 
 // ==================== 草稿编辑模式逻辑 ====================
 const productPickerOpen = ref(false);
@@ -112,7 +160,6 @@ function onProductPickerClosed() {
   }
 }
 
-
 function openProductPicker(index: number) {
   pickerAddsRow.value = false;
   productPickerRow.value = index;
@@ -125,7 +172,7 @@ function pickProduct(product: ProductPublic) {
   row.productId = product.id;
   row.brandSnapshot = product.brand;
   row.modelSnapshot = product.model;
-  row.description = [product.name,product.specification].filter(Boolean).join(' · ');
+  row.description = [product.name, product.specification].filter(Boolean).join(' · ');
   productPickerOpen.value = false;
 }
 
@@ -150,7 +197,6 @@ function openLinkProduct(item: MergedProductItem) {
   linkTarget.value = item;
   linkOpen.value = true;
 }
-
 
 async function confirmLinkProduct(product: ProductPublic) {
   const contract = props.contract;
@@ -196,7 +242,9 @@ async function loadExecutionData() {
   try {
     const contractId = props.contract.id;
     const [assetRes, deliveryRes] = await Promise.all([
-      props.canViewAsset ? listAssets({ contractId, pageSize: 100 }) : Promise.resolve({ items: [] }),
+      props.canViewAsset
+        ? listAssets({ contractId, pageSize: 100 })
+        : Promise.resolve({ items: [] }),
       getDeliveryOptions(contractId).catch(() => [] as DeliveryContractOption[]),
     ]);
     deliveryOptions.value = deliveryRes;
@@ -288,7 +336,10 @@ interface CandidateOption {
   disabled: boolean;
 }
 
-function getCandidateOptions(item: MergedProductItem, currentAsset: LocalAssetItem): CandidateOption[] {
+function getCandidateOptions(
+  item: MergedProductItem,
+  currentAsset: LocalAssetItem,
+): CandidateOption[] {
   const opt = getDeliveryOption(item.contractItemId);
   const options: CandidateOption[] = [];
   const seen = new Set<string>();
@@ -301,7 +352,7 @@ function getCandidateOptions(item: MergedProductItem, currentAsset: LocalAssetIt
       const usedByOther = item.assets.some(
         (other) => other.id !== currentAsset.id && cleanSerial(other.serialNo) === sn,
       );
-      const statusTag = a.isLocked ? ' · 已锁定' : (a.inventoryItemId ? ' · 在库' : '');
+      const statusTag = a.isLocked ? ' · 已锁定' : a.inventoryItemId ? ' · 在库' : '';
       const dateTag = a.inboundDate ? ` (入库: ${a.inboundDate})` : '';
       const label = `${sn}${dateTag}${statusTag}${usedByOther ? ' (已被其他台占用)' : ''}`;
       options.push({
@@ -404,7 +455,9 @@ async function saveSingleAssetSerial(asset: LocalAssetItem) {
 
 async function saveProductRowSerials(item: MergedProductItem) {
   if (!props.canEditAsset) return;
-  const changed = item.assets.filter((a) => cleanSerial(a.serialNo) !== cleanSerial(a.initialSerialNo));
+  const changed = item.assets.filter(
+    (a) => cleanSerial(a.serialNo) !== cleanSerial(a.initialSerialNo),
+  );
   if (changed.length === 0) {
     ElMessage.info('序列号没有改动');
     return;
@@ -422,7 +475,6 @@ watch(
   },
   { immediate: true },
 );
-
 </script>
 
 <template>
@@ -525,8 +577,7 @@ watch(
             <tr
               class="product-main-row"
               :class="{
-                'product-main-row--has-subrow':
-                  canViewAsset && item.createsCustomerAsset,
+                'product-main-row--has-subrow': canViewAsset && item.createsCustomerAsset,
               }"
             >
               <td class="col-brand">{{ item.brand }}</td>
@@ -561,10 +612,7 @@ watch(
             </tr>
 
             <!-- 紧跟在产品行下方的设备序列号维护行：仅针对需要生成设备台账的仪器产品 -->
-            <tr
-              v-if="canViewAsset && item.createsCustomerAsset"
-              class="product-serial-row"
-            >
+            <tr v-if="canViewAsset && item.createsCustomerAsset" class="product-serial-row">
               <td :colspan="canViewAmount ? 9 : 7" class="serial-cell">
                 <div class="serial-wrapper">
                   <!-- 单台设备（数量 = 1）：直接在下方加一行序列号 -->
@@ -573,7 +621,9 @@ watch(
                       <span class="serial-lbl">设备序列号</span>
                       <div class="serial-input-box">
                         <template v-if="asset.deliveryDate">
-                          <span class="asset-static-text">{{ cleanSerial(asset.serialNo) || '—' }}</span>
+                          <span class="asset-static-text">{{
+                            cleanSerial(asset.serialNo) || '—'
+                          }}</span>
                           <el-tag size="small" type="info" class="serial-status-tag">已发货</el-tag>
                         </template>
                         <template v-else-if="canEditAsset">
@@ -617,7 +667,9 @@ watch(
                         type="primary"
                         plain
                         :loading="asset.saving"
-                        :disabled="cleanSerial(asset.serialNo) === cleanSerial(asset.initialSerialNo)"
+                        :disabled="
+                          cleanSerial(asset.serialNo) === cleanSerial(asset.initialSerialNo)
+                        "
                         @click="saveSingleAssetSerial(asset)"
                       >
                         保存
@@ -661,8 +713,12 @@ watch(
                           <span class="asset-index">#{{ aIdx + 1 }}</span>
                           <div class="serial-input-box">
                             <template v-if="asset.deliveryDate">
-                              <span class="asset-static-text">{{ cleanSerial(asset.serialNo) || '—' }}</span>
-                              <el-tag size="small" type="info" class="serial-status-tag">已发货</el-tag>
+                              <span class="asset-static-text">{{
+                                cleanSerial(asset.serialNo) || '—'
+                              }}</span>
+                              <el-tag size="small" type="info" class="serial-status-tag"
+                                >已发货</el-tag
+                              >
                             </template>
                             <template v-else-if="canEditAsset">
                               <el-select
@@ -696,7 +752,9 @@ watch(
                             type="primary"
                             plain
                             :loading="asset.saving"
-                            :disabled="cleanSerial(asset.serialNo) === cleanSerial(asset.initialSerialNo)"
+                            :disabled="
+                              cleanSerial(asset.serialNo) === cleanSerial(asset.initialSerialNo)
+                            "
                             @click="saveSingleAssetSerial(asset)"
                           >
                             保存
@@ -718,6 +776,57 @@ watch(
         </table>
         <p v-else class="empty-copy">暂无合同产品明细</p>
       </div>
+    </template>
+
+    <template v-if="contract?.items.length">
+      <h3>约定交货日期</h3>
+      <p class="empty-copy">
+        按合同产品明细记录。空白表示尚未填写，不能判断是否逾期；调整日期需写明原因并保留记录。
+      </p>
+      <el-table :data="contract.items" size="small" class="detail-table">
+        <el-table-column label="产品" min-width="170"
+          ><template #default="{ row }"
+            >{{ row.brandSnapshot }} / {{ row.modelSnapshot }}</template
+          ></el-table-column
+        >
+        <el-table-column label="约定交货日" min-width="180">
+          <template #default="{ row }">
+            <el-date-picker
+              v-if="canEditDeliveryDate"
+              v-model="deliveryDates[row.id]"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="未填写"
+              clearable
+              :disabled="savingDeliveryDate !== null"
+            />
+            <span v-else>{{ row.requiredDeliveryDate || '未填写' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="canEditDeliveryDate" label="录入/调整原因" min-width="200"
+          ><template #default="{ row }"
+            ><el-input
+              v-model="deliveryReasons[row.id]"
+              maxlength="500"
+              placeholder="按合同或双方确认的交期填写"
+              :disabled="savingDeliveryDate !== null" /></template
+        ></el-table-column>
+        <el-table-column v-if="canEditDeliveryDate" label="" width="90"
+          ><template #default="{ row }"
+            ><el-button
+              type="primary"
+              size="small"
+              :loading="savingDeliveryDate === row.id"
+              :disabled="
+                savingDeliveryDate !== null ||
+                (deliveryDates[row.id] || null) === row.requiredDeliveryDate
+              "
+              @click="saveDeliveryDate(row.id)"
+              >保存</el-button
+            ></template
+          ></el-table-column
+        >
+      </el-table>
     </template>
 
     <!-- 从产品库选弹窗 -->

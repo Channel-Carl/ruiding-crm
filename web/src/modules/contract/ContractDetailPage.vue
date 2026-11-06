@@ -1494,6 +1494,7 @@ onUnmounted(() => {
             :can-edit-asset="canEditAssetSerials"
             @update:asset-count="contractAssetCount = $event"
             @linked="onItemLinked"
+            @delivery-date-updated="applyContractDetail($event, false)"
           />
 
           <ContractPaymentSection

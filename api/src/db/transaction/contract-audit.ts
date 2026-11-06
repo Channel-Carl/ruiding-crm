@@ -30,6 +30,7 @@ const CONTRACT_CHILD_COLUMNS = {
     warrantyMonths: 'warranty_months',
     warrantyStartRule: 'warranty_start_rule',
     specifiedWarrantyStartDate: 'specified_warranty_start_date',
+    requiredDeliveryDate: 'required_delivery_date',
     createdAt: 'created_at',
     updatedAt: 'updated_at',
   },

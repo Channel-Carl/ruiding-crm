@@ -13,6 +13,7 @@ import {
   putContractPartiesRequestSchema,
   signContractRequestSchema,
   updateContractWarrantyRequestSchema,
+  updateContractItemDeliveryDateSchema,
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
@@ -153,12 +154,19 @@ contractRoutes.post('/contracts', requireAuth, edit, async (c) => {
   return c.json(success(redactContractData(created, access), c.get('requestId')), 201);
 });
 
-contractRoutes.get('/contracts/:id/margin', requireAuth, view,
-  requireContractField('actualAmount'), requireModule('procurement', 'view'), async (c) => {
+contractRoutes.get(
+  '/contracts/:id/margin',
+  requireAuth,
+  view,
+  requireContractField('actualAmount'),
+  requireModule('procurement', 'view'),
+  async (c) => {
     const id = Number(c.req.param('id'));
-    if (!Number.isSafeInteger(id) || id <= 0) throw new AppError('VALIDATION_ERROR', '合同编号无效');
+    if (!Number.isSafeInteger(id) || id <= 0)
+      throw new AppError('VALIDATION_ERROR', '合同编号无效');
     return c.json(success(await new ContractMarginService(c.env.DB).get(id), c.get('requestId')));
-  });
+  },
+);
 
 contractRoutes.get('/contracts/:id', requireAuth, view, async (c) => {
   const data = await new ContractService(c.env.DB).get(Number(c.req.param('id')));
@@ -251,6 +259,25 @@ contractRoutes.post('/contracts/:id/items/:itemId/link-product', requireAuth, ed
     itemId: Number(c.req.param('itemId')),
     productId: body.productId,
     rowVersion: body.rowVersion,
+    now: nowUtc(),
+    requestId: c.get('requestId'),
+    ipHash: await requestIpHash(c.req.raw, c.env),
+  });
+  return c.json(success(await visibleContract(c, updated), c.get('requestId')));
+});
+
+contractRoutes.put('/contracts/:id/items/:itemId/delivery-date', requireAuth, edit, async (c) => {
+  const id = Number(c.req.param('id'));
+  const itemId = Number(c.req.param('itemId'));
+  if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(itemId) || itemId <= 0) {
+    throw new AppError('VALIDATION_ERROR', '合同或产品明细编号无效。');
+  }
+  const body = await parseJson(c.req.raw, updateContractItemDeliveryDateSchema);
+  const updated = await new ContractService(c.env.DB).updateItemDeliveryDate({
+    ...body,
+    actor: await loadActor(c.env.DB, c.get('account')?.id, c.get('actor')),
+    id,
+    itemId,
     now: nowUtc(),
     requestId: c.get('requestId'),
     ipHash: await requestIpHash(c.req.raw, c.env),

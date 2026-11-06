@@ -35,6 +35,7 @@ export * from './enums/inventory';
 export * from './schemas/inventory';
 export * from './schemas/inventory-aging';
 export * from './lib/inventory-rules';
+export * from './lib/inventory-backlog';
 export * from './lib/normalize';
 export * from './lib/service-case-region';
 export * from './lib/user-errors';

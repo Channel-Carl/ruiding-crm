@@ -418,6 +418,7 @@ export function auditActionLabel(action: string): string {
     'contract.parties': '更新合同方信息',
     'contract.items': '更新合同产品明细',
     'contract.warranty.update': '更新质保信息',
+    'contract.delivery_date.update': '调整约定交货日期',
     'contract.shipments': '更新发货信息',
     'contract.sign': '合同签署',
     'contract.sign_with_win': '合同签署并赢单',
@@ -481,6 +482,7 @@ export function auditActionLabel(action: string): string {
 /** Human-readable titles for timeline / recent-activity feeds (audit keys and collector prefixes). */
 const TIMELINE_EVENT_TITLE_PREFIX_LABELS: ReadonlyArray<readonly [string, string]> = [
   ['contract.warranty.update', '更新质保信息'],
+  ['contract.delivery_date.update', '调整约定交货日期'],
   ['contract.sign_with_win', '合同签署并赢单'],
   ['contract.start_performance', '开始执行合同'],
   ['contract.complete_override', '提前完成合同'],

@@ -374,6 +374,155 @@ describe('named contract state undo', () => {
       'draft',
     );
   });
+  it('allows resigning after signing is undone and the draft parties are replaced', async () => {
+    const fixture = await draft('serial', true);
+    await env.DB.prepare('DELETE FROM product_maintenance_config WHERE product_id=?')
+      .bind(fixture.product!.id)
+      .run();
+    let c = await service().replaceItems({
+      ...context(),
+      actor: root,
+      id: fixture.contract.id,
+      rowVersion: fixture.contract.rowVersion,
+      items: [{ seqNo: 1, productId: fixture.product!.id, quantity: 1, unitPriceCents: 200 }],
+    });
+    c = await sign(c);
+    await execute(await source(c.id, 'contract.sign_with_win'));
+    c = await service().get(c.id);
+    c = await service().replaceParties({
+      ...context(),
+      actor: root,
+      id: c.id,
+      rowVersion: c.rowVersion,
+      parties: [
+        {
+          role: 'buyer',
+          organizationUnitId: fixture.org.id,
+          nameSnapshot: fixture.org.name,
+        },
+        {
+          role: 'end_user',
+          organizationUnitId: fixture.org.id,
+          nameSnapshot: fixture.org.name,
+        },
+      ],
+    });
+    const retainedItemId = c.items[0]!.id;
+    const versionBeforeNoopSave = c.rowVersion;
+    c = await service().replaceItems({
+      ...context(),
+      actor: root,
+      id: c.id,
+      rowVersion: c.rowVersion,
+      items: c.items.map((item) => ({
+        seqNo: item.seqNo,
+        productId: item.productId!,
+        brandSnapshot: item.brandSnapshot,
+        modelSnapshot: item.modelSnapshot,
+        description: item.description,
+        quantity: item.quantity,
+        unitPriceCents: item.unitPriceCents,
+        warrantyMonths: item.warrantyMonths,
+        warrantyStartRule: item.warrantyStartRule,
+        specifiedWarrantyStartDate: item.specifiedWarrantyStartDate,
+      })),
+    });
+    expect(c.rowVersion).toBe(versionBeforeNoopSave);
+    expect(c.items[0]!.id).toBe(retainedItemId);
+
+    c = await sign(c);
+
+    expect(c.status).toBe('signed');
+    expect(
+      await env.DB.prepare(
+        'SELECT COUNT(*) AS n FROM asset WHERE contract_item_id=? AND archived_at IS NULL',
+      )
+        .bind(c.items[0]!.id)
+        .first(),
+    ).toEqual({ n: 1 });
+  });
+  it.each(['serial', 'batch'] as const)(
+    'resigns after editing and adding %s product lines without destroying history',
+    async (mode) => {
+      const fixture = await draft(mode);
+      if (mode === 'batch') {
+        const inventory = new InventoryRepository(env.DB);
+        const opening = await inventory.createOpeningBalance(
+          {
+            productId: fixture.product!.id,
+            inventoryMode: 'batch',
+            quantity: 4,
+            unitCostCents: 20,
+            currency: 'CNY',
+            inboundDate: '2026-10-24',
+          },
+          operation(),
+        );
+        await inventory.confirmOpeningBalance(opening.id, operation());
+      }
+      let c = await sign(fixture.contract);
+      const originalItemId = c.items[0]!.id;
+      await execute(await source(c.id, 'contract.sign_with_win'));
+      c = await service().get(c.id);
+      c = await service().replaceItems({
+        ...context(),
+        actor: root,
+        id: c.id,
+        rowVersion: c.rowVersion,
+        items: [
+          {
+            seqNo: 1,
+            productId: fixture.product!.id,
+            quantity: 1,
+            unitPriceCents: 150,
+            description: '修订配置',
+          },
+          { seqNo: 2, productId: fixture.product!.id, quantity: 1, unitPriceCents: 50 },
+        ],
+      });
+      expect(c.items[0]!.id).toBe(originalItemId);
+      expect(c.items.map((item) => item.amountCents)).toEqual([150, 50]);
+      if (mode === 'batch') {
+        expect(
+          await env.DB.prepare(
+            "SELECT SUM(allocated_quantity) AS n FROM supply_allocation WHERE contract_item_id IN (SELECT id FROM contract_item WHERE contract_id=?) AND status='active'",
+          )
+            .bind(c.id)
+            .first(),
+        ).toEqual({ n: 2 });
+      }
+      c = await sign(c);
+      expect(c.status).toBe('signed');
+      if (mode === 'serial') {
+        expect(
+          await env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM asset WHERE contract_item_id=? AND archived_at IS NOT NULL',
+          )
+            .bind(originalItemId)
+            .first(),
+        ).toEqual({ n: 2 });
+        expect(
+          await env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM asset WHERE contract_item_id IN (SELECT id FROM contract_item WHERE contract_id=?) AND archived_at IS NULL',
+          )
+            .bind(c.id)
+            .first(),
+        ).toEqual({ n: 2 });
+        await execute(await source(c.id, 'contract.sign_with_win'));
+        c = await service().get(c.id);
+        await expect(
+          service().replaceItems({
+            ...context(),
+            actor: root,
+            id: c.id,
+            rowVersion: c.rowVersion,
+            items: [],
+          }),
+        ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+        expect((await service().get(c.id)).items).toHaveLength(2);
+      }
+    },
+  );
   it('restores exact released batch allocations; refuses when another contract has used that stock', async () => {
     const fixture = await draft('batch');
     const inventory = new InventoryRepository(env.DB);

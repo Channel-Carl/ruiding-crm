@@ -82,7 +82,7 @@ function save() {
         type="info"
         :closable="false"
         show-icon
-        title="金额、库龄和定位规则保存在当前账号的本机浏览器中；动销窗口与超期天数变化会重新读取后端事实。"
+        title="金额、库龄和定位规则保存在当前账号的本机浏览器中；金额条件只使用对应库龄范围的自由库存；长期锁库天数不等于合同逾期。已保存设置保留，恢复默认可启用新版规则。"
       />
 
       <section class="config-section">
@@ -123,7 +123,7 @@ function save() {
             <el-input-number v-model="draft.salesWindowMonths" :min="1" :max="36" />
           </label>
           <label>
-            <span>锁库超期门槛（天）</span>
+            <span>长期锁库门槛（天）</span>
             <el-input-number v-model="draft.overdueAllocationDays" :min="1" :max="365" />
           </label>
         </div>
@@ -195,7 +195,7 @@ function save() {
                   </el-checkbox-group>
                 </label>
                 <label>
-                  <span>资金（无成本权限时不会命中金额条件）</span>
+                  <span>超龄资金（无成本权限显示未评估）</span>
                   <el-checkbox-group v-model="rule.costBands">
                     <el-checkbox
                       v-for="option in costOptions"
