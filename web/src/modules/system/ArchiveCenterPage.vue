@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -48,12 +51,7 @@ async function load() {
   errorMessage.value = '';
   forbiddenEmpty.value = false;
   try {
-    const data = await listArchivedRecords({
-      type: type.value || undefined,
-      q: q.value || undefined,
-      page: page.value,
-      pageSize: pageSize.value,
-    });
+    const data = await requestTableRows(page.value, pageSize.value);
     items.value = data.items;
     total.value = data.page.total;
     if (items.value.length === 0 && page.value > 1 && total.value > 0) {
@@ -92,6 +90,19 @@ function openSource(row: ArchivedRecord) {
 
 onMounted(load);
 watch([type, q, page, pageSize], load);
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listArchivedRecords({
+    type: type.value || undefined,
+    q: q.value || undefined,
+    page: requestedPage,
+    pageSize: requestedSize,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -141,26 +152,30 @@ watch([type, q, page, pageSize], load);
           v-else-if="items.length === 0"
           :description="contentEmptyDescription(forbiddenEmpty, '暂无归档内容')"
         />
-        <el-table v-else :data="items">
-          <el-table-column label="类型" width="115">
+        <ListTable
+          table-id="archive-center"
+          @update:active="tableViewActive = $event"
+          :page-size="pageSize"
+          :load-page="loadTablePage" v-else :data="items">
+          <ListTableColumn field="entityType" :value="(row) => entityTypeLabel(row.entityType)" label="类型" width="115">
             <template #default="{ row }"
               ><el-tag size="small" type="info">{{
                 entityTypeLabel(row.entityType)
               }}</el-tag></template
             >
-          </el-table-column>
-          <el-table-column prop="title" label="内容" min-width="260" show-overflow-tooltip />
-          <el-table-column label="补充信息" min-width="150" show-overflow-tooltip>
+          </ListTableColumn>
+          <ListTableColumn prop="title" label="内容" min-width="260" />
+          <ListTableColumn field="subtitle" label="补充信息" min-width="150">
             <template #default="{ row }">{{ row.subtitle || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="archivedAt" label="归档时间" width="190">
+          </ListTableColumn>
+          <ListTableColumn column-type="date" :value="(row) => formatBeijingDateTime(row.archivedAt)" :sort-value="(row) => row.archivedAt" prop="archivedAt" label="归档时间" width="190">
             <template #default="{ row }">
               {{ formatBeijingDateTime(row.archivedAt) }}
             </template>
-          </el-table-column>
-          <el-table-column label="归档人" width="120">
+          </ListTableColumn>
+          <ListTableColumn field="archivedByName" label="归档人" width="120">
             <template #default="{ row }">{{ row.archivedByName || '系统记录缺失' }}</template>
-          </el-table-column>
+          </ListTableColumn>
           <el-table-column label="操作" width="110" fixed="right">
             <template #default="{ row }"
               ><el-button link type="primary" @click="openSource(row)"
@@ -169,10 +184,11 @@ watch([type, q, page, pageSize], load);
             >
           </el-table-column>
         <RelatedQueryColumn type-field="entityType" id-field="entityId" />
-        </el-table>
+        </ListTable>
         <div class="archive-center-page__foot">
           <span>共 {{ total }} 条</span>
           <el-pagination
+            v-if="!tableViewActive"
             :current-page="page"
             :page-size="pageSize"
             :page-sizes="[10, 20, 50]"

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
 import { useListColumns } from '../../composables/useListColumns';
@@ -8,6 +11,7 @@ const {
   allColumns: poColsAll,
   displayColumns: poColsDisplay,
   savePersonalConfig: savePoPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetPoDefault,
   saveAsSystemDefault: savePoSystem,
   isSavingSystem: isPoSavingSystem,
@@ -156,13 +160,7 @@ async function openEditFromList(row: PurchaseOrderListItem) {
 async function loadData() {
   loading.value = true;
   try {
-    const res = await listPurchaseOrders({
-      page: page.value,
-      pageSize: pageSize.value,
-      q: searchQuery.value || undefined,
-      status: (statusFilter.value as any) || undefined,
-      includeArchived: includeArchived.value || undefined,
-    });
+    const res = await requestTableRows(page.value, pageSize.value);
     items.value = res.items;
     total.value = res.total;
   } catch (err: any) {
@@ -322,6 +320,20 @@ async function submitCreate() {
 onMounted(() => {
   loadData();
 });
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listPurchaseOrders({
+    page: requestedPage,
+    pageSize: requestedSize,
+    q: searchQuery.value || undefined,
+    status: (statusFilter.value as any) || undefined,
+    includeArchived: includeArchived.value || undefined,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -373,7 +385,12 @@ onMounted(() => {
     </div>
 
     <!-- 表格 -->
-    <el-table
+    <ListTable
+      table-id="purchase-order-list"
+      @update:active="tableViewActive = $event"
+      :page-size="pageSize"
+      :load-page="loadTablePage"
+      :save-width="saveDraggedWidth"
       ref="listTableRef"
       v-loading="loading"
       :data="items"
@@ -383,40 +400,47 @@ onMounted(() => {
       @scroll="onTableScroll"
     >
       <template v-for="col in poColsDisplay" :key="col.key">
-        <el-table-column
+        <ListTableColumn
           v-if="col.key === 'order_no'"
           prop="order_no"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 140"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             <router-link :to="`/purchase-orders/${row.id}`" class="link">
               {{ row.order_no }}
             </router-link>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
           v-else-if="col.key === 'supplier_name'"
           prop="supplier_name"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 160"
-          show-overflow-tooltip
+          :resize-min-width="col.minWidth"
         />
-        <el-table-column
+        <ListTableColumn
           v-else-if="col.key === 'product_brands'"
           prop="product_brands"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 140"
-          show-overflow-tooltip
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             {{ row.product_brands || '-' }}
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          field="status"
+          :value="(row) => row.archived_at ? '已归档' : PURCHASE_ORDER_STATUS_LABELS[row.status] || row.status"
           v-else-if="col.key === 'status'"
           :label="col.title"
           :width="col.width || 100"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             <el-tag v-if="row.archived_at" type="info" size="small">已归档</el-tag>
@@ -436,11 +460,16 @@ onMounted(() => {
               {{ PURCHASE_ORDER_STATUS_LABELS[row.status] || row.status }}
             </el-tag>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          field="amount"
+          :value="(row) => inYuan(row.total_amount_cents)"
+          :sort-value="(row) => row.fx_rate ? Number(convertCurrency(row.total_amount_cents, row.fx_rate)) : row.total_amount_cents"
           v-else-if="col.key === 'amount'"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 150"
+          :resize-min-width="col.minWidth"
           align="right"
         >
           <template #default="{ row }">
@@ -458,56 +487,67 @@ onMounted(() => {
               </div>
             </div>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          field="other_cost"
+          :value="(row) => (row.other_cost_cents ?? 0) / 100"
           v-else-if="col.key === 'other_cost'"
           :label="col.title"
           :width="col.width || 120"
+          :resize-min-width="col.minWidth"
           align="right"
         >
           <template #default="{ row }">
             <span class="mono">¥{{ ((row.other_cost_cents ?? 0) / 100).toFixed(2) }}</span>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
           v-else-if="col.key === 'owner_name'"
           prop="owner_name"
           :label="col.title"
           :width="col.width || 110"
+          :resize-min-width="col.minWidth"
         />
-        <el-table-column
+        <ListTableColumn
+          column-type="date"
           v-else-if="col.key === 'order_date'"
           prop="order_date"
           :label="col.title"
           :width="col.width || 110"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">{{ row.order_date || '-' }}</template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          column-type="date"
           v-else-if="col.key === 'expected_delivery_date'"
           prop="expected_delivery_date"
           :label="col.title"
           :width="col.width || 110"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">{{ row.expected_delivery_date || '-' }}</template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
           v-else-if="col.key === 'remark'"
           prop="remark"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 140"
-          show-overflow-tooltip
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">{{ row.remark || '-' }}</template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          column-type="date"
           v-else-if="col.key === 'created_at'"
           prop="created_at"
           :label="col.title"
           :width="col.width || 160"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
-        </el-table-column>
+        </ListTableColumn>
       </template>
       <el-table-column v-if="authStore.canEdit('procurement') || authStore.canArchive('procurement')" label="操作" width="130" fixed="right">
         <template #default="{ row }">
@@ -542,11 +582,12 @@ onMounted(() => {
         </template>
       </el-table-column>
     <RelatedQueryColumn entity-type="purchase_order" />
-    </el-table>
+    </ListTable>
 
     <!-- 分页 -->
     <div class="pagination">
       <el-pagination
+        v-if="!tableViewActive"
         v-model:current-page="page"
         v-model:page-size="pageSize"
         :total="total"
@@ -590,6 +631,7 @@ onMounted(() => {
           <div style="display: flex; flex-direction: column; gap: 4px">
             <el-input
               v-model="createForm.fxRateText"
+              inputmode="decimal"
               placeholder="选填，例如 7.12345678"
               style="width: 200px"
             />
@@ -608,6 +650,7 @@ onMounted(() => {
           <div style="display: flex; flex-direction: column; gap: 4px">
             <el-input
               v-model="createForm.otherCostText"
+              inputmode="decimal"
               placeholder="运费/关税/其他杂费（人民币），入库时按明细货值分摊"
               style="width: 240px"
             />
@@ -628,12 +671,14 @@ onMounted(() => {
           <el-button link type="primary" @click="openQuickCreate(idx)">新建</el-button>
           <el-input-number
             v-model="it.orderedQuantity"
+            inputmode="numeric"
             :min="1"
             placeholder="数量"
             style="width: 100px"
           />
           <el-input
             v-model="it.unitPriceText"
+            inputmode="decimal"
             :placeholder="`${createForm.currency} 单价（必填）`"
             style="width: 130px"
           />

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../../components/ListTable.vue';
+import ListTableColumn from '../../../components/ListTableColumn.vue';
+import { inYuan } from '../../../lib/table-view';
 import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import type { DashboardFunnelStage } from '@ruiding/shared';
@@ -77,22 +80,13 @@ function openStage(stage: DashboardFunnelStage) {
           <span class="funnel-seg-count">{{ stage.count }}</span>
         </button>
       </div>
-      <table class="funnel-table">
-        <thead>
-          <tr>
-            <th>阶段</th>
-            <th class="num">商机数</th>
-            <th class="num">金额（元）</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="stage in stages" :key="stage.key" class="drill" @click="openStage(stage)">
-            <td>{{ stage.label }}</td>
-            <td class="num">{{ stage.count }}</td>
-            <td class="num">{{ formatMoney(stage.amountCents) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <ListTable table-id="home-funnel" :data="stages" size="small" row-key="key" class="funnel-table" @row-click="openStage">
+        <ListTableColumn prop="label" label="阶段" min-width="105" />
+        <ListTableColumn prop="count" label="商机数" width="100" align="right" />
+        <ListTableColumn field="amount" label="金额（元）" min-width="115" align="right" :value="(row) => inYuan(row.amountCents)">
+          <template #default="{ row }">{{ formatMoney(row.amountCents) }}</template>
+        </ListTableColumn>
+      </ListTable>
     </div>
   </section>
 </template>
@@ -169,46 +163,7 @@ function openStage(stage: DashboardFunnelStage) {
   opacity: 0.9;
 }
 
-.funnel-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
-}
-
-.funnel-table th {
-  padding: 6px 4px;
-  border-bottom: 1px solid var(--rd-line);
-  color: var(--rd-muted);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-}
-
-.funnel-table td {
-  padding: 9px 4px;
-  border-bottom: 1px solid color-mix(in srgb, var(--rd-line) 55%, transparent);
-  font-size: 13px;
-}
-
-.funnel-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.funnel-table .num {
-  text-align: right;
-}
-
-.funnel-table tbody tr.drill {
-  cursor: pointer;
-}
-
-.funnel-table tbody tr.drill:hover td {
-  background: var(--rd-void);
-}
-
-.funnel-table tbody tr.drill:hover td:first-child {
-  color: var(--rd-accent);
-}
+.funnel-table :deep(.el-table__row) { cursor: pointer; }
 
 @media (max-width: 1100px) {
   .funnel-layout {

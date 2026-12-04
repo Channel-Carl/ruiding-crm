@@ -15,6 +15,8 @@ import type {
   InventoryBacklogQuery,
   InventoryBacklogResponse,
   InventoryBacklogTargetsResponse,
+  UpdateInventoryFocusSettings,
+  UpdateInventoryFocusDecision,
 } from '@ruiding/shared';
 
 export const inventoryProductAvailability = () =>
@@ -30,6 +32,21 @@ export const getInventoryBacklog = (query: InventoryBacklogQuery) =>
 
 export const getInventoryBacklogTargets = () =>
   apiRequest<InventoryBacklogTargetsResponse>('/api/v1/inventory/backlog/targets');
+
+export const updateInventoryFocusSettings = (input: UpdateInventoryFocusSettings) =>
+  apiRequest<InventoryBacklogResponse>('/api/v1/inventory/backlog/settings', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+
+export const updateInventoryFocusDecision = (
+  productId: number,
+  input: UpdateInventoryFocusDecision,
+) =>
+  apiRequest<InventoryBacklogResponse>(`/api/v1/inventory/backlog/focus/${productId}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
 
 export async function listInventoryItems(
   query: InventoryItemListQuery,
@@ -102,10 +119,12 @@ export async function listInventoryBatchGroups(
   return apiRequest(`/api/v1/inventory/batch-groups${batchListQueryString(query)}`);
 }
 
-export async function getInventoryBatch(id: number, signal?: AbortSignal): Promise<InventoryBatchDetailPublic> {
+export async function getInventoryBatch(
+  id: number,
+  signal?: AbortSignal,
+): Promise<InventoryBatchDetailPublic> {
   return apiRequest(`/api/v1/inventory/batches/${id}`, { signal });
 }
-
 
 export async function verifyBatchBalance(id: number): Promise<{
   batchId: number;

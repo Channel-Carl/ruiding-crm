@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import { useResponsive } from '../../composables/useResponsive';
@@ -10,6 +13,7 @@ const {
   allColumns: contractColumnsAll,
   displayColumns: contractColumnsDisplay,
   savePersonalConfig: saveContractPersonalConfig,
+  saveDraggedWidth,
   resetPersonalToDefault: resetContractPersonalDefault,
   saveAsSystemDefault: saveContractSystemDefault,
   isSavingSystem: isContractSavingSystem,
@@ -762,6 +766,12 @@ function openDetail(row: ContractPublic) {
   cancelDetailPrefetch();
   void router.push(`/contracts/${row.id}`);
 }
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listContracts({ ...listFilters.value, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage(result);
+}
 </script>
 
 <template>
@@ -938,7 +948,12 @@ function openDetail(row: ContractPublic) {
             </div>
           </div>
 
-          <el-table
+          <ListTable
+            table-id="contracts"
+            @update:active="tableViewActive = $event"
+            :page-size="pageSize"
+            :load-page="loadTablePage"
+            :save-width="saveDraggedWidth"
             v-else
             ref="listTableRef"
             :data="items"
@@ -951,51 +966,63 @@ function openDetail(row: ContractPublic) {
             @scroll="onTableScroll"
           >
             <template v-for="col in contractColumnsDisplay" :key="col.key">
-              <el-table-column
+              <ListTableColumn
                 v-if="col.key === 'contractNo'"
                 prop="contractNo"
                 :label="col.title"
                 :width="col.width || 130"
+                :resize-min-width="col.minWidth"
               />
-              <el-table-column
+              <ListTableColumn
                 v-else-if="col.key === 'title'"
                 prop="title"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 170"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ row.title || '未填写' }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="buyerName"
                 v-else-if="col.key === 'buyerName' && canViewBuyer"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 150"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="endUserName"
                 v-else-if="col.key === 'endUserName'"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 150"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <span>{{ row.endUserName || '未填写' }}</span>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="opportunity"
+                :value="(row) => opportunityCell(row)"
                 v-else-if="col.key === 'opportunity'"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 150"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ opportunityCell(row) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="status"
+                :value="(row) => row.archivedAt ? '已归档' : STATUS_LABELS[row.status as string] ?? row.status"
                 v-else-if="col.key === 'status'"
                 :label="col.title"
                 :width="col.width || 110"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <span class="status-cell">
@@ -1008,41 +1035,56 @@ function openDetail(row: ContractPublic) {
                     <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
                   </span>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="amount"
+                :value="(row) => row.amountCents / 100"
                 v-else-if="col.key === 'amount' && canViewAmount"
                 :label="col.title"
                 :width="col.width || 130"
+                :resize-min-width="col.minWidth"
                 align="right"
               >
                 <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="actualAmount"
+                :value="(row) => row.actualAmountCents / 100"
                 v-else-if="col.key === 'actualAmount' && canViewActualAmount"
                 :label="col.title"
                 :width="col.width || 140"
+                :resize-min-width="col.minWidth"
                 align="right"
               >
                 <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                column-type="date"
+                field="signDate"
                 v-else-if="col.key === 'signDate'"
                 :label="col.title"
                 :width="col.width || 110"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ row.signDate ?? '未签署' }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                column-type="date"
+                field="warrantyEnd"
                 v-else-if="col.key === 'warrantyEnd'"
                 :label="col.title"
                 :width="col.width || 110"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ row.warrantyEnd ?? '未填写' }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="paymentProgress"
+                :value="(row) => row.receivedPct"
                 v-else-if="col.key === 'paymentProgress' && canViewPaymentStatus && canViewAmount"
                 :label="col.title"
                 :width="col.width || 130"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <span class="pay-cell">
@@ -1055,11 +1097,14 @@ function openDetail(row: ContractPublic) {
                     <span class="pay-cell__text">{{ row.receivedPct }}%</span>
                   </span>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="owner"
+                :value="(row) => row.ownerName"
                 v-else-if="col.key === 'owner'"
                 :label="col.title"
                 :width="col.width || 110"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <span class="cell-owner">
@@ -1069,13 +1114,14 @@ function openDetail(row: ContractPublic) {
                     {{ row.ownerName }}
                   </span>
                 </template>
-              </el-table-column>
+              </ListTableColumn>
             </template>
           <RelatedQueryColumn entity-type="contract" />
-          </el-table>
+          </ListTable>
           <div class="table-card__foot">
             <span class="table-card__total">共 {{ total }} 条</span>
             <el-pagination
+              v-if="!tableViewActive"
               :current-page="page"
               :page-size="pageSize"
               :page-sizes="[10, 20, 50]"
@@ -1154,12 +1200,17 @@ function openDetail(row: ContractPublic) {
           </div>
           <div v-if="canViewAmount" class="form-item">
             <label>合同总金额（元）</label>
-            <el-input v-model="form.amountCentsYuan" placeholder="可空；不填则按设备行加总" />
+            <el-input
+              v-model="form.amountCentsYuan"
+              inputmode="decimal"
+              placeholder="可空；不填则按设备行加总"
+            />
           </div>
           <div v-if="canViewActualAmount" class="form-item">
             <label>实际合同额（元）</label>
             <el-input
               v-model="form.actualAmountCentsYuan"
+              inputmode="decimal"
               placeholder="可空；不填则与合同总金额一致"
             />
           </div>
@@ -1186,12 +1237,12 @@ function openDetail(row: ContractPublic) {
             </el-table-column>
             <el-table-column label="数量" width="62">
               <template #default="{ row }">
-                <el-input v-model.number="row.quantity" size="small" type="number" />
+                <el-input v-model.number="row.quantity" inputmode="numeric" size="small" type="number" />
               </template>
             </el-table-column>
             <el-table-column label="成交单价（元）" width="110">
               <template #default="{ row }">
-                <el-input v-model="row.unitPriceYuan" size="small" />
+                <el-input v-model="row.unitPriceYuan" inputmode="decimal" size="small" />
               </template>
             </el-table-column>
             <el-table-column label="成交总价（元）" width="110" align="right">

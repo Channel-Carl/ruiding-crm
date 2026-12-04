@@ -3,6 +3,7 @@ import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { app } from '../../api/src/app';
 import { sha256Hex } from '../../api/src/lib/crypto';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
+import { SessionRepository } from '../../api/src/db/repositories/account.repository';
 import { AcquisitionService } from '../../api/src/modules/acquisition/acquisition.service';
 import { groups } from '../../api/src/modules/acquisition/resources';
 import type {
@@ -13,7 +14,7 @@ import type {
 } from '@ruiding/shared';
 
 let admin: string, viewer: string, none: string;
-async function account(admin = false, view = false) {
+async function account(admin = false, view = false, edit = false) {
   const name = `acquisition-${crypto.randomUUID()}`,
     now = new Date().toISOString();
   const r = await env.DB.prepare(
@@ -24,9 +25,9 @@ async function account(admin = false, view = false) {
   const id = r.meta.last_row_id;
   if (view)
     await env.DB.prepare(
-      "INSERT INTO account_permission(account_id,module,can_view,can_edit,can_archive,updated_at,updated_by_account_id) VALUES(?,'opportunity',1,0,0,?,?)",
+      "INSERT INTO account_permission(account_id,module,can_view,can_edit,can_archive,updated_at,updated_by_account_id) VALUES(?,'opportunity',1,?,0,?,?)",
     )
-      .bind(id, now, id)
+      .bind(id, Number(edit), now, id)
       .run();
   const token = crypto.randomUUID();
   await env.DB.prepare(
@@ -61,6 +62,30 @@ const source = () => ({
   createdAt: new Date().toISOString(),
 });
 const groupNames = groups.slice(0, 3);
+function captured(
+  url: string,
+  kind: 'original' | 'index' | 'entry' = 'original',
+  quote = '虚构原文证据',
+) {
+  return {
+    input: {
+      url,
+      sourceRecordId: crypto.randomUUID(),
+      ...(kind === 'index' ? { query: '虚构搜索' } : {}),
+    },
+    output: {
+      source: {
+        requestedUrl: url,
+        url,
+        kind,
+        state: 'ok',
+        httpStatus: 200,
+        title: '虚构公告',
+        quote,
+      },
+    },
+  };
+}
 // Synthetic public evidence exercises import behavior; no live search or model calls.
 function fixture(projectNo = crypto.randomUUID(), selectedGroups = groupNames): AcquisitionUpload {
   const traces: AcquisitionUpload['traces'] = [];
@@ -116,8 +141,7 @@ function fixture(projectNo = crypto.randomUUID(), selectedGroups = groupNames): 
       phase: 'review',
       direction: 'followup',
       tool: 'read_public',
-      input: { url: 'https://public.edu.cn/notice/1' },
-      output: { url: 'https://public.edu.cn/notice/1', method: 'direct_http' },
+      ...captured('https://public.edu.cn/notice/1'),
       status: 'success',
       createdAt: '2026-11-04T00:03:00.000Z',
     });
@@ -167,6 +191,88 @@ function fixture(projectNo = crypto.randomUUID(), selectedGroups = groupNames): 
     reports,
   };
 }
+function eltUpload(anomaly = '', original = true): AcquisitionUpload {
+  const projectNo = crypto.randomUUID();
+  const url = 'https://public.edu.cn/notice/elt';
+  const selected = ['叶片气孔', '冠层结构与光'];
+  const read = captured(url, original ? 'original' : 'index');
+  const candidate: AcquisitionCandidate = {
+    kind: 'procurement',
+    buyer: `ELT-${crypto.randomUUID()}`,
+    role: '采购人',
+    title: 'ELT虚构采购',
+    projectNo,
+    packageNo: '01',
+    roundKey: url,
+    canonicalUrl: url,
+    previousCandidateId: null,
+    relationEvidenceId: null,
+    demands: [{ name: '叶片气孔测试仪器', group: '叶片气孔', basis: '虚构测试用途' }],
+    facts: original ? [{ field: 'quantity', value: '1台', evidenceIds: ['e'] }] : [],
+    evidence: [
+      {
+        id: 'e',
+        traceId: 1,
+        url,
+        location: '第1页表格',
+        summary: '虚构原文证据',
+        kind: original ? 'original' : 'index',
+        tablesRead: original,
+      },
+    ],
+    judgment: '虚构测试判断',
+    unknowns: ['真实适配未验证'],
+    nextSteps: ['人工核对技术文件'],
+    priority: 'evidence_needed',
+  };
+  return {
+    formatVersion: 1,
+    requestId: crypto.randomUUID(),
+    methodVersion: 'v2.4',
+    model: 'fixture-not-live',
+    researchMode: 'elt',
+    startedAt: '2026-11-04T00:00:00.000Z',
+    finishedAt: '2026-11-04T00:04:00.000Z',
+    groups: selected,
+    traces: [
+      {
+        id: 1,
+        groupName: '叶片气孔',
+        phase: 'review',
+        direction: 'followup',
+        tool: original ? 'read_public' : 'search_public',
+        ...read,
+        status: 'success',
+        createdAt: '2026-11-04T00:03:00.000Z',
+      },
+    ],
+    reports: [
+      {
+        group: '叶片气孔',
+        report: {
+          candidates: [candidate],
+          summary: 'ELT候选',
+          gaps: [],
+          checks: [],
+          reviewed: true,
+        },
+      },
+      {
+        group: '冠层结构与光',
+        report: {
+          candidates: [],
+          summary: 'ELT空组',
+          gaps: anomaly ? [anomaly] : [],
+          checks: [],
+          reviewed: false,
+        },
+      },
+    ],
+  };
+}
+async function completeLedger() {
+  return (await service().overview()).groups.map((group) => group.lastComplete);
+}
 beforeAll(async () => {
   admin = await account(true);
   viewer = await account(false, true);
@@ -174,6 +280,87 @@ beforeAll(async () => {
 });
 
 describe('local research upload', () => {
+  it('checks re-observations before upload, keeps a separate real round in history, and separates shared sources', async () => {
+    const buyer = '查重验收-' + crypto.randomUUID();
+    const make = (title: string, roundKey: string, url = 'https://public.edu.cn/notice/1') => {
+      const upload = fixture(undefined, groupNames.slice(0, 1));
+      const candidate = upload.reports[0]!.report.candidates[0]!;
+      Object.assign(candidate, { buyer, title, roundKey, canonicalUrl: url, projectNo: null });
+      const evidence = candidate.evidence[0]!;
+      evidence.url = url;
+      const trace = upload.traces.find((t) => t.id === evidence.traceId)!;
+      Object.assign(trace, captured(url));
+      return { upload, candidate };
+    };
+    const first = make('试验设备采购', '2026-11-07');
+    const uploaded = await service().upload(first.upload, source());
+    const [old] = (await service().repo.list(1, 20, uploaded.id)).items;
+    expect(old).toBeDefined();
+    expect(old!.watched).toBe(false);
+    const watchPath = `candidates/${old!.id}/watch`;
+    const editor = await account(false, true, true);
+    expect((await call(watchPath, { watched: true }, viewer, 'PUT')).status).toBe(403);
+    expect((await call(watchPath, { watched: true }, editor, 'PUT', 'https://other.example')).status).toBe(403);
+    expect((await call(watchPath, { watched: 'true' }, editor, 'PUT')).status).toBe(422);
+    const repeated = await Promise.all([
+      call(watchPath, { watched: true }, editor, 'PUT'),
+      call(watchPath, { watched: true }, editor, 'PUT'),
+    ]);
+    expect(repeated.map((response) => response.status)).toEqual([200, 200]);
+    const reader = await call(`candidates?runId=${uploaded.id}`, undefined, viewer);
+    expect(await reader.json()).toMatchObject({ data: { items: [{ id: old!.id, watched: true }] } });
+    const same = make('试验设备采购', '2026-11-08');
+    const preview = await call('uploads/check', same.upload);
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({
+      data: { items: [{ action: 'reviewed', candidateId: old!.id }] },
+    });
+    expect(await service().uploadReceipt(same.upload.requestId)).toBeNull();
+    const observed = await service().upload(same.upload, source());
+    expect((await service().repo.list(1, 20, observed.id)).items[0]?.id).toBe(old!.id);
+    const unrelated = await service().upload(make('独立渠道事项', '2026-11-07').upload, source());
+    expect((await service().repo.list(1, 20, unrelated.id)).items[0]?.id).not.toBe(old!.id);
+    const possible = make('试验设备采购', '第2轮', 'https://public.edu.cn/notice/2');
+    expect((await service().checkUpload(possible.upload)).items[0]?.action).toBe('needs_review');
+    expect((await call('uploads', possible.upload)).status).toBe(422);
+    const channel = make('SmartChem 渠道合作', '渠道-1');
+    channel.candidate.kind = 'channel';
+    const channelRun = await service().upload(channel.upload, source());
+    const [existingChannel] = (await service().repo.list(1, 20, channelRun.id)).items;
+    const alias = make('AMS SmartChem 中国区样机集成', '渠道-2', 'https://public.edu.cn/notice/2');
+    alias.candidate.kind = 'channel';
+    expect((await service().checkUpload(alias.upload)).items[0]).toMatchObject({
+      action: 'needs_review',
+      candidateId: existingChannel!.id,
+    });
+    const retender = make('试验设备采购（重新采购）', '第2轮', 'https://public.edu.cn/notice/2');
+    retender.candidate.previousCandidateId = Number(old!.id);
+    retender.candidate.relationEvidenceId = 'e';
+    const retenderEvidence = retender.candidate.evidence[0]!;
+    retenderEvidence.summary = '原项目终止，本公告为重新采购';
+    Object.assign(
+      retender.upload.traces.find((t) => t.id === retenderEvidence.traceId)!,
+      captured(retenderEvidence.url, 'original', retenderEvidence.summary),
+    );
+    const renewed = await service().upload(retender.upload, source());
+    const listing = await service().repo.list(1, 20, renewed.id);
+    expect(listing.total).toBe(1);
+    const latest = listing.items[0]!;
+    expect(latest.id).not.toBe(old!.id);
+    expect(latest.firstSeenAt).toBe(old!.firstSeenAt);
+    expect(latest.watched).toBe(true);
+    expect((await call(`candidates/${latest.id}/watch`, { watched: false }, editor, 'PUT')).status).toBe(200);
+    expect((await service().repo.list(1, 20, renewed.id)).items[0]?.watched).toBe(false);
+    const audit = await env.DB.prepare(
+      "SELECT json_extract(after_json, '$.watched') AS watched FROM audit_log WHERE action='acquisition.watch' AND entity_id IN (?,?) ORDER BY id",
+    ).bind(old!.id, latest.id).all();
+    expect(audit.results).toEqual([{ watched: 1 }, { watched: 0 }]);
+    expect(await service().repo.history(Number(latest.id))).toMatchObject([
+      { candidateId: latest.id, payload: { roundKey: '第2轮' } },
+      { candidateId: old!.id, payload: { roundKey: '2026-11-07' } },
+      { candidateId: old!.id },
+    ]);
+  });
   it('requires session, module access and admin upload; rejects cross-origin writes', async () => {
     expect((await call('overview', undefined, '')).status).toBe(401);
     expect((await call('overview', undefined, none)).status).toBe(403);
@@ -204,7 +391,8 @@ describe('local research upload', () => {
     expect(await service().repo.runs()).toEqual(before);
     expect(pack.instructions).toContain('六批新增数据可合为一个JSON一起上传');
     expect(JSON.stringify(pack.resultSchema)).toContain('retender');
-    expect(pack.instructions).toContain('对stage=open的候选必须逐条专项核对截止时间');
+    expect(pack.instructions).toContain('逐条核对stage=open的候选');
+    expect(pack.instructions).toContain('有明确时分时紧跟HH:mm');
   });
   it('uploads all 33 groups together or one actual group without a starter count', async () => {
     const body = fixture('UPLOAD-ALL-33', groups);
@@ -366,7 +554,7 @@ describe('local research upload', () => {
     expect(response.status).toBe(422);
     const text = await response.text();
     expect(text).toContain(`${body.groups[0]}第1条“${c.title}”`);
-    expect(text).toContain('未读取原文');
+    expect(text).toContain('证据类型不一致');
     expect(await service().repo.runs()).toEqual(before);
   });
   it('looks up the committed receipt by research ID and enforces admin access', async () => {
@@ -388,21 +576,21 @@ describe('local research upload', () => {
     c.evidence[0]!.kind = 'index';
     const trace = body.traces.find((t) => t.id === c.evidence[0]!.traceId)!;
     trace.tool = 'search_public';
-    trace.input = { query: '离线摘要' };
-    trace.output = { url: c.evidence[0]!.url };
+    c.evidence[0]!.tablesRead = false;
+    Object.assign(trace, captured(c.evidence[0]!.url, 'index'));
     await service().upload(body, source());
     body.requestId = crypto.randomUUID();
     c.evidence[0]!.kind = 'original';
     trace.tool = 'read_public';
-    trace.input = { url: c.evidence[0]!.url };
+    Object.assign(trace, captured(c.evidence[0]!.url));
     const upgraded = await service().upload(body, source());
     const saved = (await service().repo.list(1, 20, upgraded.id)).items[0]!
       .payload as AcquisitionCandidate;
     expect(saved.evidence[0]!.kind).toBe('original');
     body.requestId = crypto.randomUUID();
     c.evidence[0]!.url += '?utm_source=new';
-    trace.input = { url: c.evidence[0]!.url };
-    trace.output = { url: c.evidence[0]!.url };
+    c.canonicalUrl = c.evidence[0]!.url;
+    Object.assign(trace, captured(c.evidence[0]!.url));
     const final = await service().upload(body, source());
     const payload = (await service().repo.list(1, 20, final.id)).items[0]!
       .payload as AcquisitionCandidate;
@@ -415,7 +603,7 @@ describe('local research upload', () => {
     );
     expect((await call('schedule', { enabled: true }, admin, 'PUT')).status).toBe(404);
   });
-  it('issues a scoped MCP session and rejects privilege escape, expiry and revoked access', async () => {
+  it('issues a long-lived MCP session and rejects privilege escape and revoked access', async () => {
     expect((await call('mcp-credentials', { confirm: true }, viewer)).status).toBe(403);
     expect(
       (await call('mcp-credentials', { confirm: true }, admin, 'POST', 'https://foreign.example'))
@@ -424,9 +612,10 @@ describe('local research upload', () => {
     const authorize = await call('mcp-credentials', { confirm: true });
     expect(authorize.status).toBe(200);
     const { data: credential } = (await authorize.json()) as {
-      data: { token: string; expiresAt: string; accountId: number };
+      data: { token: string; accountId: number };
     };
     expect(credential.token).toMatch(/^rd_acqmcp_/);
+    expect(credential).not.toHaveProperty('expiresAt');
     const bearer = (path: string, body?: unknown, cookie = false) =>
       app.request(
         `https://localhost/api/v1/${path}`,
@@ -444,32 +633,43 @@ describe('local research upload', () => {
         env,
       );
     expect((await bearer('acquisition/research-pack')).status).toBe(200);
+    const inventoryFocus = 'acquisition/inventory-focus';
+    expect((await bearer(inventoryFocus)).status).toBe(200);
+    expect((await bearer(inventoryFocus, {})).status).toBe(403);
+    expect((await call('inventory-focus', undefined, viewer)).status).toBe(403);
     const body = fixture('SCOPED-MCP');
     expect((await bearer('acquisition/uploads', body)).status).toBe(200);
     expect((await bearer(`acquisition/uploads/${body.requestId}`)).status).toBe(200);
-    for (const path of ['auth/me', 'system/accounts', 'acquisition/candidates']) {
+    for (const path of [
+      'auth/me',
+      'system/accounts',
+      'acquisition/candidates',
+      'inventory/backlog',
+      'inventory/backlog/targets',
+    ]) {
       expect((await bearer(path)).status).toBe(403);
       expect((await bearer(path, undefined, true)).status).toBe(403);
     }
     expect((await bearer('acquisition/mcp-credentials', { confirm: true })).status).toBe(403);
     const hash = await sha256Hex(credential.token);
+    expect(
+      await new SessionRepository(env.DB).findActiveAccountByTokenHash(hash, '2099-01-01'),
+    ).toMatchObject({ id: credential.accountId });
     const logs = await env.DB.prepare(
       "SELECT after_json FROM audit_log WHERE action='acquisition.mcp.authorize'",
     ).all();
     expect(JSON.stringify(logs)).not.toContain(credential.token);
-    await env.DB.prepare("UPDATE session SET expires_at='2000-01-01' WHERE token_hash=?")
-      .bind(hash)
+    await env.DB.prepare('UPDATE session SET revoked_at=? WHERE token_hash=?')
+      .bind(new Date().toISOString(), hash)
       .run();
     expect((await bearer('acquisition/research-pack')).status).toBe(401);
-    await env.DB.prepare('UPDATE session SET expires_at=?,revoked_at=? WHERE token_hash=?')
-      .bind(credential.expiresAt, new Date().toISOString(), hash)
-      .run();
-    expect((await bearer('acquisition/research-pack')).status).toBe(401);
+    expect((await bearer(inventoryFocus)).status).toBe(401);
     await env.DB.prepare('UPDATE session SET revoked_at=NULL WHERE token_hash=?').bind(hash).run();
     await env.DB.prepare('UPDATE account SET is_admin=0 WHERE id=?')
       .bind(credential.accountId)
       .run();
     expect((await bearer('acquisition/research-pack')).status).toBe(403);
+    expect((await bearer(inventoryFocus)).status).toBe(403);
     await env.DB.prepare('UPDATE account SET is_admin=1 WHERE id=?')
       .bind(credential.accountId)
       .run();
@@ -553,7 +753,8 @@ describe('local research upload', () => {
     c.evidence[0]!.kind = 'index';
     const trace = body.traces.find((t) => t.id === c.evidence[0]!.traceId)!;
     trace.tool = 'search_public';
-    trace.input = { query: '虚构大学 仪器采购' };
+    c.evidence[0]!.tablesRead = false;
+    Object.assign(trace, captured(c.evidence[0]!.url, 'index'));
     const receipt = await service().upload(body, source());
     expect(receipt).toMatchObject({ status: 'partial', candidates: 1 });
     const overview = await service().overview();
@@ -638,9 +839,7 @@ describe('local research upload', () => {
     c.unknowns = ['具体公告原文尚未定位'];
     body.reports[0]!.report.reviewed = false;
     const trace = body.traces.find((t) => t.id === c.evidence[0]!.traceId)!;
-    trace.tool = 'search_public';
-    trace.input = { query: 'instrument' };
-    trace.output = { url };
+    Object.assign(trace, captured(url, 'entry', ''));
     const response = await call('uploads', body);
     expect(response.status).toBe(200);
     const receipt = (await response.json()) as { data: { status: string } };
@@ -690,19 +889,75 @@ describe('local research upload', () => {
     expect(receipts[0]!.id).toBe(receipts[1]!.id);
     const next = fixture('UPLOAD-RACE'),
       s = service();
-    const original = s.repo.candidate.bind(s.repo);
-    vi.spyOn(s.repo, 'candidate').mockImplementation(async (key) => {
-      const row = await original(key);
+    const original = s.repo.leadCandidates.bind(s.repo);
+    vi.spyOn(s.repo, 'leadCandidates').mockImplementation(async (candidate) => {
+      const rows = await original(candidate);
+      const row = rows[0]?.[0];
       if (row)
         await env.DB.prepare(
           'UPDATE acquisition_candidate SET row_version=row_version+1 WHERE id=?',
         )
           .bind(row.id)
           .run();
-      return row;
+      return rows;
     });
     const runs = await s.repo.runs();
     await expect(s.upload(next, source())).rejects.toMatchObject({ code: 'STALE_WRITE' });
     expect(await s.repo.runs()).toEqual(runs);
+  });
+  it('completes a clean ELT batch, including an empty group, without touching last_complete', async () => {
+    const before = await completeLedger();
+    const body = eltUpload();
+    const receipt = await service().upload(body, source());
+    expect(receipt).toMatchObject({ status: 'success', candidates: 1 });
+    const run = (await service().repo.run(receipt.id))!;
+    expect(run.researchMode).toBe('elt');
+    expect(run.candidateCount).toBe(1);
+    expect((await service().runDetail(receipt.id)).gaps).toEqual([]);
+    const manifest = (await service().repo.traces(receipt.id)).find(
+      (trace) => trace.tool === 'upload_manifest',
+    )!;
+    expect(manifest.output).toMatchObject({ researchMode: 'elt', candidateCount: 1 });
+    expect(await completeLedger()).toEqual(before);
+  });
+  it('marks an ELT batch partial for report gaps or a missing original, still without search gaps', async () => {
+    const before = await completeLedger();
+    const gapped = eltUpload('缺有效详页链接，未导出：示例');
+    const gapReceipt = await service().upload(gapped, source());
+    expect(gapReceipt.status).toBe('partial');
+    expect((await service().runDetail(gapReceipt.id)).gaps).toEqual([
+      { group: '冠层结构与光', items: ['缺有效详页链接，未导出：示例'] },
+    ]);
+    const unread = eltUpload('', false);
+    const unreadReceipt = await service().upload(unread, source());
+    expect(unreadReceipt.status).toBe('partial');
+    expect((await service().runDetail(unreadReceipt.id)).gaps).toEqual([
+      { group: '叶片气孔', items: ['1项候选尚缺原文读取记录，保留为待核线索'] },
+    ]);
+    expect(await completeLedger()).toEqual(before);
+  });
+  it('keeps a payload without researchMode on the hand-search path and still records last_complete', async () => {
+    const name = groups.at(-1)!;
+    const body = fixture(crypto.randomUUID(), [name]);
+    body.finishedAt = '2026-12-01T00:00:00.000Z';
+    expect(body.researchMode).toBeUndefined();
+    const receipt = await service().upload(body, source());
+    expect(receipt.status).toBe('success');
+    const run = (await service().repo.run(receipt.id))!;
+    expect(run.researchMode).toBe('hand_search');
+    expect(run.candidateCount).toBe(1);
+    expect(await service().upload(body, source())).toMatchObject({ id: receipt.id, duplicate: true });
+    expect((await service().overview()).groups.find((group) => group.name === name)!.lastComplete).toBe(
+      body.finishedAt,
+    );
+    const explicit = fixture(crypto.randomUUID(), [groups.at(-2)!]);
+    explicit.researchMode = 'hand_search';
+    explicit.finishedAt = '2026-12-01T00:00:00.000Z';
+    const marked = await service().upload(explicit, source());
+    expect(marked.status).toBe('success');
+    expect((await service().repo.run(marked.id))!.researchMode).toBe('hand_search');
+    expect(
+      (await service().overview()).groups.find((group) => group.name === groups.at(-2)!)!.lastComplete,
+    ).toBe(explicit.finishedAt);
   });
 });

@@ -155,7 +155,7 @@ async function signedContractWithUnlinkedItem(
   cookie: string,
   stamp: string,
 ): Promise<{ contractId: number; itemId: number }> {
-  const productId = await createProduct(cookie, stamp, 'serial');
+  const productId = await createProduct(cookie, `${stamp}-base`, 'serial');
   const created = await call('/api/v1/contracts', {
     method: 'POST',
     headers: { Cookie: cookie },

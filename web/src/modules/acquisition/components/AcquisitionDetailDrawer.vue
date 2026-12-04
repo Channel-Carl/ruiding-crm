@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { CaretTop, CaretBottom, ArrowUp, ArrowDown, TopRight } from '@element-plus/icons-vue';
-import type { AcquisitionCandidate, AcquisitionRecord } from '@ruiding/shared';
+import { CaretTop, CaretBottom, ArrowUp, ArrowDown, TopRight, InfoFilled } from '@element-plus/icons-vue';
+import { hasAcquisitionOriginalLink, type AcquisitionCandidate, type AcquisitionRecord } from '@ruiding/shared';
 import { formatBudgetAmount } from '../utils/budget';
 import type { acquisitionDetail } from '../../../api/acquisition';
 
@@ -20,6 +20,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', val: boolean): void;
   (e: 'navigate', direction: 'prev' | 'next'): void;
   (e: 'selectCandidate', id: number): void;
+  (e: 'copyText', value: string): void;
 }>();
 
 const visible = computed({
@@ -28,6 +29,22 @@ const visible = computed({
 });
 
 const activeCollapse = ref<string[]>([]);
+
+const sourceTitles = computed(() => {
+  const payload = props.detail?.payload;
+  if (!payload) return [];
+  const originals = payload.evidence.filter(
+    (e) => e.sourceTitle && (e.kind === 'original' || e.kind === 'attachment'),
+  );
+  const original = originals.find((e) => e.url === payload.canonicalUrl) ?? originals[0];
+  const index = payload.evidence.find((e) => e.kind === 'index' && e.sourceTitle);
+  return [original, index].filter((e) => e !== undefined);
+});
+
+function sourceTitleLabel(kind: string) {
+  if (kind === 'index') return '搜索结果标题（正文待核）';
+  return kind === 'attachment' ? '附件标题' : '原文标题';
+}
 
 const stageNames: Record<string, string> = {
   intention: '采购意向',
@@ -82,7 +99,7 @@ const changeKindInfo = (kind: string) => changeKindNames[kind] ?? { label: kind,
 const fact = (candidate: AcquisitionCandidate | undefined, field: string) =>
   candidate?.facts.find((f) => f.field === field)?.value;
 
-const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 'intention' | 'early' | 'alert' | 'muted' }> = {
+const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 'intention' | 'early' | 'failed' | 'muted' }> = {
   open: { label: '招标中', theme: 'open' },
   result: { label: '中标/成交结果', theme: 'result' },
   contract: { label: '合同公告', theme: 'result' },
@@ -90,8 +107,8 @@ const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 
   early: { label: '早期立项', theme: 'early' },
   changed: { label: '更正公告', theme: 'intention' },
   retender: { label: '重新采购', theme: 'open' },
-  terminated: { label: '终止作废', theme: 'alert' },
-  failed: { label: '流标/废标', theme: 'alert' },
+  terminated: { label: '终止作废', theme: 'muted' },
+  failed: { label: '流标/废标', theme: 'failed' },
   background: { label: '背景信息', theme: 'muted' },
 };
 
@@ -260,9 +277,9 @@ function getFactDiff(
               target="_blank"
               rel="noopener noreferrer"
               class="original-btn"
-              title="在新标签页中打开招标公告原文"
+              :title="hasAcquisitionOriginalLink(detail.payload) ? '在新标签页中打开原文' : '在新标签页中打开待核来源'"
             >
-              查看招标原文
+              {{ hasAcquisitionOriginalLink(detail.payload) ? '查看原文' : '查看来源（待核）' }}
               <el-icon><TopRight /></el-icon>
             </a>
           </div>
@@ -296,8 +313,8 @@ function getFactDiff(
               </span>
             </div>
             <div class="meta-item">
-              <span class="meta-label">项目编号</span>
-              <span class="meta-value code-font">{{ detail.payload.projectNo || '-' }}</span>
+              <span class="meta-label">编号</span>
+              <span class="meta-value code-font">{{ detail.payload.projectNo?.trim() || '-' }}</span>
             </div>
             <div class="meta-item">
               <span class="meta-label">发布时间</span>
@@ -305,8 +322,38 @@ function getFactDiff(
             </div>
           </div>
 
+          <details
+            v-if="sourceTitles.length || detail.payload.projectNo?.trim() || detail.payload.lookupQuery || !hasAcquisitionOriginalLink(detail.payload)"
+            class="source-lookup-details"
+            :open="!hasAcquisitionOriginalLink(detail.payload)"
+          >
+            <summary class="source-lookup-summary">
+              {{ hasAcquisitionOriginalLink(detail.payload) ? '来源定位与回查线索' : '未直达原文 · 怎么回查' }}
+            </summary>
+            <div class="source-lookup-body" aria-label="怎么回查">
+              <div v-if="detail.payload.projectNo?.trim()" class="lookup-row">
+                <span class="lookup-key">先搜编号</span>
+                <span class="lookup-val code-font">{{ detail.payload.projectNo }}</span>
+                <el-button link type="primary" size="small" @click="emit('copyText', detail.payload.projectNo!)">复制编号</el-button>
+              </div>
+              <div v-for="source in sourceTitles" :key="source.id" class="lookup-row">
+                <span class="lookup-key">{{ sourceTitleLabel(source.kind) }}</span>
+                <span class="lookup-val">{{ source.sourceTitle }}</span>
+                <el-button link type="primary" size="small" @click="emit('copyText', source.sourceTitle!)">复制标题</el-button>
+              </div>
+              <div v-if="detail.payload.lookupQuery" class="lookup-row">
+                <span class="lookup-key">建议搜索词</span>
+                <span class="lookup-val">{{ detail.payload.lookupQuery }}</span>
+                <el-button link type="primary" size="small" @click="emit('copyText', detail.payload.lookupQuery!)">复制搜索词</el-button>
+              </div>
+              <p v-if="!sourceTitles.length && !detail.payload.projectNo?.trim() && !detail.payload.lookupQuery" class="muted">
+                暂无法定位具体页面。
+              </p>
+            </div>
+          </details>
+
           <div v-if="detail.knownOrganizations.length" class="known-org-alert">
-            <span class="alert-icon">💡</span>
+            <el-icon class="alert-icon"><InfoFilled /></el-icon>
             <span>
               已在客户资料中匹配同名机构：
               <strong v-for="org in detail.knownOrganizations" :key="org.id">
@@ -316,13 +363,28 @@ function getFactDiff(
           </div>
         </header>
 
-        <!-- 第二层：中部核心工作区（主体卡片） -->
+        <!-- 第二层：中部核心工作区（按“先结论与动作，后客观依据”排序） -->
         <main class="drawer-body-cards">
-          <!-- 卡片 1 · 设备需求与核心参数对比 -->
+          <!-- 卡片 1 · 研判与跟进建议（行动优先，左强调边线） -->
+          <section v-if="detail.payload.judgment || detail.payload.nextSteps?.length" class="body-card body-card--action">
+            <div class="card-title-row">
+              <h3>研究判断与跟进建议</h3>
+            </div>
+            <div v-if="detail.payload.judgment" class="judgment-block">
+              <p class="judgment-text">{{ detail.payload.judgment }}</p>
+            </div>
+            <div v-if="detail.payload.nextSteps?.length" class="nextsteps-block">
+              <span class="nextsteps-title">建议下一步动作</span>
+              <ol class="nextsteps-list">
+                <li v-for="(n, idx) in detail.payload.nextSteps" :key="idx">{{ n }}</li>
+              </ol>
+            </div>
+          </section>
+
+          <!-- 卡片 2 · 设备需求与核心参数对比 -->
           <section class="body-card instrument-section">
             <div class="card-title-row">
               <div class="card-title-group">
-                <span class="section-icon">🔬</span>
                 <h3>设备需求与核心参数</h3>
               </div>
               <span v-if="detail.payload.demands.length" class="card-count-badge">
@@ -330,7 +392,7 @@ function getFactDiff(
               </span>
             </div>
 
-            <!-- 需求清单：专业科研仪器卡片流 -->
+            <!-- 需求清单（去卡片嵌套，使用分隔列表） -->
             <div v-if="detail.payload.demands.length" class="instrument-card-list">
               <article
                 v-for="d in detail.payload.demands"
@@ -339,7 +401,6 @@ function getFactDiff(
               >
                 <div class="instrument-header">
                   <div class="instrument-name-wrap">
-                    <span class="instrument-icon">⚗</span>
                     <strong class="instrument-name">{{ d.name }}</strong>
                   </div>
                   <div class="instrument-badge-group">
@@ -367,25 +428,23 @@ function getFactDiff(
               <small class="muted">出处：证据 {{ detail.payload.keySpecs.evidenceIds.join('、') }}</small>
             </div>
 
-            <!-- 结构化事实参数表（以微标签条展示） -->
-            <div v-if="detail.payload.facts.length" class="facts-meta-container">
-              <div class="facts-chips-wrapper">
-                <div
-                  v-for="f in detail.payload.facts"
-                  :key="f.field"
-                  class="fact-chip"
-                >
-                  <span class="fact-chip-key">{{ fieldLabel(f.field) }}</span>
-                  <span class="fact-chip-val">
-                    {{ f.field === 'stage' ? stageMeta(detail.payload).label : f.value }}
-                  </span>
-                  <span class="fact-chip-evidence">证据 {{ f.evidenceIds.join('、') }}</span>
-                </div>
+            <!-- 结构化事实参数表（双列对齐键值对网格） -->
+            <dl v-if="detail.payload.facts.length" class="facts-definition-grid">
+              <div
+                v-for="f in detail.payload.facts"
+                :key="f.field"
+                class="fact-def-row"
+              >
+                <dt class="fact-def-key">{{ fieldLabel(f.field) }}</dt>
+                <dd class="fact-def-val">
+                  <span>{{ f.field === 'stage' ? stageMeta(detail.payload).label : f.value }}</span>
+                  <span class="fact-def-evidence">证据 {{ f.evidenceIds.join('、') }}</span>
+                </dd>
               </div>
-            </div>
+            </dl>
           </section>
 
-          <!-- 卡片 2 · 采购联系人列表 -->
+          <!-- 卡片 3 · 采购联系人列表 -->
           <section class="body-card">
             <div class="card-title-row">
               <h3>采购与业务联系人</h3>
@@ -426,7 +485,7 @@ function getFactDiff(
             <p v-else class="empty-hint">暂无公开联系人与电话</p>
           </section>
 
-          <!-- 卡片 3 · 中标供应商与渠道信息 -->
+          <!-- 卡片 4 · 中标供应商与渠道信息 -->
           <section v-if="detail.payload.suppliers?.length" class="body-card">
             <div class="card-title-row">
               <h3>中标供应商与渠道合作</h3>
@@ -458,22 +517,6 @@ function getFactDiff(
                   <small class="muted">出处：证据 {{ s.evidenceIds.join('、') }}</small>
                 </div>
               </article>
-            </div>
-          </section>
-
-          <!-- 研判与跟进建议 -->
-          <section class="body-card">
-            <div class="card-title-row">
-              <h3>研究判断与跟进建议</h3>
-            </div>
-            <div v-if="detail.payload.judgment" class="judgment-block">
-              <p class="judgment-text">{{ detail.payload.judgment }}</p>
-            </div>
-            <div v-if="detail.payload.nextSteps?.length" class="nextsteps-block">
-              <span class="nextsteps-title">建议下一步动作：</span>
-              <ol class="nextsteps-list">
-                <li v-for="(n, idx) in detail.payload.nextSteps" :key="idx">{{ n }}</li>
-              </ol>
             </div>
           </section>
         </main>
@@ -521,6 +564,9 @@ function getFactDiff(
                   >
                     证据 {{ e.id }} · {{ e.location || '网页正文' }}
                   </a>
+                  <p v-if="e.sourceTitle" class="evidence-summary">
+                    {{ sourceTitleLabel(e.kind) }}：{{ e.sourceTitle }}
+                  </p>
                   <p class="evidence-summary">{{ e.summary }}</p>
                   <div class="evidence-meta">
                     <span class="evidence-kind">{{ e.kind }}</span>
@@ -562,9 +608,27 @@ function getFactDiff(
                         >
                           {{ changeKindInfo(h.changeKind).label }}
                         </el-tag>
-                        <span class="node-round code-font">轮次 #{{ h.runId }}</span>
+                        <span class="node-round code-font">研究批次 #{{ h.runId }} · 线索 #{{ h.candidateId }}</span>
                       </div>
 
+                      <p>{{ h.payload.title }}</p>
+                      <a :href="h.payload.canonicalUrl" target="_blank" rel="noopener noreferrer">
+                        {{ hasAcquisitionOriginalLink(h.payload) ? '查看当时原文' : '查看当时来源（待核）' }}
+                      </a>
+                      <ul v-if="h.payload.facts.length">
+                        <li v-for="fact in h.payload.facts" :key="fact.field">
+                          {{ fieldLabel(fact.field) }} · {{ fact.field === 'stage' ? (stageNames[fact.value] ?? fact.value) : fact.value }}
+                        </li>
+                      </ul>
+                      <details v-if="h.payload.evidence.length">
+                        <summary>当时的证据（{{ h.payload.evidence.length }}）</summary>
+                        <ul>
+                          <li v-for="item in h.payload.evidence" :key="item.id">
+                            <a :href="item.url" target="_blank" rel="noopener noreferrer">{{ item.location }}</a>
+                            <p>{{ item.summary }}</p>
+                          </li>
+                        </ul>
+                      </details>
                       <p v-if="h.payload.judgment" class="node-judgment">
                         {{ h.payload.judgment }}
                       </p>
@@ -645,7 +709,14 @@ function getFactDiff(
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 4px;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.drawer-close-btn:focus-visible,
+.original-btn:focus-visible,
+.source-lookup-summary:focus-visible {
+  outline: 2px solid var(--rd-accent, #1468dc);
+  outline-offset: 2px;
 }
 
 .drawer-close-btn:hover {
@@ -705,12 +776,52 @@ function getFactDiff(
 
 .project-subtitle {
   font-size: 13px;
-  color: var(--rd-muted, #64748b);
-  margin: 8px 0 16px;
+  color: var(--rd-ink-soft, #46556d);
+  margin: 8px 0 14px;
   line-height: 1.5;
   overflow-wrap: break-word;
   word-break: normal;
   line-break: strict;
+}
+
+.source-lookup-details {
+  margin-top: 12px;
+  border: 1px solid var(--rd-line, #e2e8f0);
+  border-radius: var(--rd-radius, 6px);
+  background: var(--rd-surface-subtle, #f7f9fc);
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.source-lookup-summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--rd-ink-soft, #46556d);
+  user-select: none;
+}
+
+.source-lookup-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rd-line, #e2e8f0);
+  overflow-wrap: anywhere;
+}
+
+.lookup-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.lookup-key {
+  color: var(--rd-muted, #64748b);
+}
+
+.lookup-val {
+  color: var(--rd-ink, #132035);
 }
 
 .banner-meta-grid {
@@ -760,6 +871,12 @@ function getFactDiff(
   color: #854d0e;
 }
 
+.alert-icon {
+  font-size: 14px;
+  color: #ca8a04;
+  flex-shrink: 0;
+}
+
 /* 第二层：卡片流 */
 .drawer-body-cards {
   padding: 16px 20px;
@@ -773,6 +890,11 @@ function getFactDiff(
   border: 1px solid var(--rd-line, #e2e8f0);
   border-radius: 8px;
   padding: 16px;
+}
+
+.body-card--action {
+  border-left: 3px solid var(--rd-accent, #1468dc);
+  background: color-mix(in srgb, var(--rd-accent, #1468dc) 2%, var(--rd-paper-raised, #ffffff));
 }
 
 .card-title-row {
@@ -809,7 +931,7 @@ function getFactDiff(
   font-weight: 600;
   line-height: 1.4;
   border: 1px solid transparent;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 
 .stage-dot {
@@ -859,13 +981,13 @@ function getFactDiff(
   box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.2);
 }
 
-.stage-capsule.stage-alert {
-  background: #fef2f2;
-  color: #b91c1c;
-  border-color: #fecaca;
+.stage-capsule.stage-failed {
+  background: color-mix(in srgb, var(--rd-alert, #f53f3f) 10%, #fff);
+  color: var(--rd-danger-ink, #c01b1b);
+  border-color: color-mix(in srgb, var(--rd-alert, #f53f3f) 30%, #fff);
 }
-.stage-capsule.stage-alert .stage-dot {
-  background: #ef4444;
+.stage-capsule.stage-failed .stage-dot {
+  background: var(--rd-alert, #f53f3f);
 }
 
 .stage-capsule.stage-muted {
@@ -891,24 +1013,21 @@ function getFactDiff(
 .instrument-card-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
   margin-bottom: 12px;
 }
 
 .instrument-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-left: 3px solid var(--rd-accent, #1468dc);
-  border-radius: 8px;
-  padding: 12px 14px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rd-line, #e2e8f0);
 }
 
-.instrument-card:hover {
-  box-shadow: 0 4px 12px rgba(20, 104, 220, 0.08);
-  border-color: #cbd5e1;
-  border-left-color: var(--rd-accent, #1468dc);
+.instrument-card:first-child {
+  padding-top: 2px;
+}
+
+.instrument-card:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
 }
 
 .instrument-header {
@@ -985,47 +1104,48 @@ function getFactDiff(
   color: #1e293b;
 }
 
-/* 事实线索胶囊条 */
-.facts-meta-container {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed #e2e8f0;
+/* 结构化事实：双列对齐键值对网格 */
+.facts-definition-grid {
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--rd-line, #e2e8f0);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
 }
 
-.facts-chips-wrapper {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.fact-def-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
-.fact-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 11px;
-  color: #475569;
-}
-
-.fact-chip-key {
-  color: #64748b;
+.fact-def-key {
+  color: var(--rd-muted, #64748b);
   font-weight: 500;
 }
 
-.fact-chip-val {
-  color: #0f172a;
-  font-weight: 600;
+.fact-def-val {
+  margin: 0;
+  color: var(--rd-ink, #132035);
+  font-weight: 500;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.fact-chip-evidence {
-  color: #94a3b8;
-  font-size: 10px;
-  border-left: 1px solid #e2e8f0;
-  padding-left: 4px;
-  margin-left: 2px;
+.fact-def-evidence {
+  color: var(--rd-muted, #64748b);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .specs-box {
@@ -1066,8 +1186,7 @@ function getFactDiff(
 }
 
 .contact-card {
-  background: var(--rd-paper, #f8fafc);
-  border: 1px solid var(--rd-line, #e2e8f0);
+  background: var(--rd-surface-subtle, #f7f9fc);
   border-radius: 6px;
   padding: 10px 12px;
   display: flex;
@@ -1149,8 +1268,7 @@ function getFactDiff(
 }
 
 .supplier-card {
-  background: var(--rd-paper, #f8fafc);
-  border: 1px solid var(--rd-line, #e2e8f0);
+  background: var(--rd-surface-subtle, #f7f9fc);
   border-radius: 6px;
   padding: 10px 12px;
 }

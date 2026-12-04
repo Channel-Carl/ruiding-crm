@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../../components/ListTable.vue';
+import ListTableColumn from '../../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../../lib/table-view';
 import RelatedQueryColumn from '../../../components/RelatedQueryColumn.vue';
 import { useAuthStore } from '../../../stores/auth';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -142,15 +145,7 @@ async function loadData() {
   loading.value = true;
   errorMessage.value = '';
   try {
-    const res = await fetchProcurementCostAnalysis({
-      productId: selectedProductId.value || undefined,
-      supplierId: selectedSupplierId.value || undefined,
-      q: keyword.value.trim() || undefined,
-      startDate: dateRange.value?.[0] || undefined,
-      endDate: dateRange.value?.[1] || undefined,
-      page: page.value,
-      pageSize: pageSize.value,
-    });
+    const res = await requestTableRows(page.value, pageSize.value);
     if (requestId !== latestRequestId) return;
     result.value = res;
     if (res.page !== page.value) {
@@ -562,6 +557,22 @@ watch(
     }
   },
 );
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return fetchProcurementCostAnalysis({
+    productId: selectedProductId.value || undefined,
+    supplierId: selectedSupplierId.value || undefined,
+    q: keyword.value.trim() || undefined,
+    startDate: dateRange.value?.[0] || undefined,
+    endDate: dateRange.value?.[1] || undefined,
+    page: requestedPage,
+    pageSize: requestedSize,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -1111,13 +1122,17 @@ watch(
             </div>
           </div>
 
-          <el-table
+          <ListTable
+            table-id="procurement-cost-analysis-tab"
+            @update:active="tableViewActive = $event"
+            :page-size="pageSize"
+            :load-page="loadTablePage"
             :data="result.items"
             stripe
             class="samples-table"
             empty-text="暂无采购数据"
           >
-            <el-table-column prop="orderNo" label="采购单号" width="135">
+            <ListTableColumn prop="orderNo" label="采购单号" width="135">
               <template #default="{ row }">
                 <button
                   type="button"
@@ -1128,29 +1143,29 @@ watch(
                   {{ row.orderNo }}
                 </button>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="orderDate" label="下单日期" width="115">
+            <ListTableColumn column-type="date" prop="orderDate" label="下单日期" width="115">
               <template #default="{ row }">
                 {{ row.orderDate || '-' }}
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column label="仪器型号" min-width="160">
+            <ListTableColumn field="product" :value="(row) => [row.brand, row.model, row.productName]" label="仪器型号" min-width="160">
               <template #default="{ row }">
                 <div class="product-cell">
                   <span class="brand-model font-medium">{{ row.brand }} {{ row.model }}</span>
                   <span class="product-name text-muted">{{ row.productName }}</span>
                 </div>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="supplierName" label="供应商" min-width="150" show-overflow-tooltip />
+            <ListTableColumn prop="supplierName" label="供应商" min-width="150" />
 
-            <el-table-column prop="quantity" label="数量" width="80" align="right" />
+            <ListTableColumn prop="quantity" label="数量" width="80" align="right" />
 
             <!-- 无杂费单价（裸价） -->
-            <el-table-column label="无杂费裸价" width="145" align="right">
+            <ListTableColumn field="bareUnitPriceCents" :value="(row) => inYuan(row.bareUnitPriceCents)" label="无杂费裸价" width="145" align="right">
               <template #default="{ row }">
                 <div class="price-stack">
                   <span class="primary-bare font-mono font-medium">¥{{ formatIntYuan(row.bareUnitPriceCents) }}</span>
@@ -1159,19 +1174,19 @@ watch(
                   </span>
                 </div>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
             <!-- 含杂费单价（到岸成本） -->
-            <el-table-column label="含杂费到岸价" width="145" align="right">
+            <ListTableColumn field="landedUnitPriceCents" :value="(row) => inYuan(row.landedUnitPriceCents)" label="含杂费到岸价" width="145" align="right">
               <template #default="{ row }">
                 <span class="primary-landed font-mono font-bold text-blue">
                   ¥{{ formatIntYuan(row.landedUnitPriceCents) }}
                 </span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
             <!-- 单台分摊杂费 / 占比 -->
-            <el-table-column label="单台杂费 / 占比" width="150" align="right">
+            <ListTableColumn field="otherCost" :value="(row) => inYuan(row.unitOtherCostCents)" label="单台杂费 / 占比" width="150" align="right">
               <template #default="{ row }">
                 <el-tag
                   v-if="row.unitOtherCostCents > 0"
@@ -1183,23 +1198,23 @@ watch(
                 </el-tag>
                 <span v-else class="text-muted font-mono">¥0 (0%)</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
             <!-- 到岸总额 -->
-            <el-table-column label="到岸总额" width="130" align="right">
+            <ListTableColumn field="landedAmountCents" :value="(row) => inYuan(row.landedAmountCents)" label="到岸总额" width="130" align="right">
               <template #default="{ row }">
                 <span class="font-mono text-dark font-medium">¥{{ formatIntYuan(row.landedAmountCents) }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
             <!-- 状态 -->
-            <el-table-column prop="status" label="状态" width="90" align="center">
+            <ListTableColumn prop="status" label="状态" width="90" align="center">
               <template #default="{ row }">
                 <el-tag v-if="row.status === 'closed'" size="small" type="success">已完成</el-tag>
                 <el-tag v-else-if="row.status === 'ordered'" size="small" type="primary">已下单</el-tag>
                 <el-tag v-else size="small" type="info">{{ row.status }}</el-tag>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
             <!-- 操作 -->
             <el-table-column label="操作" width="70" align="center">
@@ -1215,11 +1230,12 @@ watch(
               </template>
             </el-table-column>
             <RelatedQueryColumn v-if="auth.canView('procurement')" entity-type="purchase_order" id-field="orderId" />
-          </el-table>
+          </ListTable>
 
           <!-- Table Pagination (Matching sales table-pagination-bar) -->
           <div class="table-pagination-bar">
             <el-pagination
+              v-if="!tableViewActive"
               :current-page="result.page"
               :page-size="pageSize"
               :total="result.total"

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { inYuan } from '../../lib/table-view';
 import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useQuery } from '@tanstack/vue-query';
@@ -225,52 +228,11 @@ const details = useQuery({
   retry: false,
 });
 
-type SortProp =
-  'salesCents' | 'marginCents' | 'marginRatePct' | 'inventoryValueCents' | 'repairCaseCount' | null;
-type SortOrder = 'ascending' | 'descending' | null;
-
-const sortProp = ref<SortProp>(null);
-const sortOrder = ref<SortOrder>(null);
-
-function handleSortChange({
-  prop,
-  order,
-}: {
-  prop: string | null;
-  order: 'ascending' | 'descending' | null;
-}) {
-  sortProp.value = prop as SortProp;
-  sortOrder.value = order;
-  page.value = 1;
-}
-
-const sortedGroups = computed<ContributionRow[]>(() => {
-  if (!report.value?.groups) return [];
-  const list = [...report.value.groups];
-  if (!sortProp.value || !sortOrder.value) {
-    return list;
-  }
-  const prop = sortProp.value;
-  const isAsc = sortOrder.value === 'ascending';
-
-  return list.sort((a, b) => {
-    const valA = a[prop];
-    const valB = b[prop];
-
-    // 处理待核对 null 项：排序时统一沉底
-    if (valA === null && valB === null) return 0;
-    if (valA === null) return 1;
-    if (valB === null) return -1;
-
-    if (valA < valB) return isAsc ? -1 : 1;
-    if (valA > valB) return isAsc ? 1 : -1;
-    return 0;
-  });
-});
+const groups = computed(() => report.value?.groups ?? []);
 
 const pagedItems = computed<ContributionRow[]>(() => {
   const start = (page.value - 1) * pageSize;
-  return sortedGroups.value.slice(start, start + pageSize);
+  return groups.value.slice(start, start + pageSize);
 });
 
 watch(
@@ -291,8 +253,6 @@ watch(
     page.value = 1;
     selectedKey.value = null;
     drawerRow.value = null;
-    sortProp.value = null;
-    sortOrder.value = null;
   },
 );
 
@@ -417,7 +377,7 @@ function exportDetailCsv() {
     analysis.isError.value
   )
     return;
-  const rows = sortedGroups.value;
+  const rows = (contributionTable.value?.getTransformedRows() as ContributionRow[] | undefined) ?? groups.value;
   const headers = [
     dimension.value === 'brand' ? '品牌' : '产品型号/规格',
     '成交金额(元)',
@@ -473,6 +433,9 @@ function exportDetailCsv() {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+const tableViewActive = ref(false);
+const contributionTable = ref<InstanceType<typeof ListTable>>();
 </script>
 
 <template>
@@ -909,10 +872,9 @@ function exportDetailCsv() {
         class="analysis-notice"
         :title="
           afterSalesPending
-            ? `${afterSalesPending} 个分组有维修记录，实际售后成本待核对；基础成交额与销售毛利仍可查看。`
-            : '本范围未登记维修工单；贡献按已登记记录核算，不代表没有实际售后支出。'
+            ? `${afterSalesPending} 个分组有维修记录，实际售后成本待核对。`
+            : '当前筛选范围内暂无维修工单记录。'
         "
-        description="首版尚无完整售后支出账，收费及配件报价不作为支出扣减。关闭开关可查看基础毛利贡献。"
       />
       <el-alert
         v-if="report.summary.pendingContractCount"
@@ -958,15 +920,20 @@ function exportDetailCsv() {
           </el-button>
         </div>
 
-        <el-table
+        <ListTable
+          ref="contributionTable"
+          table-id="profit-contribution"
+          @update:active="tableViewActive = $event"
+          :page-size="pageSize"
+          :all-rows="groups"
           :data="pagedItems"
           row-key="key"
           empty-text="当前期间及搜索条件下没有销售、库存或维修记录"
           class="contribution-table"
           :row-class-name="tableRowClassName"
-          @sort-change="handleSortChange"
         >
-          <el-table-column
+          <ListTableColumn
+            field="label"
             :label="dimension === 'brand' ? '品牌 / 产品' : '产品型号 / 规格'"
             min-width="190"
             fixed
@@ -981,9 +948,9 @@ function exportDetailCsv() {
                 </div>
               </div>
             </template>
-          </el-table-column>
+          </ListTableColumn>
 
-          <el-table-column label="经营分类" min-width="195">
+          <ListTableColumn field="category" :value="(row) => CONTRIBUTION_CATEGORY_LABELS[row.category as ContributionRow['category']]" label="经营分类" min-width="195">
             <template #default="{ row }">
               <span
                 class="category-badge"
@@ -993,26 +960,26 @@ function exportDetailCsv() {
                 {{ CONTRIBUTION_CATEGORY_LABELS[row.category as ContributionRow['category']] }}
               </span>
             </template>
-          </el-table-column>
+          </ListTableColumn>
 
-          <el-table-column
+          <ListTableColumn
+            :value="(row) => inYuan(row.salesCents)"
             prop="salesCents"
             label="成交额（元）"
             min-width="135"
             align="right"
-            sortable="custom"
           >
             <template #default="{ row }">
               <span class="num-cell">{{ yuan(row.salesCents) }}</span>
             </template>
-          </el-table-column>
+          </ListTableColumn>
 
-          <el-table-column
+          <ListTableColumn
+            :value="(row) => inYuan(row.marginCents)"
             prop="marginCents"
             label="销售毛利（元）"
             min-width="140"
             align="right"
-            sortable="custom"
           >
             <template #default="{ row }">
               <span
@@ -1022,10 +989,10 @@ function exportDetailCsv() {
                 {{ display(row.marginCents) }}
               </span>
             </template>
-          </el-table-column>
+          </ListTableColumn>
 
           <!-- 毛利率与进度柱 -->
-          <el-table-column prop="marginRatePct" label="毛利率" min-width="145" sortable="custom">
+          <ListTableColumn prop="marginRatePct" label="毛利率" min-width="145">
             <template #default="{ row }">
               <div class="progress-cell">
                 <span class="progress-text">
@@ -1041,31 +1008,30 @@ function exportDetailCsv() {
                 </div>
               </div>
             </template>
-          </el-table-column>
+          </ListTableColumn>
 
-          <el-table-column
+          <ListTableColumn
+            :value="(row) => inYuan(row.inventoryValueCents)"
             v-if="report.visibility.inventory"
             prop="inventoryValueCents"
             label="当前库存估值 (元)"
             min-width="155"
             align="right"
-            sortable="custom"
           >
             <template #default="{ row }">
               <span class="num-cell">{{ display(row.inventoryValueCents) }}</span>
             </template>
-          </el-table-column>
+          </ListTableColumn>
 
-          <el-table-column
+          <ListTableColumn
             v-if="report.visibility.repairs"
             prop="repairCaseCount"
             label="维修工单 (单)"
             width="120"
             align="right"
-            sortable="custom"
           />
 
-          <el-table-column label="线索提示" min-width="170">
+          <ListTableColumn field="clues" label="线索提示" min-width="170">
             <template #default="{ row }">
               <div v-if="row.clues.length" class="clue-tag-group">
                 <span
@@ -1080,7 +1046,7 @@ function exportDetailCsv() {
               </div>
               <span v-else class="clue-empty-dash">—</span>
             </template>
-          </el-table-column>
+          </ListTableColumn>
           <el-table-column label="操作" width="100" fixed="right" align="center">
             <template #default="{ row }">
               <div class="table-actions">
@@ -1101,13 +1067,13 @@ function exportDetailCsv() {
               </div>
             </template>
           </el-table-column>
-        </el-table>
+        </ListTable>
 
         <el-pagination
-          v-if="sortedGroups.length > pageSize"
+          v-if="!tableViewActive && (groups.length > pageSize)"
           v-model:current-page="page"
           :page-size="pageSize"
-          :total="sortedGroups.length"
+          :total="groups.length"
           layout="total, prev, pager, next"
           class="table-pagination"
         />
@@ -1115,16 +1081,12 @@ function exportDetailCsv() {
 
       <!-- 底部方法说明 -->
       <footer class="method-note">
-        <strong>口径说明</strong>
+        <strong>统计说明</strong>
         <p>
-          毛利为成交额减采购及进货费用，未扣公共人工、房租等经营费用。技术服务沿用现有零直接成本口径。采购成本动态更新，期间尚未封账。
+          毛利为成交额减去采购及进货费用。技术服务按零直接成本核算。
         </p>
         <p>
-          维修按工单报告月份统计，包含我司合同、客户报修和第三方设备的维修类型，排除取消 /
-          归档工单；重复维修指同期间同设备档案关联两张及以上维修工单，不代表故障率。跨品牌工单在各品牌可各记一次，顶部总计按工单去重。
-        </p>
-        <p>
-          当前库存估值不随所选历史期间回溯，也不等于扣除付款及回款后的净资金占用。成本待核对的分组保留成交额，完善原始资料后刷新即可。
+          维修按工单报告月份统计，排除取消或归档工单；重复维修指同期间同设备档案关联两张及以上维修工单。
         </p>
       </footer>
     </template>
@@ -1138,7 +1100,7 @@ function exportDetailCsv() {
       class="contribution-settings-dialog"
     >
       <p class="settings-dialog-desc">
-        按所选期间的成交额和毛利率分类，达到分界值即为高。品牌与单品分别保存，仅用于当前账号、当前浏览器。
+        按所选期间的成交额和毛利率分类，达到分界值即为高，品牌与单品阈值独立设置。
       </p>
       <el-form class="contribution-settings" label-position="top">
         <div class="settings-group-card">

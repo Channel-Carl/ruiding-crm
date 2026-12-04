@@ -5,6 +5,7 @@ import type {
   AcquisitionCandidate,
   AcquisitionResearchPack,
   AcquisitionUpload,
+  AcquisitionUploadCheck,
   AcquisitionUploadReceipt,
 } from '@ruiding/shared';
 import { apiRequest, buildQuery, ApiClientError } from './client';
@@ -25,6 +26,7 @@ export const acquisitionDetail = (id: number) =>
     knownOrganizations: { id: number; name: string }[];
     history: {
       id: number;
+      candidateId: number;
       runId: number;
       changeKind: string;
       createdAt: string;
@@ -32,6 +34,11 @@ export const acquisitionDetail = (id: number) =>
     }[];
     related: { id: number; payload: AcquisitionCandidate }[];
   }>(`/api/v1/acquisition/candidates/${id}`);
+export const acquisitionSetWatched = (id: number, watched: boolean) =>
+  apiRequest<{ watched: boolean }>(`/api/v1/acquisition/candidates/${id}/watch`, {
+    method: 'PUT',
+    body: JSON.stringify({ watched }),
+  });
 export const acquisitionRun = (id: number) =>
   apiRequest<AcquisitionRunDetail>(`/api/v1/acquisition/runs/${id}`);
 export const acquisitionResearchPack = () =>
@@ -40,6 +47,11 @@ export const acquisitionUploadReceipt = (requestId: string) =>
   apiRequest<AcquisitionUploadReceipt>(
     `/api/v1/acquisition/uploads/${encodeURIComponent(requestId)}`,
   );
+export const acquisitionCheckUpload = (body: AcquisitionUpload) =>
+  apiRequest<AcquisitionUploadCheck>('/api/v1/acquisition/uploads/check', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 
 export async function acquisitionUpload(
   body: AcquisitionUpload,
@@ -75,7 +87,7 @@ export async function connectLocalAcquisitionMcp(port: number, pairingCode: stri
   );
   if (!popup) throw new Error('本机连接窗口未打开，请允许此网站的连接弹窗后重试');
   const waitFor = (type: string) =>
-    new Promise<{ connected: boolean; expiresAt: string }>((resolve, reject) => {
+    new Promise<{ connected: boolean }>((resolve, reject) => {
       const receive = (event: MessageEvent) => {
         if (
           event.origin !== localOrigin ||
@@ -96,7 +108,7 @@ export async function connectLocalAcquisitionMcp(port: number, pairingCode: stri
       window.addEventListener('message', receive);
     });
   await waitFor('ready');
-  const credential = await apiRequest<{ token: string; expiresAt: string; accountId: number }>(
+  const credential = await apiRequest<{ token: string; accountId: number }>(
     '/api/v1/acquisition/mcp-credentials',
     { method: 'POST', body: JSON.stringify({ confirm: true }) },
   );

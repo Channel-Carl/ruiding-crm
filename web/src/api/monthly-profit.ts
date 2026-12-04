@@ -6,9 +6,10 @@ import type {
 } from '@ruiding/shared';
 import { apiRequest, buildQuery } from './client';
 
-export function getMonthlyProfit(month: string, page = 1, q = '') {
+export function getMonthlyProfit(month: string, page = 1, q = '', pageSize = 20, signal?: AbortSignal) {
   return apiRequest<MonthlyProfit>(
-    `/api/v1/monthly-profit${buildQuery({ month, page, pageSize: 20, q })}`,
+    `/api/v1/monthly-profit${buildQuery({ month, page, pageSize, q })}`,
+    { signal },
   );
 }
 

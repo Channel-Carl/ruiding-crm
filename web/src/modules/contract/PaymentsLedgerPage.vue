@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
 import { useListColumns } from '../../composables/useListColumns';
@@ -8,6 +11,7 @@ const {
   allColumns: paymentColsAll,
   displayColumns: paymentColsDisplay,
   savePersonalConfig: savePaymentPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetPaymentDefault,
   saveAsSystemDefault: savePaymentSystem,
   isSavingSystem: isPaymentSavingSystem,
@@ -262,6 +266,12 @@ function exportCurrentRows() {
   link.click();
   URL.revokeObjectURL(url);
 }
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listContractReceivables({ ...listFilters.value, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage(result);
+}
 </script>
 
 <template>
@@ -292,6 +302,7 @@ function exportCurrentRows() {
         <el-form-item label="计划逾期预警天数（达到即提示）"
           ><el-input-number
             v-model="draftThresholds.planOverdueDays"
+            inputmode="numeric"
             :min="1"
             :max="3650"
             :precision="0"
@@ -299,6 +310,7 @@ function exportCurrentRows() {
         <el-form-item label="交付未收关注天数（超过才提示）"
           ><el-input-number
             v-model="draftThresholds.deliveredUnpaidDays"
+            inputmode="numeric"
             :min="1"
             :max="3650"
             :precision="0"
@@ -507,7 +519,12 @@ function exportCurrentRows() {
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的应收合同')"
         />
         <template v-else>
-          <el-table
+          <ListTable
+            table-id="payments-ledger"
+            @update:active="tableViewActive = $event"
+            :page-size="20"
+            :load-page="loadTablePage"
+            :save-width="saveDraggedWidth"
             ref="listTableRef"
             :data="rows"
             class="receivables-table"
@@ -518,55 +535,72 @@ function exportCurrentRows() {
             "
           >
             <template v-for="col in paymentColsDisplay" :key="col.key">
-              <el-table-column
+              <ListTableColumn
                 v-if="col.key === 'contractNo'"
                 prop="contractNo"
                 :label="col.title"
                 :width="col.width || 142"
+                :resize-min-width="col.minWidth"
               />
-              <el-table-column
+              <ListTableColumn
                 v-else-if="col.key === 'title'"
                 prop="title"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 190"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               />
-              <el-table-column
+              <ListTableColumn
+                field="parties"
+                :value="(row) => row.buyerName"
                 v-else-if="col.key === 'parties' && canViewBuyer"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 160"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ row.buyerName || '未填写' }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="amount"
+                :value="(row) => row.amountCents / 100"
                 v-else-if="col.key === 'amount' && canViewAmount"
                 :label="col.title"
                 :width="col.width || 145"
+                :resize-min-width="col.minWidth"
                 align="right"
               >
                 <template #default="{ row }">{{ yuan(row.amountCents) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="actualAmount"
+                :value="(row) => row.actualAmountCents / 100"
                 v-else-if="col.key === 'actualAmount' && canViewActualAmount"
                 :label="col.title"
                 :width="col.width || 145"
+                :resize-min-width="col.minWidth"
                 align="right"
               >
                 <template #default="{ row }">{{ yuan(row.actualAmountCents) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="received"
+                :value="(row) => row.receivedTotalCents / 100"
                 v-else-if="col.key === 'received'"
                 :label="col.title"
                 :width="col.width || 130"
+                :resize-min-width="col.minWidth"
                 align="right"
               >
                 <template #default="{ row }">{{ yuan(row.receivedTotalCents) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="unreceived"
+                :value="(row) => inYuan(row.outstandingCents)"
                 v-else-if="col.key === 'unreceived' && canViewAmount"
                 :label="col.title"
                 :width="col.width || 130"
+                :resize-min-width="col.minWidth"
                 align="right"
               >
                 <template #default="{ row }">
@@ -574,11 +608,14 @@ function exportCurrentRows() {
                     yuan(row.outstandingCents)
                   }}</span>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="status"
+                :value="(row) => STATUS_LABELS[receivableStatus(row)]"
                 v-else-if="col.key === 'status' && canViewAmount"
                 :label="col.title"
                 :width="col.width || 112"
+                :resize-min-width="col.minWidth"
                 align="center"
               >
                 <template #default="{ row }">
@@ -596,16 +633,18 @@ function exportCurrentRows() {
                     {{ STATUS_LABELS[receivableStatus(row)] }}
                   </el-tag>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                column-type="date"
                 v-else-if="col.key === 'signDate'"
                 prop="signDate"
                 :label="col.title"
                 :width="col.width || 116"
+                :resize-min-width="col.minWidth"
               />
             </template>
 
-            <el-table-column v-if="canViewAmount" label="线索与签收" min-width="240">
+            <ListTableColumn field="clues" :value="(row) => [row.clues.planOverdue ? '计划逾期' : '', row.clues.deliveredUnpaid ? '已签收未收款' : '', row.clues.receiptDate]" v-if="canViewAmount" label="线索与签收" min-width="240">
               <template #default="{ row }">
                 <template v-if="row.clues">
                   <el-tag v-if="row.clues.planOverdue" type="danger" size="small"
@@ -621,13 +660,13 @@ function exportCurrentRows() {
                   <span v-if="!row.clues.planOverdue && !row.clues.deliveredUnpaid">—</span>
                 </template>
               </template>
-            </el-table-column>
+            </ListTableColumn>
             <RelatedQueryColumn entity-type="contract" />
-          </el-table>
+          </ListTable>
           <footer class="ledger-footer">
             <span>共 {{ total }} 份合同</span
             ><el-pagination
-              v-if="total > 20"
+              v-if="!tableViewActive && (total > 20)"
               layout="prev, pager, next"
               :total="total"
               :page-size="20"

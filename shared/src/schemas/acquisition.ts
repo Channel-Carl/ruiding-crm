@@ -84,6 +84,7 @@ export const acquisitionEvidenceSchema = z.object({
   url: publicLink,
   location: short,
   summary: note,
+  sourceTitle: short.optional(),
   kind: z.enum(['original', 'index', 'cached', 'repost', 'attachment']),
   tablesRead: z.boolean(),
 });
@@ -104,6 +105,7 @@ export const acquisitionCandidateSchema = z.object({
   buyer: short,
   role: short,
   title: short,
+  lookupQuery: z.string().trim().min(1).max(200).optional(),
   projectNo: z.string().max(300).nullable(),
   packageNo: z.string().max(200).nullable(),
   roundKey: short,
@@ -243,11 +245,18 @@ export const acquisitionClassificationConfigSchema = z
   });
 export type AcquisitionPositionRule = z.infer<typeof acquisitionPositionRuleSchema>;
 export type AcquisitionClassificationConfig = z.infer<typeof acquisitionClassificationConfigSchema>;
+export const acquisitionResearchModes = ['hand_search', 'elt'] as const;
+export type AcquisitionResearchMode = (typeof acquisitionResearchModes)[number];
+/** Missing and unknown values stay on the hand-search path. Never infer this from model text or trace tools. */
+export function acquisitionResearchMode(value: unknown): AcquisitionResearchMode {
+  return value === 'elt' ? 'elt' : 'hand_search';
+}
 export const acquisitionUploadSchema = z.strictObject({
   formatVersion: z.literal(1),
   requestId: z.uuid(),
   methodVersion: short,
   model: short,
+  researchMode: z.enum(acquisitionResearchModes).optional(),
   startedAt: z.iso.datetime(),
   finishedAt: z.iso.datetime(),
   groups: z.array(short).min(1).max(33),
@@ -272,6 +281,24 @@ export const acquisitionUploadSchema = z.strictObject({
     .max(33),
 });
 export type AcquisitionUpload = z.infer<typeof acquisitionUploadSchema>;
+export function hasAcquisitionOriginalLink(candidate: AcquisitionCandidate) {
+  const link = candidate.canonicalUrl.replace(/\/$/, '');
+  return candidate.evidence.some(
+    (item) =>
+      (item.kind === 'original' || item.kind === 'attachment') &&
+      item.url.replace(/\/$/, '') === link,
+  );
+}
+export type AcquisitionUploadCheck = {
+  alreadySaved: boolean;
+  items: {
+    group: string;
+    title: string;
+    candidateId: number | null;
+    action: 'new' | 'changed' | 'evidence' | 'reviewed' | 'needs_review';
+    reason?: string;
+  }[];
+};
 export type AcquisitionUploadReceipt = {
   id: number;
   status: 'success' | 'partial';
@@ -323,9 +350,12 @@ export type AcquisitionRun = {
   retryOf: number | null;
   model: string;
   origin: string;
+  researchMode: AcquisitionResearchMode;
+  candidateCount: number | null;
 };
 export type AcquisitionRecord = {
   id: number;
+  watched: boolean;
   projectKey: string;
   payload: AcquisitionCandidate;
   rowVersion: number;

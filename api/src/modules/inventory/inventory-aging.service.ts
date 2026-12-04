@@ -3,26 +3,25 @@ import {
   calculateBatchAvailable,
   isBusinessDate,
   summarizeInventoryAging,
+  evaluateInventoryFocus,
+  inventoryFocusSettingsSchema,
   type InventoryBacklogDetail,
   type InventoryBacklogFactItem,
   type InventoryBacklogQuery,
   type InventoryBacklogResponse,
   type InventoryBacklogTargetsResponse,
+  type UpdateInventoryFocusSettings,
+  type UpdateInventoryFocusDecision,
 } from '@ruiding/shared';
 import {
   InventoryAgingRepository,
   type InventoryBacklogAllocationRow,
 } from '../../db/repositories/inventory-aging.repository';
 import { calculateRemainingQuantity } from '../../lib/delivery-sql';
+import { AppError } from '../../lib/errors';
+import type { RequestOperationContext } from '../../lib/actor';
 
-const TARGET_BASELINE = {
-  salesWindowMonths: 6,
-  minAgingDays: 180,
-  requireZeroShipment: true,
-  requireNoUnallocatedDemand: true,
-  minKnownValueCents: 5_000_000,
-  valueBasis: 'aged_free_stock',
-} as const;
+const DEFAULT_QUERY = { salesWindowMonths: 6, overdueAllocationDays: 60 };
 
 function stockKey(kind: string, id: number) {
   return `${kind}:${id}`;
@@ -127,7 +126,7 @@ export class InventoryAgingService {
     }
 
     const metadata = new Map(rows.stocks.map((stock) => [stock.product_id, stock]));
-    const items: InventoryBacklogFactItem[] = [];
+    const items: InventoryBacklogResponse['items'] = [];
     for (const [productId, meta] of metadata) {
       const details = detailsByProduct.get(productId)!;
       const issues = details.flatMap((detail) =>
@@ -199,7 +198,7 @@ export class InventoryAgingService {
       const unknownLong = safeSum(
         details.map((d) => (d.unitCostCents! > 0 ? 0 : d.longLockedQuantity)),
       );
-      items.push({
+      const item: InventoryBacklogFactItem = {
         productId,
         brand: meta.brand,
         model: meta.model,
@@ -253,24 +252,19 @@ export class InventoryAgingService {
           ...d,
           unitCostCents: canViewCost ? d.unitCostCents : null,
         })),
+      };
+      items.push({
+        ...item,
+        focus: evaluateInventoryFocus({ ...item, details }, rows.focusSettings, canViewCost),
       });
     }
     // Cost-free response order must not preserve the repository's relative inventory values.
     items.sort((a, b) => a.productId - b.productId);
-    const selected = canViewCost
-      ? items.filter(
-          (item) =>
-            item.issues.length === 0 &&
-            item.unallocatedDemandQuantity === 0 &&
-            metadata.get(item.productId)!.baseline_shipped_quantity === 0 &&
-            (summarizeInventoryAging(item.details, TARGET_BASELINE.minAgingDays).knownValueCents ??
-              0) >= TARGET_BASELINE.minKnownValueCents,
-        )
-      : [];
-    const { salesWindowMonths, ...selectionBasis } = TARGET_BASELINE;
+    const selected = items.filter((item) => item.focus.selected);
     const response: InventoryBacklogResponse = {
       summary: {
         asOfDate,
+        minAgingDays: rows.focusSettings.minAgingDays,
         salesWindowMonths: query.salesWindowMonths,
         overdueAllocationDays: query.overdueAllocationDays,
         totalSKUCount: items.filter((item) => item.availableQuantity > 0).length,
@@ -291,12 +285,10 @@ export class InventoryAgingService {
           ),
         ).size,
       },
-      systemTargets: canViewCost
-        ? { salesWindowMonths, selectionBasis, productIds: selected.map((item) => item.productId) }
-        : null,
+      focusSettings: canViewCost ? rows.focusSettings : null,
       items,
     };
-    return { response, selected, selectionBasis, asOfDate };
+    return { response, selected, asOfDate };
   }
 
   async backlog(query: InventoryBacklogQuery, canViewCost: boolean) {
@@ -304,31 +296,75 @@ export class InventoryAgingService {
   }
 
   async targets(): Promise<InventoryBacklogTargetsResponse> {
-    const { selected, selectionBasis, asOfDate } = await this.load(
-      { salesWindowMonths: TARGET_BASELINE.salesWindowMonths, overdueAllocationDays: 60 },
-      true,
-    );
+    const { response, selected, asOfDate } = await this.load(DEFAULT_QUERY, true);
     return {
       asOfDate,
-      salesWindowMonths: TARGET_BASELINE.salesWindowMonths,
-      selectionBasis,
+      salesWindowMonths: DEFAULT_QUERY.salesWindowMonths,
+      focusSettings: response.focusSettings!,
       items: selected.map((item) => {
-        const aged = summarizeInventoryAging(item.details, TARGET_BASELINE.minAgingDays);
         return {
           productId: item.productId,
           brand: item.brand,
           model: item.model,
           specification: item.specification,
           availableQuantity: item.availableQuantity,
-          agedAvailableQuantity: aged.quantity,
+          agedAvailableQuantity: item.focus.agedAvailableQuantity,
           longestAgingDays: item.longestAgingDays,
-          knownValueCents: aged.knownValueCents,
-          costComplete: aged.unknownCostQuantity === 0,
+          knownValueCents: item.focus.knownAgedValueCents,
+          costComplete: item.focus.unknownAgedCostQuantity === 0,
+          decision: item.focus.decision,
+          reasons: item.focus.reasons,
+          warnings: item.focus.warnings,
+          unallocatedDemandQuantity: item.unallocatedDemandQuantity,
           recommendedKeyword: [item.brand, item.model, item.specification]
             .filter((value) => value?.trim())
             .join(' '),
         };
       }),
     };
+  }
+
+  async updateFocusSettings(input: UpdateInventoryFocusSettings, context: RequestOperationContext) {
+    const repository = new InventoryAgingRepository(this.db);
+    const before = await repository.focusSettings();
+    if (input.version !== before.value.version)
+      throw new AppError('STALE_WRITE', '关注清单已被其他人修改，请刷新后再保存');
+    const next = inventoryFocusSettingsSchema.parse({
+      ...before.value,
+      ...input,
+      version: input.version + 1,
+    });
+    await repository.saveFocusSettings(before, next, context);
+    return this.backlog(DEFAULT_QUERY, true);
+  }
+
+  async updateFocusDecision(
+    productId: number,
+    input: UpdateInventoryFocusDecision,
+    context: RequestOperationContext,
+  ) {
+    const repository = new InventoryAgingRepository(this.db);
+    const before = await repository.focusSettings();
+    if (input.version !== before.value.version)
+      throw new AppError('STALE_WRITE', '关注清单已被其他人修改，请刷新后再保存');
+    const facts = await this.backlog(DEFAULT_QUERY, true);
+    const item = facts.items.find((entry) => entry.productId === productId);
+    if (!item) throw new AppError('NOT_FOUND', '该产品当前没有纳入分析的库存，请刷新清单');
+    if (
+      input.decision === 'include' &&
+      (item.availableQuantity === 0 ||
+        item.issues.length > 0 ||
+        item.unallocatedDemandQuantity === null)
+    )
+      throw new AppError('VALIDATION_ERROR', '该产品无可用库存或数据待核对，暂不能纳入获客清单');
+    const overrides = before.value.overrides.filter((entry) => entry.productId !== productId);
+    if (input.decision !== 'auto') overrides.push({ productId, decision: input.decision });
+    const next = inventoryFocusSettingsSchema.parse({
+      ...before.value,
+      version: input.version + 1,
+      overrides,
+    });
+    await repository.saveFocusSettings(before, next, context);
+    return this.backlog(DEFAULT_QUERY, true);
   }
 }

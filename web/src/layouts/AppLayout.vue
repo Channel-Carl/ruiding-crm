@@ -250,6 +250,22 @@ const searchError = computed(() =>
   search.error.value ? formatApiError(search.error.value, '搜索失败，请重试') : '',
 );
 const searchOpen = ref(false);
+const searchContainerRef = ref<HTMLElement | null>(null);
+
+function onDocClick(e: MouseEvent) {
+  if (!searchOpen.value) return;
+  const target = e.target as Node | null;
+  if (searchContainerRef.value && !searchContainerRef.value.contains(target)) {
+    searchOpen.value = false;
+  }
+}
+
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && searchOpen.value) {
+    searchOpen.value = false;
+  }
+}
+
 watch([search.data, search.error], ([data, error]) => {
   searchOpen.value = !!data || !!error;
 });
@@ -353,9 +369,13 @@ onMounted(() => {
   }
   railNarrowBoot.value = false;
   void nextTick(() => applyCollapsedVisuals(collapsed.value, true));
+  document.addEventListener('click', onDocClick);
+  document.addEventListener('keydown', onDocKeydown);
 });
 
 onUnmounted(() => {
+  document.removeEventListener('click', onDocClick);
+  document.removeEventListener('keydown', onDocKeydown);
   setScrollHost(null);
   stopRequestActivity();
   resetPrefetchState();
@@ -389,8 +409,9 @@ function onUserCommand(command: string) {
       <div class="brand">
         <img
           class="brand-logo"
-          src="/brand/reading-enviro-logo.png"
-          alt="瑞顶环境 READING ENVIRO"
+          :src="collapsed ? '/brand/reading-enviro-mark.png' : '/brand/reading-enviro-logo.png'"
+          alt="瑞顶环境"
+          fetchpriority="high"
         />
       </div>
       <div class="aside-nav">
@@ -413,16 +434,24 @@ function onUserCommand(command: string) {
         <button class="nav-toggle" type="button" aria-label="打开菜单" @click="drawerOpen = true">
           <el-icon :size="22"><MenuIcon /></el-icon>
         </button>
-        <img class="header-brand-logo" src="/brand/reading-enviro-mark.png" alt="瑞顶环境" />
+        <img
+          class="header-brand-logo"
+          src="/brand/reading-enviro-mark.png"
+          alt="瑞顶环境"
+          fetchpriority="high"
+        />
         <h1 class="page-title">{{ pageTitle }}</h1>
-        <div class="header-search">
+        <div ref="searchContainerRef" class="header-search">
           <el-input
             v-model="searchQuery"
             data-testid="global-search"
+            enterkeyhint="search"
             placeholder="搜索客户、联系人、商机、合同、设备等"
             clearable
             @keyup.enter="onSearchEnter"
+            @keydown.esc="searchOpen = false"
             @focus="searchHits.length && (searchOpen = true)"
+            @click="searchHits.length && (searchOpen = true)"
           >
             <template #prefix
               ><el-icon><Search /></el-icon
@@ -617,6 +646,11 @@ function onUserCommand(command: string) {
   height: 36px;
   object-fit: contain;
   object-position: left center;
+}
+
+.aside--collapsed .brand {
+  justify-content: center;
+  padding-inline: 0;
 }
 
 .stage {

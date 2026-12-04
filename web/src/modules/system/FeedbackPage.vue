@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import { computed, reactive, ref, watch } from 'vue';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
@@ -214,6 +217,12 @@ watch(
     form.description = '';
   },
 );
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listFeedback({ ...filter, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage(result);
+}
 </script>
 <template>
   <section class="page feedback-page">
@@ -285,40 +294,53 @@ watch(
         type="error"
         :closable="false"
       />
-      <el-table
+      <ListTable
+        table-id="feedback"
+        @update:active="tableViewActive = $event"
+        :page-size="filter.pageSize"
+        :load-page="loadTablePage"
         v-loading="query.isFetching.value"
         :data="query.data.value?.items ?? []"
         empty-text="暂无反馈"
       >
-        <el-table-column label="标题" min-width="220"
+        <ListTableColumn
+          field="title" label="标题" min-width="220"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="showDetail(row.id)">{{
               row.title
             }}</el-button></template
-          ></el-table-column
+          ></ListTableColumn
         >
-        <el-table-column v-if="auth.isAdmin" prop="authorName" label="提交人" width="110" />
-        <el-table-column label="类型" width="100"
+        <ListTableColumn v-if="auth.isAdmin" prop="authorName" label="提交人" width="110" />
+        <ListTableColumn
+          field="type"
+          :value="(row) => FEEDBACK_TYPE_LABELS[row.type as keyof typeof FEEDBACK_TYPE_LABELS]" label="类型" width="100"
           ><template #default="{ row }">{{
             FEEDBACK_TYPE_LABELS[row.type as keyof typeof FEEDBACK_TYPE_LABELS]
-          }}</template></el-table-column
+          }}</template></ListTableColumn
         >
-        <el-table-column label="状态" width="110"
+        <ListTableColumn
+          field="status"
+          :value="(row) => FEEDBACK_STATUS_LABELS[row.status as keyof typeof FEEDBACK_STATUS_LABELS]" label="状态" width="110"
           ><template #default="{ row }"
             ><el-tag>{{
               FEEDBACK_STATUS_LABELS[row.status as keyof typeof FEEDBACK_STATUS_LABELS]
             }}</el-tag></template
-          ></el-table-column
+          ></ListTableColumn
         >
-        <el-table-column prop="replySummary" label="最新答复" min-width="180" />
-        <el-table-column label="提交时间" width="180"
+        <ListTableColumn prop="replySummary" label="最新答复" min-width="180" />
+        <ListTableColumn
+          column-type="date"
+          field="createdAt"
+          :value="(row) => new Date(row.createdAt).toLocaleString('zh-CN')"
+          :sort-value="(row) => row.createdAt" label="提交时间" width="180"
           ><template #default="{ row }">{{
             new Date(row.createdAt).toLocaleString('zh-CN')
-          }}</template></el-table-column
+          }}</template></ListTableColumn
         >
-      </el-table>
+      </ListTable>
       <el-pagination
-        v-if="query.data.value"
+        v-if="!tableViewActive && (query.data.value)"
         v-model:current-page="filter.page"
         :total="query.data.value.total"
         :page-size="20"

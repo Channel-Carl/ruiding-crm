@@ -7,6 +7,7 @@ import {
   acquisitionCandidateSchema,
   acquisitionFactSchema,
   acquisitionPublicUrlSchema,
+  acquisitionResearchMode,
   acquisitionUploadSchema,
 } from '@ruiding/shared';
 import { validateAcquisitionUpload } from '../../api/src/modules/acquisition/validation';
@@ -49,6 +50,27 @@ const candidate = (extra: Partial<AcquisitionCandidate> = {}): AcquisitionCandid
   ...extra,
 });
 
+function captured(
+  url = 'https://public.edu.cn/notice/1',
+  kind: 'original' | 'index' | 'entry' = 'original',
+  title = '测试公告',
+) {
+  return {
+    input: { url, sourceRecordId: 'd971f95d-91f0-4809-975a-dcaa416d180a', query: '测试查询' },
+    output: {
+      source: {
+        requestedUrl: url,
+        url,
+        kind,
+        state: 'ok',
+        httpStatus: 200,
+        title,
+        quote: kind === 'entry' ? '' : '测试证据',
+      },
+    },
+  };
+}
+
 describe('local and server acquisition validation', () => {
   const upload = () =>
     acquisitionUploadSchema.parse({
@@ -66,8 +88,7 @@ describe('local and server acquisition validation', () => {
           phase: 'review',
           direction: 'followup',
           tool: 'read_public',
-          input: { url: 'https://public.edu.cn/notice/1' },
-          output: { url: 'https://public.edu.cn/notice/1' },
+          ...captured(),
           status: 'success',
           createdAt: '2026-11-04T00:01:00Z',
         },
@@ -115,9 +136,7 @@ describe('local and server acquisition validation', () => {
     c.evidence[0]!.kind = 'index';
     c.facts = [];
     c.unknowns = ['出处待查；原文尚未定位'];
-    body.traces[0]!.tool = 'search_public';
-    body.traces[0]!.input = { query: '仪器' };
-    body.traces[0]!.output = { url };
+    Object.assign(body.traces[0]!, captured(url, 'entry'));
     await expect(validateAcquisitionUpload(body)).resolves.toBeUndefined();
     expect(assessReport('叶片气孔', body.reports[0]!.report, [])).toMatchObject({
       complete: false,
@@ -127,8 +146,7 @@ describe('local and server acquisition validation', () => {
     const body = upload();
     body.reports[0]!.report.candidates[0]!.evidence[0]!.kind = 'index';
     body.traces[0]!.tool = 'search_public';
-    body.traces[0]!.input = { query: '预算' };
-    body.traces[0]!.output = { url: 'https://public.edu.cn/notice/1' };
+    Object.assign(body.traces[0]!, captured(undefined, 'index'));
     await expect(validateAcquisitionUpload(body)).resolves.toBeUndefined();
   });
   it('accepts facts discovered in discover phase without requiring separate review trace', async () => {
@@ -136,6 +154,182 @@ describe('local and server acquisition validation', () => {
     body.traces[0]!.phase = 'discover';
     await expect(validateAcquisitionUpload(body)).resolves.toBeUndefined();
   });
+  function uploadWithSnippet(fact: AcquisitionCandidate['facts'][number], quote: string) {
+    const body = upload();
+    const row = body.reports[0]!.report.candidates[0]!;
+    row.facts = [fact];
+    Object.assign(row.evidence[0]!, { kind: 'index', summary: quote });
+    const record = captured(undefined, 'index');
+    record.output.source.quote = quote;
+    Object.assign(body.traces[0]!, record, { tool: 'search_public' });
+    return body;
+  }
+
+  it.each<[string, AcquisitionCandidate['facts'][number], string, string]>([
+    [
+      '分档与文字金额冲突',
+      { field: 'budget', value: '100元', amountWan: 99, evidenceIds: ['e1'] },
+      '采购预算100元。',
+      '预算分档金额',
+    ],
+    [
+      '文字金额与证据冲突',
+      { field: 'budget', value: '999万元', amountWan: 999, evidenceIds: ['e1'] },
+      '发布日期：2026-11-09。采购预算：10万元。',
+      '出处明确列出的预算金额不一致',
+    ],
+    [
+      '把合同额填成预算',
+      { field: 'budget', value: '合同额3337万元', amountWan: 3337, evidenceIds: ['e1'] },
+      '合同金额3337万元。',
+      '不能填为采购预算',
+    ],
+    [
+      '改掉金额口径文字后仍不能把成交额填作预算',
+      { field: 'budget', value: '3337万元', amountWan: 3337, evidenceIds: ['e1'] },
+      '成交金额3337万元。',
+      '不能作为采购预算依据',
+    ],
+    [
+      '区间不可取均值分档',
+      { field: 'budget', value: '估算40–60万元', amountWan: 50, evidenceIds: ['e1'] },
+      '设备预算暂估40–60万元。',
+      '预算分档金额',
+    ],
+    [
+      '截止文字和排序日期冲突',
+      {
+        field: 'deadline',
+        value: '2026-11-20 09:00（投标截止）',
+        date: '2026-11-19',
+        evidenceIds: ['e1'],
+      },
+      '投标截止时间：2026-11-20 09:00。',
+      '截止日期与截止时间文字不一致',
+    ],
+    [
+      '截止与公告日期冲突',
+      {
+        field: 'deadline',
+        value: '2026-11-19 09:00（投标截止）',
+        date: '2026-11-19',
+        evidenceIds: ['e1'],
+      },
+      '投标截止时间：2026-11-20 09:00。开标时间：2026-11-21 09:00。',
+      '截止日期与所引出处不一致',
+    ],
+    [
+      '仅有开标时间却填为投标截止',
+      {
+        field: 'deadline',
+        value: '2026-11-10 09:00（投标截止）',
+        date: '2026-11-10',
+        evidenceIds: ['e1'],
+      },
+      '投标截止时间另行通知。原文另载：2026-11-10 09:00截止开标。',
+      '所引出处只注明开标时间',
+    ],
+    [
+      '把开标截止时间用作投标截止',
+      {
+        field: 'deadline',
+        value: '2026-11-10 09:00（开标截止时间）',
+        date: '2026-11-10',
+        evidenceIds: ['e1'],
+      },
+      '开标截止时间：2026-11-10 09:00。',
+      '不能填为投标或报价截止时间',
+    ],
+    [
+      '不因原文出现开标截止时间字样便当成投标截止',
+      {
+        field: 'deadline',
+        value: '2026-11-10 09:00（投标截止）',
+        date: '2026-11-10',
+        evidenceIds: ['e1'],
+      },
+      '开标截止时间：2026-11-10 09:00。',
+      '所引出处只注明开标时间',
+    ],
+    [
+      '将领购时间用作截止',
+      {
+        field: 'deadline',
+        value: '2026-11-10 09:00（领购截止时间）',
+        date: '2026-11-10',
+        evidenceIds: ['e1'],
+      },
+      '领购截止时间：2026-11-10 09:00。',
+      '不能填为投标或报价截止时间',
+    ],
+    [
+      '将成交标成在招',
+      { field: 'stage', value: 'open', evidenceIds: ['e1'] },
+      '成交公告：供应商乙成交。',
+      '不能作为招标中的依据',
+    ],
+  ])('rejects %s', async (_label, fact, quote, reason) => {
+    await expect(validateAcquisitionUpload(uploadWithSnippet(fact, quote))).rejects.toThrow(reason);
+  });
+
+  it.each<[AcquisitionCandidate['facts'][number], string]>([
+    [
+      { field: 'budget', value: '人民币100元', amountWan: 0.01, evidenceIds: ['e1'] },
+      '发布日期：2026-11-09。采购预算：人民币100元。',
+    ],
+    [{ field: 'budget', value: '40至60万元', evidenceIds: ['e1'] }, '采购预算40至60万元。'],
+    [
+      { field: 'budget', value: '第1包40万元', amountWan: 40, evidenceIds: ['e1'] },
+      '2026-11-09发布。项目预算100万元，第1包40万元。',
+    ],
+    [
+      { field: 'budget', value: '第1包40万元', amountWan: 40, evidenceIds: ['e1'] },
+      '项目总预算100万元。',
+    ],
+    [
+      {
+        field: 'deadline',
+        value: '2026-11-20 09:00（投标截止）',
+        date: '2026-11-20',
+        evidenceIds: ['e1'],
+      },
+      '投标截止时间：11月20日 09:00。开标时间：11月21日 09:00。',
+    ],
+    [
+      {
+        field: 'deadline',
+        value: '2026-11-20（投标截止）',
+        date: '2026-11-20',
+        evidenceIds: ['e1'],
+      },
+      '原定投标截止时间：2026-11-10，延期至2026-11-20。',
+    ],
+    [
+      { field: 'stage', value: 'open', evidenceIds: ['e1'] },
+      '公开招标采购项目，后续请关注中标公告。',
+    ],
+  ])('keeps supported or safely unranked snippet facts %j', async (fact, quote) => {
+    await expect(
+      validateAcquisitionUpload(uploadWithSnippet(fact, quote)),
+    ).resolves.toBeUndefined();
+  });
+
+  it('requires original or attachment evidence for key specs, core matches and hard exclusions', async () => {
+    const body = uploadWithSnippet(
+      { field: 'stage', value: 'open', evidenceIds: ['e1'] },
+      '采购公告：关键配置为便携式。',
+    );
+    const row = body.reports[0]!.report.candidates[0]!;
+    row.productFit = 'core_match';
+    await expect(validateAcquisitionUpload(body)).rejects.toThrow('核心匹配须有');
+    row.keySpecs = { text: '便携式', evidenceIds: ['e1'] };
+    await expect(validateAcquisitionUpload(body)).rejects.toThrow('核心参数须引用已读取');
+    delete row.keySpecs;
+    delete row.productFit;
+    row.exclusionFlags = [{ code: 'import_restricted', basis: '只允许国产', evidenceIds: ['e1'] }];
+    await expect(validateAcquisitionUpload(body)).rejects.toThrow('限国产排除依据须引用已读取');
+  });
+
   it('rejects missing check references and trace times outside the run', async () => {
     const body = upload();
     body.reports[0]!.report.checks.push({
@@ -150,6 +344,26 @@ describe('local and server acquisition validation', () => {
     const badTime = upload();
     badTime.traces[0]!.createdAt = '2026-11-04T00:03:00Z';
     await expect(validateAcquisitionUpload(badTime)).rejects.toThrow('时间须在本轮研究起止时间内');
+  });
+
+  it('keeps researchMode optional so a historical payload hash stays stable', () => {
+    const parsed = upload();
+    expect(parsed.researchMode).toBeUndefined();
+    expect(JSON.stringify(parsed)).not.toContain('researchMode');
+    const raw = {
+      ...parsed,
+      researchMode: 'elt' as const,
+    };
+    expect(acquisitionUploadSchema.parse(raw).researchMode).toBe('elt');
+    expect(acquisitionUploadSchema.parse({ ...raw, researchMode: 'hand_search' }).researchMode).toBe(
+      'hand_search',
+    );
+    expect(acquisitionUploadSchema.safeParse({ ...raw, researchMode: 'stage2-elt' }).success).toBe(
+      false,
+    );
+    expect(acquisitionResearchMode(undefined)).toBe('hand_search');
+    expect(acquisitionResearchMode('elt')).toBe('elt');
+    expect(acquisitionResearchMode('gpt')).toBe('hand_search');
   });
 });
 describe('public acquisition identity and continuation', () => {
@@ -326,14 +540,13 @@ describe('evidence and coverage boundaries', () => {
       phase: 'review',
       direction: 'tender',
       tool: 'read_public',
-      input: { url: extra.canonicalUrl },
-      output: {},
+      ...captured(extra.canonicalUrl),
       status: 'success',
       createdAt: '2026-11-04',
     };
     expect(() => validateEvidence(extra, [read])).not.toThrow();
     expect(() => validateEvidence(extra, [{ ...read, tool: 'search_public' }])).toThrow(
-      '未读取原文',
+      '证据类型不一致',
     );
     extra.contacts![0]!.evidenceIds = ['missing'];
     expect(() => validateEvidence(extra, [read])).toThrow('不存在');
@@ -365,8 +578,7 @@ describe('evidence and coverage boundaries', () => {
     phase: 'discover',
     direction: 'tender',
     tool: 'search_public',
-    input: { query: '气孔导度 招标' },
-    output: { url: 'https://public.edu.cn/notice/1' },
+    ...captured(undefined, 'index'),
     status: 'success',
     createdAt: '2026-11-04',
   };
@@ -374,7 +586,7 @@ describe('evidence and coverage boundaries', () => {
     expect(() =>
       validateEvidence(
         candidate({
-          evidence: [{ ...candidate().evidence[0]!, kind: 'index' }],
+          evidence: [{ ...candidate().evidence[0]!, kind: 'index', tablesRead: false }],
           facts: [{ field: 'budget', value: '10万元', evidenceIds: ['e1'] }],
         }),
         [trace],
@@ -388,7 +600,7 @@ describe('evidence and coverage boundaries', () => {
           evidence: [{ ...candidate().evidence[0]!, tablesRead: false }],
           facts: [{ field: 'quantity', value: '1台', evidenceIds: ['e1'] }],
         }),
-        [{ ...trace, tool: 'read_document' }],
+        [{ ...trace, ...captured(), tool: 'read_public' }],
       ),
     ).not.toThrow();
   });
@@ -452,6 +664,54 @@ describe('evidence and coverage boundaries', () => {
     const gaps = assessReport('冠层结构与光', report, [trace]).gaps;
     expect(gaps).toContain('缺独立复核的实际记录');
     expect(gaps).toContain('1项候选尚缺原文读取记录，保留为待核线索');
+  });
+
+  it('finishes an empty ELT group and still requires hand-search coverage', () => {
+    const report: AcquisitionReport = {
+      candidates: [],
+      summary: '',
+      gaps: [],
+      checks: [],
+      reviewed: false,
+    };
+    expect(assessReport('叶片气孔', report, [], 'elt')).toEqual({ complete: true, gaps: [] });
+    const hand = assessReport('叶片气孔', report, []);
+    expect(hand).toEqual(assessReport('叶片气孔', report, [], 'hand_search'));
+    expect(hand.complete).toBe(false);
+    expect(hand.gaps).toContain('未完成独立复核');
+    expect(hand.gaps).toContain('采购意向缺实际查询');
+  });
+
+  it('keeps ELT partial for missing review, missing originals, or report gaps only', () => {
+    const report: AcquisitionReport = {
+      candidates: [candidate()],
+      summary: '',
+      gaps: [],
+      checks: [],
+      reviewed: true,
+    };
+    const reading: AcquisitionTrace = {
+      ...trace,
+      phase: 'review',
+      tool: 'read_public',
+      direction: 'followup',
+      input: { url: candidate().canonicalUrl },
+    };
+    expect(assessReport('叶片气孔', report, [reading], 'elt')).toEqual({ complete: true, gaps: [] });
+    const unread = assessReport('叶片气孔', report, [{ ...trace, phase: 'review' }], 'elt');
+    expect(unread.complete).toBe(false);
+    expect(unread.gaps).toEqual(['1项候选尚缺原文读取记录，保留为待核线索']);
+    expect(assessReport('叶片气孔', { ...report, reviewed: false }, [reading], 'elt').gaps).toEqual([
+      '未完成独立复核',
+    ]);
+    const surfaced = assessReport(
+      '叶片气孔',
+      { ...report, candidates: [], gaps: ['缺有效详页链接，未导出：示例'] },
+      [],
+      'elt',
+    );
+    expect(surfaced.gaps).toEqual(['缺有效详页链接，未导出：示例']);
+    expect(surfaced.complete).toBe(false);
   });
 });
 
@@ -533,22 +793,81 @@ describe('acquisition identity and evidence regression', () => {
     expect(kept.facts.find((f) => f.field === 'budget')?.value).toBe('10万元');
     expect(kept.unknowns.join('')).toContain('新线索待核');
   });
-  it('does not accept a URL prefix as evidence of another page', () => {
-    const c = candidate({ evidence: [{ ...candidate().evidence[0]!, kind: 'index' }] });
-    const trace: AcquisitionTrace = {
+  it('keeps lookup hints on a repeat upload and checks the displayed title against the captured title', () => {
+    const c = candidate({ lookupQuery: '采购单位 设备' });
+    c.evidence[0]!.sourceTitle = '实际公告标题';
+    const read: AcquisitionTrace = {
       id: 1,
       runId: 0,
       groupName: '叶片气孔',
       phase: 'discover',
       direction: 'tender',
-      tool: 'search_public',
-      input: { query: 'test' },
-      output: { items: [{ url: c.canonicalUrl + '23' }] },
+      tool: 'read_public',
       status: 'success',
       createdAt: '2026-11-04',
+      ...captured(),
     };
-    expect(() => validateEvidence(c, [trace])).toThrow('URL未出现');
-    trace.output = { text: `公告 [原文](${c.canonicalUrl})` };
-    expect(() => validateEvidence(c, [trace])).not.toThrow();
+    expect(() => validateEvidence(c, [read])).toThrow('标题与出处记录不一致');
+    Object.assign(read.output.source as object, { sourceTitle: '实际公告标题' });
+    expect(() => validateEvidence(c, [read])).not.toThrow();
+    const added = mergeObservation(candidate(), c, false);
+    expect(added.kind).toBe('evidence');
+    const next = candidate();
+    next.evidence[0]!.traceId = 2;
+    const repeated = mergeObservation(added.payload, next, true).payload;
+    expect(repeated.lookupQuery).toBe(c.lookupQuery);
+    expect(repeated.evidence[0]?.sourceTitle).toBe(c.evidence[0]?.sourceTitle);
+  });
+
+  it('blocks invented main URLs, inaccessible primary links and a tender presented as an award', () => {
+    const notice = 'https://wzzbcgzx.zqu.edu.cn/info/1231/49371.htm';
+    const result = 'https://wzzbcgzx.zqu.edu.cn/info/1261/49501.htm';
+    const bad = 'https://www.zqu.edu.cn/info/1066/31201.htm';
+    const c = candidate({ canonicalUrl: notice });
+    c.evidence[0]!.url = notice;
+    const read: AcquisitionTrace = {
+      id: 1,
+      runId: 0,
+      groupName: '叶片气孔',
+      phase: 'discover',
+      direction: 'tender',
+      tool: 'read_public',
+      status: 'success',
+      createdAt: '2026-11-04',
+      ...captured(notice, 'original', '肇庆学院采购项目竞价公告'),
+    };
+    expect(() => validateEvidence({ ...c, canonicalUrl: bad }, [read])).toThrow('主链接');
+    expect(() => validateEvidence(c, [{ ...read, output: { url: notice } }])).toThrow(
+      '实际出处记录',
+    );
+    const pending = candidate({
+      canonicalUrl: notice,
+      evidence: [{ ...c.evidence[0]!, kind: 'index', tablesRead: false }],
+    });
+    const snippet = captured(notice, 'index');
+    Object.assign(snippet.output.source, { state: 'missing', httpStatus: 404 });
+    expect(() =>
+      validateEvidence(pending, [{ ...read, ...snippet, tool: 'search_public' }]),
+    ).toThrow('失效链接');
+    c.facts = [{ field: 'stage', value: 'result', evidenceIds: ['e1'] }];
+    expect(() => validateEvidence(c, [read])).toThrow('采购公告不能');
+    c.canonicalUrl = c.evidence[0]!.url = result;
+    expect(() =>
+      validateEvidence(c, [{ ...read, ...captured(result, 'original', '肇庆学院竞价结果详情') }]),
+    ).not.toThrow();
+    const fakeRootQuery = 'http://www.ccgp.gov.cn/?q=cnnp-qinshan-dry-wet';
+    const faked = candidate({
+      canonicalUrl: fakeRootQuery,
+      evidence: [{ ...c.evidence[0]!, url: fakeRootQuery, kind: 'index', tablesRead: false }],
+    });
+    expect(() =>
+      validateEvidence(faked, [{ ...read, ...captured(fakeRootQuery, 'index'), tool: 'search_public' }]),
+    ).toThrow('根路径拼接了查询参数');
+    expect(() =>
+      validateEvidence(
+        { ...faked, evidence: [{ ...faked.evidence[0]!, summary: '' }] },
+        [{ ...read, ...captured(fakeRootQuery, 'entry'), tool: 'read_public' }],
+      ),
+    ).toThrow('根路径拼接了查询参数');
   });
 });

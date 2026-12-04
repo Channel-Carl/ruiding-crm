@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
 import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
@@ -28,6 +30,7 @@ const {
   allColumns: accColsAll,
   displayColumns: accColsDisplay,
   savePersonalConfig: saveAccPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetAccDefault,
   saveAsSystemDefault: saveAccSystem,
   isSavingSystem: isAccSavingSystem,
@@ -157,7 +160,7 @@ async function onReset(row: AccountPublic) {
 }
 
 function openPermissions(row: AccountPublic) {
-  const cloned = JSON.parse(JSON.stringify(row)) as AccountPublic;
+  const cloned = structuredClone(row);
   if (!cloned.contractFieldPermissions) {
     const contractView = cloned.permissions.some(
       (item) => item.module === 'contract' && item.canView,
@@ -202,6 +205,7 @@ async function savePermissions() {
     errorMessage.value = formatApiError(error, '权限保存失败');
   }
 }
+
 </script>
 
 <template>
@@ -241,41 +245,53 @@ async function savePermissions() {
           v-else-if="accounts.length === 0"
           :description="contentEmptyDescription(forbiddenEmpty, '暂无账号')"
         />
-        <el-table v-else :data="accounts" class="accounts-table">
+        <ListTable
+          table-id="accounts"
+          :save-width="saveDraggedWidth" v-else :data="accounts" class="accounts-table">
           <template v-for="col in accColsDisplay" :key="col.key">
-            <el-table-column
+            <ListTableColumn
               v-if="col.key === 'username'"
               prop="username"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 140"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
               v-else-if="col.key === 'displayName'"
               prop="displayName"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 140"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
+              field="role"
+              :value="(row) => row.isAdmin ? '管理员' : '普通成员'"
               v-else-if="col.key === 'role'"
               :label="col.title"
               :width="col.width || 110"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag v-if="row.isAdmin" type="primary" size="small" effect="light">管理员</el-tag>
                 <span v-else class="text-muted">普通成员</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="status"
+              :value="(row) => row.isActive ? '有效' : '停用'"
               v-else-if="col.key === 'status'"
               :label="col.title"
               :width="col.width || 90"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
                   {{ row.isActive ? '有效' : '停用' }}
                 </el-tag>
               </template>
-            </el-table-column>
+            </ListTableColumn>
           </template>
           <el-table-column label="操作" width="340" align="right">
             <template #default="{ row }">
@@ -298,7 +314,7 @@ async function savePermissions() {
               </div>
             </template>
           </el-table-column>
-        </el-table>
+        </ListTable>
       </MotionReveal>
     </el-card>
 

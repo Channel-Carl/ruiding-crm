@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
 import { useListColumns } from '../../composables/useListColumns';
@@ -8,6 +11,7 @@ const {
   allColumns: oppColsAll,
   displayColumns: oppColsDisplay,
   savePersonalConfig: saveOppPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetOppDefault,
   saveAsSystemDefault: saveOppSystem,
   isSavingSystem: isOppSavingSystem,
@@ -394,6 +398,12 @@ async function onCreate() {
     ElMessage.error(formatApiError(error, '创建失败，请重试'));
   }
 }
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listOpps({ ...listFilters.value, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage(result);
+}
 </script>
 
 <template>
@@ -560,24 +570,34 @@ async function onCreate() {
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的销售机会')"
         />
         <template v-else>
-          <el-table
+          <ListTable
+            table-id="opportunities"
+            @update:active="tableViewActive = $event"
+            :page-size="pageSize"
+            :load-page="loadTablePage"
+            :save-width="saveDraggedWidth"
             ref="listTableRef"
             :data="items"
             @scroll="onTableScroll"
             @row-click="(row: OpportunityListItem) => router.push(`/opportunities/${row.id}`)"
           >
             <template v-for="col in oppColsDisplay" :key="col.key">
-              <el-table-column
+              <ListTableColumn
                 v-if="col.key === 'title'"
                 prop="title"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 180"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               />
-              <el-table-column
+              <ListTableColumn
+                field="organization"
+                :value="(row) => [row.organizationName, row.primaryContactName]"
                 v-else-if="col.key === 'organization'"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 170"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <div class="cell-org">
@@ -587,11 +607,14 @@ async function onCreate() {
                     }}</span>
                   </div>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="stage"
+                :value="(row) => trackingTag(row).label"
                 v-else-if="col.key === 'stage'"
                 :label="col.title"
                 :width="col.width || 100"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <el-tag
@@ -602,65 +625,88 @@ async function onCreate() {
                     {{ trackingTag(row).label }}
                   </el-tag>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="source"
+                :value="(row) => sourceText(row)"
                 v-else-if="col.key === 'source'"
                 :label="col.title"
                 :width="col.width || 90"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ sourceText(row) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="expectedAmount"
+                :value="(row) => inYuan(row.amountCents)"
                 v-else-if="col.key === 'expectedAmount'"
                 :label="col.title"
                 :width="col.width || 120"
+                :resize-min-width="col.minWidth"
                 align="right"
               >
                 <template #default="{ row }">{{ money(row.amountCents) }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                column-type="date"
+                field="expectedCloseDate"
+                :value="(row) => businessDay(row.expectedCloseDate)"
+                :sort-value="(row) => row.expectedCloseDate"
                 v-else-if="col.key === 'expectedCloseDate'"
                 :label="col.title"
                 :width="col.width || 110"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <span :class="{ overdue: isOverdue(row) }">{{
                     businessDay(row.expectedCloseDate)
                   }}</span>
                 </template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="owner"
+                :value="(row) => row.ownerName"
                 v-else-if="col.key === 'owner'"
                 :label="col.title"
                 :width="col.width || 90"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{ row.ownerName || '未分配' }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                column-type="date"
+                field="lastFollowUp"
+                :value="(row) => activityDay(row.lastMeaningfulActivityAt)"
+                :sort-value="(row) => row.lastMeaningfulActivityAt"
                 v-else-if="col.key === 'lastFollowUp'"
                 :label="col.title"
                 :width="col.width || 100"
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">{{
                   activityDay(row.lastMeaningfulActivityAt)
                 }}</template>
-              </el-table-column>
-              <el-table-column
+              </ListTableColumn>
+              <ListTableColumn
+                field="nextStep"
+                :value="(row) => row.nextActionSummary"
                 v-else-if="col.key === 'nextStep'"
                 :label="col.title"
+                :width="col.draggedWidth"
                 :min-width="col.width || 150"
-                show-overflow-tooltip
+                :resize-min-width="col.minWidth"
               >
                 <template #default="{ row }">
                   <span v-if="row.nextActionSummary">{{ row.nextActionSummary }}</span>
                   <span v-else class="cell-muted">未设置</span>
                 </template>
-              </el-table-column>
+              </ListTableColumn>
             </template>
             <RelatedQueryColumn entity-type="opportunity" />
-          </el-table>
+          </ListTable>
           <div class="pager">
             <el-pagination
+              v-if="!tableViewActive"
               layout="total, sizes, prev, pager, next"
               :total="total"
               :page-sizes="[20, 50, 100]"

@@ -1,15 +1,39 @@
 import { readFileSync } from 'node:fs';
-import { acquisitionUploadSchema, ACQUISITION_UPLOAD_MAX_BYTES } from '../shared/src/index';
+import {
+  acquisitionResearchMode,
+  acquisitionUploadSchema,
+  ACQUISITION_UPLOAD_MAX_BYTES,
+} from '../shared/src/index';
 import { validateAcquisitionUpload } from '../api/src/modules/acquisition/validation';
-import { assessReport } from '../api/src/modules/acquisition/rules';
+import { assessReport, identity } from '../api/src/modules/acquisition/rules';
 import { sha256Hex } from '../api/src/lib/crypto';
 
 try {
   const inputs = process.argv.slice(2);
+  const previousFiles = [];
+  while (inputs[0] === '--previous' && inputs[1]) {
+    previousFiles.push(inputs[1]);
+    inputs.splice(0, 2);
+  }
   if (!inputs.length || (inputs.includes('--stdin') && inputs.length !== 1))
     throw new Error(
-      '用法：pnpm exec tsx scripts/validate-acquisition-upload.ts 文件路径... 或 --stdin',
+      '用法：pnpm exec tsx scripts/validate-acquisition-upload.ts [--previous 旧成果路径] 文件路径... 或 --stdin',
     );
+  const previousRounds = new Map<string, Set<string>>();
+  const normalize = (value: string | null) => value?.normalize('NFKC').trim().toLowerCase();
+  for (const file of previousFiles) {
+    const previous = acquisitionUploadSchema.parse(
+      JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')),
+    );
+    for (const { report } of previous.reports) {
+      for (const c of report.candidates) {
+        const key = (await identity({ ...c, roundKey: 'comparison' })).key;
+        const rounds = previousRounds.get(key) ?? new Set();
+        rounds.add(normalize(c.roundKey)!);
+        previousRounds.set(key, rounds);
+      }
+    }
+  }
   for (const input of inputs) {
     const raw = readFileSync(input === '--stdin' ? 0 : input, 'utf8');
     if (Buffer.byteLength(raw) > ACQUISITION_UPLOAD_MAX_BYTES)
@@ -21,10 +45,29 @@ try {
       );
     const body = parsed.data;
     await validateAcquisitionUpload(body);
+    const conflicts = [];
+    for (const { group, report } of body.reports) {
+      for (const c of report.candidates) {
+        if (c.previousCandidateId !== null && c.relationEvidenceId) continue;
+        if (!previousRounds.size) continue;
+        const key = (await identity({ ...c, roundKey: 'comparison' })).key;
+        const rounds = previousRounds.get(key);
+        if (rounds && !rounds.has(normalize(c.roundKey)!))
+          conflicts.push(
+            `【${group}】${c.title}：旧轮次 ${[...rounds].join('、')}，本次 ${c.roundKey}`,
+          );
+      }
+    }
+    if (conflicts.length)
+      throw new Error(
+        ['同一线索的轮次发生变化。请沿用旧轮次，或提供真实新轮次的原文关联。', ...conflicts].join(
+          '\n',
+        ),
+      );
     const traces = body.traces.map((t) => ({ ...t, runId: 0 }));
     const coverage = body.reports.map(({ group, report }) => ({
       group,
-      ...assessReport(group, report, traces),
+      ...assessReport(group, report, traces, acquisitionResearchMode(body.researchMode)),
     }));
     console.log(
       JSON.stringify({

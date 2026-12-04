@@ -13,6 +13,7 @@ import { parseQuery } from '../../lib/parse-query';
 import { success } from '../../lib/envelope';
 import { AppError } from '../../lib/errors';
 import { feedbackAuditSource } from '../system/feedback.route';
+import { InventoryAgingService } from '../inventory/inventory-aging.service';
 import { AcquisitionService } from './acquisition.service';
 import { createAcquisitionMcpCredential } from './mcp-access';
 
@@ -50,11 +51,7 @@ acquisitionRoutes.get('/acquisition/candidates/:id', async (c) => {
   const service = new AcquisitionService(c.env),
     row = await service.repo.byId(id);
   if (!row) throw new AppError('NOT_FOUND', '找不到此研究候选');
-  const siblings = await c.env.DB.prepare(
-    'SELECT id,payload_json AS payloadJson FROM acquisition_candidate WHERE project_key=? ORDER BY id',
-  )
-    .bind(row.projectKey)
-    .all<{ id: number; payloadJson: string }>();
+  const siblings = await service.repo.related(id);
   const payload = JSON.parse(row.payloadJson);
   const canSeeOrganizations = await hasModulePermission(
     c.env.DB,
@@ -78,12 +75,26 @@ acquisitionRoutes.get('/acquisition/candidates/:id', async (c) => {
         payload,
         knownOrganizations,
         history: await service.repo.history(id),
-        related: siblings.results.map((r) => ({ id: r.id, payload: JSON.parse(r.payloadJson) })),
+        related: siblings.map((r) => ({ id: r.id, payload: JSON.parse(r.payloadJson) })),
       },
       c.get('requestId'),
     ),
   );
 });
+acquisitionRoutes.put(
+  '/acquisition/candidates/:id/watch',
+  requireModuleAny(['opportunity', 'research'], 'edit'),
+  async (c) => {
+    const id = z.coerce.number().int().positive().parse(c.req.param('id'));
+    const { watched } = await parseJson(c.req.raw, z.strictObject({ watched: z.boolean() }));
+    return c.json(
+      success(
+        await new AcquisitionService(c.env).setWatched(id, watched, await feedbackAuditSource(c)),
+        c.get('requestId'),
+      ),
+    );
+  },
+);
 acquisitionRoutes.get('/acquisition/runs/:id', async (c) => {
   const id = z.coerce.number().int().positive().parse(c.req.param('id')),
     service = new AcquisitionService(c.env);
@@ -91,6 +102,26 @@ acquisitionRoutes.get('/acquisition/runs/:id', async (c) => {
 });
 acquisitionRoutes.get('/acquisition/research-pack', requireAdmin, async (c) => {
   return c.json(success(await new AcquisitionService(c.env).researchPack(), c.get('requestId')));
+});
+acquisitionRoutes.get('/acquisition/inventory-focus', requireAdmin, async (c) => {
+  const { asOfDate, items } = await new InventoryAgingService(c.env.DB).targets();
+  return c.json(
+    success(
+      {
+        asOfDate,
+        items: items.map((item) => ({
+          productId: item.productId,
+          brand: item.brand,
+          model: item.model,
+          specification: item.specification,
+          availableQuantity: item.availableQuantity,
+          agedAvailableQuantity: item.agedAvailableQuantity,
+          hasUnallocatedDemand: (item.unallocatedDemandQuantity ?? 0) > 0,
+        })),
+      },
+      c.get('requestId'),
+    ),
+  );
 });
 acquisitionRoutes.post('/acquisition/uploads', requireAdmin, async (c) => {
   const body = await parseJson(c.req.raw, acquisitionUploadSchema, ACQUISITION_UPLOAD_MAX_BYTES);
@@ -101,6 +132,10 @@ acquisitionRoutes.post('/acquisition/uploads', requireAdmin, async (c) => {
     ),
     200,
   );
+});
+acquisitionRoutes.post('/acquisition/uploads/check', requireAdmin, async (c) => {
+  const body = await parseJson(c.req.raw, acquisitionUploadSchema, ACQUISITION_UPLOAD_MAX_BYTES);
+  return c.json(success(await new AcquisitionService(c.env).checkUpload(body), c.get('requestId')));
 });
 acquisitionRoutes.get('/acquisition/uploads/:requestId', requireAdmin, async (c) => {
   const requestId = z.uuid().parse(c.req.param('requestId'));

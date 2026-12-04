@@ -18,6 +18,7 @@ export interface MergedColumnState {
   visible: boolean;
   order: number;
   width?: number;
+  draggedWidth?: number;
   minWidth: number;
   fixed?: 'left' | 'right';
   align?: 'left' | 'center' | 'right';
@@ -50,9 +51,11 @@ export function useListColumns(listId: string, defaultMeta: ColumnMetaDef[]) {
   // Local storage state
   const localConfigMap = ref<Record<string, UserColumnConfig>>({});
   const localOrderList = ref<string[]>([]);
+  const draggedWidths = ref<Record<string, number>>({});
 
   // 2. Safe local storage loader with schema guard
   function loadLocalConfig() {
+    draggedWidths.value = {};
     try {
       const key = getStorageKey(auth.account?.id, listId);
       const raw = localStorage.getItem(key);
@@ -71,6 +74,12 @@ export function useListColumns(listId: string, defaultMeta: ColumnMetaDef[]) {
 
       const map: Record<string, UserColumnConfig> = {};
       const order: string[] = [];
+      if (parsed.widths && typeof parsed.widths === 'object') {
+        draggedWidths.value = Object.fromEntries(Object.entries(parsed.widths).filter(
+          ([key, width]) => defaultMeta.some((col) => col.key === key) &&
+            typeof width === 'number' && Number.isFinite(width) && width >= 40 && width <= 800,
+        )) as Record<string, number>;
+      }
       for (const item of parsed.columns) {
         if (!item || typeof item.key !== 'string') continue;
         map[item.key] = {
@@ -189,6 +198,8 @@ export function useListColumns(listId: string, defaultMeta: ColumnMetaDef[]) {
       if (loc?.width && loc.width >= minW) {
         width = loc.width;
       }
+      const draggedWidth = draggedWidths.value[key];
+      if (draggedWidth !== undefined && draggedWidth >= minW) width = draggedWidth;
 
       return {
         key: meta.key,
@@ -198,6 +209,7 @@ export function useListColumns(listId: string, defaultMeta: ColumnMetaDef[]) {
         visible,
         order: index,
         width,
+        draggedWidth,
         minWidth: minW,
         fixed: isMobile.value ? undefined : meta.fixed,
         align: meta.align ?? 'left',
@@ -245,7 +257,26 @@ export function useListColumns(listId: string, defaultMeta: ColumnMetaDef[]) {
     localStorage.removeItem(key);
     localConfigMap.value = {};
     localOrderList.value = [];
+    draggedWidths.value = {};
     ElMessage.success('已恢复为系统默认列设置');
+  }
+
+  function saveDraggedWidth(key: string, width: number) {
+    const column = allowedMeta.value.find((meta) => meta.key === key);
+    if (!column) return false;
+    const storageKey = getStorageKey(auth.account?.id, listId);
+    draggedWidths.value = { ...draggedWidths.value, [key]: Math.min(800, width) };
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        columns: localOrderList.value.map((id) => localConfigMap.value[id]),
+        widths: draggedWidths.value,
+      }));
+    } catch (err) {
+      console.warn('[useListColumns] Failed to save column width:', err);
+    }
+    return true;
   }
 
   // Admin save as system default
@@ -288,6 +319,7 @@ export function useListColumns(listId: string, defaultMeta: ColumnMetaDef[]) {
     isLoadingSystem,
     isSavingSystem,
     savePersonalConfig,
+    saveDraggedWidth,
     resetPersonalToDefault,
     saveAsSystemDefault,
     reloadSystemSetting: loadSystemSetting,

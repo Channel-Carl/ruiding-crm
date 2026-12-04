@@ -2,6 +2,7 @@ import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, relative, isAbsolute, extname } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { loadCredential, origin } from './vault.mjs';
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -45,6 +46,37 @@ export function validateResult(result) {
   );
   if (checked.error) throw new Error('本地校验进程无法完成', { cause: checked.error });
   if (checked.status !== 0) throw new Error(checked.stderr.trim() || '本地校验未通过');
+  const evidenceTraceIds = new Set(
+    result.body.reports.flatMap(({ report }) =>
+      report.candidates.flatMap((candidate) => candidate.evidence.map(({ traceId }) => traceId)),
+    ),
+  );
+  for (const trace of result.body.traces) {
+    if (!evidenceTraceIds.has(trace.id)) continue;
+    const recordId = trace.input.sourceRecordId;
+    const sourceDir = resolve(dirname(result.path), 'sources');
+    const path = resolve(sourceDir, `${recordId}.json`);
+    let record, stat;
+    try {
+      stat = statSync(path);
+      if (realpathSync(path) !== path || stat.size > 16 * 1024)
+        throw new Error('出处文件路径或大小无效');
+      record = JSON.parse(readFileSync(path, 'utf8'));
+    } catch (error) {
+      throw new Error(`缺少可核对的本机出处记录 ${recordId}，请在成果同目录重新取证`, {
+        cause: error,
+      });
+    }
+    const createdAtMs = Date.parse(record.createdAt);
+    if (
+      record.source?.kind === 'index' ||
+      !Number.isFinite(createdAtMs) ||
+      Math.abs(stat.mtimeMs - createdAtMs) > 10_000 ||
+      trace.createdAt !== record.createdAt ||
+      !isDeepStrictEqual(trace.output.source, record.source)
+    )
+      throw new Error(`工具记录 ${trace.id} 与本机保存的出处不一致，请重新汇总`);
+  }
   return JSON.parse(checked.stdout);
 }
 

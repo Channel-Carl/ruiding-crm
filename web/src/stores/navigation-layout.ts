@@ -19,7 +19,10 @@ export interface NavGroupConfig {
 
 export const ALL_NAV_ITEMS: NavItemDef[] = [
   {
-    key: 'acquisition', title: '公开信息获客', route: '/acquisition', icon: 'Search',
+    key: 'acquisition',
+    title: '公开信息获客',
+    route: '/acquisition',
+    icon: 'Search',
     canView: (auth) => auth.canView('opportunity') || auth.canView('research'),
   },
   {
@@ -129,7 +132,7 @@ export const ALL_NAV_ITEMS: NavItemDef[] = [
   },
   {
     key: 'inventory-aging',
-    title: '库存积压分析',
+    title: '库存重点获客清单',
     route: '/inventory-aging',
     icon: 'DataAnalysis',
     canView: (auth) => auth.canView('inventory'),
@@ -223,7 +226,7 @@ export const DEFAULT_NAV_GROUPS: NavGroupConfig[] = [
 ];
 
 function cloneDefaultGroups(): NavGroupConfig[] {
-  return JSON.parse(JSON.stringify(DEFAULT_NAV_GROUPS)) as NavGroupConfig[];
+  return structuredClone(DEFAULT_NAV_GROUPS);
 }
 
 function getStorageKey(accountId?: number | null): string {
@@ -345,13 +348,20 @@ export const useNavigationLayoutStore = defineStore('navigation-layout', () => {
     const group = groups.value[index];
     if (!group) return;
     if (group.children && group.children.length > 0) {
-      throw new Error(`无法删除：“${group.title}” 下仍包含 ${group.children.length} 个二级模块，请先移走后再删除`);
+      throw new Error(
+        `无法删除：“${group.title}” 下仍包含 ${group.children.length} 个二级模块，请先移走后再删除`,
+      );
     }
     groups.value.splice(index, 1);
     persist();
   }
 
-  function moveChild(sourceGroupId: string, targetGroupId: string, childKey: string, targetIndex?: number) {
+  function moveChild(
+    sourceGroupId: string,
+    targetGroupId: string,
+    childKey: string,
+    targetIndex?: number,
+  ) {
     const sourceGroup = groups.value.find((g) => g.id === sourceGroupId);
     const targetGroup = groups.value.find((g) => g.id === targetGroupId);
     if (!sourceGroup || !targetGroup) return;
@@ -363,7 +373,11 @@ export const useNavigationLayoutStore = defineStore('navigation-layout', () => {
     sourceGroup.children.splice(sourceChildIdx, 1);
 
     // Insert into target
-    if (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= targetGroup.children.length) {
+    if (
+      typeof targetIndex === 'number' &&
+      targetIndex >= 0 &&
+      targetIndex <= targetGroup.children.length
+    ) {
       targetGroup.children.splice(targetIndex, 0, childKey);
     } else {
       targetGroup.children.push(childKey);

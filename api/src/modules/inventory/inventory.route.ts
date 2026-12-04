@@ -6,6 +6,8 @@ import {
   createOpeningBalanceSchema,
   inventoryBatchListQuerySchema,
   inventoryBacklogQuerySchema,
+  updateInventoryFocusSettingsSchema,
+  updateInventoryFocusDecisionSchema,
   inventoryItemListQuerySchema,
   inventoryMovementListQuerySchema,
   queryInventoryAdjustmentSchema,
@@ -13,6 +15,7 @@ import {
 } from '@ruiding/shared';
 import type { AppBindings } from '../../env';
 import { success } from '../../lib/envelope';
+import { AppError } from '../../lib/errors';
 import { parseJson } from '../../lib/parse-json';
 import { parseQuery } from '../../lib/parse-query';
 import {
@@ -54,6 +57,44 @@ inventoryRoutes.get(
   requireModule('procurement', 'view'),
   async (c) => {
     const data = await new InventoryAgingService(c.env.DB).targets();
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(success(data, c.get('requestId')));
+  },
+);
+
+inventoryRoutes.put(
+  '/inventory/backlog/settings',
+  requireModule('inventory', 'view'),
+  requireModule('inventory', 'edit'),
+  requireModule('procurement', 'view'),
+  async (c) => {
+    const body = await parseJson(c.req.raw, updateInventoryFocusSettingsSchema);
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const data = await new InventoryAgingService(c.env.DB).updateFocusSettings(
+      body,
+      await requestOperationContext(c.req.raw, c.env, actor.id, c.get('requestId')),
+    );
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(success(data, c.get('requestId')));
+  },
+);
+
+inventoryRoutes.put(
+  '/inventory/backlog/focus/:productId',
+  requireModule('inventory', 'view'),
+  requireModule('inventory', 'edit'),
+  requireModule('procurement', 'view'),
+  async (c) => {
+    const productId = Number(c.req.param('productId'));
+    if (!Number.isSafeInteger(productId) || productId <= 0)
+      throw new AppError('VALIDATION_ERROR', '产品标识无效');
+    const body = await parseJson(c.req.raw, updateInventoryFocusDecisionSchema);
+    const actor = await loadActor(c.env.DB, c.get('account')?.id, c.get('actor'));
+    const data = await new InventoryAgingService(c.env.DB).updateFocusDecision(
+      productId,
+      body,
+      await requestOperationContext(c.req.raw, c.env, actor.id, c.get('requestId')),
+    );
     c.header('Cache-Control', 'private, no-store');
     return c.json(success(data, c.get('requestId')));
   },

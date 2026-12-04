@@ -33,15 +33,18 @@ export function unprotectCredential(text) {
   );
 }
 
-export function saveCredential(credential) {
+function validateCredential(credential) {
   if (
-    credential.origin !== origin ||
-    !/^rd_acqmcp_[A-Za-z0-9_-]{40,}$/.test(credential.token) ||
-    !Number.isFinite(Date.parse(credential.expiresAt)) ||
-    Date.parse(credential.expiresAt) <= Date.now()
+    credential?.origin !== origin ||
+    typeof credential.token !== 'string' ||
+    !/^rd_acqmcp_[A-Za-z0-9_-]{40,}$/.test(credential.token)
   )
     throw new Error('授权回执格式或目标环境不正确');
-  const encrypted = protectCredential(JSON.stringify(credential));
+  return { token: credential.token, origin };
+}
+
+export function saveCredential(credential) {
+  const encrypted = protectCredential(JSON.stringify(validateCredential(credential)));
   mkdirSync(directory, { recursive: true });
   writeFileSync(file, encrypted, { encoding: 'utf8', mode: 0o600 });
 }
@@ -49,12 +52,5 @@ export function saveCredential(credential) {
 export function loadCredential() {
   if (!existsSync(file)) throw new Error('尚未连接CRM，请先运行本机授权命令并在CRM确认连接');
   const decoded = unprotectCredential(readFileSync(file, 'utf8'));
-  const credential = JSON.parse(decoded);
-  if (
-    credential.origin !== origin ||
-    !Number.isFinite(Date.parse(credential.expiresAt)) ||
-    Date.parse(credential.expiresAt) <= Date.now()
-  )
-    throw new Error('CRM本机授权已过期，请重新连接');
-  return credential;
+  return validateCredential(JSON.parse(decoded));
 }

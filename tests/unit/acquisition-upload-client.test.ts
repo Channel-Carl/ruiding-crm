@@ -62,7 +62,7 @@ describe('local MCP browser handoff', () => {
     const listeners = new Set<(event: unknown) => void>();
     const code = 'a'.repeat(64);
     const local = 'http://127.0.0.1:43210';
-    const credential = { token: 'offline-only', expiresAt: '2099-01-01', accountId: 1 };
+    const credential = { token: 'offline-only', accountId: 1 };
     let opened = '';
     let posted: unknown;
     const popup = {
@@ -77,7 +77,6 @@ describe('local MCP browser handoff', () => {
               type: 'connected',
               pairingCode: code,
               connected: true,
-              expiresAt: credential.expiresAt,
             },
           });
       },

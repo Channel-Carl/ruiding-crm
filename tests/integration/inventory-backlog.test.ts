@@ -8,11 +8,14 @@ import {
 import worker from '../../api/src/index';
 import { sha256Hex } from '../../api/src/lib/crypto';
 import { SESSION_COOKIE_NAME } from '../../api/src/lib/constants';
+import { InventoryAgingRepository } from '../../api/src/db/repositories/inventory-aging.repository';
 
 const NOW = '2026-11-05T00:00:00.000Z';
 const COST_TOKEN = 'fake-backlog-cost-view';
 const REDACTED_TOKEN = 'fake-backlog-redacted-view';
 const DENIED_TOKEN = 'fake-backlog-denied';
+const READONLY_TOKEN = 'fake-backlog-readonly-cost';
+const MCP_TOKEN = 'rd_acqmcp_fake-backlog-focus';
 const BASE = 99500;
 
 async function call(path: string, token?: string) {
@@ -35,6 +38,8 @@ beforeAll(async () => {
     [BASE, COST_TOKEN],
     [BASE + 1, REDACTED_TOKEN],
     [BASE + 2, DENIED_TOKEN],
+    [BASE + 3, READONLY_TOKEN],
+    [BASE + 4, MCP_TOKEN],
   ] as const;
   for (const [id, token] of accounts) {
     await env.DB.prepare(
@@ -56,11 +61,12 @@ beforeAll(async () => {
       .bind(id, await sha256Hex(token), NOW, NOW)
       .run();
   }
+  await env.DB.prepare('UPDATE account SET is_admin=1 WHERE id=?').bind(BASE + 4).run();
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO account_permission
       (account_id,module,can_view,can_edit,can_archive,updated_at,updated_by_account_id)
-      VALUES (?, 'inventory', 1, 0, 0, ?, ?)`,
+      VALUES (?, 'inventory', 1, 1, 0, ?, ?)`,
     ).bind(BASE, NOW, BASE),
     env.DB.prepare(
       `INSERT INTO account_permission
@@ -73,6 +79,15 @@ beforeAll(async () => {
       VALUES (?, 'inventory', 1, 0, 0, ?, ?)`,
     ).bind(BASE + 1, NOW, BASE),
   ]);
+  for (const module of ['inventory', 'procurement']) {
+    await env.DB.prepare(
+      `INSERT INTO account_permission
+      (account_id,module,can_view,can_edit,can_archive,updated_at,updated_by_account_id)
+      VALUES (?,?,1,0,0,?,?)`,
+    )
+      .bind(BASE + 3, module, NOW, BASE)
+      .run();
+  }
 
   const products = [
     [BASE, 'FAKE-METER', 'OLD-ZL6', 'serial', '旧序列号库存'],
@@ -260,6 +275,37 @@ async function backlog(months = 6, token = COST_TOKEN) {
   expect(response.status).toBe(200);
   return inventoryBacklogResponseSchema.parse(((await response.json()) as { data: unknown }).data);
 }
+async function writeFocus(path: string, body: unknown, token = COST_TOKEN) {
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(
+    new Request(`https://preview.crm.reading.trade/api/v1/inventory/backlog/${path}`, {
+      method: 'PUT',
+      headers: {
+        Cookie: `${SESSION_COOKIE_NAME}=${token}`,
+        'Content-Type': 'application/json',
+        Origin: env.APP_ORIGIN,
+      },
+      body: JSON.stringify(body),
+    }),
+    env,
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return response;
+}
+async function stockSnapshot() {
+  return JSON.stringify(
+    (
+      await env.DB.batch([
+        env.DB.prepare('SELECT * FROM inventory_item ORDER BY id'),
+        env.DB.prepare('SELECT * FROM inventory_batch ORDER BY id'),
+        env.DB.prepare('SELECT * FROM supply_allocation ORDER BY id'),
+        env.DB.prepare('SELECT * FROM delivery_item ORDER BY id'),
+        env.DB.prepare('SELECT * FROM inventory_movement ORDER BY id'),
+      ])
+    ).map((entry) => entry.results),
+  );
+}
 
 beforeAll(async () => {
   for (const id of Object.values(EXTRA)) {
@@ -306,6 +352,30 @@ beforeAll(async () => {
 });
 
 describe('库存积压事实接口与获客种子', () => {
+  it('近期成交不排除超龄现货，仍向获客接口传递已有合同提醒', async () => {
+    const productId = nextId++;
+    await env.DB.prepare(
+      `INSERT INTO product(id,brand,brand_normalized,model,model_normalized,name,category,inventory_mode,unit,created_at,updated_at)
+      VALUES(?,'FAKE','fake',?,?,?,'FAKE','batch','台',?,?)`,
+    )
+      .bind(productId, `RECENT-${productId}`, `recent-${productId}`, '虚构近期成交', NOW, NOW)
+      .run();
+    await batch(productId, 2, 0, 6_000_000);
+    const contractItem = await line(productId, 3);
+    await shipment(contractItem, 1, '2026-10-01');
+    const data = await backlog();
+    expect(data.items.find((entry) => entry.productId === productId)).toMatchObject({
+      recentShippedQuantity: 1,
+      unallocatedDemandQuantity: 2,
+      focus: { selected: true },
+    });
+    const targets = inventoryBacklogTargetsResponseSchema.parse(
+      ((await (await call('backlog/targets', COST_TOKEN)).json()) as { data: unknown }).data,
+    );
+    expect(
+      targets.items.find((entry) => entry.productId === productId)?.warnings.join(''),
+    ).toContain('合同需求');
+  });
   it('聚合可用、成本、库龄、活合同待发和超期锁库，并保留两类事实并存', async () => {
     const response = await call('backlog?salesWindowMonths=6&overdueAllocationDays=60', COST_TOKEN);
     expect(response.status).toBe(200);
@@ -357,8 +427,43 @@ describe('库存积压事实接口与获客种子', () => {
     expect(data.items.find((item) => item.productId === BASE)?.recommendedKeyword).toContain(
       'OLD-ZL6',
     );
+    // This product has only 4万元 aged stock; its pending contract is not the veto.
     expect(data.items.map((item) => item.productId)).not.toContain(BASE + 3);
+    expect(
+      (await backlog()).items.find((item) => item.productId === BASE + 3)?.focus.reasons.join(''),
+    ).toContain('尚未达到关注金额');
     expect((await call('backlog/targets', REDACTED_TOKEN)).status).toBe(403);
+  });
+
+  it('MCP 仅读取同一份入选清单的搜索字段', async () => {
+    const targets = inventoryBacklogTargetsResponseSchema.parse(
+      ((await (await call('backlog/targets', COST_TOKEN)).json()) as { data: unknown }).data,
+    );
+    expect(targets.items.length).toBeGreaterThan(0);
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(
+      new Request('https://preview.crm.reading.trade/api/v1/acquisition/inventory-focus', {
+        headers: { Authorization: `Bearer ${MCP_TOKEN}` },
+      }),
+      env,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    const { data } = (await response.json()) as { data: unknown };
+    expect(data).toEqual({
+      asOfDate: targets.asOfDate,
+      items: targets.items.map((item) => ({
+        productId: item.productId,
+        brand: item.brand,
+        model: item.model,
+        specification: item.specification,
+        availableQuantity: item.availableQuantity,
+        agedAvailableQuantity: item.agedAvailableQuantity,
+        hasUnallocatedDemand: (item.unallocatedDemandQuantity ?? 0) > 0,
+      })),
+    });
   });
 
   it('拒绝未登录、无库存权限和越界查询参数', async () => {
@@ -372,7 +477,7 @@ describe('库存积压事实接口与获客种子', () => {
     const data = await backlog();
     const mixed = data.items.find((item) => item.productId === EXTRA.mixed)!;
     expect(mixed.knownAvailableValueCents).toBe(20_000_000);
-    expect(data.systemTargets!.productIds).not.toContain(EXTRA.mixed);
+    expect(mixed.focus.selected).toBe(false);
     const covered = data.items.find((item) => item.productId === EXTRA.covered)!;
     expect(covered).toMatchObject({
       availableQuantity: 2,
@@ -383,7 +488,7 @@ describe('库存积压事实接口与获客种子', () => {
       unsupportedAvailableQuantity: 2,
       issues: [],
     });
-    expect(data.systemTargets!.productIds).toContain(EXTRA.covered);
+    expect(covered.focus.selected).toBe(true);
     expect(covered.longLockedQuantity).toBe(3);
     expect(covered.overduePendingQuantity).toBe(0);
     expect(covered.futureDeliveryQuantity).toBe(3);
@@ -403,7 +508,7 @@ describe('库存积压事实接口与获客种子', () => {
       unallocatedDemandQuantity: null,
     });
     expect(mismatch.issues.join(' ')).toContain('账面占用');
-    expect(data.systemTargets!.productIds).not.toContain(EXTRA.mismatch);
+    expect(mismatch.focus.selected).toBe(false);
     expect(data.items.find((item) => item.productId === EXTRA.future)?.issues.join(' ')).toContain(
       '入库日期',
     );
@@ -452,19 +557,29 @@ describe('库存积压事实接口与获客种子', () => {
     });
   });
 
-  it('个人观察窗口不改变系统6月基线，无成本响应不带种子或货值排序', async () => {
+  it('观察窗口仅改变交付参考，页面与targets同清单；无成本响应不带选择或金额排序', async () => {
     const data = await backlog(12);
     expect(data.items.find((item) => item.productId === EXTRA.window)?.recentShippedQuantity).toBe(
       1,
     );
-    expect(data.systemTargets!.productIds).toContain(EXTRA.window);
+    expect(data.items.find((item) => item.productId === EXTRA.window)?.focus.selected).toBe(true);
     const response = await call('backlog/targets', COST_TOKEN);
     const targets = inventoryBacklogTargetsResponseSchema.parse(
       ((await response.json()) as { data: unknown }).data,
     );
-    expect(targets.items.map((item) => item.productId)).toEqual(data.systemTargets!.productIds);
+    expect(targets.items.map((item) => item.productId)).toEqual(
+      data.items.filter((item) => item.focus.selected).map((item) => item.productId),
+    );
     const redacted = await backlog(6, REDACTED_TOKEN);
-    expect(redacted.systemTargets).toBeNull();
+    expect(redacted.focusSettings).toBeNull();
+    expect(
+      redacted.items.every(
+        (item) =>
+          !item.focus.selected &&
+          item.focus.decision === 'auto' &&
+          item.focus.knownAgedValueCents === null,
+      ),
+    ).toBe(true);
     expect(redacted.items.map((item) => item.productId)).toEqual(
       redacted.items.map((item) => item.productId).sort((a, b) => a - b),
     );
@@ -485,6 +600,180 @@ describe('库存积压事实接口与获客种子', () => {
     await backlog();
     await call('backlog/targets', COST_TOKEN);
     expect(await snapshot()).toBe(before);
+  });
+
+  it('人工选择共享、版本冲突拒绝、恢复自动；设置和审计原子保存且不动库存', async () => {
+    const before = await stockSnapshot();
+    const state = (await backlog()).focusSettings!;
+    const response = await writeFocus(`focus/${BASE}`, {
+      version: state.version,
+      decision: 'exclude',
+    });
+    expect(response.status).toBe(200);
+    const saved = inventoryBacklogResponseSchema.parse(
+      ((await response.json()) as { data: unknown }).data,
+    );
+    expect(saved.items.find((entry) => entry.productId === BASE)?.focus).toMatchObject({
+      selected: false,
+      decision: 'exclude',
+    });
+    expect(
+      (await backlog(6, READONLY_TOKEN)).items.find((entry) => entry.productId === BASE)?.focus
+        .selected,
+    ).toBe(false);
+    expect(
+      (await writeFocus(`focus/${BASE}`, { version: state.version, decision: 'include' })).status,
+    ).toBe(409);
+    const audit = await env.DB.prepare(
+      "SELECT after_json FROM audit_log WHERE action='inventory.focus.update' ORDER BY id DESC LIMIT 1",
+    ).first<{ after_json: string }>();
+    expect(JSON.parse(audit!.after_json).version).toBe(state.version + 1);
+    expect(
+      (
+        await writeFocus(`focus/${BASE}`, {
+          version: saved.focusSettings!.version,
+          decision: 'auto',
+        })
+      ).status,
+    ).toBe(200);
+    expect((await backlog()).items.find((entry) => entry.productId === BASE)?.focus.selected).toBe(
+      true,
+    );
+    expect(await stockSnapshot()).toBe(before);
+  });
+
+  it('人工可加入新品但不把它说成积压；异常和无自由库存不能强行加入', async () => {
+    let version = (await backlog()).focusSettings!.version;
+    const added = await writeFocus(`focus/${BASE + 1}`, { version, decision: 'include' });
+    expect(added.status).toBe(200);
+    const data = inventoryBacklogResponseSchema.parse(
+      ((await added.json()) as { data: unknown }).data,
+    );
+    expect(data.items.find((entry) => entry.productId === BASE + 1)?.focus).toMatchObject({
+      selected: true,
+      agedAvailableQuantity: 0,
+    });
+    expect(
+      data.items.find((entry) => entry.productId === BASE + 1)?.focus.warnings.join(''),
+    ).toContain('尚未达到关注库龄');
+    version = data.focusSettings!.version;
+    expect(
+      (await writeFocus(`focus/${EXTRA.mismatch}`, { version, decision: 'include' })).status,
+    ).toBe(422);
+    expect(
+      (await writeFocus(`focus/${EXTRA.partialShipped}`, { version, decision: 'include' })).status,
+    ).toBe(422);
+    expect((await writeFocus(`focus/${BASE + 1}`, { version, decision: 'auto' })).status).toBe(200);
+  });
+
+  it('共用门槛立即改变页面和targets，不覆盖人工选择；严格拒绝越权及非法输入', async () => {
+    let version = (await backlog()).focusSettings!.version;
+    expect((await writeFocus(`focus/${BASE}`, { version, decision: 'exclude' })).status).toBe(200);
+    version++;
+    for (const token of [READONLY_TOKEN, REDACTED_TOKEN, DENIED_TOKEN]) {
+      expect(
+        (await writeFocus('settings', { version, minAgingDays: 90, minKnownValueCents: 1 }, token))
+          .status,
+      ).toBe(403);
+      expect(
+        (await writeFocus(`focus/${BASE}`, { version, decision: 'include' }, token)).status,
+      ).toBe(403);
+    }
+    expect(
+      (await writeFocus('settings', { version, minAgingDays: 0, minKnownValueCents: 1 })).status,
+    ).toBe(422);
+    expect(
+      (
+        await writeFocus('settings', {
+          version,
+          minAgingDays: 90,
+          minKnownValueCents: 1,
+          overrides: [],
+        })
+      ).status,
+    ).toBe(422);
+    expect((await writeFocus('focus/NaN', { version, decision: 'include' })).status).toBe(422);
+    expect((await writeFocus('focus/99999999', { version, decision: 'include' })).status).toBe(404);
+    const changed = await writeFocus('settings', {
+      version,
+      minAgingDays: 90,
+      minKnownValueCents: 100_000,
+    });
+    expect(changed.status).toBe(200);
+    const facts = await backlog();
+    expect(facts.items.find((entry) => entry.productId === BASE)?.focus.selected).toBe(false);
+    expect(facts.items.find((entry) => entry.productId === EXTRA.mixed)?.focus.selected).toBe(true);
+    const targets = inventoryBacklogTargetsResponseSchema.parse(
+      ((await (await call('backlog/targets', COST_TOKEN)).json()) as { data: unknown }).data,
+    );
+    expect(targets.items.map((entry) => entry.productId)).toEqual(
+      facts.items.filter((entry) => entry.focus.selected).map((entry) => entry.productId),
+    );
+    const reset = await writeFocus('settings', {
+      version: facts.focusSettings!.version,
+      minAgingDays: 180,
+      minKnownValueCents: 5_000_000,
+    });
+    expect(reset.status).toBe(200);
+    version = (await backlog()).focusSettings!.version;
+    expect((await writeFocus(`focus/${BASE}`, { version, decision: 'auto' })).status).toBe(200);
+  });
+
+  it('持久化设置损坏时明确失败，不吞错当作默认配置', async () => {
+    const old = await env.DB.prepare(
+      "SELECT value_json FROM system_setting WHERE key='inventory.backlog.focus'",
+    ).first<{ value_json: string }>();
+    try {
+      await env.DB.prepare(
+        "UPDATE system_setting SET value_json='{}' WHERE key='inventory.backlog.focus'",
+      ).run();
+      expect((await call('backlog', COST_TOKEN)).status).toBe(500);
+    } finally {
+      await env.DB.prepare(
+        "UPDATE system_setting SET value_json=? WHERE key='inventory.backlog.focus'",
+      )
+        .bind(old!.value_json)
+        .run();
+    }
+  });
+
+  it('两个同时保存的旧快照只有一个成功，失败者不留下审计或覆盖别人设置', async () => {
+    const repository = new InventoryAgingRepository(env.DB);
+    const before = await repository.focusSettings();
+    const auditCount = async () =>
+      (await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE action='inventory.focus.update'",
+      ).first<{ n: number }>())!.n;
+    const startCount = await auditCount();
+    const writes = await Promise.allSettled(
+      [90, 120].map((minAgingDays) =>
+        repository.saveFocusSettings(
+          before,
+          { ...before.value, version: before.value.version + 1, minAgingDays },
+          {
+            actorAccountId: BASE,
+            now: NOW,
+            ipHash: 'fake-ip',
+            requestId: `focus-race-${minAgingDays}`,
+            operationId: `fake-${minAgingDays}`,
+          },
+        ),
+      ),
+    );
+    expect(writes.filter((entry) => entry.status === 'fulfilled')).toHaveLength(1);
+    const failed = writes.find((entry) => entry.status === 'rejected') as PromiseRejectedResult;
+    expect(failed.reason).toMatchObject({ code: 'STALE_WRITE' });
+    expect((await repository.focusSettings()).value.version).toBe(before.value.version + 1);
+    expect(await auditCount()).toBe(startCount + 1);
+    expect(
+      (
+        await writeFocus('settings', {
+          version: before.value.version + 1,
+          minAgingDays: 180,
+          minKnownValueCents: 5_000_000,
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it('合同交期单独保存、审计和版本保护，不改变数量金额与锁库', async () => {

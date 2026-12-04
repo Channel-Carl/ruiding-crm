@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
@@ -303,6 +306,11 @@ async function save(status: MonthlyExpenseInput['status']) {
     saving.value = false;
   }
 }
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  return tablePage(await getMonthlyProfit(month.value, page, query.value, TABLE_FETCH_SIZE, signal));
+}
 </script>
 
 <template>
@@ -342,7 +350,7 @@ async function save(status: MonthlyExpenseInput['status']) {
     <template v-else-if="report">
       <el-alert
         v-if="!report.signals.completeMonth"
-        title="本月尚未结束，仅展示累计进度，不与完整月份比较或报警。"
+        title="当前月份尚未结束，数据展示为截至目前的累计进度。"
         type="info"
         :closable="false"
       />
@@ -489,12 +497,16 @@ async function save(status: MonthlyExpenseInput['status']) {
             </el-input>
           </form>
         </div>
-        <el-table
+        <ListTable
+          table-id="monthly-profit"
+          @update:active="tableViewActive = $event"
+          :page-size="report.pageSize"
+          :load-page="loadTablePage"
           :data="report.items"
           :empty-text="query ? '没有匹配的合同，请更换关键词' : '本月没有符合合同号月份的合同'"
           stripe
         >
-          <el-table-column label="合同编号" width="145">
+          <ListTableColumn field="contractNo" label="合同编号" width="145">
             <template #default="{ row }"
               ><router-link
                 v-if="auth.canView('contract')"
@@ -503,34 +515,41 @@ async function save(status: MonthlyExpenseInput['status']) {
                 >{{ row.contractNo }}</router-link
               ><span v-else>{{ row.contractNo }}</span></template
             >
-          </el-table-column>
-          <el-table-column prop="title" label="合同名称" min-width="170" show-overflow-tooltip />
-          <el-table-column label="客户名称（买方）" min-width="170" show-overflow-tooltip
-            ><template #default="{ row }">{{ row.buyerName ?? '—' }}</template></el-table-column
+          </ListTableColumn>
+          <ListTableColumn prop="title" label="合同名称" min-width="170" />
+          <ListTableColumn
+            field="buyerName" label="客户名称（买方）" min-width="170"
+            ><template #default="{ row }">{{ row.buyerName ?? '—' }}</template></ListTableColumn
           >
-          <el-table-column prop="recognitionMonth" label="合同号月份" width="125" />
-          <el-table-column label="实际合同额（元）" min-width="145" align="right"
+          <ListTableColumn prop="recognitionMonth" label="合同号月份" width="125" />
+          <ListTableColumn
+            field="actualAmountCents"
+            :value="(row) => row.actualAmountCents / 100" label="实际合同额（元）" min-width="145" align="right"
             ><template #default="{ row }"
               ><span class="table-amount">{{ yuan(row.actualAmountCents) }}</span></template
-            ></el-table-column
+            ></ListTableColumn
           >
-          <el-table-column label="采购成本（元）" min-width="135" align="right"
+          <ListTableColumn
+            field="procurementCostCents"
+            :value="(row) => inYuan(row.procurementCostCents)" label="采购成本（元）" min-width="135" align="right"
             ><template #default="{ row }"
               ><span class="table-amount">{{
                 displayAmount(row.procurementCostCents)
               }}</span></template
-            ></el-table-column
+            ></ListTableColumn
           >
-          <el-table-column label="毛利（元）" min-width="115" align="right"
+          <ListTableColumn
+            field="marginCents"
+            :value="(row) => inYuan(row.marginCents)" label="毛利（元）" min-width="115" align="right"
             ><template #default="{ row }"
               ><span
                 class="table-amount"
                 :class="{ loss: row.marginCents !== null && row.marginCents < 0 }"
                 >{{ displayAmount(row.marginCents) }}</span
               ></template
-            ></el-table-column
+            ></ListTableColumn
           >
-          <el-table-column label="核算情况" min-width="105">
+          <ListTableColumn field="accounting" :value="(row) => [row.problems, row.marginCents == null ? '待核对' : '已核算']" label="核算情况" min-width="105">
             <template #default="{ row }">
               <el-tag v-if="row.status === 'estimated'" type="info" size="small">预计毛利</el-tag>
               <el-tag v-else-if="row.marginCents !== null" type="success" size="small"
@@ -546,7 +565,7 @@ async function save(status: MonthlyExpenseInput['status']) {
                 ><el-tag v-else type="warning" size="small">待核对</el-tag></el-tooltip
               >
             </template>
-          </el-table-column>
+          </ListTableColumn>
           <el-table-column v-if="auth.canView('contract')" label="操作" width="95" fixed="right"
             ><template #default="{ row }"
               ><router-link class="detail-link" :to="`/contracts/${row.id}`"
@@ -555,7 +574,7 @@ async function save(status: MonthlyExpenseInput['status']) {
             ></el-table-column
           >
           <RelatedQueryColumn v-if="auth.canView('contract')" entity-type="contract" />
-        </el-table>
+        </ListTable>
         <div class="table-footer">
           <span class="profit-note">{{
             query
@@ -563,7 +582,7 @@ async function save(status: MonthlyExpenseInput['status']) {
               : `共 ${report.total} 份合同 · 采购成本含进货费用`
           }}</span>
           <el-pagination
-            v-if="report.total > report.pageSize"
+            v-if="!tableViewActive && (report.total > report.pageSize)"
             :current-page="page"
             :page-size="report.pageSize"
             :total="report.total"
@@ -573,7 +592,7 @@ async function save(status: MonthlyExpenseInput['status']) {
         </div>
       </section>
       <p class="profit-note page-note">
-        已签订、履行中和已完成合同按合同号年月计入，未发完也纳入统计；成本不完整的合同显示待核对。毛利按当前采购核算价计算，补录或改价会更新合同号归属月份；本页为经营统计，未做期间封账。
+        合同按编号年月归属统计，成本不完整的合同显示待核对；毛利根据最新采购核算价计算。
       </p>
     </template>
     <el-dialog

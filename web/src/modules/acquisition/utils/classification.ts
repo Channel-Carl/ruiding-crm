@@ -224,7 +224,7 @@ export function classifyAcquisitionCandidate(
         id: 'system-excluded',
         name: '已排除/失效',
         color: 'danger' as const,
-        suggestedAction: '先核对排除依据；只有取得新的公开原文后，才能重新判断是否可跟进。',
+        suggestedAction: '商机已排除或失效，暂不跟进。',
       }
     : (matched ?? fallback ?? DEFAULT_ACQUISITION_CLASSIFICATION_CONFIG.rules.at(-1)!);
   return {

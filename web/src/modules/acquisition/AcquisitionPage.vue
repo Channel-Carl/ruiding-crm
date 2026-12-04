@@ -1,14 +1,29 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { CaretTop, CaretBottom, Filter, Search, TopRight } from '@element-plus/icons-vue';
+import {
+  ArrowDown,
+  Calendar,
+  Close,
+  Message,
+  Phone,
+  Search,
+  Setting,
+  Star,
+  StarFilled,
+  User,
+} from '@element-plus/icons-vue';
 import {
   acquisitionUploadSchema,
+  hasAcquisitionOriginalLink,
   acquisitionClassificationConfigSchema,
   ACQUISITION_UPLOAD_MAX_BYTES,
   type AcquisitionOverview,
   type AcquisitionRecord,
   type AcquisitionUpload,
+  type AcquisitionUploadCheck,
   type AcquisitionCandidate,
   type AcquisitionClassificationConfig,
   type InventoryProductAvailability,
@@ -16,16 +31,30 @@ import {
 import {
   acquisitionOverview,
   acquisitionList,
+  acquisitionSetWatched,
   acquisitionDetail,
   acquisitionRun,
   acquisitionResearchPack,
   acquisitionUpload,
+  acquisitionCheckUpload,
   connectLocalAcquisitionMcp,
 } from '../../api/acquisition';
 import { useAuthStore } from '../../stores/auth';
 import { inventoryProductAvailability } from '../../api/inventory';
 import { inventoryProductLocation, matchesInventoryProduct } from './utils/inventory';
-import { isUtc8Today } from './utils/day';
+import {
+  DEADLINE_FILTER_OPTIONS,
+  deadlineDaysRemaining,
+  isUtc8Today,
+  matchesDeadlineBuckets,
+  utc8DateKey,
+  type DeadlineFilterBucket,
+} from './utils/day';
+import {
+  acquisitionLedgerIsHandSearch,
+  acquisitionOpsBadge,
+  acquisitionOpsStatusTone,
+} from './utils/ops-badge';
 import { formatBudgetAmount } from './utils/budget';
 import { downloadExportFile } from '../../lib/data-export-workbook';
 import AcquisitionConfigDialog from './components/AcquisitionConfigDialog.vue';
@@ -58,10 +87,31 @@ const canViewInventory = computed(() => auth.canView('inventory'));
 const qcTab = ref('coverage');
 const scope = ref('latest');
 const configDialog = ref(false);
+const mcpSetupDialog = ref(false);
+const mcpDirectory = 'D:/RD业务/CRM系统/services/acquisition-mcp';
+const mcpAuthorizeCommand = `node "${mcpDirectory}/authorize.mjs"`;
+const mcpClientConfig = JSON.stringify(
+  {
+    mcpServers: {
+      'ruiding-acquisition': { command: 'node', args: [`${mcpDirectory}/server.mjs`] },
+    },
+  },
+  null,
+  2,
+);
 const mcpConnection = ref<{ port: number; code: string }>();
 const mcpConnecting = ref(false);
 const mcpConnected = ref(false);
 const mcpConnectionError = ref('');
+
+async function copyText(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    ElMessage.success('已复制');
+  } catch {
+    ElMessage.warning('无法自动复制，请选中文本手动复制');
+  }
+}
 
 async function connectMcp() {
   if (!mcpConnection.value) return;
@@ -71,10 +121,12 @@ async function connectMcp() {
     await connectLocalAcquisitionMcp(mcpConnection.value.port, mcpConnection.value.code);
     mcpConnected.value = true;
     mcpConnection.value = undefined;
-    const url = new URL(location.href);
-    url.searchParams.delete('mcp_port');
-    url.hash = '';
-    history.replaceState(history.state, '', url);
+    if (URL.canParse(location.href)) {
+      const url = new URL(location.href);
+      url.searchParams.delete('mcp_port');
+      url.hash = '';
+      history.replaceState(history.state, '', url);
+    }
   } catch (error) {
     mcpConnectionError.value = error instanceof Error ? error.message : '连接失败，请重试';
   } finally {
@@ -85,27 +137,32 @@ const classificationConfig = ref<AcquisitionClassificationConfig>(
   cloneDefaultAcquisitionClassificationConfig(),
 );
 
-// Tab 状态：今日新发现 | 状态有更新 | 全部商机
-const activeTab = ref<'new' | 'changed' | 'all'>('new');
+// 上传日期筛选：'all' | 'latest' | 'YYYY-MM-DD'
+const selectedDate = ref<string>('latest');
+const selectedDateInitialized = ref(false);
+
+// 变动性质次级快筛：'all' | 'updated' | 'new'
+const changeFilter = ref<'all' | 'updated' | 'new'>('all');
+const watchFilter = ref<'all' | 'watched' | 'unwatched'>('all');
+const canSetWatched = computed(() => auth.canEdit('opportunity') || auth.canEdit('research'));
+const savingWatch = ref(new Set<number>());
 
 // 全局搜索词
 const searchKeyword = ref('');
 
 // Excel 式列头筛选
 const colFilters = ref({
-  position: [] as string[],
   stage: [] as string[],
+  position: [] as string[],
   province: [] as string[],
+  buyer: [] as string[],
   coreOnly: false,
   inStockOnly: false,
   amountTier: [] as string[],
   reachability: [] as string[],
+  deadlineBuckets: [] as DeadlineFilterBucket[],
 });
 
-// Excel 式列头排序
-type SortField = 'position' | 'stage' | 'budget' | 'deadline' | 'publishedAt';
-const sortField = ref<SortField | null>(null);
-const sortOrder = ref<'asc' | 'desc' | null>(null);
 
 const loading = ref(false),
   error = ref(''),
@@ -115,6 +172,11 @@ const fileInput = ref<HTMLInputElement>(),
   uploadError = ref(''),
   selectedFile = ref(''),
   uploadPreview = ref<AcquisitionUpload>();
+const uploadCheck = ref<AcquisitionUploadCheck>();
+let uploadCheckSequence = 0;
+const uploadActions = {
+  new: '新增', changed: '更新', evidence: '补证', reviewed: '仅记复查', needs_review: '待核对',
+} as const;
 const detail = ref<Awaited<ReturnType<typeof acquisitionDetail>>>(),
   runDetail = ref<Awaited<ReturnType<typeof acquisitionRun>>>(),
   showDetail = ref(false),
@@ -150,37 +212,83 @@ const classifiedItems = computed<ClassifiedRecord[]>(() =>
   }),
 );
 
-const isTodayNew = (item: AcquisitionRecord) => isUtc8Today(item.firstSeenAt);
 const isUpdated = (item: AcquisitionRecord) => ['changed', 'evidence'].includes(item.lastChange);
 
-// Tab 数量统计
-const tabCounts = computed(() => {
-  let newCount = 0;
-  let changedCount = 0;
+// 提取所有有上传/更新记录的日期列表（倒序）
+const availableDates = computed(() => {
+  const map = new Map<string, { total: number; updatedCount: number; newCount: number }>();
   for (const item of items.value) {
-    if (isTodayNew(item)) newCount++;
-    if (isUpdated(item)) changedCount++;
+    const d = item.lastSeenAt ? utc8DateKey(item.lastSeenAt) : '';
+    if (!d) continue;
+    let entry = map.get(d);
+    if (!entry) {
+      entry = { total: 0, updatedCount: 0, newCount: 0 };
+      map.set(d, entry);
+    }
+    entry.total += 1;
+    if (isUpdated(item)) {
+      entry.updatedCount += 1;
+    } else {
+      entry.newCount += 1;
+    }
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([date, counts]) => ({ date, ...counts }));
+});
+
+const latestDateKey = computed(() => availableDates.value[0]?.date ?? '');
+const latestDateCount = computed(() => availableDates.value[0]?.total ?? 0);
+
+// 实际生效的选中日期：'latest' 映射到具体最新日期
+const effectiveSelectedDate = computed(() => {
+  if (selectedDate.value === 'latest') {
+    return latestDateKey.value || 'all';
+  }
+  return selectedDate.value;
+});
+
+// 判断当前条目在其所属或选定日期下是否属于“新收录”
+function isItemNew(item: AcquisitionRecord, date?: string) {
+  if (isUpdated(item)) return false;
+  if (item.lastChange === 'new') return true;
+  const targetDate = date || (effectiveSelectedDate.value !== 'all' ? effectiveSelectedDate.value : undefined);
+  if (targetDate) {
+    return utc8DateKey(item.firstSeenAt) === targetDate;
+  }
+  return isUtc8Today(item.firstSeenAt);
+}
+
+// 第一层时间分流（按选定日期或全部历史）
+const dateFilteredItems = computed(() => {
+  if (effectiveSelectedDate.value === 'all') {
+    return classifiedItems.value;
+  }
+  return classifiedItems.value.filter(
+    (item) => utc8DateKey(item.lastSeenAt) === effectiveSelectedDate.value,
+  );
+});
+
+// 当前日期范围下的统计（全部/更新/新增）
+const dateFilteredStats = computed(() => {
+  let updatedCount = 0;
+  let newCount = 0;
+  const list = dateFilteredItems.value;
+  for (const item of list) {
+    if (isUpdated(item)) {
+      updatedCount += 1;
+    } else if (isItemNew(item)) {
+      newCount += 1;
+    }
   }
   return {
-    new: newCount,
-    changed: changedCount,
-    all: items.value.length,
+    total: list.length,
+    updatedCount,
+    newCount,
   };
 });
 
 // 采购生命周期排序权重（由早到晚，意向期最前）
-const stageLifecycleOrder: Record<string, number> = {
-  intention: 1,
-  early: 2,
-  open: 3,
-  changed: 4,
-  failed: 5,
-  retender: 6,
-  result: 7,
-  contract: 8,
-  terminated: 9,
-  background: 10,
-};
 
 // 商机定位优先级排序权重（高优跟进排前）
 const positionPriorityOrder: Record<string, number> = {
@@ -198,6 +306,20 @@ const positionOptions = computed(() => [
     .map((rule) => ({ id: rule.id, name: stripEmoji(rule.name) })),
   { id: 'system-excluded', name: '已排除/失效' },
 ]);
+
+const buyerSearch = ref('');
+const allBuyerOptions = computed(() => {
+  const set = new Set<string>();
+  for (const item of items.value) {
+    if (item.payload?.buyer?.trim()) set.add(item.payload.buyer.trim());
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+});
+const displayedBuyerOptions = computed(() => {
+  const kw = buyerSearch.value.trim().toLowerCase();
+  if (!kw) return allBuyerOptions.value;
+  return allBuyerOptions.value.filter((b) => b.toLowerCase().includes(kw));
+});
 
 const stageNames: Record<string, string> = {
   intention: '采购意向',
@@ -224,7 +346,7 @@ const isSnippetFact = (c: AcquisitionCandidate, field: string) => {
   });
 };
 
-const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 'intention' | 'early' | 'alert' | 'muted' }> = {
+const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 'intention' | 'early' | 'failed' | 'muted' }> = {
   open: { label: '招标中', theme: 'open' },
   result: { label: '中标/成交结果', theme: 'result' },
   contract: { label: '合同公告', theme: 'result' },
@@ -232,8 +354,8 @@ const stageThemeMap: Record<string, { label: string; theme: 'open' | 'result' | 
   early: { label: '早期立项', theme: 'early' },
   changed: { label: '更正公告', theme: 'intention' },
   retender: { label: '重新采购', theme: 'open' },
-  terminated: { label: '终止作废', theme: 'alert' },
-  failed: { label: '流标/废标', theme: 'alert' },
+  terminated: { label: '终止作废', theme: 'muted' },
+  failed: { label: '流标/废标', theme: 'failed' },
   background: { label: '背景信息', theme: 'muted' },
 };
 
@@ -353,55 +475,55 @@ const reachabilityNames: Record<
 
 const hasActiveFilters = computed(() => {
   return (
-    colFilters.value.position.length > 0 ||
+    watchFilter.value !== 'all' ||
     colFilters.value.stage.length > 0 ||
+    colFilters.value.position.length > 0 ||
     colFilters.value.province.length > 0 ||
+    colFilters.value.buyer.length > 0 ||
     colFilters.value.coreOnly ||
     colFilters.value.inStockOnly ||
     colFilters.value.amountTier.length > 0 ||
-    colFilters.value.reachability.length > 0
+    colFilters.value.reachability.length > 0 ||
+    colFilters.value.deadlineBuckets.length > 0
   );
 });
 
 function resetAllFilters() {
-  colFilters.value.position = [];
   colFilters.value.stage = [];
+  colFilters.value.position = [];
   colFilters.value.province = [];
+  colFilters.value.buyer = [];
   colFilters.value.coreOnly = false;
   colFilters.value.inStockOnly = false;
   colFilters.value.amountTier = [];
   colFilters.value.reachability = [];
+  colFilters.value.deadlineBuckets = [];
+  provinceSearch.value = '';
+  buyerSearch.value = '';
   searchKeyword.value = '';
-  sortField.value = null;
-  sortOrder.value = null;
+  changeFilter.value = 'all';
+  watchFilter.value = 'all';
+  selectedDate.value = latestDateKey.value || 'latest';
+  acquisitionTable.value?.clear();
 }
 
-function toggleSort(field: SortField) {
-  if (sortField.value !== field) {
-    sortField.value = field;
-    sortOrder.value = 'asc';
-  } else if (sortOrder.value === 'asc') {
-    sortOrder.value = 'desc';
-  } else {
-    sortField.value = null;
-    sortOrder.value = null;
+// 筛选当前候选范围
+const filteredItems = computed(() => {
+  // 1. 第一层：时间/日期分流
+  let result = dateFilteredItems.value;
+  const watchState = watchFilter.value;
+  if (watchState !== 'all') {
+    result = result.filter((item) => item.watched === (watchState === 'watched'));
   }
-}
 
-// 统一过滤与排序处理流
-const filteredAndSortedItems = computed(() => {
-  // 1. Tab 分流
-  let result = classifiedItems.value.filter((item) => {
-    if (activeTab.value === 'new') {
-      return isTodayNew(item);
-    }
-    if (activeTab.value === 'changed') {
-      return isUpdated(item);
-    }
-    return true;
-  });
+  // 2. 第二层：变动性质快筛
+  if (changeFilter.value === 'updated') {
+    result = result.filter((item) => isUpdated(item));
+  } else if (changeFilter.value === 'new') {
+    result = result.filter((item) => isItemNew(item));
+  }
 
-  // 2. 全局关键字模糊搜索
+  // 3. 全局关键字模糊搜索
   const kw = searchKeyword.value.trim().toLowerCase();
   if (kw) {
     result = result.filter((item) => {
@@ -423,14 +545,12 @@ const filteredAndSortedItems = computed(() => {
     });
   }
 
-  // 3. 列头筛选过滤
-  if (colFilters.value.position.length > 0) {
-    result = result.filter((item) =>
-      colFilters.value.position.includes(item.classification.position.id),
-    );
-  }
+  // 4. 列头筛选过滤
   if (colFilters.value.stage.length > 0) {
     result = result.filter((item) => colFilters.value.stage.includes(item.classification.stage));
+  }
+  if (colFilters.value.position.length > 0) {
+    result = result.filter((item) => colFilters.value.position.includes(item.classification.position.id));
   }
   if (colFilters.value.province.length > 0) {
     result = result.filter((item) => {
@@ -440,6 +560,9 @@ const filteredAndSortedItems = computed(() => {
         return p === selected || p.includes(selected) || selected.includes(p);
       });
     });
+  }
+  if (colFilters.value.buyer.length > 0) {
+    result = result.filter((item) => colFilters.value.buyer.includes(item.payload.buyer));
   }
   if (colFilters.value.coreOnly) {
     result = result.filter((item) => item.classification.productFit === 'core_match');
@@ -457,70 +580,40 @@ const filteredAndSortedItems = computed(() => {
       colFilters.value.reachability.includes(item.classification.reachability),
     );
   }
-
-  // 4. 列头排序
-  if (sortField.value && sortOrder.value) {
-    const factor = sortOrder.value === 'asc' ? 1 : -1;
-    const field = sortField.value;
-
-    result = [...result].sort((a, b) => {
-      if (field === 'position') {
-        const orderA = positionPriorityOrder[a.classification.position.id] ?? 50;
-        const orderB = positionPriorityOrder[b.classification.position.id] ?? 50;
-        return (orderA - orderB) * factor;
-      }
-      if (field === 'stage') {
-        const orderA = stageLifecycleOrder[a.classification.stage] ?? 99;
-        const orderB = stageLifecycleOrder[b.classification.stage] ?? 99;
-        return (orderA - orderB) * factor;
-      }
-      if (field === 'budget') {
-        const getBudget = (row: ClassifiedRecord) => {
-          const f = row.payload.facts.find((item) => item.field === 'budget');
-          return f && f.field === 'budget' && typeof f.amountWan === 'number' ? f.amountWan : -1;
-        };
-        const valA = getBudget(a);
-        const valB = getBudget(b);
-        if (valA === -1 && valB === -1) return 0;
-        if (valA === -1) return 1;
-        if (valB === -1) return -1;
-        return (valA - valB) * factor;
-      }
-      if (field === 'deadline') {
-        const getDeadline = (row: ClassifiedRecord) => {
-          const f = row.payload.facts.find((item) => item.field === 'deadline');
-          return f && f.field === 'deadline' && f.date ? f.date : f ? f.value : '9999-99-99';
-        };
-        return getDeadline(a).localeCompare(getDeadline(b)) * factor;
-      }
-      if (field === 'publishedAt') {
-        const getPub = (row: ClassifiedRecord) => {
-          const f = row.payload.facts.find((item) => item.field === 'publishedAt');
-          return f ? f.value : '';
-        };
-        return getPub(a).localeCompare(getPub(b)) * factor;
-      }
-      return 0;
+  if (colFilters.value.deadlineBuckets.length > 0) {
+    result = result.filter((item) => {
+      const dl = item.payload.facts.find((f) => f.field === 'deadline');
+      const days = deadlineDaysRemaining(
+        item.classification.stage,
+        dl && dl.field === 'deadline' ? dl.date : undefined,
+      );
+      return matchesDeadlineBuckets(days, colFilters.value.deadlineBuckets);
     });
   }
 
-  return result;
+  // 5. 默认排序：有更新的放在上面
+  return [...result].sort((a, b) => {
+    const aUpdated = isUpdated(a) ? 1 : 0;
+    const bUpdated = isUpdated(b) ? 1 : 0;
+    if (aUpdated !== bUpdated) {
+      return bUpdated - aUpdated; // 有更新优先排在上面
+    }
+    const timeDiff = Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt);
+    if (Number.isFinite(timeDiff) && timeDiff !== 0) {
+      return timeDiff;
+    }
+    return b.id - a.id;
+  });
 });
 
 const pageSize = 20;
 const pagedItems = computed(() =>
-  filteredAndSortedItems.value.slice((page.value - 1) * pageSize, page.value * pageSize),
+  filteredItems.value.slice((page.value - 1) * pageSize, page.value * pageSize),
 );
-
-const currentTabTotal = computed(() => {
-  if (activeTab.value === 'new') return tabCounts.value.new;
-  if (activeTab.value === 'changed') return tabCounts.value.changed;
-  return tabCounts.value.all;
-});
 
 const currentCandidateIndex = computed(() => {
   if (currentCandidateId.value === null) return -1;
-  return filteredAndSortedItems.value.findIndex((item) => item.id === currentCandidateId.value);
+  return filteredItems.value.findIndex((item) => item.id === currentCandidateId.value);
 });
 
 const names: Record<string, string> = {
@@ -573,10 +666,40 @@ function formatDeadlineDisplay(c: AcquisitionCandidate) {
   }
   const f = c.facts.find((item) => item.field === 'deadline');
   if (!f) return '未公布';
-  return f.value || f.date || '未公布';
+  if (!f.date) return f.value;
+
+  // Only shorten a single, unambiguous date/time in the saved deadline text.
+  const [date, anotherDate] = f.value.matchAll(/(\d{4})[-年](\d{1,2})[-月](\d{1,2})日?(?!\d)/g);
+  if (!date || anotherDate) return f.value;
+  const [matched, year, month = '', day = ''] = date;
+  if ([year, month.padStart(2, '0'), day.padStart(2, '0')].join('-') !== f.date) return f.value;
+  const [time, anotherTime] = f.value.matchAll(
+    /(?<!\d)(?:[01]?\d|2[0-3])[:：][0-5]\d(?:[:：][0-5]\d)?\b(?![:：])/g,
+  );
+  if (!time) return /\d/.test(f.value.replace(matched, '')) ? f.value : f.date;
+  const dateEnd = date.index + matched.length;
+  const between = f.value.slice(dateEnd, time.index);
+  return !anotherTime && time.index >= dateEnd && /^[\sT]*$/.test(between)
+    ? `${f.date} ${time[0].replaceAll('：', ':')}`
+    : f.value;
 }
 
 const candidateClick = (row: AcquisitionRecord) => openCandidate(row.id);
+
+async function toggleWatched(row: AcquisitionRecord) {
+  if (savingWatch.value.has(row.id)) return;
+  savingWatch.value.add(row.id);
+  try {
+    const { watched } = await acquisitionSetWatched(row.id, !row.watched);
+    const item = items.value.find((item) => item.id === row.id);
+    if (item) item.watched = watched;
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(filteredItems.value.length / pageSize)));
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '保存关注失败，请重试');
+  } finally {
+    savingWatch.value.delete(row.id);
+  }
+}
 const when = (v: string | null | undefined) =>
   v ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '尚未检查';
 
@@ -603,6 +726,10 @@ async function load() {
     items.value = [first, ...rest].flatMap((result) => result.items);
     total.value = first.total;
     projects.value = first.projects;
+    if (!selectedDateInitialized.value && availableDates.value.length > 0) {
+      selectedDate.value = availableDates.value[0]?.date ?? 'all';
+      selectedDateInitialized.value = true;
+    }
     if ((page.value - 1) * pageSize >= first.total) page.value = 1;
   } catch (e) {
     if (sequence === loadSequence) error.value = e instanceof Error ? e.message : '读取失败';
@@ -661,10 +788,12 @@ async function selectFile(event: Event) {
     file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  const checkSequence = ++uploadCheckSequence;
   uploadDialog.value = true;
   selectedFile.value = file.name;
   uploadError.value = '';
   uploadPreview.value = undefined;
+  uploadCheck.value = undefined;
   try {
     if (file.size > ACQUISITION_UPLOAD_MAX_BYTES)
       throw new Error('结果文件不能超过4MB，请仅保留必要的公开证据短摘');
@@ -704,14 +833,18 @@ async function selectFile(event: Event) {
       }
       throw new Error(context ? `格式错误（${context}${msg}）` : msg);
     }
+    const check = await acquisitionCheckUpload(parsed.data);
+    if (checkSequence !== uploadCheckSequence || !uploadDialog.value) return;
     uploadPreview.value = parsed.data;
+    uploadCheck.value = check;
   } catch (e) {
-    uploadError.value = e instanceof Error ? e.message : '读取文件失败';
+    if (checkSequence === uploadCheckSequence && uploadDialog.value)
+      uploadError.value = e instanceof Error ? e.message : '读取文件失败';
   }
 }
 
 async function uploadResult() {
-  if (!uploadPreview.value) return;
+  if (!uploadPreview.value || !uploadCheck.value || uploadCheck.value.items.some((i) => i.action === 'needs_review')) return;
   busy.value = true;
   uploadError.value = '';
   try {
@@ -758,8 +891,8 @@ function handleNavigateCandidate(direction: 'prev' | 'next') {
   const idx = currentCandidateIndex.value;
   if (idx === -1) return;
   const targetIdx = direction === 'prev' ? idx - 1 : idx + 1;
-  if (targetIdx >= 0 && targetIdx < filteredAndSortedItems.value.length) {
-    const nextItem = filteredAndSortedItems.value[targetIdx];
+  if (targetIdx >= 0 && targetIdx < filteredItems.value.length) {
+    const nextItem = filteredItems.value[targetIdx];
     if (nextItem) {
       void openCandidate(nextItem.id);
     }
@@ -775,18 +908,25 @@ async function openRun(id: number) {
   }
 }
 
+function isValidUrl(raw?: string): boolean {
+  if (!raw) return false;
+  return URL.canParse(raw);
+}
+
 onMounted(() => {
-  const url = new URL(location.href);
-  const port = Number(url.searchParams.get('mcp_port'));
-  const code = new URLSearchParams(url.hash.slice(1)).get('mcp-pairing');
-  if (
-    Number.isInteger(port) &&
-    port >= 1024 &&
-    port <= 65535 &&
-    code &&
-    /^[a-f0-9]{64}$/.test(code)
-  )
-    mcpConnection.value = { port, code };
+  if (URL.canParse(location.href)) {
+    const url = new URL(location.href);
+    const port = Number(url.searchParams.get('mcp_port'));
+    const code = new URLSearchParams(url.hash.slice(1)).get('mcp-pairing');
+    if (
+      Number.isInteger(port) &&
+      port >= 1024 &&
+      port <= 65535 &&
+      code &&
+      /^[a-f0-9]{64}$/.test(code)
+    )
+      mcpConnection.value = { port, code };
+  }
   void load();
 });
 
@@ -797,27 +937,286 @@ watch(
 );
 
 watch(
-  [activeTab, searchKeyword, colFilters, sortField, sortOrder],
+  [selectedDate, changeFilter, watchFilter, searchKeyword, colFilters],
   () => {
     page.value = 1;
   },
   { deep: true },
 );
+
+const tableViewActive = ref(false);
+const acquisitionTable = ref<{ clear: () => void }>();
+function budgetForSort(row: ClassifiedRecord) {
+  const budget = row.payload.facts.find((item) => item.field === 'budget');
+  return budget && budget.field === 'budget' ? budget.amountWan : undefined;
+}
+function deadlineForSort(row: ClassifiedRecord) {
+  const deadline = row.payload.facts.find((item) => item.field === 'deadline');
+  return deadline && deadline.field === 'deadline' ? deadline.date || deadline.value : undefined;
+}
+
+const watchedInDateCount = computed(
+  () => dateFilteredItems.value.filter((item) => item.watched).length,
+);
+
+const dynamicRulePulseItems = computed(() =>
+  classificationConfig.value.rules
+    .filter((rule) => rule.enabled && !rule.fallback)
+    .map((rule) => ({
+      id: rule.id,
+      name: stripEmoji(rule.name),
+      color: rule.color,
+      count: dateFilteredItems.value.filter(
+        (item) => item.classification.position.id === rule.id,
+      ).length,
+      active:
+        colFilters.value.position.length === 1 && colFilters.value.position[0] === rule.id,
+    })),
+);
+
+function toggleRulePulse(ruleId: string) {
+  if (colFilters.value.position.length === 1 && colFilters.value.position[0] === ruleId) {
+    colFilters.value.position = [];
+  } else {
+    colFilters.value.position = [ruleId];
+  }
+}
+
+function toggleWatchPulse() {
+  watchFilter.value = watchFilter.value === 'watched' ? 'all' : 'watched';
+}
+
+const activeFilterChips = computed(() => {
+  const chips: { key: string; label: string; clear: () => void }[] = [];
+  if (changeFilter.value !== 'all') {
+    chips.push({
+      key: 'change',
+      label: `变动: ${changeFilter.value === 'updated' ? '有更新' : '新收录'}`,
+      clear: () => {
+        changeFilter.value = 'all';
+      },
+    });
+  }
+  if (watchFilter.value !== 'all') {
+    chips.push({
+      key: 'watch',
+      label: `关注: ${watchFilter.value === 'watched' ? '已关注' : '未关注'}`,
+      clear: () => {
+        watchFilter.value = 'all';
+      },
+    });
+  }
+  if (colFilters.value.stage.length > 0) {
+    const namesText = colFilters.value.stage.map((s) => stageNames[s] || s).join('、');
+    chips.push({
+      key: 'stage',
+      label: `阶段: ${namesText}`,
+      clear: () => {
+        colFilters.value.stage = [];
+      },
+    });
+  }
+  if (colFilters.value.position.length > 0) {
+    const posMap = new Map(positionOptions.value.map((p) => [p.id, p.name]));
+    const namesText = colFilters.value.position.map((p) => posMap.get(p) || p).join('、');
+    chips.push({
+      key: 'position',
+      label: `定位: ${namesText}`,
+      clear: () => {
+        colFilters.value.position = [];
+      },
+    });
+  }
+  if (colFilters.value.province.length > 0) {
+    chips.push({
+      key: 'province',
+      label: `地区: ${colFilters.value.province.join('、')}`,
+      clear: () => {
+        colFilters.value.province = [];
+        provinceSearch.value = '';
+      },
+    });
+  }
+  if (colFilters.value.buyer.length > 0) {
+    chips.push({
+      key: 'buyer',
+      label: `采购单位: ${colFilters.value.buyer.length} 家`,
+      clear: () => {
+        colFilters.value.buyer = [];
+        buyerSearch.value = '';
+      },
+    });
+  }
+  if (colFilters.value.coreOnly) {
+    chips.push({
+      key: 'coreOnly',
+      label: '仅看核心主力品',
+      clear: () => {
+        colFilters.value.coreOnly = false;
+      },
+    });
+  }
+  if (colFilters.value.inStockOnly) {
+    chips.push({
+      key: 'inStockOnly',
+      label: '仅看有未锁定现货',
+      clear: () => {
+        colFilters.value.inStockOnly = false;
+      },
+    });
+  }
+  if (colFilters.value.amountTier.length > 0) {
+    const tierMap = new Map(amountTierOptions.value.map((t) => [t.id, t.name]));
+    chips.push({
+      key: 'amountTier',
+      label: `预算: ${colFilters.value.amountTier.map((t) => tierMap.get(t) || t).join('、')}`,
+      clear: () => {
+        colFilters.value.amountTier = [];
+      },
+    });
+  }
+  if (colFilters.value.reachability.length > 0) {
+    chips.push({
+      key: 'reachability',
+      label: `触达: ${colFilters.value.reachability.map((r) => reachabilityNames[r]?.label || r).join('、')}`,
+      clear: () => {
+        colFilters.value.reachability = [];
+      },
+    });
+  }
+  if (colFilters.value.deadlineBuckets.length > 0) {
+    const bucketMap = new Map(DEADLINE_FILTER_OPTIONS.map((b) => [b.id, b.label]));
+    chips.push({
+      key: 'deadlineBuckets',
+      label: `时效: ${colFilters.value.deadlineBuckets.map((b) => bucketMap.get(b) || b).join('、')}`,
+      clear: () => {
+        colFilters.value.deadlineBuckets = [];
+      },
+    });
+  }
+  return chips;
+});
+
+function deadlineSummary(c: AcquisitionCandidate): {
+  text: string;
+  subText: string;
+  urgency: 'urgent' | 'overdue' | 'closed' | 'normal' | 'none';
+} {
+  const stage = fact(c, 'stage');
+  const published = fact(c, 'publishedAt') || '-';
+  if (stage && ['result', 'contract', 'terminated'].includes(stage)) {
+    return { text: '已结案', subText: `发布 ${published}`, urgency: 'closed' };
+  }
+  const f = c.facts.find((item) => item.field === 'deadline');
+  if (!f) {
+    return { text: '未公布', subText: `发布 ${published}`, urgency: 'none' };
+  }
+  const days = deadlineDaysRemaining(stage, f.field === 'deadline' ? f.date : undefined);
+  if (days !== null) {
+    if (days === 0) {
+      return { text: '今日截止', subText: f.date || `发布 ${published}`, urgency: 'urgent' };
+    }
+    if (days > 0 && days <= 3) {
+      return { text: `剩 ${days} 天`, subText: f.date || `发布 ${published}`, urgency: 'urgent' };
+    }
+    if (days > 3) {
+      return { text: `剩 ${days} 天`, subText: f.date || `发布 ${published}`, urgency: 'normal' };
+    }
+    return {
+      text: `已逾期 ${Math.abs(days)} 天`,
+      subText: f.date || `发布 ${published}`,
+      urgency: 'overdue',
+    };
+  }
+  return {
+    text: formatDeadlineDisplay(c),
+    subText: `发布 ${published}`,
+    urgency: 'normal',
+  };
+}
+
+const priorityRuleIds = computed(
+  () => new Set(classificationConfig.value.rules.filter((r) => r.enabled && !r.fallback).map((r) => r.id)),
+);
+
+function rowClassName({ row }: { row: ClassifiedRecord }) {
+  if (row.classification.stage === 'failed') return 'acq-row acq-row--failed';
+  if (
+    row.classification.stage === 'terminated' ||
+    row.classification.position.id === 'system-excluded'
+  ) {
+    return 'acq-row acq-row--muted';
+  }
+  if (priorityRuleIds.value.has(row.classification.position.id)) {
+    return 'acq-row acq-row--priority';
+  }
+  return 'acq-row';
+}
+
+const coverageCompleteCount = computed(
+  () => overview.value?.groups.filter((g) => g.lastComplete).length ?? 0,
+);
+
+const opsBadge = computed(() =>
+  acquisitionOpsBadge({
+    researchMode: latest.value?.researchMode,
+    candidateCount: latest.value?.candidateCount,
+    handSearchComplete: coverageCompleteCount.value,
+  }),
+);
+
+const opsStatusTone = computed(() => acquisitionOpsStatusTone(latest.value?.status));
+
+function handleOpsCommand(command: string) {
+  if (command === 'qc') qcDialog.value = true;
+  else if (command === 'mcp') mcpSetupDialog.value = true;
+  else if (command === 'pack') void downloadPack();
+  else if (command === 'latest-run' && latest.value) void openRun(latest.value.id);
+}
 </script>
 
 <template>
   <section class="acquisition-page" aria-labelledby="acquisition-title">
     <header class="page-heading">
-      <div>
+      <div class="heading-main">
         <h1 id="acquisition-title">每日公开信息获客</h1>
-        <p>发现新的使用单位、采购事项和合作渠道。</p>
+        <p class="heading-desc">发现新的使用单位、采购事项和合作渠道。</p>
       </div>
       <div class="controls">
-        <el-button @click="configDialog = true">分级与标签规则</el-button>
-        <el-button @click="qcDialog = true">运行与质检</el-button>
+        <el-dropdown v-if="overview" trigger="click" @command="handleOpsCommand">
+          <el-button class="ops-menu-btn">
+            <span class="ops-status-dot" :class="`tone-${opsStatusTone}`" />
+            <span>数据与运维</span>
+            <span class="ops-coverage-badge">{{ opsBadge.text }}</span>
+            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu class="ops-dropdown-menu">
+              <div class="ops-summary-header">
+                <div class="ops-summary-row">
+                  <span class="ops-summary-label">最近上传</span>
+                  <span class="ops-summary-val">{{ overview.lastUploadedAt ? when(overview.lastUploadedAt) : '尚未上传' }}</span>
+                </div>
+                <div class="ops-summary-row">
+                  <span class="ops-summary-label">全库线索</span>
+                  <span class="ops-summary-val">{{ total }} 项（{{ projects }} 个项目）</span>
+                </div>
+              </div>
+              <el-dropdown-item v-if="latest" command="latest-run" divided>
+                本轮记录（{{ latest.researchMode === 'elt' ? opsBadge.text : `${latest.groups.length} 组` }}{{ latest.status === 'partial' ? ' · 待补' : latest.status === 'failed' ? ' · 失败' : '' }}）
+              </el-dropdown-item>
+              <el-dropdown-item command="qc">运行与质检台账</el-dropdown-item>
+              <template v-if="auth.isAdmin">
+                <el-dropdown-item command="mcp" divided>连接 MCP</el-dropdown-item>
+                <el-dropdown-item command="pack" :disabled="busy">下载研究资料</el-dropdown-item>
+              </template>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+
+        <el-button :icon="Setting" @click="configDialog = true">分级与标签规则</el-button>
         <el-button :loading="loading" @click="load">刷新</el-button>
         <template v-if="auth.isAdmin">
-          <el-button :loading="busy" @click="downloadPack">下载研究资料</el-button>
           <el-button type="primary" :loading="busy" @click="fileInput?.click()">上传结果</el-button>
           <input
             ref="fileInput"
@@ -831,6 +1230,26 @@ watch(
       </div>
     </header>
 
+    <el-dialog
+      v-if="auth.isAdmin"
+      v-model="mcpSetupDialog"
+      title="连接获客 MCP"
+      width="min(620px, 94vw)"
+    >
+      <p>首次连接或更换旧授权时，在本机终端运行下方命令，再到打开的 Preview 获客页确认。新授权不会自动到期。</p>
+      <el-input :model-value="mcpAuthorizeCommand" readonly aria-label="本机授权命令" />
+      <el-button link type="primary" @click="copyText(mcpAuthorizeCommand)">复制授权命令</el-button>
+      <p>在同一 Windows 用户下运行的 Agent 可以共用授权。添加本地 MCP 时选择 stdio，命令填 node，参数填下方的 server.mjs 路径。支持 JSON 的客户端可直接复制这段配置。</p>
+      <el-input
+        :model-value="mcpClientConfig"
+        type="textarea"
+        :rows="9"
+        readonly
+        aria-label="Agent MCP 配置"
+      />
+      <el-button link type="primary" @click="copyText(mcpClientConfig)">复制 Agent 配置</el-button>
+    </el-dialog>
+
     <el-alert
       v-if="mcpConnection && auth.isAdmin"
       title="连接本机获客MCP"
@@ -839,17 +1258,16 @@ watch(
       show-icon
     >
       <p>
-        允许本机 Codex 和 Antigravity 上传公开获客结果、查询回执及读取研究资料，有效期7天。凭据由
-        Windows 当前用户加密保存；可在账号会话中撤销。
+        允许本机 Agent 上传公开获客结果、查询回执、读取研究资料和重点库存清单。此授权不会自动到期，由 Windows 当前用户加密保存。修改 CRM 密码会撤销已有的本机授权。
       </p>
       <el-button type="primary" :loading="mcpConnecting" @click="connectMcp"
-        >确认连接本机MCP</el-button
+        >确认连接本机 MCP</el-button
       >
       <p v-if="mcpConnectionError">{{ mcpConnectionError }}</p>
     </el-alert>
     <el-alert
       v-if="mcpConnected"
-      title="本机MCP已连接，Codex和Antigravity可使用获客上传工具"
+      title="本机 MCP 已连接，同一 Windows 用户下的 Agent 可以使用获客工具"
       type="success"
       :closable="false"
       show-icon
@@ -859,59 +1277,113 @@ watch(
       <el-button @click="load">重试读取</el-button>
     </el-alert>
 
-    <div v-if="overview" class="status-strip">
-      <div>
-        <span>最近上传时间</span>
-        <strong>{{ overview.lastUploadedAt ? when(overview.lastUploadedAt) : '尚未上传' }}</strong>
-      </div>
-      <div>
-        <span>用途覆盖</span>
-        <strong>{{
-          overview.groups.filter((g) => g.lastComplete).length === 33
-            ? '33 组全覆盖'
-            : `${overview.groups.filter((g) => g.lastComplete).length} / 33 组`
-        }}</strong>
-      </div>
-      <div>
-        <span>项目 / 包与轮次</span>
-        <strong>{{ projects }} / {{ total }}</strong>
-      </div>
-      <div>
-        <span>研究方式</span>
-        <strong>本机运行后上传</strong>
-      </div>
-    </div>
-
-    <div v-if="latest" class="run-summary">
-      <b>本轮范围</b><span>{{ latest.groups.length }} 组用途</span>
-      <el-button link type="primary" @click="openRun(latest.id)">查看运行与缺口</el-button>
-      <p v-if="latest.status === 'partial'" class="muted run-note">结果已保存，部分查询待补充。</p>
-      <p v-else-if="latest.status === 'failed'" class="failure">{{ latest.error }}</p>
-    </div>
-
     <div v-loading="loading" class="work-surface">
-      <!-- 顶部工作流工具栏：Tab 与 搜索栏 -->
+      <!-- 1. 今日重点快筛条（不写死分级标签，动态读取规则） -->
+      <div class="pulse-strip" role="region" aria-label="今日重点快筛">
+        <div class="pulse-group">
+          <button
+            type="button"
+            class="pulse-item"
+            :class="{ 'is-active': changeFilter === 'all' && watchFilter === 'all' && colFilters.position.length === 0 }"
+            @click="changeFilter = 'all'; watchFilter = 'all'; colFilters.position = []"
+          >
+            <span class="pulse-num">{{ dateFilteredStats.total }}</span>
+            <span class="pulse-label">当前批次</span>
+          </button>
+          <button
+            type="button"
+            class="pulse-item"
+            :class="{ 'is-active': changeFilter === 'updated' }"
+            @click="changeFilter = changeFilter === 'updated' ? 'all' : 'updated'"
+          >
+            <span class="pulse-num is-warn">{{ dateFilteredStats.updatedCount }}</span>
+            <span class="pulse-label">
+              <span class="status-pulse-dot dot-changed inline-dot" />有更新
+            </span>
+          </button>
+          <button
+            type="button"
+            class="pulse-item"
+            :class="{ 'is-active': changeFilter === 'new' }"
+            @click="changeFilter = changeFilter === 'new' ? 'all' : 'new'"
+          >
+            <span class="pulse-num is-success">{{ dateFilteredStats.newCount }}</span>
+            <span class="pulse-label">
+              <span class="status-pulse-dot dot-new inline-dot" />新收录
+            </span>
+          </button>
+          <button
+            type="button"
+            class="pulse-item"
+            :class="{ 'is-active': watchFilter === 'watched' }"
+            @click="toggleWatchPulse"
+          >
+            <span class="pulse-num is-accent">{{ watchedInDateCount }}</span>
+            <span class="pulse-label">已关注</span>
+          </button>
+        </div>
+
+        <div v-if="dynamicRulePulseItems.length" class="pulse-divider" />
+
+        <div v-if="dynamicRulePulseItems.length" class="pulse-rules">
+          <button
+            v-for="rule in dynamicRulePulseItems"
+            :key="rule.id"
+            type="button"
+            class="pulse-rule-chip"
+            :class="[`tone-${rule.color}`, { 'is-active': rule.active }]"
+            @click="toggleRulePulse(rule.id)"
+          >
+            <span class="pulse-rule-name">{{ rule.name }}</span>
+            <span class="pulse-rule-count">{{ rule.count }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. 顶部工作流工具栏：统一控件高度 -->
       <div class="toolbar-strip">
-        <el-radio-group v-model="activeTab" class="workflow-tabs" aria-label="商机分类视图">
-          <el-radio-button value="new">
-            今日新发现
-            <span class="tab-badge" :class="{ 'has-count': tabCounts.new > 0 }">{{
-              tabCounts.new
-            }}</span>
-          </el-radio-button>
-          <el-radio-button value="changed">
-            状态有更新
-            <span class="tab-badge warning-badge" :class="{ 'has-count': tabCounts.changed > 0 }">{{
-              tabCounts.changed
-            }}</span>
-          </el-radio-button>
-          <el-radio-button value="all">
-            全部商机
-            <span class="tab-badge neutral-badge">{{ tabCounts.all }}</span>
-          </el-radio-button>
-        </el-radio-group>
+        <div class="time-filter-controls">
+          <div class="date-filter-box">
+            <span class="filter-group-label">日期</span>
+            <el-radio-group v-model="selectedDate" class="clean-segmented-group" aria-label="上传日期">
+              <el-radio-button :value="latestDateKey || 'latest'">
+                最新批次 {{ latestDateKey ? `(${latestDateKey.slice(5)})` : '' }}
+              </el-radio-button>
+              <el-radio-button value="all">
+                全部历史
+              </el-radio-button>
+            </el-radio-group>
+
+            <el-select
+              v-if="availableDates.length > 1"
+              v-model="selectedDate"
+              placeholder="指定日期"
+              class="date-select-dropdown"
+              style="width: 175px"
+            >
+              <template #prefix>
+                <el-icon><Calendar /></el-icon>
+              </template>
+              <el-option
+                value="all"
+                :label="`全部历史 (共 ${items.length} 条)`"
+              />
+              <el-option
+                v-for="d in availableDates"
+                :key="d.date"
+                :value="d.date"
+                :label="`${d.date.slice(5)} (${d.total}条${d.updatedCount > 0 ? ' · ' + d.updatedCount + '更新' : ''})`"
+              />
+            </el-select>
+          </div>
+        </div>
 
         <div class="toolbar-actions">
+          <el-select v-model="watchFilter" aria-label="关注状态" class="watch-filter">
+            <el-option label="全部关注状态" value="all" />
+            <el-option label="已关注" value="watched" />
+            <el-option label="未关注" value="unwatched" />
+          </el-select>
           <el-input
             v-model="searchKeyword"
             placeholder="搜索客户、项目、产品或地区..."
@@ -920,9 +1392,7 @@ watch(
             class="table-search-input"
           />
           <el-button
-            v-if="hasActiveFilters || searchKeyword"
-            size="small"
-            type="info"
+            v-if="hasActiveFilters || searchKeyword || changeFilter !== 'all' || selectedDate !== (latestDateKey || 'latest')"
             plain
             @click="resetAllFilters"
           >
@@ -931,193 +1401,274 @@ watch(
         </div>
       </div>
 
-      <!-- 筛选统计提示行 -->
-      <div v-if="hasActiveFilters || searchKeyword" class="active-filter-summary">
-        <span>
-          当前筛选出 <strong>{{ filteredAndSortedItems.length }}</strong> 条商机（当前视图共
-          {{ currentTabTotal }} 条）
-        </span>
+      <!-- 3. 活跃筛选条件条 -->
+      <div v-if="activeFilterChips.length" class="active-filter-bar" aria-label="当前已选筛选条件">
+        <span class="active-filter-label">已选条件</span>
+        <div class="active-filter-chips">
+          <button
+            v-for="chip in activeFilterChips"
+            :key="chip.key"
+            type="button"
+            class="active-filter-chip"
+            :title="`移除 ${chip.label}`"
+            @click="chip.clear()"
+          >
+            <span>{{ chip.label }}</span>
+            <el-icon class="chip-close-icon"><Close /></el-icon>
+          </button>
+          <button type="button" class="active-filter-clear" @click="resetAllFilters">
+            清空全部
+          </button>
+        </div>
       </div>
 
-      <!-- 数据表格 -->
-      <el-table
+      <!-- 4. 数据表格 -->
+      <ListTable
+        table-id="acquisition"
+        ref="acquisitionTable"
+        :all-rows="filteredItems"
         :data="pagedItems"
+        :row-class-name="rowClassName"
         empty-text="暂无匹配商机，请调整筛选或上传研究结果。"
         class="acquisition-table"
         @row-click="candidateClick"
       >
-        <!-- 1. 阶段与定位 -->
-        <el-table-column width="140">
-          <template #header>
-            <div class="excel-header-cell">
-              <span class="header-title">阶段与定位</span>
-              <div class="header-tools">
-                <span
-                  class="sort-box"
-                  :class="{ active: sortField === 'position' }"
-                  title="点击按跟进优先级排序"
-                  @click.stop="toggleSort('position')"
-                >
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'position' && sortOrder === 'asc' }"
-                    ><CaretTop
-                  /></el-icon>
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'position' && sortOrder === 'desc' }"
-                    ><CaretBottom
-                  /></el-icon>
-                </span>
-                <el-popover trigger="click" width="220" placement="bottom-start">
-                  <template #reference>
-                    <span
-                      class="filter-box"
-                      :class="{
-                        'is-filtered':
-                          colFilters.position.length > 0 || colFilters.stage.length > 0,
-                      }"
-                      title="筛选定位与阶段"
-                      @click.stop
-                    >
-                      <el-icon><Filter /></el-icon>
-                    </span>
-                  </template>
-                  <div class="excel-filter-panel">
-                    <div class="panel-head">
-                      <span>筛选商机定位</span>
-                      <el-button link type="primary" size="small" @click="colFilters.position = []"
-                        >清空</el-button
-                      >
-                    </div>
-                    <el-checkbox-group v-model="colFilters.position" class="panel-options">
-                      <el-checkbox
-                        v-for="opt in positionOptions"
-                        :key="opt.id"
-                        :value="opt.id"
-                        class="panel-option"
-                        >{{ opt.name }}</el-checkbox
-                      >
-                    </el-checkbox-group>
-                    <div class="panel-head" style="margin-top: 12px">
-                      <span>筛选公告阶段</span>
-                      <el-button link type="primary" size="small" @click="colFilters.stage = []"
-                        >清空</el-button
-                      >
-                    </div>
-                    <el-checkbox-group v-model="colFilters.stage" class="panel-options">
-                      <el-checkbox
-                        v-for="opt in stageOptions"
-                        :key="opt.id"
-                        :value="opt.id"
-                        class="panel-option"
-                        >{{ opt.name }}</el-checkbox
-                      >
-                    </el-checkbox-group>
+        <!-- 列 1：关注（52px 星标图标） -->
+        <el-table-column label="关注" width="56" align="center">
+          <template #default="{ row }">
+            <button
+              v-if="canSetWatched"
+              type="button"
+              class="watch-star-btn"
+              :class="{ 'is-watched': row.watched }"
+              :aria-pressed="row.watched"
+              :aria-label="row.watched ? '取消团队关注' : '标记为团队关注'"
+              :title="row.watched ? '取消团队关注' : '标记为团队关注'"
+              :disabled="loading || savingWatch.has(row.id)"
+              @click.stop="toggleWatched(row)"
+            >
+              <el-icon :size="16">
+                <StarFilled v-if="row.watched" />
+                <Star v-else />
+              </el-icon>
+            </button>
+            <el-icon
+              v-else-if="row.watched"
+              :size="15"
+              class="watch-star-readonly is-watched"
+              title="团队已关注"
+            >
+              <StarFilled />
+            </el-icon>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
+
+        <!-- 列 2：阶段与定位 -->
+        <ListTableColumn
+          field="position"
+          label="阶段与定位"
+          :width="150"
+          filter-label="筛选阶段与定位"
+          filter-width="420px"
+          :extra-active="colFilters.stage.length > 0 || colFilters.position.length > 0"
+          :sort-labels="{ asc: '优先级从高到低', desc: '优先级从低到高' }"
+          :sort-value="(row) => positionPriorityOrder[row.classification.position.id] ?? 50"
+        >
+          <template #filter="{ close }">
+            <div class="dual-filter-panel">
+              <div class="dual-filter-columns">
+                <div class="dual-filter-col">
+                  <div class="dual-filter-col__head">
+                    <span class="dual-filter-col__title">公告阶段</span>
+                    <el-button
+                      v-if="colFilters.stage.length > 0"
+                      link
+                      type="primary"
+                      size="small"
+                      @click="colFilters.stage = []"
+                    >清空</el-button>
                   </div>
-                </el-popover>
+                  <el-checkbox-group v-model="colFilters.stage" class="dual-filter-col__list">
+                    <el-checkbox
+                      v-for="opt in stageOptions"
+                      :key="opt.id"
+                      :value="opt.id"
+                      class="dual-filter-checkbox"
+                    >{{ opt.name }}</el-checkbox>
+                  </el-checkbox-group>
+                </div>
+
+                <div class="dual-filter-divider"></div>
+
+                <div class="dual-filter-col">
+                  <div class="dual-filter-col__head">
+                    <span class="dual-filter-col__title">商机定位</span>
+                    <el-button
+                      v-if="colFilters.position.length > 0"
+                      link
+                      type="primary"
+                      size="small"
+                      @click="colFilters.position = []"
+                    >清空</el-button>
+                  </div>
+                  <el-checkbox-group v-model="colFilters.position" class="dual-filter-col__list">
+                    <el-checkbox
+                      v-for="opt in positionOptions"
+                      :key="opt.id"
+                      :value="opt.id"
+                      class="dual-filter-checkbox"
+                    >{{ opt.name }}</el-checkbox>
+                  </el-checkbox-group>
+                </div>
+              </div>
+
+              <div class="dual-filter-footer">
+                <el-button size="small" @click="close">关闭</el-button>
+                <el-button type="primary" size="small" @click="close">确定</el-button>
               </div>
             </div>
           </template>
+
           <template #default="{ row }">
             <div class="composite-cell-col1">
-              <div class="row-stage">
-                <span class="stage-capsule mini" :class="`stage-${stageMeta(row.payload).theme}`">
-                  <span class="stage-dot" />
-                  <span class="stage-text">{{ stageMeta(row.payload).label }}</span>
-                </span>
+              <div class="stage-badge-line" :class="`theme-${stageMeta(row.payload).theme}`">
+                <span class="stage-status-dot" />
+                <span class="stage-status-text">{{ stageMeta(row.payload).label }}</span>
               </div>
               <el-tooltip
                 :content="`建议动作：${row.classification.position.suggestedAction}`"
                 placement="top-start"
               >
-                <div class="position-soft-pill" :class="`pill-${row.classification.position.id}`">
-                  <span class="indicator-dot"></span>
-                  <span class="pill-text">{{ row.classification.position.name }}</span>
+                <div class="position-sub-pill" :class="`pos-${row.classification.position.id}`">
+                  <span class="pos-text">{{ row.classification.position.name }}</span>
                 </div>
               </el-tooltip>
             </div>
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <!-- 2. 采购单位与项目 -->
-        <el-table-column min-width="280">
-          <template #header>
-            <div class="excel-header-cell">
-              <span class="header-title">采购单位与项目</span>
-              <div class="header-tools">
-                <el-popover trigger="click" width="220" placement="bottom-start">
-                  <template #reference>
-                    <span
-                      class="filter-box"
-                      :class="{ 'is-filtered': colFilters.province.length > 0 }"
-                      title="筛选省份地区"
-                      @click.stop
-                    >
-                      <el-icon><Filter /></el-icon>
-                    </span>
-                  </template>
-                  <div class="excel-filter-panel">
-                    <div class="panel-head">
-                      <span>地区筛选</span>
-                      <el-button
-                        link
-                        type="primary"
-                        size="small"
-                        @click="colFilters.province = []; provinceSearch = ''"
-                        >清空</el-button
-                      >
-                    </div>
-                    <div class="panel-search-box">
-                      <el-input
-                        v-model="provinceSearch"
-                        placeholder="搜索省份/地区..."
-                        size="small"
-                        clearable
-                        :prefix-icon="Search"
-                        class="panel-filter-search"
-                        @click.stop
-                      />
-                    </div>
-                    <el-checkbox-group v-model="colFilters.province" class="panel-options">
-                      <el-checkbox
-                        v-for="prov in displayedProvinceOptions"
-                        :key="prov"
-                        :value="prov"
-                        class="panel-option"
-                        >{{ prov }}</el-checkbox
-                      >
-                      <div v-if="displayedProvinceOptions.length === 0" class="panel-empty-text">
-                        无匹配地区
-                      </div>
-                    </el-checkbox-group>
+        <!-- 列 3：采购单位（独立列） -->
+        <ListTableColumn
+          field="buyer"
+          label="采购单位"
+          :min-width="190"
+          :value="(row) => [row.payload.buyer, regionLabel(row.payload)]"
+          filter-label="筛选地区与采购单位"
+          filter-width="480px"
+          :extra-active="colFilters.province.length > 0 || colFilters.buyer.length > 0"
+        >
+          <template #filter="{ close }">
+            <div class="dual-filter-panel">
+              <div class="dual-filter-columns">
+                <div class="dual-filter-col">
+                  <div class="dual-filter-col__head">
+                    <span class="dual-filter-col__title">所属地区</span>
+                    <el-button
+                      v-if="colFilters.province.length > 0"
+                      link
+                      type="primary"
+                      size="small"
+                      @click="colFilters.province = []; provinceSearch = ''"
+                    >清空</el-button>
                   </div>
-                </el-popover>
+                  <el-input
+                    v-model="provinceSearch"
+                    placeholder="搜索地区..."
+                    size="small"
+                    clearable
+                    :prefix-icon="Search"
+                    class="dual-filter-search"
+                    @click.stop
+                  />
+                  <el-checkbox-group v-model="colFilters.province" class="dual-filter-col__list">
+                    <el-checkbox
+                      v-for="prov in displayedProvinceOptions"
+                      :key="prov"
+                      :value="prov"
+                      class="dual-filter-checkbox"
+                    >{{ prov }}</el-checkbox>
+                    <div v-if="displayedProvinceOptions.length === 0" class="dual-filter-empty">
+                      无匹配地区
+                    </div>
+                  </el-checkbox-group>
+                </div>
+
+                <div class="dual-filter-divider"></div>
+
+                <div class="dual-filter-col">
+                  <div class="dual-filter-col__head">
+                    <span class="dual-filter-col__title">采购单位</span>
+                    <el-button
+                      v-if="colFilters.buyer.length > 0"
+                      link
+                      type="primary"
+                      size="small"
+                      @click="colFilters.buyer = []; buyerSearch = ''"
+                    >清空</el-button>
+                  </div>
+                  <el-input
+                    v-model="buyerSearch"
+                    placeholder="搜索单位..."
+                    size="small"
+                    clearable
+                    :prefix-icon="Search"
+                    class="dual-filter-search"
+                    @click.stop
+                  />
+                  <el-checkbox-group v-model="colFilters.buyer" class="dual-filter-col__list">
+                    <el-checkbox
+                      v-for="b in displayedBuyerOptions"
+                      :key="b"
+                      :value="b"
+                      class="dual-filter-checkbox"
+                      :title="b"
+                    >{{ b }}</el-checkbox>
+                    <div v-if="displayedBuyerOptions.length === 0" class="dual-filter-empty">
+                      无匹配单位
+                    </div>
+                  </el-checkbox-group>
+                </div>
+              </div>
+
+              <div class="dual-filter-footer">
+                <el-button size="small" @click="close">关闭</el-button>
+                <el-button type="primary" size="small" @click="close">确定</el-button>
               </div>
             </div>
           </template>
+
           <template #default="{ row }">
-            <div class="composite-cell-col2">
-              <div class="buyer-headline">
-                <strong class="buyer-name" :title="row.payload.buyer">{{
-                  row.payload.buyer
-                }}</strong>
-                <span v-if="regionLabel(row.payload) !== '-'" class="buyer-region-badge">
-                  {{ regionLabel(row.payload) }}
-                </span>
-              </div>
+            <div class="buyer-cell">
+              <strong class="buyer-name" :title="row.payload.buyer">{{ row.payload.buyer }}</strong>
+              <span v-if="regionLabel(row.payload) !== '-'" class="buyer-region-text">
+                {{ regionLabel(row.payload) }}
+              </span>
+            </div>
+          </template>
+        </ListTableColumn>
+
+        <!-- 列 4：项目名称（独立列） -->
+        <ListTableColumn
+          field="project"
+          label="项目名称"
+          :min-width="250"
+          :value="(row) => [row.payload.title, row.payload.projectNo]"
+        >
+          <template #default="{ row }">
+            <div class="project-cell">
               <div class="project-line">
-                <span
-                  v-if="isTodayNew(row)"
-                  class="status-pulse-dot dot-new"
-                  aria-label="今日新发现"
-                  title="今日新发现"
-                ></span>
                 <span
                   v-if="isUpdated(row)"
                   class="status-pulse-dot dot-changed"
                   aria-label="状态有更新"
                   title="状态有更新"
+                ></span>
+                <span
+                  v-else-if="isItemNew(row)"
+                  class="status-pulse-dot dot-new"
+                  aria-label="新收录"
+                  title="新收录"
                 ></span>
                 <button
                   type="button"
@@ -1128,58 +1679,43 @@ watch(
                   {{ row.payload.title }}
                 </button>
               </div>
+              <span v-if="row.payload.projectNo?.trim()" class="project-number">
+                {{ row.payload.projectNo }}
+              </span>
             </div>
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <!-- 3. 匹配产品 -->
-        <el-table-column min-width="220">
-          <template #header>
-            <div class="excel-header-cell">
-              <span class="header-title">匹配产品</span>
-              <div class="header-tools">
-                <el-popover trigger="click" width="220" placement="bottom-start">
-                  <template #reference>
-                    <button
-                      type="button"
-                      class="filter-box"
-                      :class="{
-                        'is-filtered': colFilters.coreOnly || colFilters.inStockOnly,
-                      }"
-                      aria-label="产品筛选"
-                      title="产品筛选"
-                      @click.stop
-                    >
-                      <el-icon><Filter /></el-icon>
-                    </button>
-                  </template>
-                  <div class="excel-filter-panel">
-                    <div class="panel-head">
-                      <span>匹配要求</span>
-                      <el-button
-                        link
-                        type="primary"
-                        size="small"
-                        @click="
-                          colFilters.coreOnly = false;
-                          colFilters.inStockOnly = false;
-                        "
-                        >重置</el-button
-                      >
-                    </div>
-                    <div class="panel-options">
-                      <el-checkbox v-model="colFilters.coreOnly" class="panel-option"
-                        >仅看核心主力品</el-checkbox
-                      >
-                      <el-checkbox
-                        v-if="canViewInventory"
-                        v-model="colFilters.inStockOnly"
-                        class="panel-option"
-                        >仅看有未锁定现货</el-checkbox
-                      >
-                    </div>
-                  </div>
-                </el-popover>
+        <!-- 列 5：匹配产品（核心主力品整合进产品行内） -->
+        <ListTableColumn
+          @clear-extra="colFilters.coreOnly = false; colFilters.inStockOnly = false"
+          field="products"
+          :value="(row) => row.stockMatches.map((match: ClassifiedRecord['stockMatches'][number]) => match.demand.name)"
+          label="匹配产品"
+          :extra-active="colFilters.coreOnly || colFilters.inStockOnly"
+          min-width="210"
+        >
+          <template #filter-extra>
+            <div class="excel-filter-panel">
+              <div class="panel-head">
+                <span>匹配要求</span>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="
+                    colFilters.coreOnly = false;
+                    colFilters.inStockOnly = false;
+                  "
+                >重置</el-button>
+              </div>
+              <div class="panel-options">
+                <el-checkbox v-model="colFilters.coreOnly" class="panel-option">仅看核心主力品</el-checkbox>
+                <el-checkbox
+                  v-if="canViewInventory"
+                  v-model="colFilters.inStockOnly"
+                  class="panel-option"
+                >仅看有未锁定现货</el-checkbox>
               </div>
             </div>
           </template>
@@ -1187,15 +1723,19 @@ watch(
             <div class="composite-cell-col3">
               <div v-if="row.stockMatches.length" class="product-rows">
                 <div
-                  v-for="match in row.stockMatches"
+                  v-for="(match, idx) in row.stockMatches"
                   :key="`${match.demand.group}:${match.demand.name}`"
                   class="product-row-item"
                 >
                   <span
                     class="product-tag-capsule"
-                    :title="match.demand.name"
+                    :class="{ 'is-core': row.classification.productFit === 'core_match' && idx === 0 }"
+                    :title="row.classification.productFit === 'core_match' && idx === 0 ? `${match.demand.name}（核心主力品）` : match.demand.name"
                   >
-                    <span class="product-capsule-icon">⚗</span>
+                    <span
+                      v-if="row.classification.productFit === 'core_match' && idx === 0"
+                      class="core-inline-badge"
+                    >核心</span>
                     <span class="product-capsule-name">{{ match.demand.name }}</span>
                   </span>
                   <router-link
@@ -1211,228 +1751,185 @@ watch(
                 </div>
               </div>
               <span v-else class="muted">-</span>
-              <el-tag
-                v-if="row.classification.productFit === 'core_match'"
-                size="small"
-                type="success"
-                effect="light"
-                class="core-tag-badge"
-              >
-                核心主力品
-              </el-tag>
             </div>
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <!-- 4. 预算 -->
-        <el-table-column width="130">
-          <template #header>
-            <div class="excel-header-cell">
-              <span class="header-title">预算</span>
-              <div class="header-tools">
-                <span
-                  class="sort-box"
-                  :class="{ active: sortField === 'budget' }"
-                  title="点击按预算金额排序"
-                  @click.stop="toggleSort('budget')"
-                >
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'budget' && sortOrder === 'asc' }"
-                    ><CaretTop
-                  /></el-icon>
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'budget' && sortOrder === 'desc' }"
-                    ><CaretBottom
-                  /></el-icon>
-                </span>
-                <el-popover trigger="click" width="230" placement="bottom-start">
-                  <template #reference>
-                    <button
-                      type="button"
-                      class="filter-box"
-                      :class="{
-                        'is-filtered': colFilters.amountTier.length > 0,
-                      }"
-                      aria-label="金额筛选"
-                      title="金额筛选"
-                      @click.stop
-                    >
-                      <el-icon><Filter /></el-icon>
-                    </button>
-                  </template>
-                  <div class="excel-filter-panel">
-                    <div class="panel-head">
-                      <span>金额档次</span>
-                      <el-button
-                        link
-                        type="primary"
-                        size="small"
-                        @click="colFilters.amountTier = []"
-                        >清空</el-button
-                      >
-                    </div>
-                    <el-checkbox-group v-model="colFilters.amountTier" class="panel-options">
-                      <el-checkbox
-                        v-for="tier in amountTierOptions"
-                        :key="tier.id"
-                        :value="tier.id"
-                        class="panel-option"
-                        >{{ tier.name }}</el-checkbox
-                      >
-                    </el-checkbox-group>
-                  </div>
-                </el-popover>
+        <!-- 列 6：预算（右对齐 + 档位字重分级） -->
+        <ListTableColumn
+          @clear-extra="colFilters.amountTier = []"
+          column-type="number"
+          :filter-value="(row) => budgetForSort(row)"
+          field="budget"
+          :value="(row) => formatBudgetAmount(row.payload)"
+          :sort-value="(row) => budgetForSort(row)"
+          label="预算"
+          align="right"
+          :extra-active="colFilters.amountTier.length > 0"
+          width="128"
+        >
+          <template #filter-extra>
+            <div class="excel-filter-panel">
+              <div class="panel-head">
+                <span>金额档次</span>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="colFilters.amountTier = []"
+                >清空</el-button>
               </div>
+              <el-checkbox-group v-model="colFilters.amountTier" class="panel-options">
+                <el-checkbox
+                  v-for="tier in amountTierOptions"
+                  :key="tier.id"
+                  :value="tier.id"
+                  class="panel-option"
+                >{{ tier.name }}</el-checkbox>
+              </el-checkbox-group>
             </div>
           </template>
           <template #default="{ row }">
             <div class="composite-cell-budget">
               <template v-if="formatBudgetAmount(row.payload)">
                 <div class="budget-value-row">
+                  <span
+                    v-if="isSnippetFact(row.payload, 'budget')"
+                    class="evidence-tag-snippet"
+                    title="来自公开搜索摘要"
+                  >摘要</span>
                   <strong
                     class="budget-value"
-                    :class="{ 'is-large': row.classification.amountTier === 'large' }"
+                    :class="`tier-${row.classification.amountTier}`"
                   >
                     {{ formatBudgetAmount(row.payload) }}
                   </strong>
-                  <el-tag
-                    v-if="isSnippetFact(row.payload, 'budget')"
-                    size="small"
-                    type="info"
-                    effect="plain"
-                    class="evidence-tag-snippet"
-                    title="从公开搜索摘要提取，尚未独立核实正文附件"
-                  >
-                    摘要
-                  </el-tag>
                 </div>
               </template>
               <span v-else class="muted-budget">待核</span>
             </div>
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <!-- 4. 触达状态 -->
-        <el-table-column width="130">
-          <template #header>
-            <div class="excel-header-cell">
-              <span class="header-title">触达状态</span>
-              <div class="header-tools">
-                <el-popover trigger="click" width="180" placement="bottom-start">
-                  <template #reference>
-                    <span
-                      class="filter-box"
-                      :class="{ 'is-filtered': colFilters.reachability.length > 0 }"
-                      title="筛选触达方式"
-                      @click.stop
-                    >
-                      <el-icon><Filter /></el-icon>
-                    </span>
-                  </template>
-                  <div class="excel-filter-panel">
-                    <div class="panel-head">
-                      <span>触达情况</span>
-                      <el-button
-                        link
-                        type="primary"
-                        size="small"
-                        @click="colFilters.reachability = []"
-                        >清空</el-button
-                      >
-                    </div>
-                    <el-checkbox-group v-model="colFilters.reachability" class="panel-options">
-                      <el-checkbox
-                        v-for="r in reachabilityOptions"
-                        :key="r.id"
-                        :value="r.id"
-                        class="panel-option"
-                        >{{ r.name }}</el-checkbox
-                      >
-                    </el-checkbox-group>
-                  </div>
-                </el-popover>
+        <!-- 列 7：触达状态（去胶囊，语义图标 + 紧凑文字） -->
+        <ListTableColumn
+          @clear-extra="colFilters.reachability = []"
+          field="reachability"
+          :value="(row) => [reachabilityNames[row.classification.reachability]?.label, contactBrief(row.payload)]"
+          label="触达状态"
+          :extra-active="colFilters.reachability.length > 0"
+          width="140"
+        >
+          <template #filter-extra>
+            <div class="excel-filter-panel">
+              <div class="panel-head">
+                <span>触达情况</span>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="colFilters.reachability = []"
+                >清空</el-button>
               </div>
+              <el-checkbox-group v-model="colFilters.reachability" class="panel-options">
+                <el-checkbox
+                  v-for="r in reachabilityOptions"
+                  :key="r.id"
+                  :value="r.id"
+                  class="panel-option"
+                >{{ r.name }}</el-checkbox>
+              </el-checkbox-group>
             </div>
           </template>
           <template #default="{ row }">
             <div class="composite-cell-col4">
-              <el-tag
-                :type="reachabilityNames[row.classification.reachability]?.tone ?? 'info'"
-                size="small"
-                effect="light"
-                class="reachability-tag"
-              >
-                {{ reachabilityNames[row.classification.reachability]?.label ?? '未知' }}
-              </el-tag>
+              <div class="reachability-line" :class="`tone-${reachabilityNames[row.classification.reachability]?.tone ?? 'info'}`">
+                <el-icon class="reachability-icon" :size="13">
+                  <Phone v-if="row.classification.reachability === 'has_mobile' || row.classification.reachability === 'has_phone'" />
+                  <Message v-else-if="row.classification.reachability === 'email_only'" />
+                  <User v-else />
+                </el-icon>
+                <span class="reachability-label">
+                  {{ reachabilityNames[row.classification.reachability]?.label ?? '未知' }}
+                </span>
+              </div>
               <span class="contact-brief-text" :title="contactBrief(row.payload)">
                 {{ contactBrief(row.payload) }}
               </span>
             </div>
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <!-- 5. 时效与原文 -->
-        <el-table-column width="170">
-          <template #header>
-            <div class="excel-header-cell">
-              <span class="header-title">时效与原文</span>
-              <div class="header-tools">
-                <span
-                  class="sort-box"
-                  :class="{ active: sortField === 'deadline' }"
-                  title="点击按截止时间排序"
-                  @click.stop="toggleSort('deadline')"
-                >
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'deadline' && sortOrder === 'asc' }"
-                    ><CaretTop
-                  /></el-icon>
-                  <el-icon
-                    class="sort-arrow"
-                    :class="{ 'is-active': sortField === 'deadline' && sortOrder === 'desc' }"
-                    ><CaretBottom
-                  /></el-icon>
-                </span>
+        <!-- 列 8：截止时效（列表去掉原文链接，改按截止剩余天数分档筛选） -->
+        <ListTableColumn
+          column-type="date"
+          field="deadline"
+          :value="(row) => [deadlineSummary(row.payload).text, fact(row.payload, 'publishedAt')]"
+          :sort-value="(row) => deadlineForSort(row)"
+          label="截止时效"
+          filter-label="按截止剩余天数筛选"
+          filter-width="230px"
+          :extra-active="colFilters.deadlineBuckets.length > 0"
+          width="146"
+        >
+          <template #filter="{ close }">
+            <div class="excel-filter-panel">
+              <div class="panel-head">
+                <span>截止剩余天数</span>
+                <el-button
+                  v-if="colFilters.deadlineBuckets.length > 0"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="colFilters.deadlineBuckets = []"
+                >清空</el-button>
+              </div>
+              <el-checkbox-group v-model="colFilters.deadlineBuckets" class="panel-options">
+                <el-checkbox
+                  v-for="bucket in DEADLINE_FILTER_OPTIONS"
+                  :key="bucket.id"
+                  :value="bucket.id"
+                  class="panel-option"
+                >{{ bucket.label }}</el-checkbox>
+              </el-checkbox-group>
+              <div class="dual-filter-footer" style="margin-top: 8px">
+                <el-button size="small" @click="close">关闭</el-button>
+                <el-button type="primary" size="small" @click="close">确定</el-button>
               </div>
             </div>
           </template>
+
           <template #default="{ row }">
             <div class="composite-cell-col5">
-              <div class="deadline-row">
-                <span class="deadline-label">截止：</span>
-                <span class="deadline-val" :title="formatDeadlineDisplay(row.payload)">
-                  {{ formatDeadlineDisplay(row.payload) }}
-                </span>
-              </div>
-              <div class="published-and-link-row">
-                <span class="published-time">
-                  {{ fact(row.payload, 'publishedAt') || '-' }}
-                </span>
-                <a
-                  :href="row.payload.canonicalUrl"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="canonical-link"
-                  title="在新标签页中查看公告原文"
-                  @click.stop
-                >
-                  原文 <el-icon><TopRight /></el-icon>
-                </a>
-              </div>
+              <span
+                class="deadline-val"
+                :class="`urgency-${deadlineSummary(row.payload).urgency}`"
+                :title="fact(row.payload, 'deadline') || deadlineSummary(row.payload).text"
+              >
+                {{ deadlineSummary(row.payload).text }}
+              </span>
+              <span class="published-time">
+                {{ deadlineSummary(row.payload).subText }}
+              </span>
             </div>
           </template>
-        </el-table-column>
-      </el-table>
+        </ListTableColumn>
+      </ListTable>
 
-      <el-pagination
-        v-model:current-page="page"
-        :page-size="pageSize"
-        :total="filteredAndSortedItems.length"
-        layout="total, prev, pager, next"
-      />
+      <div class="table-footer-bar">
+        <div class="table-stat-note">
+          当前展示 <strong>{{ filteredItems.length }}</strong> 条商机
+          <span v-if="filteredItems.length !== items.length" class="sub-stat-text">
+            （当前批次 {{ dateFilteredStats.total }} 条 · 总计 {{ items.length }} 条）
+          </span>
+        </div>
+        <el-pagination
+          v-model:current-page="page"
+          :page-size="pageSize"
+          :total="filteredItems.length"
+          layout="prev, pager, next"
+        />
+      </div>
     </div>
 
     <!-- 质检台账弹窗 -->
@@ -1443,33 +1940,45 @@ watch(
       destroy-on-close
     >
       <el-tabs v-model="qcTab">
-        <el-tab-pane label="33 组用途覆盖" name="coverage">
-          <p class="muted" style="margin-bottom: 12px">全量 33 组仪器用途方向巡检状态台账：</p>
-          <el-table :data="overview?.groups ?? []" empty-text="正在读取用途清单">
-            <el-table-column prop="name" label="用途" min-width="240" />
-            <el-table-column label="最近分配">
-              <template #default="{ row }">{{ when(row.lastAssigned) }}</template>
-            </el-table-column>
-            <el-table-column label="最近上传的完整查询与复核" min-width="180">
-              <template #default="{ row }">{{ when(row.lastComplete) }}</template>
-            </el-table-column>
-            <el-table-column label="接续状态">
-              <template #default="{ row }">{{
-                !row.lastAssigned
-                  ? '待轮换'
-                  : !row.lastComplete
-                    ? '已分配，仍待补查'
-                    : '已查，继续轮换'
-              }}</template>
-            </el-table-column>
-          </el-table>
+        <el-tab-pane
+          :label="acquisitionLedgerIsHandSearch(latest?.researchMode) ? '33 组用途覆盖' : '本批 ELT'"
+          name="coverage"
+        >
+          <template v-if="acquisitionLedgerIsHandSearch(latest?.researchMode)">
+            <p class="muted" style="margin-bottom: 12px">全量 33 组仪器用途方向巡检状态台账：</p>
+            <el-table :data="overview?.groups ?? []" empty-text="正在读取用途清单">
+              <el-table-column prop="name" label="用途" min-width="240" />
+              <el-table-column label="最近分配">
+                <template #default="{ row }">{{ when(row.lastAssigned) }}</template>
+              </el-table-column>
+              <el-table-column label="最近上传的完整查询与复核" min-width="180">
+                <template #default="{ row }">{{ when(row.lastComplete) }}</template>
+              </el-table-column>
+              <el-table-column label="接续状态">
+                <template #default="{ row }">{{
+                  !row.lastAssigned
+                    ? '待轮换'
+                    : !row.lastComplete
+                      ? '已分配，仍待补查'
+                      : '已查，继续轮换'
+                }}</template>
+              </el-table-column>
+            </el-table>
+          </template>
+          <template v-else>
+            <p class="muted" style="margin-bottom: 12px">本批按 ELT 模式入库，不按 33 组手搜覆盖计数。</p>
+            <p>模式：ELT</p>
+            <p>本批候选：{{ latest?.candidateCount ?? 0 }}</p>
+            <p>运行状态：{{ label(latest?.status ?? '') }}</p>
+          </template>
         </el-tab-pane>
         <el-tab-pane label="来源与读取健康" name="sources">
           <p class="muted" style="margin-bottom: 12px">公开招标与采购网数据源连通性及状态监控：</p>
           <el-table :data="overview?.sources ?? []">
             <el-table-column label="公开来源" min-width="240">
               <template #default="{ row }">
-                <a :href="row.url" target="_blank" rel="noopener noreferrer">{{ row.url }}</a>
+                <a v-if="isValidUrl(row.url)" :href="row.url" target="_blank" rel="noopener noreferrer">{{ row.url }}</a>
+                <span v-else>{{ row.url }}</span>
                 <p>{{ row.required ? '采购参考入口，按需查询' : '候选来源，持续观察' }}</p>
               </template>
             </el-table-column>
@@ -1492,7 +2001,7 @@ watch(
               <template #default="{ row }">{{ row.groups.join('、') }}</template>
             </el-table-column>
             <el-table-column label="状态">
-              <template #default="{ row }">{{ label(row.status) }}</template>
+              <template #default="{ row }">{{ label(row.status) }}<template v-if="row.researchMode === 'elt'"> · ELT {{ row.candidateCount ?? 0 }} 条</template></template>
             </el-table-column>
             <el-table-column label="查看">
               <template #default="{ row }">
@@ -1521,10 +2030,20 @@ watch(
           {{ uploadPreview.reports.reduce((n, r) => n + r.report.candidates.length, 0) }}
           条候选记录，{{ uploadPreview.traces.length }} 条工具记录。
         </p>
+        <p v-if="uploadCheck?.alreadySaved">该文件已有保存回执。</p>
+        <div v-else-if="uploadCheck?.items.length" style="max-height: 260px; overflow-y: auto">
+          <ul>
+            <li v-for="(item, index) in uploadCheck.items" :key="index">
+              {{ uploadActions[item.action] }} · {{ item.title }}
+              <span v-if="item.candidateId"> #{{ item.candidateId }}</span>
+              <span v-if="item.reason"> · {{ item.reason }}</span>
+            </li>
+          </ul>
+        </div>
       </template>
       <template #footer>
         <el-button :disabled="busy" @click="uploadDialog = false">取消</el-button>
-        <el-button type="primary" :loading="busy" :disabled="!uploadPreview" @click="uploadResult"
+        <el-button type="primary" :loading="busy" :disabled="!uploadPreview || uploadCheck?.items.some((i) => i.action === 'needs_review')" @click="uploadResult"
           >确认上传</el-button
         >
       </template>
@@ -1537,9 +2056,10 @@ watch(
       :detail="detail || null"
       :loading="detailLoading"
       :current-index="currentCandidateIndex"
-      :total-count="filteredAndSortedItems.length"
+      :total-count="filteredItems.length"
       @navigate="handleNavigateCandidate"
       @select-candidate="openCandidate"
+      @copy-text="copyText"
     />
 
     <!-- 运行轨迹弹窗 -->
@@ -1623,75 +2143,120 @@ watch(
 
 <style scoped>
 .acquisition-page {
+  --acq-ink: var(--rd-ink, #132035);
+  --acq-ink-soft: var(--rd-ink-soft, #46556d);
+  --acq-muted: var(--rd-muted, #637087);
+  --acq-surface: var(--rd-paper-raised, #ffffff);
+  --acq-subtle: var(--rd-surface-subtle, #f7f9fc);
+  --acq-line: var(--rd-line, #d8e0eb);
+  --acq-line-soft: var(--el-border-color-light, #e6ecf4);
+  --acq-accent: var(--rd-accent, #1468dc);
+  --acq-accent-soft: var(--rd-accent-soft, #eaf2ff);
+  --acq-success: var(--el-color-success, #00b42a);
+  --acq-success-ink: var(--rd-success-ink, #0f7a2d);
+  --acq-warn: var(--rd-watch, #ff7d00);
+  --acq-warn-ink: var(--rd-warning-ink, #a34d00);
+  --acq-danger: var(--rd-alert, #f53f3f);
+  --acq-danger-ink: var(--rd-danger-ink, #c01b1b);
+
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
+
 .page-heading {
   display: flex;
   justify-content: space-between;
   gap: 16px;
   align-items: center;
 }
+
+.heading-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
 .page-heading h1 {
   font-size: 20px;
-  margin: 0 0 8px;
+  margin: 0;
+  font-weight: 600;
+  color: var(--acq-ink);
+  line-height: 1.3;
 }
-.page-heading p,
+
+.heading-desc,
 .muted {
-  color: var(--text-secondary, #667085);
+  color: var(--acq-muted);
   font-size: 13px;
+  margin: 0;
 }
+
 .controls {
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
 }
-.status-strip {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
-  padding: 16px 0;
+
+.ops-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
-.status-strip > div {
+
+.ops-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--acq-success);
+}
+.ops-status-dot.tone-warn {
+  background: var(--acq-warn);
+}
+.ops-status-dot.tone-fail {
+  background: var(--acq-danger);
+}
+
+.ops-coverage-badge {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--acq-muted);
+  background: var(--acq-subtle);
+  border: 1px solid var(--acq-line-soft);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 1.4;
+}
+
+.ops-summary-header {
+  padding: 8px 14px 6px;
+  min-width: 230px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 0 20px;
-  border-right: 1px solid var(--el-border-color-light);
+  gap: 4px;
 }
-.status-strip > div:last-child {
-  border: 0;
-}
-.status-strip span,
-.status-strip small {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-.status-strip strong {
-  font-size: 19px;
-}
-.run-summary {
-  padding: 14px 16px;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
+
+.ops-summary-row {
   display: flex;
+  justify-content: space-between;
+  align-items: baseline;
   gap: 12px;
-  flex-wrap: wrap;
-  align-items: center;
+  font-size: 12px;
 }
-.failure {
-  width: 100%;
-  color: var(--el-color-danger);
-  white-space: pre-line;
+
+.ops-summary-label {
+  color: var(--acq-muted);
 }
-.run-note {
-  width: 100%;
-  margin: 0;
+
+.ops-summary-val {
+  color: var(--acq-ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
+
 .run-section {
   margin: 16px 0;
   overflow-wrap: anywhere;
@@ -1714,11 +2279,136 @@ watch(
 .gap-list li {
   margin: 8px 0;
 }
+
 .work-surface {
-  background: var(--el-bg-color);
-  padding: 16px;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
+  background: var(--acq-surface);
+  padding: 14px 16px 16px;
+  border: 1px solid var(--acq-line-soft);
+  border-radius: var(--rd-radius-lg, 8px);
+}
+
+/* 今日重点快筛条 */
+.pulse-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--acq-line-soft);
+}
+
+.pulse-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pulse-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--rd-radius, 6px);
+  border: 1px solid transparent;
+  background: var(--acq-subtle);
+  color: var(--acq-ink-soft);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.pulse-item:hover {
+  background: var(--acq-accent-soft);
+  color: var(--acq-ink);
+}
+
+.pulse-item.is-active {
+  background: var(--acq-accent-soft);
+  border-color: color-mix(in srgb, var(--acq-accent) 40%, #fff);
+  color: var(--acq-accent);
+}
+
+.pulse-item:focus-visible,
+.pulse-rule-chip:focus-visible,
+.active-filter-chip:focus-visible,
+.active-filter-clear:focus-visible,
+.watch-star-btn:focus-visible,
+.project-title-btn:focus-visible {
+  outline: 2px solid var(--acq-accent);
+  outline-offset: 2px;
+}
+
+.pulse-num {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--acq-ink);
+}
+.pulse-num.is-warn {
+  color: var(--acq-warn-ink);
+}
+.pulse-num.is-success {
+  color: var(--acq-success-ink);
+}
+.pulse-num.is-accent {
+  color: var(--acq-accent);
+}
+.pulse-item.is-active .pulse-num {
+  color: var(--acq-accent);
+}
+
+.pulse-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pulse-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--acq-line);
+}
+
+.pulse-rules {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pulse-rule-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--acq-line-soft);
+  background: var(--acq-surface);
+  color: var(--acq-ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.pulse-rule-chip:hover {
+  border-color: var(--acq-line);
+  background: var(--acq-subtle);
+}
+
+.pulse-rule-chip.is-active {
+  background: var(--acq-accent);
+  border-color: var(--acq-accent);
+  color: #fff;
+}
+
+.pulse-rule-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  opacity: 0.85;
 }
 
 /* 顶部工作流工具栏 */
@@ -1726,152 +2416,162 @@ watch(
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
-.workflow-tabs :deep(.el-radio-button__inner) {
+
+.time-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.date-filter-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.filter-group-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--acq-ink-soft);
+  white-space: nowrap;
+}
+
+.clean-segmented-group :deep(.el-radio-button__inner) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
 }
-.tab-badge {
-  display: inline-block;
-  padding: 1px 6px;
-  font-size: 11px;
-  font-weight: 600;
-  border-radius: 10px;
-  background: var(--el-fill-color);
-  color: var(--el-text-color-secondary);
-  line-height: 1.3;
-}
-.tab-badge.has-count {
-  background: var(--el-color-success-light-8, #e1f3d8);
-  color: var(--el-color-success);
-}
-.tab-badge.warning-badge.has-count {
-  background: var(--el-color-warning-light-8, #faecd8);
-  color: var(--el-color-warning);
-}
-.tab-badge.neutral-badge {
-  background: var(--el-fill-color-darker, #e4e7ed);
-  color: var(--el-text-color-primary);
+
+.inline-dot {
+  margin-top: 0 !important;
+  margin-right: 1px !important;
 }
 
 .toolbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-}
-.table-search-input {
-  width: 270px;
-}
-.active-filter-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
-  margin-bottom: 12px;
-  background: var(--el-fill-color-lighter);
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-.active-filter-summary strong {
-  color: var(--el-color-primary);
+  gap: 8px;
 }
 
-/* Excel 风格表头单元格 */
-.excel-header-cell {
+.watch-filter {
+  width: 136px;
+}
+
+.table-search-input {
+  width: 260px;
+}
+
+/* 活跃筛选条件条 */
+.active-filter-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  user-select: none;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  background: var(--acq-subtle);
+  border: 1px solid var(--acq-line-soft);
+  border-radius: var(--rd-radius, 6px);
 }
-.header-title {
+
+.active-filter-label {
+  font-size: 12px;
   font-weight: 600;
-  color: var(--el-text-color-primary);
+  color: var(--acq-muted);
   white-space: nowrap;
 }
-.header-tools {
+
+.active-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.active-filter-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-.sort-box {
-  display: inline-flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--acq-accent) 28%, #fff);
+  background: var(--acq-accent-soft);
+  color: var(--acq-accent);
+  font-size: 12px;
   cursor: pointer;
-  height: 18px;
-  padding: 0 1px;
-  border-radius: 2px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.sort-box:hover {
-  background: var(--el-fill-color);
+
+.active-filter-chip:hover {
+  background: color-mix(in srgb, var(--acq-accent) 16%, #fff);
 }
-.sort-arrow {
-  font-size: 10px;
-  line-height: 1;
-  color: var(--el-text-color-placeholder);
-  margin: -1px 0;
-  transition: color 0.15s ease;
+
+.chip-close-icon {
+  font-size: 11px;
 }
-.sort-arrow.is-active {
-  color: var(--el-color-primary);
-  font-weight: bold;
-}
-.filter-box {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+
+.active-filter-clear {
+  border: 0;
+  background: transparent;
+  color: var(--acq-muted);
+  font-size: 12px;
   cursor: pointer;
-  padding: 2px;
-  border-radius: 2px;
-  font-size: 13px;
-  color: var(--el-text-color-placeholder);
-  transition: all 0.15s ease;
+  padding: 2px 6px;
 }
-.filter-box:hover {
-  background: var(--el-fill-color);
-  color: var(--el-text-color-primary);
+
+.active-filter-clear:hover {
+  color: var(--acq-ink);
+  text-decoration: underline;
 }
-.filter-box.is-filtered {
-  color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9, #ecf5ff);
+
+/* 底部状态与分页栏 */
+.table-footer-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--acq-line-soft);
+}
+.table-stat-note {
+  font-size: 12px;
+  color: var(--acq-muted);
+}
+.table-stat-note strong {
+  color: var(--acq-accent);
+  font-variant-numeric: tabular-nums;
+}
+.sub-stat-text {
+  color: var(--acq-muted);
+}
+.table-footer-bar :deep(.el-pagination) {
+  margin-top: 0;
+  padding: 0;
 }
 
 /* 漏斗筛选浮层面板 */
 .excel-filter-panel {
   display: flex;
   flex-direction: column;
-  max-height: 300px;
+  max-height: 320px;
 }
 .panel-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding-bottom: 8px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--acq-line-soft);
   font-size: 12px;
   font-weight: 600;
-}
-.panel-search-box {
-  margin-top: 8px;
-  margin-bottom: 2px;
-}
-.panel-filter-search :deep(.el-input__wrapper) {
-  padding: 2px 8px;
-  font-size: 12px;
-}
-.panel-empty-text {
-  font-size: 12px;
-  color: var(--rd-muted, #94a3b8);
-  text-align: center;
-  padding: 12px 0;
 }
 .panel-options {
   display: flex;
@@ -1887,245 +2587,222 @@ watch(
   font-size: 13px;
 }
 
-/* 表格主体复合单元格样式与排版断词 */
-.cell-text-safe {
-  overflow-wrap: break-word;
-  word-break: normal;
-  line-break: strict;
-  text-wrap: pretty;
+/* 行级视觉权重：高优 / 流标红 / 降噪 */
+.acquisition-table :deep(tr.acq-row > td.el-table__cell) {
+  vertical-align: top;
+  padding-top: 10px;
+  padding-bottom: 10px;
 }
 
-/* Col 1: 阶段与定位 */
+.acquisition-table :deep(tr.acq-row--priority > td.el-table__cell:first-child) {
+  box-shadow: inset 3px 0 0 var(--acq-accent);
+}
+
+.acquisition-table :deep(tr.acq-row--failed > td.el-table__cell:first-child) {
+  box-shadow: inset 3px 0 0 var(--acq-danger);
+}
+
+.acquisition-table :deep(tr.acq-row--failed > td.el-table__cell) {
+  background-color: color-mix(in srgb, var(--acq-danger) 3%, var(--acq-surface));
+}
+
+.acquisition-table :deep(tr.acq-row--muted > td.el-table__cell) {
+  background-color: var(--acq-subtle);
+  color: var(--acq-muted);
+}
+
+.acquisition-table :deep(tr.acq-row--muted .buyer-name),
+.acquisition-table :deep(tr.acq-row--muted .project-title-btn),
+.acquisition-table :deep(tr.acq-row--muted .budget-value) {
+  color: var(--acq-muted);
+  font-weight: 500;
+}
+
+/* 列 1：星标关注 */
+.watch-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--rd-radius, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--acq-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.watch-star-btn:hover:not(:disabled) {
+  background: var(--acq-subtle);
+  color: var(--acq-warn);
+}
+
+.watch-star-btn.is-watched,
+.watch-star-readonly.is-watched {
+  color: var(--acq-warn);
+}
+
+.watch-star-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 列 2：阶段与定位 */
 .composite-cell-col1 {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: 5px;
+}
+
+.stage-badge-line {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-}
-
-/* 状态胶囊徽章（Soft Semantic Capsule）- 列表视图 */
-.stage-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 9999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
-  border: 1px solid transparent;
-  white-space: nowrap;
-  user-select: none;
-}
-
-.stage-capsule.mini {
-  padding: 1px 7px;
-  font-size: 11px;
-}
-
-.stage-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.stage-capsule.stage-open {
-  background: #ecfdf5;
-  color: #047857;
-  border-color: #a7f3d0;
-}
-.stage-capsule.stage-open .stage-dot {
-  background: #10b981;
-}
-
-.stage-capsule.stage-result {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border-color: #bfdbfe;
-}
-.stage-capsule.stage-result .stage-dot {
-  background: #3b82f6;
-}
-
-.stage-capsule.stage-intention {
-  background: #fffbeb;
-  color: #b45309;
-  border-color: #fde68a;
-}
-.stage-capsule.stage-intention .stage-dot {
-  background: #f59e0b;
-}
-
-.stage-capsule.stage-early {
-  background: #faf5ff;
-  color: #6b21a8;
-  border-color: #e9d5ff;
-}
-.stage-capsule.stage-early .stage-dot {
-  background: #a855f7;
-}
-
-.stage-capsule.stage-alert {
-  background: #fef2f2;
-  color: #b91c1c;
-  border-color: #fecaca;
-}
-.stage-capsule.stage-alert .stage-dot {
-  background: #ef4444;
-}
-
-.stage-capsule.stage-muted {
-  background: #f8fafc;
-  color: #475569;
-  border-color: #e2e8f0;
-}
-.stage-capsule.stage-muted .stage-dot {
-  background: #94a3b8;
-}
-
-.position-soft-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 12px;
   font-size: 12px;
-  font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-  user-select: none;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
-.indicator-dot {
+.stage-status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
-.pill-golden-intent {
-  background: #f0fdf4;
-  color: #15803d;
-  border: 1px solid #bbf7d0;
-}
-.pill-golden-intent .indicator-dot {
-  background: #22c55e;
+.theme-open .stage-status-dot { background: var(--acq-success); }
+.theme-open .stage-status-text { color: var(--acq-success-ink); }
+.theme-result .stage-status-dot { background: var(--acq-accent); }
+.theme-result .stage-status-text { color: var(--acq-accent); }
+.theme-intention .stage-status-dot { background: var(--acq-warn); }
+.theme-intention .stage-status-text { color: var(--acq-warn-ink); }
+.theme-early .stage-status-dot { background: #7c3aed; }
+.theme-early .stage-status-text { color: #6d28d9; }
+.theme-failed .stage-status-dot { background: var(--acq-danger); }
+.theme-failed .stage-status-text { color: var(--acq-danger-ink); font-weight: 700; }
+.theme-muted .stage-status-dot { background: var(--acq-muted); }
+.theme-muted .stage-status-text { color: var(--acq-muted); font-weight: 500; }
+
+.position-sub-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  user-select: none;
+  font-weight: 500;
+  background: var(--acq-subtle);
+  color: var(--acq-ink-soft);
+  border: 1px solid var(--acq-line-soft);
 }
 
-.pill-urgent-tender {
-  background: #eff6ff;
-  color: #1d4ed8;
-  border: 1px solid #bfdbfe;
+.position-sub-pill.pos-golden-intent {
+  background: color-mix(in srgb, var(--acq-success) 10%, #fff);
+  color: var(--acq-success-ink);
+  border-color: color-mix(in srgb, var(--acq-success) 30%, #fff);
+  font-weight: 600;
 }
-.pill-urgent-tender .indicator-dot {
-  background: #3b82f6;
+.position-sub-pill.pos-urgent-tender {
+  background: var(--acq-accent-soft);
+  color: var(--acq-accent);
+  border-color: color-mix(in srgb, var(--acq-accent) 28%, #fff);
+  font-weight: 600;
 }
-
-.pill-channel-partner {
-  background: #fffbeb;
-  color: #b45309;
-  border: 1px solid #fde68a;
+.position-sub-pill.pos-channel-partner {
+  background: color-mix(in srgb, var(--acq-warn) 10%, #fff);
+  color: var(--acq-warn-ink);
+  border-color: color-mix(in srgb, var(--acq-warn) 28%, #fff);
 }
-.pill-channel-partner .indicator-dot {
-  background: #f59e0b;
+.position-sub-pill.pos-regular-watch {
+  background: var(--acq-subtle);
+  color: var(--acq-muted);
+  border-color: var(--acq-line-soft);
 }
-
-.pill-regular-watch {
-  background: #f8fafc;
-  color: #64748b;
-  border: 1px solid #e2e8f0;
-}
-.pill-regular-watch .indicator-dot {
-  background: #94a3b8;
-}
-
-.pill-system-excluded {
-  background: #fff1f2;
-  color: #be123c;
-  border: 1px solid #fecdd3;
-}
-.pill-system-excluded .indicator-dot {
-  background: #f43f5e;
+.position-sub-pill.pos-system-excluded {
+  background: color-mix(in srgb, var(--acq-danger) 8%, #fff);
+  color: var(--acq-danger-ink);
+  border-color: color-mix(in srgb, var(--acq-danger) 24%, #fff);
 }
 
-.position-soft-pill:not([class*='pill-']) {
-  background: #f1f5f9;
-  color: #475569;
-  border: 1px solid #e2e8f0;
-}
-
-/* Col 2: 采购单位与项目 */
-.composite-cell-col2 {
+/* 列 3：采购单位（独立列） */
+.buyer-cell {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
+  min-width: 0;
   overflow-wrap: break-word;
   word-break: normal;
   line-break: strict;
-  text-wrap: pretty;
-}
-
-.buyer-headline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .buyer-name {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--rd-ink, #132035);
+  color: var(--acq-ink);
   line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.buyer-region-badge {
+.buyer-region-text {
   font-size: 11px;
-  color: var(--rd-muted, #64748b);
-  background: var(--el-fill-color-light, #f1f5f9);
-  padding: 1px 6px;
-  border-radius: 4px;
-  white-space: nowrap;
+  color: var(--acq-muted);
+  line-height: 1.3;
+}
+
+/* 列 4：项目名称（独立列） */
+.project-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: strict;
 }
 
 .project-line {
   display: flex;
   align-items: flex-start;
-  gap: 2px;
+  gap: 5px;
 }
 
+/* 呼吸动画 */
 .status-pulse-dot {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  margin-top: 6px;
-  margin-right: 6px;
-  vertical-align: middle;
+  margin-top: 5px;
   flex-shrink: 0;
-  animation: pulse-ring 3s cubic-bezier(0.215, 0.61, 0.355, 1) 1 forwards;
+  animation: pulse-ring 3s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
 }
 
 .dot-new {
-  background: #10b981;
-  box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+  background: var(--acq-success);
+  box-shadow: 0 0 0 0 rgb(0 180 42 / 0.6);
 }
 
 .dot-changed {
-  background: #f59e0b;
-  box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7);
+  background: var(--acq-warn);
+  box-shadow: 0 0 0 0 rgb(255 125 0 / 0.6);
 }
 
 @keyframes pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+    box-shadow: 0 0 0 0 rgb(0 180 42 / 0.55);
   }
   70% {
-    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+    box-shadow: 0 0 0 6px rgb(0 180 42 / 0);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+    box-shadow: 0 0 0 0 rgb(0 180 42 / 0);
   }
 }
 
@@ -2138,11 +2815,11 @@ watch(
 .project-title-btn {
   white-space: normal;
   text-align: left;
-  line-height: 1.45;
+  line-height: 1.4;
   height: auto;
   font-weight: 500;
   font-size: 13px;
-  color: var(--rd-ink, #132035);
+  color: var(--acq-ink);
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -2156,18 +2833,25 @@ watch(
 }
 
 .project-title-btn:hover {
-  color: var(--rd-accent, #1468dc);
+  color: var(--acq-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-/* Col 3: 匹配产品 */
+.project-number {
+  font-size: 11px;
+  color: var(--acq-muted);
+  font-family: var(--rd-mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 列 5：匹配产品 */
 .composite-cell-col3 {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-height: 44px;
-  justify-content: center;
 }
 
 .product-rows {
@@ -2187,29 +2871,33 @@ watch(
 .product-tag-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  background: #f1f5f9;
-  color: #1e293b;
-  border: 1px solid #cbd5e1;
+  gap: 5px;
+  background: var(--acq-subtle);
+  color: var(--acq-ink);
+  border: 1px solid var(--acq-line);
   border-radius: 4px;
-  padding: 1px 7px;
+  padding: 1px 6px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   max-width: 100%;
   line-height: 1.4;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.product-tag-capsule:hover {
-  background: #eff6ff;
-  border-color: #93c5fd;
-  color: #1d4ed8;
+.product-tag-capsule.is-core {
+  border-color: color-mix(in srgb, var(--acq-success) 38%, #fff);
+  background: color-mix(in srgb, var(--acq-success) 8%, #fff);
 }
 
-.product-capsule-icon {
-  font-size: 11px;
-  color: #2563eb;
-  opacity: 0.8;
+.core-inline-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--acq-success-ink);
+  background: color-mix(in srgb, var(--acq-success) 16%, #fff);
+  padding: 0 4px;
+  border-radius: 3px;
+  line-height: 1.4;
+  flex-shrink: 0;
 }
 
 .product-capsule-name {
@@ -2218,144 +2906,154 @@ watch(
 }
 
 .stock-link-mini {
-  color: var(--rd-accent, #1468dc);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--acq-accent-soft);
+  color: var(--acq-accent);
+  border: 1px solid color-mix(in srgb, var(--acq-accent) 28%, #fff);
   font-size: 11px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  white-space: nowrap;
+  line-height: 1.35;
+  text-decoration: none;
   font-weight: 500;
+  white-space: nowrap;
 }
 
-.core-tag-badge {
-  font-size: 11px;
-  align-self: flex-start;
-  margin-top: 2px;
+.stock-link-mini:hover {
+  text-decoration: underline;
 }
 
-/* Col 4: 预算 */
+/* 列 6：预算（右对齐 + 档位字重分级） */
 .composite-cell-budget {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-height: 44px;
-  justify-content: center;
+  justify-content: flex-end;
+  align-items: center;
 }
 
 .budget-value-row {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
 }
 
 .budget-value {
-  color: var(--rd-ink, #132035);
+  color: var(--acq-ink);
   font-variant-numeric: tabular-nums;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.4;
 }
 
-.budget-value.is-large {
-  color: var(--rd-accent, #1468dc);
+.budget-value.tier-large {
+  color: var(--acq-accent);
   font-weight: 700;
   font-size: 14px;
 }
 
+.budget-value.tier-medium {
+  color: var(--acq-ink);
+  font-weight: 600;
+}
+
+.budget-value.tier-small {
+  color: var(--acq-ink-soft);
+  font-weight: 400;
+}
+
 .evidence-tag-snippet {
-  font-size: 11px;
+  font-size: 10px;
   padding: 0 4px;
-  height: 18px;
-  line-height: 16px;
+  height: 16px;
+  line-height: 14px;
+  background: var(--acq-subtle);
+  color: var(--acq-muted);
+  border: 1px solid var(--acq-line-soft);
+  border-radius: 3px;
 }
 
 .muted-budget {
   font-size: 12px;
-  color: var(--rd-muted, #64748b);
+  color: var(--acq-muted);
 }
 
-/* Col 4: 触达状态 */
+/* 列 7：触达状态（去胶囊，语义图标 + 紧凑文字） */
 .composite-cell-col4 {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 3px;
 }
 
-.reachability-tag {
-  font-size: 11px;
+.reachability-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--acq-muted);
+}
+
+.reachability-line.tone-success {
+  color: var(--acq-success-ink);
+}
+.reachability-line.tone-warning {
+  color: var(--acq-warn-ink);
+}
+.reachability-line.tone-primary {
+  color: var(--acq-accent);
+}
+.reachability-line.tone-info {
+  color: var(--acq-muted);
+  font-weight: 500;
 }
 
 .contact-brief-text {
   font-size: 12px;
-  color: var(--rd-muted, #64748b);
+  color: var(--acq-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 120px;
+  max-width: 128px;
 }
 
-/* Col 5: 时效与原文 */
+/* 列 8：截止时效 */
 .composite-cell-col5 {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
-.deadline-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.deadline-label {
-  color: var(--rd-muted, #64748b);
-  flex-shrink: 0;
-}
-
 .deadline-val {
-  color: var(--rd-ink, #132035);
+  color: var(--acq-ink);
   font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
 }
 
-.published-and-link-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+.deadline-val.urgency-urgent {
+  color: var(--acq-danger-ink);
+  font-weight: 700;
+}
+
+.deadline-val.urgency-overdue {
+  color: var(--acq-danger-ink);
+  font-weight: 500;
+}
+
+.deadline-val.urgency-closed,
+.deadline-val.urgency-none {
+  color: var(--acq-muted);
+  font-weight: 400;
 }
 
 .published-time {
-  color: var(--rd-muted, #64748b);
+  color: var(--acq-muted);
   font-size: 11px;
-}
-
-.canonical-link {
-  color: var(--rd-accent, #1468dc);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  font-size: 11px;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  white-space: nowrap;
-}
-
-button.filter-box {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font: inherit;
-}
-
-.el-pagination {
-  margin-top: 16px;
-  justify-content: flex-end;
+  line-height: 1.3;
 }
 
 @media (max-width: 1023px) {
@@ -2369,10 +3067,6 @@ button.filter-box {
     align-items: flex-start;
     flex-direction: column;
   }
-  .status-strip {
-    grid-template-columns: repeat(2, 1fr);
-    row-gap: 20px;
-  }
   .controls {
     flex-wrap: wrap;
   }
@@ -2380,8 +3074,81 @@ button.filter-box {
     flex-direction: column;
     align-items: stretch;
   }
-  .table-search-input {
+  .time-filter-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .date-filter-box {
+    flex-wrap: wrap;
+  }
+  .table-search-input,
+  .watch-filter {
     width: 100%;
   }
+}
+
+/* 仿 Excel 双列并排筛选面板 */
+.dual-filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dual-filter-columns {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+}
+.dual-filter-col {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dual-filter-divider {
+  width: 1px;
+  background-color: var(--acq-line-soft);
+}
+.dual-filter-col__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--acq-line-soft);
+}
+.dual-filter-col__title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--acq-ink);
+}
+.dual-filter-col__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--acq-line-soft);
+  border-radius: 4px;
+}
+.dual-filter-checkbox {
+  margin-right: 0 !important;
+  font-size: 13px;
+}
+.dual-filter-search {
+  margin-bottom: 2px;
+}
+.dual-filter-empty {
+  color: var(--acq-muted);
+  font-size: 12px;
+  padding: 8px 4px;
+  text-align: center;
+}
+.dual-filter-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--acq-line-soft);
 }
 </style>

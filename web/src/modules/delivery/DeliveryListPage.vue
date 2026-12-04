@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
 import { useListColumns } from '../../composables/useListColumns';
@@ -8,6 +11,7 @@ const {
   allColumns: delivColsAll,
   displayColumns: delivColsDisplay,
   savePersonalConfig: saveDelivPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetDelivDefault,
   saveAsSystemDefault: saveDelivSystem,
   isSavingSystem: isDelivSavingSystem,
@@ -101,13 +105,7 @@ function onSizeChange() {
 async function loadData() {
   loading.value = true;
   try {
-    const res = await listDeliveryOrders({
-      page: page.value,
-      pageSize: pageSize.value,
-      contractId: contractIdFilter.value,
-      status: (statusFilter.value as any) || undefined,
-      q: searchQuery.value || undefined,
-    });
+    const res = await requestTableRows(page.value, pageSize.value);
     items.value = res.items;
     total.value = res.total;
   } catch (error) {
@@ -135,6 +133,20 @@ function handleCreated() {
 onMounted(() => {
   loadData();
 });
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listDeliveryOrders({
+    page: requestedPage,
+    pageSize: requestedSize,
+    contractId: contractIdFilter.value,
+    status: (statusFilter.value as any) || undefined,
+    q: searchQuery.value || undefined,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -191,7 +203,12 @@ onMounted(() => {
     </div>
 
     <!-- 表格 -->
-    <el-table
+    <ListTable
+      table-id="delivery-list"
+      @update:active="tableViewActive = $event"
+      :page-size="pageSize"
+      :load-page="loadTablePage"
+      :save-width="saveDraggedWidth"
       ref="listTableRef"
       v-loading="loading"
       :data="items"
@@ -201,22 +218,28 @@ onMounted(() => {
       @scroll="onTableScroll"
     >
       <template v-for="col in delivColsDisplay" :key="col.key">
-        <el-table-column
+        <ListTableColumn
           v-if="col.key === 'delivery_no'"
           prop="delivery_no"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 140"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             <router-link :to="`/deliveries/${row.id}`" class="link">
               {{ row.delivery_no }}
             </router-link>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          field="contract"
+          :value="(row) => [row.contract_no, row.contract_title]"
           v-else-if="col.key === 'contract'"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 180"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             <router-link :to="`/contracts/${row.contract_id}`" class="link">
@@ -226,11 +249,14 @@ onMounted(() => {
               {{ row.contract_title }}
             </div>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          field="status"
+          :value="(row) => DELIVERY_ORDER_STATUS_LABELS[row.status] || row.status"
           v-else-if="col.key === 'status'"
           :label="col.title"
           :width="col.width || 100"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             <el-tag
@@ -248,19 +274,25 @@ onMounted(() => {
               {{ DELIVERY_ORDER_STATUS_LABELS[row.status] || row.status }}
             </el-tag>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          column-type="date"
           v-else-if="col.key === 'shipped_date'"
           prop="shipped_date"
           :label="col.title"
           :width="col.width || 120"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">{{ row.shipped_date || '—' }}</template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          field="carrier"
+          :value="(row) => [row.carrier_name, row.tracking_no]"
           v-else-if="col.key === 'carrier'"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 150"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             <div v-if="row.tracking_no">
@@ -268,11 +300,15 @@ onMounted(() => {
             </div>
             <span v-else>—</span>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
+          field="recipient"
+          :value="(row) => [row.recipient_name, row.recipient_phone]"
           v-else-if="col.key === 'recipient'"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 140"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">
             <div>{{ row.recipient_name || '—' }}</div>
@@ -280,29 +316,33 @@ onMounted(() => {
               {{ row.recipient_phone }}
             </div>
           </template>
-        </el-table-column>
-        <el-table-column
+        </ListTableColumn>
+        <ListTableColumn
           v-else-if="col.key === 'shipping_address'"
           prop="shipping_address"
           :label="col.title"
+          :width="col.draggedWidth"
           :min-width="col.width || 180"
-          show-overflow-tooltip
+          :resize-min-width="col.minWidth"
         />
-        <el-table-column
+        <ListTableColumn
+          column-type="date"
           v-else-if="col.key === 'created_at'"
           prop="created_at"
           :label="col.title"
           :width="col.width || 150"
+          :resize-min-width="col.minWidth"
         >
           <template #default="{ row }">{{ row.created_at.slice(0, 16) }}</template>
-        </el-table-column>
+        </ListTableColumn>
       </template>
     <RelatedQueryColumn entity-type="delivery_order" />
-    </el-table>
+    </ListTable>
 
     <!-- 分页 -->
     <div class="pagination-bar">
       <el-pagination
+        v-if="!tableViewActive"
         v-model:current-page="page"
         v-model:page-size="pageSize"
         :total="total"

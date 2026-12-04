@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../lib/table-view';
 import { computed, reactive, ref, watch } from 'vue';
 import { keepPreviousData, useQuery } from '@tanstack/vue-query';
 import { ElMessage } from 'element-plus';
@@ -24,8 +27,6 @@ import {
   type RfmCustomer,
   type RfmThresholds,
   type RfmSegment,
-  type RfmSortBy,
-  type RfmSortOrder,
 } from '@ruiding/shared';
 import { getCustomerRfm, getCustomerRfmDetails } from '@/api/customer-rfm';
 import { useAuthStore } from '@/stores/auth';
@@ -310,26 +311,7 @@ const segmentFilterParam = computed(() => {
   return Array.from(selectedSegments.value).join(',');
 });
 
-const sortBy = ref<RfmSortBy | undefined>('monetaryCents');
-const sortOrder = ref<RfmSortOrder | undefined>('descending');
 
-function handleSortChange({
-  prop,
-  order,
-}: {
-  column?: unknown;
-  prop?: string;
-  order?: 'ascending' | 'descending' | null;
-}) {
-  if (!order || !prop) {
-    sortBy.value = undefined;
-    sortOrder.value = undefined;
-  } else {
-    sortBy.value = prop as RfmSortBy;
-    sortOrder.value = order;
-  }
-  page.value = 1;
-}
 
 const filters = computed<CustomerRfmFilters>(() => {
   const currentRange = range.value;
@@ -344,8 +326,8 @@ const filters = computed<CustomerRfmFilters>(() => {
     q: keyword.value,
     page: page.value,
     pageSize,
-    sortBy: sortBy.value,
-    sortOrder: sortOrder.value,
+    sortBy: 'monetaryCents',
+    sortOrder: 'descending',
   };
 });
 
@@ -626,6 +608,12 @@ function getClueTagClass(clue: string): string {
   if (clue.includes('静默')) return 'clue-silent';
   if (clue.includes('下降') || clue.includes('骤降')) return 'clue-decline';
   return 'clue-default';
+}
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await getCustomerRfm({ ...filters.value, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage(result);
 }
 </script>
 
@@ -1246,23 +1234,16 @@ function getClueTagClass(clue: string): string {
                   </el-button>
                 </div>
                 <div v-if="top5Customers.length === 0" class="top-empty">暂无客户数据</div>
-                <div v-else class="top5-table">
-                  <div class="top5-thead">
-                    <span class="col-name">客户名称</span>
-                    <span class="col-date">最近成交日</span>
-                    <span class="col-amt">购买金额</span>
-                  </div>
-                  <div
-                    v-for="row in top5Customers"
-                    :key="row.customerId"
-                    class="top5-row"
-                    @click="selectCustomer(row)"
-                  >
-                    <span class="col-name link-text" :title="row.name">{{ row.name }}</span>
-                    <span class="col-date">{{ row.lastSignDate }}</span>
-                    <span class="col-amt">{{ money(row.monetaryCents) }}</span>
-                  </div>
-                </div>
+                <ListTable
+                  v-else table-id="customer-rfm-top5" :data="top5Customers" size="small"
+                  row-key="customerId" class="top5-table" @row-click="selectCustomer"
+                >
+                  <ListTableColumn prop="name" label="客户名称" min-width="115" />
+                  <ListTableColumn column-type="date" prop="lastSignDate" label="最近成交日" width="106" />
+                  <ListTableColumn field="monetaryCents" label="购买金额" width="106" align="right" :value="(row) => inYuan(row.monetaryCents)">
+                    <template #default="{ row }">{{ money(row.monetaryCents) }}</template>
+                  </ListTableColumn>
+                </ListTable>
               </div>
             </div>
           </aside>
@@ -1277,32 +1258,34 @@ function getClueTagClass(clue: string): string {
             </div>
           </div>
 
-          <el-table
+          <ListTable
+            table-id="customer-rfm"
+            @update:active="tableViewActive = $event"
+            :page-size="pageSize"
+            :load-page="loadTablePage"
             v-loading="analysis.isFetching.value"
             :data="report.items"
             row-key="customerId"
             class="rfm-table"
-            :default-sort="{ prop: 'monetaryCents', order: 'descending' }"
             @row-click="selectCustomer"
-            @sort-change="handleSortChange"
           >
             <template #empty>
               <el-empty description="当前条件下没有已登记成交的客户" :image-size="72" />
             </template>
-            <el-table-column label="客户名称" min-width="240">
+            <ListTableColumn field="name" :value="(row) => [row.name, row.organizationPath]" label="客户名称" min-width="240">
               <template #default="{ row }">
                 <button type="button" class="cust-link-btn" @click.stop="selectCustomer(row)">
                   {{ row.name }}
                 </button>
                 <div class="cust-path">{{ row.organizationPath }}</div>
               </template>
-            </el-table-column>
-            <el-table-column label="上级机构" min-width="160">
+            </ListTableColumn>
+            <ListTableColumn field="parent" :value="(row) => getParentOrgName(row.organizationPath)" label="上级机构" min-width="160">
               <template #default="{ row }">
                 {{ getParentOrgName(row.organizationPath) }}
               </template>
-            </el-table-column>
-            <el-table-column label="线索提示" min-width="210">
+            </ListTableColumn>
+            <ListTableColumn field="clues" :value="(row) => row.clues" label="线索提示" min-width="210">
               <template #default="{ row }">
                 <div v-if="row.clues.length" class="clue-tag-group">
                   <span
@@ -1317,45 +1300,43 @@ function getClueTagClass(clue: string): string {
                 </div>
                 <span v-else class="clue-empty-dash">—</span>
               </template>
-            </el-table-column>
-            <el-table-column prop="lastSignDate" label="最近成交日" width="130" sortable="custom" />
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn column-type="date" prop="lastSignDate" label="最近成交日" width="130" />
+            <ListTableColumn
               prop="recencyDays"
               label="R / 天"
               width="110"
               align="right"
-              sortable="custom"
             >
               <template #default="{ row }">{{ row.recencyDays }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
               prop="frequency"
               label="F / 合同数"
               width="125"
               align="right"
-              sortable="custom"
             >
               <template #default="{ row }">{{ row.frequency }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              :value="(row) => row.monetaryCents / 100"
               prop="monetaryCents"
               label="M / 购买金额"
               min-width="160"
               align="right"
-              sortable="custom"
             >
               <template #default="{ row }">{{ money(row.monetaryCents) }}</template>
-            </el-table-column>
-            <el-table-column prop="segment" label="当前分群" min-width="180" sortable="custom">
+            </ListTableColumn>
+            <ListTableColumn :value="(row) => labels[row.segment as RfmSegment]" prop="segment" label="当前分群" min-width="180">
               <template #default="{ row }">
                 <span class="segment-tag-text">{{ labels[row.segment as RfmSegment] }}</span>
               </template>
-            </el-table-column>
-          </el-table>
+            </ListTableColumn>
+          </ListTable>
 
           <div class="table-pagination-row">
             <el-pagination
-              v-if="report.total > pageSize"
+              v-if="!tableViewActive && (report.total > pageSize)"
               v-model:current-page="page"
               :page-size="pageSize"
               :total="report.total"
@@ -1473,8 +1454,8 @@ function getClueTagClass(clue: string): string {
       </div>
 
       <p class="settings-hint">
-        平台默认 {{ platformThresholds.recentDays }} 天 / {{ platformThresholds.frequentCount }} 份
-        / {{ money(platformThresholds.highAmountCents) }}，供初次观察使用，不作为行业流失标准。
+        平台默认：{{ platformThresholds.recentDays }} 天 / {{ platformThresholds.frequentCount }} 份
+        / {{ money(platformThresholds.highAmountCents) }}。
       </p>
       <template #footer>
         <div class="settings-footer">
@@ -2672,56 +2653,8 @@ function getClueTagClass(clue: string): string {
   text-align: center;
 }
 
-.top5-table {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 6px;
-}
-
-.top5-thead {
-  display: grid;
-  grid-template-columns: 1fr 85px 85px;
-  font-size: 11px;
-  color: var(--rd-muted);
-  padding-bottom: 2px;
-}
-
-.top5-row {
-  display: grid;
-  grid-template-columns: 1fr 85px 85px;
-  font-size: 11px;
-  color: var(--rd-ink-soft);
-  padding: 4px 0;
-  cursor: pointer;
-  border-radius: 4px;
-  transition: all 0.15s;
-}
-
-.top5-row:hover {
-  background: var(--rd-void);
-}
-
-.col-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding-right: 6px;
-}
-
-.link-text {
-  color: var(--rd-accent-strong);
-}
-
-.col-date {
-  color: var(--rd-muted);
-}
-
-.col-amt {
-  text-align: right;
-  font-weight: 600;
-  color: var(--rd-ink);
-}
+.top5-table { margin-top: 6px; }
+.top5-table :deep(.el-table__row) { cursor: pointer; }
 
 /* Bottom Table Card */
 .rfm-table-card {

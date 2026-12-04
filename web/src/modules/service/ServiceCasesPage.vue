@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
 import { useListColumns } from '../../composables/useListColumns';
@@ -8,6 +11,7 @@ const {
   allColumns: serviceColsAll,
   displayColumns: serviceColsDisplay,
   savePersonalConfig: saveServicePersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetServiceDefault,
   saveAsSystemDefault: saveServiceSystem,
   isSavingSystem: isServiceSavingSystem,
@@ -102,31 +106,7 @@ const {
   error: listError,
 } = useQuery({
   queryKey: computed(() => ['service-cases', listFilters.value]),
-  queryFn: ({ signal }) => {
-    const filters = listFilters.value;
-    const scheduledBounds = filters.scheduledFrom
-      ? beijingBusinessDateRangeToUtcBounds(
-          filters.scheduledFrom,
-          filters.scheduledTo || filters.scheduledFrom,
-        )
-      : null;
-    return listServiceCases(
-      {
-        q: filters.q,
-        done: filters.done,
-        type: filters.type,
-        assetId: filters.assetId,
-        installedOrganizationUnitId: filters.installedOrganizationUnitId,
-        contractId: filters.contractId,
-        archived: filters.archived,
-        scheduledFrom: scheduledBounds?.fromUtc,
-        scheduledTo: scheduledBounds?.toUtcExclusive,
-        page: filters.page,
-        pageSize: filters.pageSize,
-      },
-      signal,
-    );
-  },
+  queryFn: ({ signal }) => requestTableRows(listFilters.value, signal),
   placeholderData: keepPreviousData,
 });
 
@@ -276,6 +256,35 @@ onMounted(async () => {
 function onCreated(created: ServiceCasePublic) {
   void router.push(`/service-cases/${created.id}`);
 }
+
+const tableViewActive = ref(false);
+function requestTableRows(filters: typeof listFilters.value, signal: AbortSignal) {
+  const scheduledBounds = filters.scheduledFrom
+    ? beijingBusinessDateRangeToUtcBounds(
+        filters.scheduledFrom,
+        filters.scheduledTo || filters.scheduledFrom,
+      )
+    : null;
+  return listServiceCases(
+    {
+      q: filters.q,
+      done: filters.done,
+      type: filters.type,
+      assetId: filters.assetId,
+      installedOrganizationUnitId: filters.installedOrganizationUnitId,
+      contractId: filters.contractId,
+      archived: filters.archived,
+      scheduledFrom: scheduledBounds?.fromUtc,
+      scheduledTo: scheduledBounds?.toUtcExclusive,
+      page: filters.page,
+      pageSize: filters.pageSize,
+    },
+    signal,
+  );
+}
+async function loadTablePage(page: number, signal: AbortSignal) {
+  return tablePage(await requestTableRows({ ...listFilters.value, page, pageSize: TABLE_FETCH_SIZE }, signal));
+}
 </script>
 
 <template>
@@ -375,7 +384,12 @@ function onCreated(created: ServiceCasePublic) {
           v-else-if="items.length === 0"
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的售后记录')"
         />
-        <el-table
+        <ListTable
+          table-id="service-cases"
+          @update:active="tableViewActive = $event"
+          :page-size="pageSize"
+          :load-page="loadTablePage"
+          :save-width="saveDraggedWidth"
           v-else
           ref="listTableRef"
           :data="items"
@@ -384,10 +398,14 @@ function onCreated(created: ServiceCasePublic) {
           @row-click="(row: ServiceCasePublic) => router.push(`/service-cases/${row.id}`)"
         >
           <template v-for="col in serviceColsDisplay" :key="col.key">
-            <el-table-column
+            <ListTableColumn
+              field="serviceNo"
+              :value="(row) => [row.caseNo, row.subject]"
               v-if="col.key === 'serviceNo'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 180"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <button
@@ -401,35 +419,48 @@ function onCreated(created: ServiceCasePublic) {
                   >已归档</el-tag
                 >
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="contract"
+              :value="(row) => contractSummary(row)"
               v-else-if="col.key === 'contract'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 150"
-              show-overflow-tooltip
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">{{ contractSummary(row) }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="client"
+              :value="(row) => partySummary(row)"
               v-else-if="col.key === 'client'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 170"
-              show-overflow-tooltip
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">{{ partySummary(row) }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="product"
+              :value="(row) => assetSummary(row)"
               v-else-if="col.key === 'product'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 190"
-              show-overflow-tooltip
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">{{ assetSummary(row) }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="serviceContent"
+              :value="(row) => [labelOf(SERVICE_CASE_TYPE_LABELS, row.type), serviceCaseMethodLabel(row.isOnline)]"
               v-else-if="col.key === 'serviceContent'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 145"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag size="small" :type="(TYPE_TAG[row.type] || 'info') as ''" effect="light">
@@ -437,42 +468,54 @@ function onCreated(created: ServiceCasePublic) {
                 </el-tag>
                 <span class="method-text">{{ serviceCaseMethodLabel(row.isOnline) }}</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="status"
+              :value="(row) => statusTag(row).label"
               v-else-if="col.key === 'status'"
               :label="col.title"
               :width="col.width || 96"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag size="small" :type="statusTag(row).type" effect="plain">
                   {{ statusTag(row).label }}
                 </el-tag>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              column-type="date"
+              field="scheduledTime"
+              :value="(row) => formatScheduled(row.scheduledAt)"
+              :sort-value="(row) => row.scheduledAt"
               v-else-if="col.key === 'scheduledTime'"
               :label="col.title"
               :width="col.width || 150"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">{{ formatScheduled(row.scheduledAt) }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="region"
+              :value="(row) => formatServiceCaseRegion(row)"
               v-else-if="col.key === 'region'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 120"
-              show-overflow-tooltip
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <span class="region-text">{{ formatServiceCaseRegion(row) }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
           </template>
           <RelatedQueryColumn entity-type="service_case" />
-        </el-table>
+        </ListTable>
 
         <div v-if="total > 0" class="table-foot">
           <span class="table-foot__total">共 {{ total }} 条</span>
           <el-pagination
+            v-if="!tableViewActive"
             layout="prev, pager, next, sizes, jumper"
             :total="total"
             :page-size="pageSize"

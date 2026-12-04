@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
@@ -202,12 +205,13 @@ const createForm = ref({
 });
 const subtaskForm = ref({ title: '', dueAt: '' });
 
-const taskTree = computed<TaskTreeRow[]>(() =>
-  tasks.value.map((task) => ({
+function toTaskTree(records: typeof tasks.value): TaskTreeRow[] {
+  return records.map((task) => ({
     ...task,
     children: task.subtasks?.length ? task.subtasks : undefined,
-  })),
-);
+  }));
+}
+const taskTree = computed(() => toTaskTree(tasks.value));
 
 function onPageChange(newPage: number) {
   if (newPage === page.value) return;
@@ -623,13 +627,6 @@ function taskRowClassName({ row }: { row: TaskTreeRow }): string {
   return highlightTaskId.value === row.id ? 'row-highlight' : '';
 }
 
-function onSortChange({ order }: { order: 'ascending' | 'descending' | null }) {
-  if (!order) {
-    setQuery({ sortDir: undefined, page: undefined });
-  } else {
-    setQuery({ sortDir: order === 'ascending' ? 'ASC' : 'DESC', page: undefined });
-  }
-}
 
 type StatCardView = {
   key: string;
@@ -699,6 +696,12 @@ watch(
   },
   { flush: 'post' },
 );
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listTasks({ ...taskFilters.value, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage({ ...result, items: toTaskTree(result.items) });
+}
 </script>
 
 <template>
@@ -817,7 +820,11 @@ watch(
                 :description="contentEmptyDescription(forbiddenEmpty, '没有待办')"
               />
               <template v-else>
-                <el-table
+                <ListTable
+                  table-id="workbench"
+                  @update:active="tableViewActive = $event"
+                  :page-size="pageSize"
+                  :load-page="loadTablePage"
                   :data="taskTree"
                   v-loading="tasksFetching"
                   row-key="id"
@@ -825,12 +832,10 @@ watch(
                   size="small"
                   class="table-card__table"
                   :row-class-name="taskRowClassName"
-                  :default-sort="{ prop: 'dueAt', order: 'descending' }"
                   :tree-props="{ children: 'children' }"
-                  @sort-change="onSortChange"
                   @row-click="(row: TaskTreeRow) => openTask(row)"
                 >
-                  <el-table-column label="标题" min-width="240">
+                  <ListTableColumn field="title" label="标题" min-width="240">
                     <template #default="{ row }">
                       <span class="cell-title">
                         <span class="dot" :class="`dot--${dotTone(row)}`"></span>
@@ -848,8 +853,8 @@ watch(
                         <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
                       </span>
                     </template>
-                  </el-table-column>
-                  <el-table-column label="关联对象" min-width="170">
+                  </ListTableColumn>
+                  <ListTableColumn field="related" :value="(row) => [relatedPrimary(row), relatedSecondary(row)]" label="关联对象" min-width="170">
                     <template #default="{ row }">
                       <span class="cell-related">
                         <span class="cell-related__main">{{ relatedPrimary(row) }}</span>
@@ -858,28 +863,28 @@ watch(
                         }}</span>
                       </span>
                     </template>
-                  </el-table-column>
-                  <el-table-column prop="dueAt" label="截止时间" width="150" sortable="custom">
+                  </ListTableColumn>
+                  <ListTableColumn column-type="date" :value="(row) => formatDue(row.dueAt)" :sort-value="(row) => row.dueAt" prop="dueAt" label="截止时间" width="150">
                     <template #default="{ row }">
                       <span :class="{ 'cell-due--overdue': isOverdue(row) }">{{
                         formatDue(row.dueAt)
                       }}</span>
                     </template>
-                  </el-table-column>
-                  <el-table-column label="优先级" width="90">
+                  </ListTableColumn>
+                  <ListTableColumn field="priority" :value="(row) => labelOf(TASK_PRIORITY_LABELS, row.priority)" label="优先级" width="90">
                     <template #default="{ row }">
                       <el-tag size="small" :type="PRIORITY_TAG_TYPES[row.priority] ?? 'info'">
                         {{ labelOf(TASK_PRIORITY_LABELS, row.priority) }}
                       </el-tag>
                     </template>
-                  </el-table-column>
-                  <el-table-column label="状态" width="90">
+                  </ListTableColumn>
+                  <ListTableColumn field="status" :value="(row) => labelOf(TASK_STATUS_LABELS, row.status)" label="状态" width="90">
                     <template #default="{ row }">
                       <el-tag size="small" :type="STATUS_TAG_TYPES[row.status] ?? 'info'">
                         {{ labelOf(TASK_STATUS_LABELS, row.status) }}
                       </el-tag>
                     </template>
-                  </el-table-column>
+                  </ListTableColumn>
                   <el-table-column v-if="canEdit || canArchive" label="操作" width="280">
                     <template #default="{ row }">
                       <el-button
@@ -944,10 +949,11 @@ watch(
                     </template>
                   </el-table-column>
                 <RelatedQueryColumn entity-type="task" />
-                </el-table>
+                </ListTable>
                 <div class="table-card__foot">
                   <span class="table-card__total">共 {{ total }} 条记录</span>
                   <el-pagination
+                    v-if="!tableViewActive"
                     :current-page="page"
                     :page-size="pageSize"
                     :page-sizes="[10, 20, 50]"

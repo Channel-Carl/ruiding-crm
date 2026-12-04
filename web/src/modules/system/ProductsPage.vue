@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ProductReviewPanel from '../../components/ProductReviewPanel.vue';
 import ProductMaintenanceConfig from '../../components/ProductMaintenanceConfig.vue';
@@ -31,6 +34,7 @@ const {
   allColumns: prodColsAll,
   displayColumns: prodColsDisplay,
   savePersonalConfig: saveProdPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetProdDefault,
   saveAsSystemDefault: saveProdSystem,
   isSavingSystem: isProdSavingSystem,
@@ -160,15 +164,7 @@ async function load() {
   errorMessage.value = '';
   forbiddenEmpty.value = false;
   try {
-    const data = await listProducts({
-      q: q.value || undefined,
-      brand: brand.value || undefined,
-      category: category.value || undefined,
-      inventoryMode: inventoryMode.value || undefined,
-      includeInactive: includeInactive.value,
-      page: page.value,
-      pageSize: 20,
-    });
+    const data = await requestTableRows(page.value, 20);
     items.value = data.items;
     total.value = data.total;
   } catch (error) {
@@ -355,6 +351,22 @@ async function openDetail(row: ProductPublic) {
     ElMessage.error(formatApiError(error, '无法读取详情'));
   }
 }
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listProducts({
+    q: q.value || undefined,
+    brand: brand.value || undefined,
+    category: category.value || undefined,
+    inventoryMode: inventoryMode.value || undefined,
+    includeInactive: includeInactive.value,
+    page: requestedPage,
+    pageSize: requestedSize,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -426,36 +438,53 @@ async function openDetail(row: ProductPublic) {
           v-else-if="items.length === 0"
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的产品')"
         />
-        <el-table v-else :data="items" class="product-table">
+        <ListTable
+          table-id="products"
+          @update:active="tableViewActive = $event"
+          :page-size="20"
+          :load-page="loadTablePage"
+          :save-width="saveDraggedWidth" v-else :data="items" class="product-table">
           <template v-for="col in prodColsDisplay" :key="col.key">
-            <el-table-column
+            <ListTableColumn
               v-if="col.key === 'brand'"
               prop="brand"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 120"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
               v-else-if="col.key === 'specification'"
               prop="specification"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 140"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
               v-else-if="col.key === 'model'"
               prop="model"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 140"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
               v-else-if="col.key === 'name'"
               prop="name"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 200"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
+              field="suppliers"
+              :value="(row) => row.suppliers?.map((supplier: { supplierName: string }) => supplier.supplierName) ?? row.supplierName"
               v-else-if="col.key === 'suppliers'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 190"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <div v-if="row.suppliers && row.suppliers.length > 0" class="supplier-cell">
@@ -502,17 +531,22 @@ async function openDetail(row: ProductPublic) {
                 <span v-else-if="row.supplierName">{{ row.supplierName }}</span>
                 <span v-else style="color: var(--rd-muted)">-</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
               v-else-if="col.key === 'category'"
               prop="category"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 110"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
+              field="inventoryMode"
+              :value="(row) => row.inventoryMode === 'serial' ? '序列号' : row.inventoryMode === 'batch' ? '批次' : '无库存'"
               v-else-if="col.key === 'inventoryMode'"
               :label="col.title"
               :width="col.width || 110"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag v-if="row.inventoryMode === 'serial'" type="success" size="small">序列号实物</el-tag>
@@ -520,19 +554,24 @@ async function openDetail(row: ProductPublic) {
                 <el-tag v-else-if="row.inventoryMode === 'none'" type="info" size="small">非库存品</el-tag>
                 <el-tag v-else type="warning" size="small">待配置</el-tag>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
               v-else-if="col.key === 'unit'"
               prop="unit"
               :label="col.title"
               :width="col.width || 70"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">{{ row.unit || '-' }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="contractPerformance"
+              :value="(row) => row.salesMetrics?.totalSoldQuantity"
               v-else-if="col.key === 'contractPerformance'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 140"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <div v-if="row.salesMetrics && row.salesMetrics.contractCount > 0" class="product-sales-cell">
@@ -543,18 +582,21 @@ async function openDetail(row: ProductPublic) {
                 </div>
                 <span v-else style="color: var(--rd-muted); font-size: 13px;">暂无成交</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="status"
+              :value="(row) => row.isActive ? '启用' : '停用'"
               v-else-if="col.key === 'status'"
               :label="col.title"
               :width="col.width || 80"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag :type="row.isActive ? 'success' : 'info'" size="small" effect="light">
                   {{ row.isActive ? '启用' : '停用' }}
                 </el-tag>
               </template>
-            </el-table-column>
+            </ListTableColumn>
           </template>
           <el-table-column label="操作" width="240" align="right">
             <template #default="{ row }">
@@ -579,9 +621,9 @@ async function openDetail(row: ProductPublic) {
             </template>
           </el-table-column>
         <RelatedQueryColumn entity-type="product" />
-        </el-table>
+        </ListTable>
         <el-pagination
-          v-if="total > 20"
+          v-if="!tableViewActive && (total > 20)"
           layout="prev, pager, next"
           :total="total"
           :page-size="20"

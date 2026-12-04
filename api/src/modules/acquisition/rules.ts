@@ -1,15 +1,24 @@
-import type { AcquisitionCandidate, AcquisitionReport, AcquisitionTrace } from '@ruiding/shared';
+import {
+  acquisitionPublicUrlSchema,
+  type AcquisitionCandidate,
+  type AcquisitionReport,
+  type AcquisitionResearchMode,
+  type AcquisitionTrace,
+} from '@ruiding/shared';
+import { z } from 'zod';
 import { sha256Hex } from '../../lib/crypto';
 
 export function liveReadFor(c: AcquisitionCandidate, traces: AcquisitionTrace[]) {
-  return c.evidence.some((e) =>
-    traces.some(
-      (t) =>
-        t.id === e.traceId &&
-        t.phase === 'review' &&
-        t.status === 'success' &&
-        ['read_public', 'read_document'].includes(t.tool),
-    ),
+  return c.evidence.some(
+    (e) =>
+      ['original', 'attachment'].includes(e.kind) &&
+      traces.some(
+        (t) =>
+          t.id === e.traceId &&
+          t.phase === 'review' &&
+          t.status === 'success' &&
+          ['read_public', 'read_document'].includes(t.tool),
+      ),
   );
 }
 
@@ -90,16 +99,19 @@ function mergeEntries<T extends { evidenceIds: string[] }>(
   return [...entries.values()];
 }
 export async function identity(c: AcquisitionCandidate) {
-  // Missing project numbers stay URL-scoped; similar institution/title names never force a match.
+  // Generic sources can mention several independent leads on the same page.
   const projectKey = await sha256Hex(
     JSON.stringify([
       normalize(c.buyer),
-      c.projectNo ? normalize(c.projectNo) : canonicalUrl(c.canonicalUrl),
+      c.projectNo?.trim()
+        ? normalize(c.projectNo)
+        : [c.kind, normalize(c.title), canonicalUrl(c.canonicalUrl)],
     ]),
   );
   const key = await sha256Hex(
     JSON.stringify([
       projectKey,
+      c.kind,
       c.packageNo === null ? 'unknown-package' : normalize(c.packageNo),
       normalize(c.roundKey),
     ]),
@@ -129,13 +141,21 @@ export function mergeObservation(
         (evidenceRank(e.kind) === evidenceRank(previous.kind) &&
           e.tablesRead &&
           !previous.tablesRead);
+      const sameKind = e.kind === previous.kind;
+      const addedTitle = sameKind && !!e.sourceTitle && !previous.sourceTitle;
       if (
         upgraded ||
+        addedTitle ||
         (evidenceRank(e.kind) === evidenceRank(previous.kind) &&
           ((e.tablesRead && !previous.tablesRead) || (live && e.traceId !== previous.traceId)))
       ) {
-        evidence[at] = { ...e, id: previous.id, tablesRead: previous.tablesRead || e.tablesRead };
-        evidenceChanged ||= upgraded;
+        evidence[at] = {
+          ...e,
+          id: previous.id,
+          tablesRead: previous.tablesRead || e.tablesRead,
+          sourceTitle: e.sourceTitle ?? (sameKind ? previous.sourceTitle : undefined),
+        };
+        evidenceChanged ||= upgraded || addedTitle;
       }
     }
   }
@@ -180,6 +200,7 @@ export function mergeObservation(
   );
   const payload = {
     ...next,
+    lookupQuery: next.lookupQuery ?? old.lookupQuery,
     region: older ? (old.region ?? next.region) : (next.region ?? old.region),
     keySpecs: older ? (old.keySpecs ?? next.keySpecs) : (next.keySpecs ?? old.keySpecs),
     productFit: older ? (old.productFit ?? next.productFit) : (next.productFit ?? old.productFit),
@@ -233,7 +254,7 @@ export function mergeObservation(
   const kind =
     factual(old) !== factual(payload)
       ? 'changed'
-      : evidenceChanged
+      : evidenceChanged || old.lookupQuery !== payload.lookupQuery
         ? 'evidence'
         : live
           ? 'unchanged'
@@ -271,21 +292,29 @@ export function coverageGaps(
   return gaps;
 }
 
-export function assessReport(group: string, report: AcquisitionReport, traces: AcquisitionTrace[]) {
-  const gaps = coverageGaps(report, traces, [group]);
-  if (!report.reviewed) gaps.push('未完成独立复核');
-  else if (
-    !traces.some(
-      (t) =>
-        t.phase === 'review' &&
-        t.status === 'success' &&
-        (t.groupName === group ||
-          (['read_public', 'read_document'].includes(t.tool) &&
-            report.candidates.some((c) => c.evidence.some((e) => e.url === t.input.url)))) &&
-        ['search_public', 'read_public', 'read_document'].includes(t.tool),
+export function assessReport(
+  group: string,
+  report: AcquisitionReport,
+  traces: AcquisitionTrace[],
+  researchMode: AcquisitionResearchMode = 'hand_search',
+) {
+  const gaps = researchMode === 'elt' ? [] : coverageGaps(report, traces, [group]);
+  // An ELT group with nothing to export is finished. It is not an unfinished hand-search review.
+  if (!(researchMode === 'elt' && report.candidates.length === 0)) {
+    if (!report.reviewed) gaps.push('未完成独立复核');
+    else if (
+      !traces.some(
+        (t) =>
+          t.phase === 'review' &&
+          t.status === 'success' &&
+          (t.groupName === group ||
+            (['read_public', 'read_document'].includes(t.tool) &&
+              report.candidates.some((c) => c.evidence.some((e) => e.url === t.input.url)))) &&
+          ['search_public', 'read_public', 'read_document'].includes(t.tool),
+      )
     )
-  )
-    gaps.push('缺独立复核的实际记录');
+      gaps.push('缺独立复核的实际记录');
+  }
   const unread = report.candidates.filter(
     (c) =>
       !c.evidence.some(
@@ -300,36 +329,265 @@ export function assessReport(group: string, report: AcquisitionReport, traces: A
       ),
   ).length;
   if (unread) gaps.push(`${unread}项候选尚缺原文读取记录，保留为待核线索`);
-  return { complete: gaps.length === 0, gaps: [...new Set([...gaps, ...report.gaps])] };
+  const allGaps = [...new Set([...gaps, ...report.gaps])];
+  return {
+    complete: researchMode === 'elt' ? allGaps.length === 0 : gaps.length === 0,
+    gaps: allGaps,
+  };
 }
+const capturedSource = z.object({
+  requestedUrl: acquisitionPublicUrlSchema,
+  url: acquisitionPublicUrlSchema,
+  kind: z.enum(['original', 'attachment', 'index', 'entry']),
+  state: z.enum(['ok', 'missing', 'restricted', 'unavailable']),
+  httpStatus: z.number().int().min(100).max(599).nullable(),
+  title: z.string().max(600),
+  quote: z.string().max(3000),
+  sourceTitle: z.string().trim().min(1).max(600).optional(),
+});
+
+const budgetLabel = /预算(?:金额|总额|价)?|最高限价/;
+const awardLabel = /(?:中标|成交)(?:金额|总额|单价|额|价)|合同(?:金额|总额|单价|额|价)/;
+const yuanAmounts = /(?<![\d.,-])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(亿元|万元|元)/g;
+const amountRange =
+  /\d\s*(?:(?:亿|万)?元\s*)?[-–—~至到]\s*(?:人民币\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:亿|万)?元/;
+const foreignCurrency =
+  /外币|美元|美金|欧元|港币|港元|英镑|日元|澳元|加元|\b(?:USD|EUR|HKD|GBP|JPY|AUD|CAD)\b/i;
+const amountSuffix = /(?:为|是)?\s*[:(]?\s*(?:人民币|CNY|RMB|¥)?\s*$/i;
+
+function singleYuanAmount(text: string) {
+  if (amountRange.test(text) || foreignCurrency.test(text)) return undefined;
+  const matches = [...text.matchAll(yuanAmounts)];
+  if (matches.length !== 1) return undefined;
+  const { 1: digits, 2: unit, index } = matches[0]!;
+  const number = Number(digits!.replaceAll(',', ''));
+  return {
+    wan: unit === '亿元' ? number * 10_000 : unit === '元' ? number / 10_000 : number,
+    index,
+  };
+}
+
+function labelledAmount(text: string, label: RegExp) {
+  const amount = singleYuanAmount(text);
+  if (!amount) return undefined;
+  const prefix = text.slice(0, amount.index);
+  return new RegExp(`(?:${label.source})${amountSuffix.source}`, 'i').test(prefix)
+    ? amount.wan
+    : undefined;
+}
+
+function budgetScope(text: string) {
+  const packageNo =
+    text.match(/第\s*([\d一二三四五六七八九十]+)\s*包/)?.[1] ??
+    text.match(/(?:采购|合同)包\s*([\d一二三四五六七八九十]+)/)?.[1];
+  if (packageNo) return `包${packageNo.replace(/^0+/, '')}`;
+  return /项目(?:总)?预算|预算(?:总额|总金额)/.test(text) ? '项目' : undefined;
+}
+
+const calendarDate =
+  /(?<!\d)(?:(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?|(\d{1,2})月(\d{1,2})日)(?!\d)/g;
+const deadlineLabel =
+  /(?:提交|递交|投标|响应|报价|竞价)(?:投标|响应|报价)?(?:文件)?截止(?:时间|日期)?|截止(?:时间|日期)/;
+const openingLabel = /开标|(?:投标|响应|报价)文件开启/;
+const nonBidCutoff = new RegExp(
+  `(?:报名|领购|购买|获取|登记|下载|领取)(?:(?:采购|招标|竞价)文件)?截止(?:时间|日期)?|(?:${openingLabel.source})截止(?:时间|日期)?|截止(?:时间|日期)?\\s*(?=${openingLabel.source})`,
+  'g',
+);
+const deadlineBeforeDate = new RegExp(
+  `(?:${deadlineLabel.source})(?:为|是)?\\s*[:(]?\\s*(?:北京时间)?\\s*$`,
+);
+const openingBeforeDate = new RegExp(
+  `(?:${openingLabel.source})(?:截止)?(?:时间|日期)?(?:为|是)?\\s*[:(]?\\s*(?:北京时间)?\\s*$`,
+);
+const timeAfterDate = String.raw`^\s*(?:\d{1,2}(?::|时)\d{1,2}(?::\d{1,2}|分)?\s*)?\(?`;
+const openingAfterDate = new RegExp(`${timeAfterDate}(?:截止)?(?:${openingLabel.source})`);
+const deadlineAfterDate = new RegExp(`${timeAfterDate}(?:${deadlineLabel.source})`);
+const deadlineAmendment = /原定|顺延|延期|延长至|更正为|变更为|调整为/;
+
+function datesIn(text: string) {
+  return [...text.matchAll(calendarDate)].map((match) => {
+    const month = (match[2] ?? match[4])!.padStart(2, '0');
+    const day = (match[3] ?? match[5])!.padStart(2, '0');
+    return {
+      year: match[1],
+      monthDay: `${month}-${day}`,
+      start: match.index,
+      end: match.index + match[0].length,
+    };
+  });
+}
+
+function matchesDate(date: ReturnType<typeof datesIn>[number], iso: string) {
+  return iso.endsWith(date.monthDay) && (!date.year || iso.startsWith(date.year));
+}
+
+function deadlineDates(text: string) {
+  // An amendment can quote both the old and replacement dates under a single label.
+  if (deadlineAmendment.test(text)) return [];
+  const bidText = text.replace(nonBidCutoff, '');
+  return datesIn(bidText).filter(
+    ({ start, end }) =>
+      deadlineBeforeDate.test(bidText.slice(0, start)) ||
+      deadlineAfterDate.test(bidText.slice(end)),
+  );
+}
+
+const resultNotice =
+  /中标[（(]成交[）)]结果公告|中标(?:结果)?公告|成交(?:结果)?公告|竞价结果|采购结果|中标结果|成交结果/;
+const tenderNotice = /招标公告|竞价公告|采购公告|磋商公告|询价公告/;
+const resultLead = new RegExp(`^\\s*(?:${resultNotice.source})[:：，,。\\s]`);
+const staticHomePath = /^\/(?:(?:index|default|home)\.(?:s?html?))?$/i;
+const searchParamKey = /^(?:q|query|keyword|keywords|wd|word|search|s|key|k)$/i;
+
+function hasFabricatedRootQuery(u: URL, kind: string) {
+  if (!staticHomePath.test(u.pathname) || !u.search) return false;
+  if (kind === 'entry') return true;
+  return [...u.searchParams.keys()].some((k) => searchParamKey.test(k));
+}
+
+function validateFact(
+  fact: AcquisitionCandidate['facts'][number],
+  cited: z.infer<typeof capturedSource>[],
+) {
+  const quotes = cited.map(({ quote }) => quote.normalize('NFKC'));
+  const value = fact.value.normalize('NFKC');
+  if (fact.field === 'budget') {
+    if (!budgetLabel.test(value) && awardLabel.test(value))
+      throw new Error('中标、成交或合同金额不能填为采购预算');
+    if (fact.amountWan !== undefined) {
+      const amount = singleYuanAmount(value);
+      if (!amount || Math.abs(amount.wan - fact.amountWan) > 1e-8)
+        throw new Error('预算分档金额须与预算文字的单一人民币金额一致');
+    }
+    const claimed = singleYuanAmount(value)?.wan;
+    const scope = budgetScope(value);
+    const budgets = new Set(
+      quotes
+        .filter((quote) => {
+          const sourceScope = budgetScope(quote);
+          return !scope || !sourceScope || scope === sourceScope;
+        })
+        .map((quote) => labelledAmount(quote, budgetLabel))
+        .filter((amount) => amount !== undefined),
+    );
+    if (
+      claimed !== undefined &&
+      budgets.size === 1 &&
+      [...budgets].every((budget) => Math.abs(budget - claimed) > 1e-8)
+    )
+      throw new Error('采购预算与所引出处明确列出的预算金额不一致');
+    if (
+      !budgets.size &&
+      quotes.some((quote) => labelledAmount(quote, awardLabel) !== undefined) &&
+      !quotes.some((quote) => budgetLabel.test(quote))
+    )
+      throw new Error('所引出处仅列出中标、成交或合同金额，不能作为采购预算依据');
+  }
+  if (fact.field === 'deadline') {
+    const bidValue = value.replace(nonBidCutoff, '');
+    if (!deadlineLabel.test(bidValue) && (openingLabel.test(value) || value !== bidValue))
+      throw new Error('开标、报名或领购时间不能填为投标或报价截止时间');
+    const displayed = datesIn(value);
+    if (fact.date && displayed.length === 1 && !matchesDate(displayed[0]!, fact.date))
+      throw new Error('截止日期与截止时间文字不一致');
+    const date =
+      fact.date ??
+      (displayed.length === 1 && displayed[0]?.year
+        ? `${displayed[0].year}-${displayed[0].monthDay}`
+        : undefined);
+    const deadlines = quotes.flatMap(deadlineDates);
+    if (date && deadlines.length === 1 && !matchesDate(deadlines[0]!, date))
+      throw new Error('投标或报价截止日期与所引出处不一致');
+    if (
+      date &&
+      !deadlines.length &&
+      !quotes.some((quote) => deadlineAmendment.test(quote)) &&
+      quotes.some((quote) =>
+        datesIn(quote).some(
+          (sourceDate) =>
+            matchesDate(sourceDate, date) &&
+            (openingBeforeDate.test(quote.slice(0, sourceDate.start)) ||
+              openingAfterDate.test(quote.slice(sourceDate.end))),
+        ),
+      )
+    )
+      throw new Error('所引出处只注明开标时间，请核实投标或报价截止时间');
+  }
+  if (fact.field === 'stage') {
+    const notices = cited.map(({ sourceTitle, title, kind, quote }) => {
+      const label = sourceTitle ?? title;
+      return {
+        result: resultNotice.test(label) || (kind === 'index' && resultLead.test(quote)),
+        tender: tenderNotice.test(label),
+      };
+    });
+    if (fact.value === 'result' && notices.every(({ tender, result }) => tender && !result))
+      throw new Error('采购公告不能作为已中标或成交的依据，请引用结果公告');
+    if (fact.value === 'open' && notices.every(({ result }) => result))
+      throw new Error('中标或成交公告不能作为招标中的依据，请核对当前公告阶段');
+  }
+}
+
 export function validateEvidence(c: AcquisitionCandidate, traces: AcquisitionTrace[]) {
+  const sources = new Map<string, z.infer<typeof capturedSource>>();
   for (const e of c.evidence) {
     const t = traces.find((t) => t.id === e.traceId && t.status === 'success');
     if (!t) throw new Error(`证据${e.id}没有成功的工具记录`);
-    const containsUrl = (value: unknown): boolean => {
-      if (typeof value === 'string')
-        return (
-          value === e.url ||
-          (value.match(/https?:\/\/[^\s<>"'`\\]+/g) ?? []).some(
-            (url) => url.replace(/[)）.,;，。；]+$/, '') === e.url,
-          )
-        );
-      if (Array.isArray(value)) return value.some(containsUrl);
-      return !!value && typeof value === 'object' && Object.values(value).some(containsUrl);
-    };
-    if (!containsUrl(t.output) && t.input.url !== e.url)
-      throw new Error(`证据${e.id}的URL未出现在工具结果`);
+    const captured = capturedSource.safeParse(t.output.source);
+    if (!captured.success)
+      throw new Error(`证据${e.id}缺少实际出处记录，请用获客技能的出处工具重新取证`);
+    const s = captured.data;
+    const kind = s.kind === 'entry' ? 'index' : s.kind;
+    if (s.url !== e.url || e.kind !== kind)
+      throw new Error(`证据${e.id}的网址或类型与出处记录不一致`);
+    if (s.sourceTitle !== e.sourceTitle || (s.kind === 'entry' && e.sourceTitle))
+      throw new Error(`证据${e.id}的标题与出处记录不一致，待核入口不能作为公告标题`);
+    const isRead = kind === 'original' || kind === 'attachment';
+    const url = new URL(s.url);
+    const requestedUrl = new URL(s.requestedUrl);
+    if (hasFabricatedRootQuery(url, s.kind) || hasFabricatedRootQuery(requestedUrl, s.kind))
+      throw new Error(`证据${e.id}在站点根路径拼接了查询参数，请使用真实具体页面或将搜索词填入lookupQuery`);
+    const tool =
+      kind === 'attachment'
+        ? 'read_document'
+        : s.kind === 'index'
+          ? 'search_public'
+          : 'read_public';
     if (
-      ['original', 'attachment'].includes(e.kind) &&
-      !['read_public', 'read_document'].includes(t.tool)
+      t.tool !== tool ||
+      t.input.url !== s.requestedUrl ||
+      !z.uuid().safeParse(t.input.sourceRecordId).success ||
+      (s.state === 'ok' && (!s.httpStatus || s.httpStatus < 200 || s.httpStatus >= 300)) ||
+      (s.kind !== 'entry' && (!s.quote.trim() || s.quote !== e.summary)) ||
+      (s.kind === 'entry' && s.quote !== '') ||
+      (s.kind !== 'index' && s.state !== 'ok') ||
+      (isRead && staticHomePath.test(url.pathname) && !url.search && !/^#!?\//.test(url.hash)) ||
+      (e.tablesRead && !isRead)
     )
-      throw new Error(`证据${e.id}未读取原文，搜索摘要请标为index`);
+      throw new Error(`证据${e.id}的工具、摘录或访问结果与证据类型不一致`);
+    sources.set(e.id, s);
   }
-  for (const f of evidenceFields(c))
-    for (const id of f.evidenceIds) {
-      const e = c.evidence.find((e) => e.id === id);
-      if (!e) throw new Error(`事实${f.field}引用的证据${id}不存在`);
-      const trace = traces.find((t) => t.id === e.traceId && t.status === 'success');
-      if (!trace) throw new Error(`事实${f.field}引用的证据${id}缺成功的工具记录`);
-    }
+  if (![...sources.values()].some((s) => s.url === c.canonicalUrl && s.state === 'ok'))
+    throw new Error('主链接必须来自本条候选已打开的出处记录，失效链接请补真实待核入口');
+  const requireEvidence = (field: string, ids: string[]) => {
+    const cited = ids.map((id) => {
+      const source = sources.get(id);
+      if (!source) throw new Error(`事实${field}引用的证据${id}不存在`);
+      return source;
+    });
+    const supporting = cited.filter((source) => source.kind !== 'entry');
+    if (!supporting.length) throw new Error(`事实${field}仅引用了待核入口，请补原文或真实搜索摘要`);
+    return supporting;
+  };
+  for (const { field, evidenceIds } of evidenceFields(c)) requireEvidence(field, evidenceIds);
+  for (const fact of c.facts) validateFact(fact, requireEvidence(fact.field, fact.evidenceIds));
+  const requireOriginal = (field: string, ids: string[]) => {
+    const cited = requireEvidence(field, ids);
+    if (!cited.some(({ kind }) => kind === 'original' || kind === 'attachment'))
+      throw new Error(`${field}须引用已读取的公告原文或技术附件`);
+  };
+  if (c.keySpecs) requireOriginal('核心参数', c.keySpecs.evidenceIds);
+  if (c.productFit === 'core_match' && !c.keySpecs)
+    throw new Error('核心匹配须有公告原文或技术附件支持的核心参数');
+  for (const flag of c.exclusionFlags ?? []) requireOriginal('限国产排除依据', flag.evidenceIds);
 }

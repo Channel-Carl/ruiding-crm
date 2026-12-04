@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -40,12 +43,7 @@ async function loadData() {
   loading.value = true;
   errorMessage.value = '';
   try {
-    const res = await listInventoryMovements({
-      page: page.value,
-      pageSize: pageSize.value,
-      movementType: movementType.value ? (movementType.value as any) : undefined,
-      referenceType: referenceType.value ? (referenceType.value as any) : undefined,
-    });
+    const res = await requestTableRows(page.value, pageSize.value);
     movements.value = res.items;
     total.value = res.total;
   } catch (err: any) {
@@ -62,6 +60,19 @@ watch(
   },
   { immediate: true },
 );
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listInventoryMovements({
+    page: requestedPage,
+    pageSize: requestedSize,
+    movementType: movementType.value ? (movementType.value as any) : undefined,
+    referenceType: referenceType.value ? (referenceType.value as any) : undefined,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -121,14 +132,18 @@ watch(
           style="margin-bottom: 12px"
         />
 
-        <el-table
+        <ListTable
+          table-id="inventory-movements"
+          @update:active="tableViewActive = $event"
+          :page-size="pageSize"
+          :load-page="loadTablePage"
           v-loading="loading"
           :data="movements"
           style="width: 100%"
           empty-text="暂无库存流水记录"
         >
-          <el-table-column prop="id" label="流水号" width="90" />
-          <el-table-column label="动作类型" width="110">
+          <ListTableColumn prop="id" label="流水号" width="90" />
+          <ListTableColumn field="movementType" :value="(row) => labelOf(INVENTORY_MOVEMENT_TYPE_LABELS, row.movementType)" label="动作类型" width="110">
             <template #default="{ row }">
               <el-tag
                 :type="
@@ -145,9 +160,9 @@ watch(
                 {{ labelOf(INVENTORY_MOVEMENT_TYPE_LABELS, row.movementType) }}
               </el-tag>
             </template>
-          </el-table-column>
-          <el-table-column prop="productName" label="产品名称" min-width="150" />
-          <el-table-column label="实物序列号 / 批次号" min-width="180">
+          </ListTableColumn>
+          <ListTableColumn prop="productName" label="产品名称" min-width="150" />
+          <ListTableColumn field="item" :value="(row) => [row.itemSerialNo, row.itemModel, row.batchNo]" label="实物序列号 / 批次号" min-width="180">
             <template #default="{ row }">
               <span v-if="row.itemSerialNo">
                 <el-link type="primary" @click="router.push(`/inventory/items/${row.inventoryItemId}`)">
@@ -160,35 +175,36 @@ watch(
               </span>
               <span v-else style="color: var(--rd-muted)">-</span>
             </template>
-          </el-table-column>
-          <el-table-column label="数量" width="90" align="right">
+          </ListTableColumn>
+          <ListTableColumn field="quantity" label="数量" width="90" align="right">
             <template #default="{ row }">
               <strong>{{ row.quantity }}</strong>
             </template>
-          </el-table-column>
-          <el-table-column label="流转路径（来源 &rarr; 去向）" min-width="190">
+          </ListTableColumn>
+          <ListTableColumn field="flow" :value="(row) => [labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.fromCustodyStatus), labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.toCustodyStatus)]" label="流转路径（来源 &rarr; 去向）" min-width="190">
             <template #default="{ row }">
               {{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.fromCustodyStatus) }}
               &rarr;
               {{ labelOf(INVENTORY_CUSTODY_STATUS_LABELS, row.toCustodyStatus) }}
             </template>
-          </el-table-column>
-          <el-table-column label="单据依据" min-width="160">
+          </ListTableColumn>
+          <ListTableColumn field="reference" :value="(row) => [labelOf(INVENTORY_REFERENCE_TYPE_LABELS, row.referenceType), row.referenceId]" label="单据依据" min-width="160">
             <template #default="{ row }">
               {{ labelOf(INVENTORY_REFERENCE_TYPE_LABELS, row.referenceType) }} #{{ row.referenceId }}
             </template>
-          </el-table-column>
-          <el-table-column prop="createdByAccountName" label="经办人" width="120" />
-          <el-table-column prop="createdAt" label="发生时间" width="170">
+          </ListTableColumn>
+          <ListTableColumn prop="createdByAccountName" label="经办人" width="120" />
+          <ListTableColumn column-type="date" :value="(row) => formatBeijingDateTime(row.createdAt)" :sort-value="(row) => row.createdAt" prop="createdAt" label="发生时间" width="170">
             <template #default="{ row }">
               {{ formatBeijingDateTime(row.createdAt) }}
             </template>
-          </el-table-column>
+          </ListTableColumn>
         <RelatedQueryColumn entity-type="inventory_movement" />
-        </el-table>
+        </ListTable>
 
         <div class="pagination-row">
           <el-pagination
+            v-if="!tableViewActive"
             :current-page="page"
             :page-size="pageSize"
             :total="total"

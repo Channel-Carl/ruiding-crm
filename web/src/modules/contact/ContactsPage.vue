@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import RelatedQueryButton from '../../components/RelatedQueryButton.vue';
 import { useResponsive } from '../../composables/useResponsive';
@@ -10,6 +13,7 @@ const {
   allColumns: contactColsAll,
   displayColumns: contactColsDisplay,
   savePersonalConfig: saveContactPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetContactDefault,
   saveAsSystemDefault: saveContactSystem,
   isSavingSystem: isContactSavingSystem,
@@ -630,6 +634,12 @@ function resetFilters() {
     page: undefined,
   });
 }
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listContacts({ ...listFilters.value, page: String(page), pageSize: String(TABLE_FETCH_SIZE) }, signal);
+  return tablePage(result);
+}
 </script>
 
 <template>
@@ -771,7 +781,12 @@ function resetFilters() {
               </div>
             </div>
 
-            <el-table
+            <ListTable
+              table-id="contacts"
+              @update:active="tableViewActive = $event"
+              :page-size="pageSize"
+              :load-page="loadTablePage"
+              :save-width="saveDraggedWidth"
               v-else
               ref="listTableRef"
               :data="items"
@@ -787,10 +802,13 @@ function resetFilters() {
               @scroll="onTableScroll"
             >
               <template v-for="col in contactColsDisplay" :key="col.key">
-                <el-table-column
+                <ListTableColumn
+                  field="name"
                   v-if="col.key === 'name'"
                   :label="col.title"
+                  :width="col.draggedWidth"
                   :min-width="col.width || 140"
+                  :resize-min-width="col.minWidth"
                 >
                   <template #default="{ row }">
                     <span class="cell-name">
@@ -801,47 +819,55 @@ function resetFilters() {
                       <el-tag v-if="row.archivedAt" size="small" type="info">已归档</el-tag>
                     </span>
                   </template>
-                </el-table-column>
-                <el-table-column
+                </ListTableColumn>
+                <ListTableColumn
+                  field="organization"
+                  :value="(row) => primaryOrgPath(row)"
                   v-else-if="col.key === 'organization'"
                   :label="col.title"
+                  :width="col.draggedWidth"
                   :min-width="col.width || 180"
-                  show-overflow-tooltip
+                  :resize-min-width="col.minWidth"
                 >
                   <template #default="{ row }">{{ primaryOrgPath(row) || '未填写' }}</template>
-                </el-table-column>
-                <el-table-column
+                </ListTableColumn>
+                <ListTableColumn
                   v-else-if="col.key === 'phone'"
                   prop="phone"
                   :label="col.title"
+                  :width="col.draggedWidth"
                   :min-width="col.width || 120"
+                  :resize-min-width="col.minWidth"
                 >
                   <template #default="{ row }">{{ row.phone || '未填写' }}</template>
-                </el-table-column>
-                <el-table-column
+                </ListTableColumn>
+                <ListTableColumn
                   v-else-if="col.key === 'email'"
                   prop="email"
                   :label="col.title"
+                  :width="col.draggedWidth"
                   :min-width="col.width || 180"
-                  show-overflow-tooltip
+                  :resize-min-width="col.minWidth"
                 >
                   <template #default="{ row }">{{ row.email || '未填写' }}</template>
-                </el-table-column>
-                <el-table-column
+                </ListTableColumn>
+                <ListTableColumn
                   v-else-if="col.key === 'remark'"
                   prop="remark"
                   :label="col.title"
+                  :width="col.draggedWidth"
                   :min-width="col.width || 160"
-                  show-overflow-tooltip
+                  :resize-min-width="col.minWidth"
                 >
                   <template #default="{ row }">{{ row.remark || '未填写' }}</template>
-                </el-table-column>
+                </ListTableColumn>
               </template>
               <RelatedQueryColumn entity-type="contact" />
-            </el-table>
+            </ListTable>
             <div class="table-card__foot">
               <span class="table-card__total">共 {{ total }} 条</span>
               <el-pagination
+                v-if="!tableViewActive"
                 :current-page="page"
                 :page-size="pageSize"
                 :page-sizes="[10, 20, 50]"

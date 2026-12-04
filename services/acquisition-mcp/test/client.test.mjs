@@ -36,11 +36,13 @@ test('authorization uses a same-origin popup receiver and rejects foreign origin
       fetch(local + '/connect', {
         method: 'POST',
         headers: { Origin: origin, 'X-Ruiding-Pairing': code, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: 'offline-fixture', expiresAt: '2099-01-01' }),
+        body: JSON.stringify({ token: 'offline-fixture' }),
       });
     assert.equal((await post('https://foreign.example', nonce)).status, 403);
     assert.equal((await post(local, 'wrong')).status, 403);
-    assert.equal((await post(local, nonce)).status, 200);
+    const accepted = await post(local, nonce);
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { connected: true });
     assert.equal(saved.origin, 'https://preview.crm.reading.trade');
     assert.equal((await post(local, nonce)).status, 403);
   } finally {
@@ -138,7 +140,7 @@ test('mismatched receipt content never counts as saved', async () => {
     /不一致/,
   );
 });
-test('the stdio MCP exposes the four intended tools and reports credential errors without leaking secrets', async () => {
+test('the stdio MCP exposes the intended tools, marks inventory read-only, and rejects forbidden files', async () => {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL('../server.mjs', import.meta.url))],
@@ -151,12 +153,16 @@ test('the stdio MCP exposes the four intended tools and reports credential error
     assert.deepEqual(
       tools.map((t) => t.name).sort(),
       [
+        'check_acquisition_file',
         'get_connection_status',
+        'get_inventory_focus',
         'validate_acquisition_file',
         'upload_acquisition_file',
         'get_acquisition_upload',
       ].sort(),
     );
+    assert.equal(tools.find((t) => t.name === 'get_inventory_focus').annotations.readOnlyHint, true);
+    assert.equal(tools.find((t) => t.name === 'check_acquisition_file').annotations.readOnlyHint, true);
     const response = await client.callTool({
       name: 'validate_acquisition_file',
       arguments: { file_path: 'C:/Windows/win.ini' },

@@ -220,7 +220,7 @@ describe('利润批读：有界查询、分组范围与费用分摊', () => {
     expect(contractsRead).toHaveLength(1);
     expect(contractsRead[0]!.params).toEqual(contractIds.slice(0, 2));
     expect(reads.filter((read) => read.sql.includes('FROM system_setting'))).toHaveLength(0);
-    expect(reads.filter((read) => !read.sql.includes('FROM system_setting'))).toHaveLength(11);
+    expect(reads.filter((read) => !read.sql.includes('FROM system_setting'))).toHaveLength(12);
   });
 
   it('后续采购改价直接生效，不保留跨请求缓存', async () => {

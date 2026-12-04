@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  acquisitionResearchMode,
   acquisitionUploadSchema,
   acquisitionReportSchema,
   type AcquisitionCandidate,
@@ -8,6 +9,7 @@ import {
   type AcquisitionResearchPack,
   type AcquisitionTrace,
   type AcquisitionUpload,
+  type AcquisitionUploadCheck,
   type AcquisitionUploadReceipt,
 } from '@ruiding/shared';
 import type { AppEnv } from '../../env';
@@ -29,6 +31,7 @@ import {
 } from './resources';
 import {
   identity,
+  canonicalUrl,
   mergeObservation,
   assessReport,
   liveReadFor,
@@ -46,6 +49,7 @@ export class AcquisitionService {
     const run = await this.repo.run(id);
     if (!run) throw new AppError('NOT_FOUND', '找不到此研究运行');
     const traces = await this.repo.traces(id);
+    const researchMode = acquisitionResearchMode(run.researchMode);
     return {
       run,
       traces,
@@ -53,7 +57,12 @@ export class AcquisitionService {
         .filter((t) => t.tool === 'review_report')
         .map((t) => ({
           group: t.groupName,
-          items: assessReport(t.groupName, acquisitionReportSchema.parse(t.output), traces).gaps,
+          items: assessReport(
+            t.groupName,
+            acquisitionReportSchema.parse(t.output),
+            traces,
+            researchMode,
+          ).gaps,
         }))
         .filter((g) => g.items.length),
     };
@@ -147,6 +156,12 @@ export class AcquisitionService {
       },
     };
   }
+  async setWatched(id: number, watched: boolean, source: AuditSource) {
+    const changed = await this.repo.setWatched(id, watched, source);
+    if (!changed && !(await this.repo.byId(id))) throw new AppError('NOT_FOUND', '找不到此研究候选');
+    return { watched };
+  }
+
   async uploadReceipt(
     requestId: string,
     hash?: string,
@@ -183,6 +198,180 @@ export class AcquisitionService {
       gaps: (await this.runDetail(run.id)).gaps,
     };
   }
+  private async planCandidates(reports: AcquisitionUpload['reports'], traces: AcquisitionTrace[]) {
+    const pending = new Map<
+      string,
+      {
+        ids: { key: string; projectKey: string; leadKey?: string };
+        payload: AcquisitionCandidate;
+        rowVersion: number;
+        candidateId: number | null;
+        lastChange: string;
+      }
+    >();
+    const items: AcquisitionUploadCheck['items'] = [];
+    const entries = [];
+    const candidates = reports.flatMap(({ report }) => report.candidates);
+    const identities = await Promise.all(candidates.map(identity));
+    const lookup = await this.repo.leadCandidates(
+      candidates.map((candidate, i) => ({ key: identities[i]!.key, candidate })),
+    );
+    let position = 0;
+    for (const { group, report } of reports) {
+      const seen = new Set<string>();
+      for (const c of report.candidates) {
+        const incoming = identities[position]!;
+        const rows = lookup[position++]!;
+        let ids: { key: string; projectKey: string; leadKey?: string } = incoming;
+        const matches = rows.filter((m) => m.isMatch);
+        const exact = matches.find((m) => m.key === incoming.key);
+        let stored = matches[0];
+        let reason: string | undefined;
+        if (c.previousCandidateId !== null) {
+          const previous = await this.repo.byId(c.previousCandidateId);
+          const old = previous && (JSON.parse(previous.payloadJson) as AcquisitionCandidate);
+          const original = c.evidence.find(
+            (e) =>
+              e.id === c.relationEvidenceId &&
+              ['original', 'attachment'].includes(e.kind) &&
+              traces.some(
+                (t) =>
+                  t.phase === 'review' &&
+                  t.status === 'success' &&
+                  ['read_public', 'read_document'].includes(t.tool) &&
+                  t.input.url === e.url,
+              ),
+          );
+          if (!previous || !old || !original) reason = '轮次关系缺旧记录或独立读取的原始证据';
+          else if (old.buyer !== c.buyer || old.packageNo !== c.packageNo || old.kind !== c.kind)
+            reason = '不同机构、线索类型或采购包不可自动关联轮次';
+          else if (
+            old.roundKey === c.roundKey ||
+            old.evidence.some((e) => canonicalUrl(e.url) === canonicalUrl(original.url))
+          )
+            reason = '新轮次需要有别于旧轮次的公告原文';
+          else {
+            ids = { ...incoming, projectKey: previous.projectKey, leadKey: previous.lead };
+            stored = exact;
+          }
+        } else if (new Set(matches.map((m) => m.lead)).size > 1) {
+          reason = '有多个可能对应的旧线索，请核对后再提交';
+        } else if (!stored && rows[0]) {
+          items.push({
+            group,
+            title: c.title,
+            candidateId: rows[0].id,
+            action: 'needs_review',
+            reason: '同一机构已有同名或同产品线的线索，请核对是不是同一事项',
+          });
+          continue;
+        }
+        if (reason) {
+          items.push({
+            group,
+            title: c.title,
+            candidateId: c.previousCandidateId ?? stored?.id ?? null,
+            action: 'needs_review',
+            reason,
+          });
+          continue;
+        }
+        const scope = JSON.stringify([
+          incoming.projectKey,
+          c.kind,
+          c.packageNo?.normalize('NFKC').trim().toLowerCase() ?? null,
+        ]);
+        const slot = stored?.key ?? (ids.leadKey ? ids.key : scope);
+        const earlier = pending.get(slot);
+        if (stored) ids = { key: stored.key, projectKey: stored.projectKey };
+        if (earlier) ids = earlier.ids;
+        if (seen.has(ids.key)) {
+          items.push({
+            group,
+            title: c.title,
+            candidateId: stored?.id ?? null,
+            action: 'needs_review',
+            reason: '本组有多条内容归到同一线索，请合并需求和证据后重试',
+          });
+          continue;
+        }
+        seen.add(ids.key);
+        const old =
+          earlier?.payload ?? (stored && (JSON.parse(stored.payloadJson) as AcquisitionCandidate));
+        const oldVersion = earlier?.rowVersion ?? stored?.rowVersion;
+        const replacements = new Map<string, string>();
+        for (const e of c.evidence) {
+          const stable = (await sha256Hex(evidenceKey(e))).slice(0, 24);
+          replacements.set(e.id, stable);
+          e.id = stable;
+        }
+        for (const field of evidenceFields(c))
+          for (let i = 0; i < field.evidenceIds.length; i++)
+            field.evidenceIds[i] = replacements.get(field.evidenceIds[i]!)!;
+        if (c.relationEvidenceId) c.relationEvidenceId = replacements.get(c.relationEvidenceId)!;
+        // A weak historical alias with different wording or source must not replace the latest snapshot.
+        const alias =
+          old &&
+          stored?.lead.startsWith('reviewed:') &&
+          (old.title !== c.title ||
+            canonicalUrl(old.canonicalUrl) !== canonicalUrl(c.canonicalUrl));
+        const current = old
+          ? {
+              ...c,
+              roundKey: old.roundKey,
+              previousCandidateId: old.previousCandidateId,
+              relationEvidenceId: old.relationEvidenceId,
+              projectNo: old.projectNo,
+              packageNo: old.packageNo,
+              canonicalUrl: old.projectNo ? c.canonicalUrl : old.canonicalUrl,
+            }
+          : c;
+        const merged = alias
+          ? { payload: old, kind: 'unverified' }
+          : old
+            ? mergeObservation(old, current, liveReadFor(c, traces))
+            : { payload: c, kind: 'new' };
+        const candidateId = earlier?.candidateId ?? stored?.id ?? null;
+        const action =
+          merged.kind === 'new' || merged.kind === 'changed' || merged.kind === 'evidence'
+            ? merged.kind
+            : 'reviewed';
+        items.push({ group, title: c.title, candidateId, action });
+        const changes = ['new', 'changed', 'evidence', 'unchanged', 'unverified'];
+        const lastChange =
+          earlier && changes.indexOf(earlier.lastChange) < changes.indexOf(merged.kind)
+            ? earlier.lastChange
+            : merged.kind;
+        entries.push({
+          ...ids,
+          ...merged,
+          group,
+          lastChange,
+          observed: alias ? c : undefined,
+          old: oldVersion === undefined ? null : { rowVersion: oldVersion },
+        });
+        pending.set(slot, {
+          ids,
+          payload: merged.payload,
+          rowVersion: (oldVersion ?? 0) + 1,
+          candidateId,
+          lastChange,
+        });
+      }
+    }
+    return { items, entries };
+  }
+  async checkUpload(body: AcquisitionUpload): Promise<AcquisitionUploadCheck> {
+    const hash = await sha256Hex(JSON.stringify(body));
+    if (await this.uploadReceipt(body.requestId, hash, true))
+      return { alreadySaved: true, items: [] };
+    await validateAcquisitionUpload(body);
+    const { items } = await this.planCandidates(
+      structuredClone(body.reports),
+      body.traces.map((t) => ({ ...t, runId: 0 })),
+    );
+    return { alreadySaved: false, items };
+  }
   async upload(body: AcquisitionUpload, source: AuditSource): Promise<AcquisitionUploadReceipt> {
     const hash = await sha256Hex(JSON.stringify(body));
     const duplicate = await this.uploadReceipt(body.requestId, hash, true);
@@ -191,6 +380,7 @@ export class AcquisitionService {
       throw new AppError('VALIDATION_ERROR', message);
     };
     await validateAcquisitionUpload(body);
+    const researchMode = acquisitionResearchMode(body.researchMode);
     const counters = await this.env.DB.prepare(
       'SELECT COALESCE((SELECT MAX(id) FROM acquisition_run),0) AS runMax,COALESCE((SELECT MAX(id) FROM acquisition_trace),0) AS traceMax',
     ).first<{ runMax: number; traceMax: number }>();
@@ -229,70 +419,28 @@ export class AcquisitionService {
       this.env.DB.prepare(guard.sql).bind(...guard.params),
     ];
     const candidateStatements: D1PreparedStatement[] = [];
-    const pending = new Map<string, { payloadJson: string; rowVersion: number; kind: string }>();
+    const plan = await this.planCandidates(reports, traces);
+    const conflict = plan.items.find((item) => item.action === 'needs_review');
+    if (conflict)
+      invalid(
+        `${conflict.group}“${conflict.title}”：${conflict.reason}${conflict.candidateId ? `（旧线索 #${conflict.candidateId}）` : ''}`,
+      );
+    for (const entry of plan.entries)
+      candidateStatements.push(...this.repo.saveStatements({ ...entry, runId }, source));
     const gaps: string[] = [];
     for (const { group, report } of reports) {
-      const assessment = assessReport(group, report, traces);
+      const assessment = assessReport(group, report, traces, researchMode);
       gaps.push(...assessment.gaps.map((gap) => `${group}：${gap}`));
-      for (const c of report.candidates) {
-        const ids = await identity(c);
-        if (c.previousCandidateId !== null) {
-          const previous = await this.repo.byId(c.previousCandidateId);
-          if (
-            !previous ||
-            !c.relationEvidenceId ||
-            !c.evidence.some(
-              (e) =>
-                e.id === c.relationEvidenceId &&
-                ['original', 'attachment'].includes(e.kind) &&
-                traces.some(
-                  (t) =>
-                    t.phase === 'review' &&
-                    t.status === 'success' &&
-                    ['read_public', 'read_document'].includes(t.tool) &&
-                    t.input.url === e.url,
-                ),
-            )
-          )
-            invalid('轮次关系缺旧记录或独立读取的原始证据');
-          const old = JSON.parse(previous!.payloadJson) as AcquisitionCandidate;
-          if (old.buyer !== c.buyer || old.packageNo !== c.packageNo)
-            invalid('不同采购主体或包不可自动关联轮次');
-          ids.projectKey = previous!.projectKey;
-        }
-        const replacements = new Map<string, string>();
-        for (const e of c.evidence) {
-          const stable = (await sha256Hex(evidenceKey(e))).slice(0, 24);
-          replacements.set(e.id, stable);
-          e.id = stable;
-        }
-        for (const field of evidenceFields(c))
-          for (let i = 0; i < field.evidenceIds.length; i++)
-            field.evidenceIds[i] = replacements.get(field.evidenceIds[i]!)!;
-        if (c.relationEvidenceId) c.relationEvidenceId = replacements.get(c.relationEvidenceId)!;
-        const old = pending.get(ids.key) ?? (await this.repo.candidate(ids.key));
-        const merged = old
-          ? mergeObservation(JSON.parse(old.payloadJson), c, liveReadFor(c, traces))
-          : { payload: c, kind: 'new' };
-        const previousKind = pending.get(ids.key)?.kind;
-        const kinds = ['new', 'changed', 'evidence', 'unchanged', 'unverified'];
-        if (previousKind && kinds.indexOf(previousKind) < kinds.indexOf(merged.kind))
-          merged.kind = previousKind;
-        candidateStatements.push(
-          ...this.repo.saveStatements({ ...ids, ...merged, runId, group, old }, source),
-        );
-        pending.set(ids.key, {
-          payloadJson: JSON.stringify(merged.payload),
-          rowVersion: old ? old.rowVersion + 1 : 1,
-          kind: merged.kind,
-        });
-      }
       candidateStatements.push(
         this.env.DB.prepare(
           `INSERT INTO acquisition_group(name,last_assigned,last_complete) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET
          last_assigned=MAX(COALESCE(last_assigned,''),excluded.last_assigned),
          last_complete=CASE WHEN excluded.last_complete IS NULL THEN last_complete ELSE MAX(COALESCE(last_complete,''),excluded.last_complete) END`,
-        ).bind(group, body.finishedAt, assessment.complete ? body.finishedAt : null),
+        ).bind(
+          group,
+          body.finishedAt,
+          researchMode === 'elt' ? null : assessment.complete ? body.finishedAt : null,
+        ),
       );
     }
     const status = gaps.length ? 'partial' : 'success';
@@ -336,7 +484,13 @@ export class AcquisitionService {
       ).bind(
         counters!.traceMax + traces.length + 1,
         runId,
-        JSON.stringify({ sha256: hash, kind: 'local_upload', uploadedAt: source.createdAt }),
+        JSON.stringify({
+          sha256: hash,
+          kind: 'local_upload',
+          uploadedAt: source.createdAt,
+          researchMode,
+          candidateCount: body.reports.reduce((count, item) => count + item.report.candidates.length, 0),
+        }),
         source.createdAt,
       ),
     );

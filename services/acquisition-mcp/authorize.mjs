@@ -55,10 +55,8 @@ export function createAuthorizationReceiver(nonce, save = saveCredential) {
       save({ ...credential, origin });
       connected = true;
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ connected: true, expiresAt: credential.expiresAt }));
-      console.error(
-        'CRM本机连接成功；凭据已用Windows当前用户DPAPI加密保存，Codex和Antigravity可共用。',
-      );
+      res.end(JSON.stringify({ connected: true }));
+      console.error('CRM本机连接成功；同一 Windows 用户运行的 Agent 可以共用此授权。');
       setTimeout(() => server.close(), 300);
     } catch {
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -84,7 +82,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const port = server.address().port;
     const url = `${origin}/acquisition?mcp_port=${port}#mcp-pairing=${nonce}`;
     // No token or pairing nonce is printed to the agent/terminal.
-    console.error('请在已打开的Preview获客页面确认“连接本机MCP”；有效期7天。');
+    console.error('请在打开的 Preview 获客页面点击“确认连接本机 MCP”。');
     execFile(
       'powershell.exe',
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath '${url}'`],

@@ -9,6 +9,57 @@ export const inventoryBacklogQuerySchema = z.object({
 });
 export type InventoryBacklogQuery = z.infer<typeof inventoryBacklogQuerySchema>;
 
+export const inventoryFocusSettingsSchema = z
+  .object({
+    version: quantity.safe(),
+    minAgingDays: z.number().int().min(1).max(3650),
+    minKnownValueCents: z.number().int().min(0).max(1_000_000_000_000).safe(),
+    overrides: z.array(
+      z
+        .object({
+          productId: z.number().int().positive().safe(),
+          decision: z.enum(['include', 'exclude']),
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      new Set(value.overrides.map((entry) => entry.productId)).size === value.overrides.length,
+    '同一产品不能重复设置',
+  );
+export type InventoryFocusSettings = z.infer<typeof inventoryFocusSettingsSchema>;
+
+export const updateInventoryFocusSettingsSchema = z
+  .object({
+    version: quantity.safe(),
+    minAgingDays: z.number().int().min(1).max(3650),
+    minKnownValueCents: z.number().int().min(0).max(1_000_000_000_000).safe(),
+  })
+  .strict();
+export type UpdateInventoryFocusSettings = z.infer<typeof updateInventoryFocusSettingsSchema>;
+
+export const updateInventoryFocusDecisionSchema = z
+  .object({
+    version: quantity.safe(),
+    decision: z.enum(['auto', 'include', 'exclude']),
+  })
+  .strict();
+export type UpdateInventoryFocusDecision = z.infer<typeof updateInventoryFocusDecisionSchema>;
+
+export const inventoryFocusResultSchema = z.object({
+  selected: z.boolean(),
+  status: z.enum(['selected', 'unselected', 'review', 'unavailable']),
+  decision: z.enum(['auto', 'include', 'exclude']),
+  agedAvailableQuantity: quantity,
+  knownAgedValueCents: money,
+  unknownAgedCostQuantity: quantity,
+  reasons: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+export type InventoryFocusResult = z.infer<typeof inventoryFocusResultSchema>;
+
 export const inventoryBacklogAllocationSchema = z.object({
   id: z.number().int().positive(),
   contractItemId: z.number().int().positive(),
@@ -85,6 +136,7 @@ export type InventoryBacklogFactItem = z.infer<typeof inventoryBacklogFactItemSc
 
 export const inventoryBacklogSummarySchema = z.object({
   asOfDate: z.string(),
+  minAgingDays: quantity,
   salesWindowMonths: z.number().int().min(1).max(36),
   overdueAllocationDays: z.number().int().min(1).max(365),
   totalSKUCount: quantity,
@@ -95,31 +147,17 @@ export const inventoryBacklogSummarySchema = z.object({
 });
 export type InventoryBacklogSummary = z.infer<typeof inventoryBacklogSummarySchema>;
 
-export const inventoryBacklogTargetBasisSchema = z.object({
-  minAgingDays: quantity,
-  requireZeroShipment: z.boolean(),
-  requireNoUnallocatedDemand: z.boolean(),
-  minKnownValueCents: quantity,
-  valueBasis: z.literal('aged_free_stock'),
-});
-
 export const inventoryBacklogResponseSchema = z.object({
   summary: inventoryBacklogSummarySchema,
-  systemTargets: z
-    .object({
-      salesWindowMonths: quantity,
-      selectionBasis: inventoryBacklogTargetBasisSchema,
-      productIds: z.array(z.number().int().positive()),
-    })
-    .nullable(),
-  items: z.array(inventoryBacklogFactItemSchema),
+  focusSettings: inventoryFocusSettingsSchema.nullable(),
+  items: z.array(inventoryBacklogFactItemSchema.extend({ focus: inventoryFocusResultSchema })),
 });
 export type InventoryBacklogResponse = z.infer<typeof inventoryBacklogResponseSchema>;
 
 export const inventoryBacklogTargetsResponseSchema = z.object({
   asOfDate: z.string(),
   salesWindowMonths: z.number().int().min(1).max(36),
-  selectionBasis: inventoryBacklogTargetBasisSchema,
+  focusSettings: inventoryFocusSettingsSchema,
   items: z.array(
     z.object({
       productId: z.number().int().positive(),
@@ -131,6 +169,10 @@ export const inventoryBacklogTargetsResponseSchema = z.object({
       longestAgingDays: quantity,
       knownValueCents: money,
       costComplete: z.boolean(),
+      decision: z.enum(['auto', 'include', 'exclude']),
+      reasons: z.array(z.string()),
+      warnings: z.array(z.string()),
+      unallocatedDemandQuantity: quantity.nullable(),
       recommendedKeyword: z.string(),
     }),
   ),

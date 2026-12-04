@@ -35,9 +35,23 @@ server.registerTool(
       ready: true,
       environment: 'preview',
       origin,
-      expiresAt: credential.expiresAt,
       note: '已通过CRM管理员接口验证；停用账号、撤销会话或取消管理员身份后无法上传',
     };
+  }),
+);
+server.registerTool(
+  'get_inventory_focus',
+  {
+    description:
+      '读取CRM当前重点获客库存，用于优先搜索公开采购需求。hasUnallocatedDemand表示已有未锁货合同需求，供货前需核对。',
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  },
+  run(async () => {
+    const { data } = await crmRequest('/api/v1/acquisition/inventory-focus');
+    if (!Array.isArray(data?.items) || typeof data.asOfDate !== 'string')
+      throw new Error('CRM未返回有效的重点库存清单');
+    return { environment: 'preview', ...data };
   }),
 );
 server.registerTool(
@@ -48,6 +62,22 @@ server.registerTool(
     annotations: { readOnlyHint: true },
   },
   run(({ file_path }) => validateResult(loadResult(file_path))),
+);
+server.registerTool(
+  'check_acquisition_file',
+  {
+    description: '上传前查CRM全库，列出新增、更新、补证、复查和待核对条目；不会保存',
+    inputSchema: file,
+    annotations: { readOnlyHint: true },
+  },
+  run(async ({ file_path }) => {
+    const result = loadResult(file_path);
+    validateResult(result);
+    const { data } = await crmRequest('/api/v1/acquisition/uploads/check', {
+      method: 'POST', body: result.text,
+    });
+    return data;
+  }),
 );
 server.registerTool(
   'upload_acquisition_file',

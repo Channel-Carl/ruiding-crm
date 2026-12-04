@@ -54,6 +54,7 @@ async function loginAdmin(page: Page) {
 }
 
 async function seedWorld(page: Page): Promise<{
+  orgId: number;
   oppAId: number;
   oppBId: number;
   contractId: number;
@@ -135,6 +136,7 @@ async function seedWorld(page: Page): Promise<{
   expect(accessory.status, accessory.data.error?.message ?? 'create accessory').toBe(201);
 
   return {
+    orgId,
     oppAId,
     oppBId,
     contractId,
@@ -350,8 +352,25 @@ test('3D-7: draft edit chains write responses instead of stale cross-request rea
   await loginAdmin(page);
   const world = await seedWorld(page);
   const detailPath = `/api/v1/contracts/${world.contractId}`;
+  const initial = await api<{ data: { rowVersion: number } }>(page, detailPath);
+  const endUser = {
+    organizationUnitId: world.orgId,
+    role: 'end_user',
+    nameSnapshot: '测试联系人',
+    addressSnapshot: '测试实验室',
+    contactSnapshot: 'contract-test@example.com',
+  };
+  const parties = await api(page, `${detailPath}/parties`, {
+    method: 'PUT',
+    data: { parties: [endUser], rowVersion: initial.data.data.rowVersion },
+  });
+  expect(parties.status).toBe(200);
   const staleEnvelope = (await api<unknown>(page, detailPath)).data;
 
+  await page.addLocatorHandler(
+    page.getByRole('dialog', { name: '系统更新', exact: true }),
+    (dialog) => dialog.getByRole('button', { name: '我知道了' }).click(),
+  );
   await page.goto(detailPath.replace('/api/v1', ''));
   await expect(page.getByRole('heading', { name: '基本信息' })).toBeVisible();
 
@@ -397,7 +416,12 @@ test('3D-7: draft edit chains write responses instead of stale cross-request rea
   expect(writeCount).toBe(4);
 
   const saved = await api<{
-    data: { title: string; amountCents: number; actualAmountCents: number };
+    data: {
+      title: string;
+      amountCents: number;
+      actualAmountCents: number;
+      parties: Array<typeof endUser>;
+    };
   }>(page, detailPath);
   expect(saved.status).toBe(200);
   expect(saved.data.data).toMatchObject({
@@ -405,6 +429,7 @@ test('3D-7: draft edit chains write responses instead of stale cross-request rea
     amountCents: 432100,
     actualAmountCents: 400000,
   });
+  expect(saved.data.data.parties).toMatchObject([endUser]);
 });
 
 test('3D-3/4: partial receipts, overdue second term, void and reversal keep facts straight', async ({

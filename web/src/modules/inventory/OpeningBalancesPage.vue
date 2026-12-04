@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -40,10 +43,7 @@ async function loadData() {
   loading.value = true;
   errorMessage.value = '';
   try {
-    const res = await listOpeningBalances({
-      page: page.value,
-      pageSize: pageSize.value,
-    });
+    const res = await requestTableRows(page.value, pageSize.value);
     items.value = res.items;
     total.value = res.total;
   } catch (error) {
@@ -210,6 +210,17 @@ function submitSerialConfirm() {
 onMounted(() => {
   void loadData();
 });
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listOpeningBalances({
+    page: requestedPage,
+    pageSize: requestedSize,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -235,40 +246,44 @@ onMounted(() => {
         style="margin-bottom: 12px"
       />
 
-      <el-table v-loading="loading" :data="items" style="width: 100%" empty-text="暂无期初库存记录">
-        <el-table-column label="产品" min-width="200">
+      <ListTable
+        table-id="opening-balances"
+        @update:active="tableViewActive = $event"
+        :page-size="pageSize"
+        :load-page="loadTablePage" v-loading="loading" :data="items" style="width: 100%" empty-text="暂无期初库存记录">
+        <ListTableColumn field="product" :value="(row) => [row.productBrand, row.productModel, row.productName]" label="产品" min-width="200">
           <template #default="{ row }">
             <div>{{ row.productBrand }} {{ row.productModel }}</div>
             <small style="color: var(--rd-muted)">{{ row.productName }}</small>
           </template>
-        </el-table-column>
-        <el-table-column label="模式" width="120">
+        </ListTableColumn>
+        <ListTableColumn field="inventoryMode" :value="(row) => labelOf(INVENTORY_MODE_LABELS, row.inventoryMode)" label="模式" width="120">
           <template #default="{ row }">
             {{ labelOf(INVENTORY_MODE_LABELS, row.inventoryMode) }}
           </template>
-        </el-table-column>
-        <el-table-column label="数量" width="90" align="right">
+        </ListTableColumn>
+        <ListTableColumn field="quantity" label="数量" width="90" align="right">
           <template #default="{ row }">{{ row.quantity }}</template>
-        </el-table-column>
-        <el-table-column label="单位成本" width="120" align="right">
+        </ListTableColumn>
+        <ListTableColumn field="unitCostCents" :value="(row) => inYuan(row.unitCostCents)" label="单位成本" width="120" align="right">
           <template #default="{ row }">{{ yuan(row.unitCostCents) }}</template>
-        </el-table-column>
-        <el-table-column label="入库时间" width="120">
+        </ListTableColumn>
+        <ListTableColumn column-type="date" field="inboundDate" label="入库时间" width="120">
           <template #default="{ row }">{{ row.inboundDate }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
+        </ListTableColumn>
+        <ListTableColumn field="status" :value="(row) => labelOf(OPENING_BALANCE_STATUS_LABELS, row.status)" label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="row.status === 'confirmed' ? 'success' : 'info'" size="small">
               {{ labelOf(OPENING_BALANCE_STATUS_LABELS, row.status) }}
             </el-tag>
           </template>
-        </el-table-column>
-        <el-table-column label="确认人" width="120">
+        </ListTableColumn>
+        <ListTableColumn field="confirmedByAccountName" label="确认人" width="120">
           <template #default="{ row }">{{ row.confirmedByAccountName || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="备注" min-width="140" show-overflow-tooltip>
+        </ListTableColumn>
+        <ListTableColumn field="notes" label="备注" min-width="140">
           <template #default="{ row }">{{ row.notes || '-' }}</template>
-        </el-table-column>
+        </ListTableColumn>
         <el-table-column label="操作" width="100" fixed="right">
           <template #default="{ row }">
             <el-button
@@ -289,10 +304,11 @@ onMounted(() => {
           </template>
         </el-table-column>
       <RelatedQueryColumn entity-type="inventory_opening_balance" />
-      </el-table>
+      </ListTable>
 
       <div class="pagination-row">
         <el-pagination
+          v-if="!tableViewActive"
           :current-page="page"
           :page-size="pageSize"
           :total="total"

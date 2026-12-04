@@ -67,6 +67,8 @@ export const acquisitionCandidate = sqliteTable(
     id: integer('id').primaryKey({ autoIncrement: true }),
     identityKey: text('identity_key').notNull().unique(),
     projectKey: text('project_key').notNull(),
+    leadKey: text('lead_key'),
+    watched: integer('watched', { mode: 'boolean' }).notNull().default(false),
     payloadJson: text('payload_json').notNull(),
     rowVersion: integer('row_version').notNull().default(1),
     firstSeenAt: text('first_seen_at').notNull(),
@@ -77,6 +79,7 @@ export const acquisitionCandidate = sqliteTable(
     index('acquisition_candidate_project').on(t.projectKey),
     check('acquisition_candidate_payload', sql`json_valid(${t.payloadJson})`),
     check('acquisition_candidate_version', sql`${t.rowVersion}>=1`),
+    check('acquisition_candidate_watched', sql`${t.watched} IN (0, 1)`),
   ],
 );
 export const acquisitionObservation = sqliteTable(

@@ -166,6 +166,14 @@ describe('slice-02 migration verification (2A01/2A03)', () => {
         ...SLICE04_TABLES,
         ...SUPPLY_CHAIN_TABLES,
         ...MAINTENANCE_TABLES,
+        'acquisition_run',
+        'acquisition_trace',
+        'acquisition_candidate',
+        'acquisition_observation',
+        'acquisition_group',
+        'acquisition_source',
+        'system_release_read',
+        'system_feedback',
       ].sort(),
     );
 

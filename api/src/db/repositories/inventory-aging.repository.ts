@@ -3,6 +3,22 @@ import {
   EFFECTIVE_DELIVERY_ORDER_WHERE,
 } from '../../lib/delivery-sql';
 import { SELLABLE_BATCH_BASE_SQL, SELLABLE_ITEM_BASE_SQL } from './inventory.repository';
+import {
+  DEFAULT_INVENTORY_FOCUS_SETTINGS,
+  inventoryFocusSettingsSchema,
+  type InventoryFocusSettings,
+} from '@ruiding/shared';
+import { guardedAuditStatement } from '../transaction/audit-and-settings';
+import type { RequestOperationContext } from '../../lib/actor';
+import { AppError } from '../../lib/errors';
+
+const FOCUS_KEY = 'inventory.backlog.focus';
+type FocusRow = { value_json: string };
+function parseFocus(row: FocusRow | null): InventoryFocusSettings {
+  return row
+    ? inventoryFocusSettingsSchema.parse(JSON.parse(row.value_json))
+    : structuredClone(DEFAULT_INVENTORY_FOCUS_SETTINGS);
+}
 
 export interface InventoryBacklogStockRow {
   product_id: number;
@@ -18,7 +34,6 @@ export interface InventoryBacklogStockRow {
   allocated_quantity: number;
   unit_cost_cents: number;
   recent_shipped_quantity: number;
-  baseline_shipped_quantity: number;
 }
 
 export interface InventoryBacklogDemandRow {
@@ -50,9 +65,7 @@ const STOCK_SQL = `
 WITH params(as_of_date, sales_months) AS (VALUES (?, ?)), shipments AS (
   SELECT ci.product_id,
     SUM(CASE WHEN do.shipped_date >= date(params.as_of_date, '-' || params.sales_months || ' months')
-             THEN di.quantity ELSE 0 END) AS recent_shipped_quantity,
-    SUM(CASE WHEN do.shipped_date >= date(params.as_of_date, '-6 months')
-             THEN di.quantity ELSE 0 END) AS baseline_shipped_quantity
+             THEN di.quantity ELSE 0 END) AS recent_shipped_quantity
   FROM delivery_item di
   JOIN delivery_order do ON do.id = di.delivery_order_id
   JOIN contract_item ci ON ci.id = di.contract_item_id
@@ -77,8 +90,7 @@ WITH params(as_of_date, sales_months) AS (VALUES (?, ?)), shipments AS (
         AND sa.allocation_source_type='on_hand_batch' AND sa.status='active'))
 )
 SELECT stock.*, p.brand, p.model, p.specification, p.inventory_mode,
-  COALESCE(s.recent_shipped_quantity,0) AS recent_shipped_quantity,
-  COALESCE(s.baseline_shipped_quantity,0) AS baseline_shipped_quantity
+  COALESCE(s.recent_shipped_quantity,0) AS recent_shipped_quantity
 FROM stock JOIN product p ON p.id=stock.product_id
 LEFT JOIN shipments s ON s.product_id=p.id
 WHERE p.inventory_mode IN ('serial','batch')
@@ -114,15 +126,77 @@ export class InventoryAgingRepository {
   constructor(private readonly db: D1Database) {}
 
   async facts(input: { asOfDate: string; salesWindowMonths: number }) {
-    const [stocks, demands, allocations] = await this.db.batch([
+    const [stocks, demands, allocations, settings] = await this.db.batch([
       this.db.prepare(STOCK_SQL).bind(input.asOfDate, input.salesWindowMonths),
       this.db.prepare(DEMANDS_SQL),
       this.db.prepare(ALLOCATIONS_SQL),
+      this.db.prepare('SELECT value_json FROM system_setting WHERE key=?').bind(FOCUS_KEY),
     ]);
     return {
       stocks: stocks!.results as unknown as InventoryBacklogStockRow[],
       demands: demands!.results as unknown as InventoryBacklogDemandRow[],
       allocations: allocations!.results as unknown as InventoryBacklogAllocationRow[],
+      focusSettings: parseFocus((settings!.results[0] as FocusRow | undefined) ?? null),
     };
+  }
+
+  async focusSettings() {
+    const row = await this.db
+      .prepare('SELECT value_json FROM system_setting WHERE key=?')
+      .bind(FOCUS_KEY)
+      .first<FocusRow>();
+    return { raw: row?.value_json ?? null, value: parseFocus(row) };
+  }
+
+  async saveFocusSettings(
+    before: { raw: string | null; value: InventoryFocusSettings },
+    next: InventoryFocusSettings,
+    context: RequestOperationContext,
+  ) {
+    const audit = guardedAuditStatement({
+      accountId: context.actorAccountId,
+      action: 'inventory.focus.update',
+      entityType: 'system_setting',
+      entityId: null,
+      before: before.value,
+      after: next,
+      requestId: context.requestId,
+      ipHash: context.ipHash,
+      createdAt: context.now,
+      guards: [],
+      requireCondition:
+        before.raw === null
+          ? { sql: 'NOT EXISTS(SELECT 1 FROM system_setting WHERE key=?)', params: [FOCUS_KEY] }
+          : {
+              sql: 'EXISTS(SELECT 1 FROM system_setting WHERE key=? AND value_json=?)',
+              params: [FOCUS_KEY, before.raw],
+            },
+    });
+    const write =
+      before.raw === null
+        ? this.db
+            .prepare(
+              'INSERT INTO system_setting(key,value_json,description,updated_by_account_id,updated_at) VALUES(?,?,?,?,?)',
+            )
+            .bind(
+              FOCUS_KEY,
+              JSON.stringify(next),
+              '重点库存获客清单及统一关注门槛',
+              context.actorAccountId,
+              context.now,
+            )
+        : this.db
+            .prepare(
+              'UPDATE system_setting SET value_json=?,updated_by_account_id=?,updated_at=? WHERE key=? AND value_json=?',
+            )
+            .bind(JSON.stringify(next), context.actorAccountId, context.now, FOCUS_KEY, before.raw);
+    try {
+      await this.db.batch([this.db.prepare(audit.sql).bind(...audit.params), write]);
+    } catch (error) {
+      if ((await this.focusSettings()).raw !== before.raw)
+        throw new AppError('STALE_WRITE', '关注清单已被其他人修改，请刷新后再保存');
+      throw error;
+    }
+    return next;
   }
 }

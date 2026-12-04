@@ -639,8 +639,7 @@ onBeforeUnmount(() => {
               </span>
             </div>
             <div class="relations-caption">
-              基于真实业务证据（Evidence）单向贯通。主干模式会把合同明细折叠为“合同 → 产品”，
-              筛选合同明细时仍可查看原始节点。
+              主干模式会把合同明细折叠为“合同 → 产品”，筛选合同明细时仍可查看原始节点。
             </div>
           </div>
         </div>
@@ -991,7 +990,7 @@ onBeforeUnmount(() => {
               <div class="list-header">
                 <div>
                   <h3 class="list-title">关系列表模式 (表格化展示)</h3>
-                  <p class="list-desc">按系统底层登记的事实依据（Evidence）精确溯源</p>
+                  <p class="list-desc">展示当前实体的上下游关联业务记录</p>
                 </div>
                 <span class="list-count">共 {{ graph.nodes.length }} 项已加载记录</span>
               </div>
@@ -1186,17 +1185,14 @@ onBeforeUnmount(() => {
                   </el-button>
                 </div>
 
-                <div class="side-footnote">
-                  <strong class="block mb-1">系统说明:</strong>
-                  当前联查严格遵循单一事实源，基于真实业务登记关系展开，不篡改、不捏造任何未经关联的上下游关系。
-                </div>
+
               </div>
 
               <!-- Tab 2: 直接关联清单 -->
               <div v-else-if="activeDetailTab === 'relations'" class="tab-pane">
                 <div class="relations-list-header">
                   <span>直接关联链路清单</span>
-                  <span class="text-blue">Evidence 真实依据</span>
+                  <span class="text-blue">关联依据</span>
                 </div>
 
                 <div v-if="selectedEdges.length" class="direct-relations-list">
@@ -1232,10 +1228,6 @@ onBeforeUnmount(() => {
 
               <!-- Tab 3: 业务数据（占位骨架） -->
               <div v-else-if="activeDetailTab === 'data'" class="tab-pane">
-                <div class="mock-data-banner">
-                  <span class="mock-badge">业务数据透视（待后端扩展）</span>
-                  <p class="mock-desc">首版展示原型骨架设计，后续需扩展领域服务聚合指标 API。</p>
-                </div>
 
                 <div class="stats-card-row">
                   <div class="stat-box">
@@ -1251,7 +1243,7 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div class="info-card">
-                  <span class="info-card-header">供应链利润核算（单一事实源）</span>
+                  <span class="info-card-header">供应链核算</span>
                   <div class="info-row">
                     <span class="info-label">核算基准:</span>
                     <span class="info-value">按出库流水归属</span>
@@ -1276,10 +1268,6 @@ onBeforeUnmount(() => {
         请从业务列表选择要联查的业务记录。
       </div>
 
-      <!-- 底部版权与免责声明 -->
-      <p class="relations-footnote">
-        仅展示当前账号有权查看的真实登记关联。已完成业务正常显示；历史与冲销信息按开关筛选。
-      </p>
     </div>
   </el-dialog>
 </template>

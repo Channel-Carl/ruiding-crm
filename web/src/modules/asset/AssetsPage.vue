@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
 import { useListColumns } from '../../composables/useListColumns';
@@ -8,6 +11,7 @@ const {
   allColumns: assetColsAll,
   displayColumns: assetColsDisplay,
   savePersonalConfig: saveAssetPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetAssetDefault,
   saveAsSystemDefault: saveAssetSystem,
   isSavingSystem: isAssetSavingSystem,
@@ -182,9 +186,9 @@ function clearScopedFilters() {
   setQuery({ contractId: undefined, brand: undefined, model: undefined, page: 1 });
 }
 
-const displayItems = computed<DisplayAsset[]>(() => {
+function toDisplayAssets(records: typeof items.value): DisplayAsset[] {
   const result: DisplayAsset[] = [];
-  for (const item of items.value) {
+  for (const item of records) {
     const qty = item.quantity > 0 ? item.quantity : 1;
     for (let index = 0; index < qty; index += 1) {
       result.push({
@@ -194,7 +198,8 @@ const displayItems = computed<DisplayAsset[]>(() => {
     }
   }
   return result;
-});
+}
+const displayItems = computed(() => toDisplayAssets(items.value));
 
 onMounted(async () => {
   if (route.query.create !== '1') {
@@ -300,6 +305,12 @@ async function onCreate() {
     ElMessage.error(formatApiError(error, '创建失败'));
   }
 }
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listAssets({ ...listFilters.value, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage({ ...result, items: toDisplayAssets(result.items) });
+}
 </script>
 
 <template>
@@ -373,7 +384,8 @@ async function onCreate() {
           />
           <span class="aggregate-hint">点击行可筛选下方明细</span>
         </div>
-        <el-table
+        <ListTable
+          table-id="assets-by-contract"
           v-if="aggregateTab === 'contract'"
           :data="aggregations.byContract"
           size="small"
@@ -382,7 +394,7 @@ async function onCreate() {
           :show-header="aggregations.byContract.length > 0"
           @row-click="filterByContract"
         >
-          <el-table-column label="合同" min-width="160">
+          <ListTableColumn field="contract" :value="(row) => [row.contractNo, row.label]" label="合同" min-width="160">
             <template #default="{ row }">
               <el-button
                 v-if="row.contractId && row.contractNo"
@@ -394,14 +406,15 @@ async function onCreate() {
               </el-button>
               <span v-else>{{ row.label }}</span>
             </template>
-          </el-table-column>
-          <el-table-column label="台数" width="80" align="right">
+          </ListTableColumn>
+          <ListTableColumn field="unitCount" label="台数" width="80" align="right">
             <template #default="{ row }"
               ><span class="mono-num">{{ row.unitCount }}</span></template
             >
-          </el-table-column>
-        </el-table>
-        <el-table
+          </ListTableColumn>
+        </ListTable>
+        <ListTable
+          table-id="assets-by-device"
           v-else
           :data="aggregations.byDevice"
           size="small"
@@ -410,14 +423,14 @@ async function onCreate() {
           :show-header="aggregations.byDevice.length > 0"
           @row-click="filterByDevice"
         >
-          <el-table-column label="品牌" width="120" prop="brand" />
-          <el-table-column label="型号" min-width="140" prop="model" />
-          <el-table-column label="台数" width="80" align="right">
+          <ListTableColumn label="品牌" width="120" prop="brand" />
+          <ListTableColumn label="型号" min-width="140" prop="model" />
+          <ListTableColumn field="unitCount" label="台数" width="80" align="right">
             <template #default="{ row }"
               ><span class="mono-num">{{ row.unitCount }}</span></template
             >
-          </el-table-column>
-        </el-table>
+          </ListTableColumn>
+        </ListTable>
         <p
           v-if="aggregateTab === 'contract' && aggregations.byContract.length === 0"
           class="aggregate-empty"
@@ -507,7 +520,12 @@ async function onCreate() {
           v-else-if="displayItems.length === 0"
           :description="contentEmptyDescription(forbiddenEmpty, '没有匹配的设备')"
         />
-        <el-table
+        <ListTable
+          table-id="assets"
+          @update:active="tableViewActive = $event"
+          :page-size="20"
+          :load-page="loadTablePage"
+          :save-width="saveDraggedWidth"
           v-else
           ref="listTableRef"
           :data="displayItems"
@@ -517,41 +535,51 @@ async function onCreate() {
           @row-click="(row: DisplayAsset) => router.push(`/assets/${row.id}`)"
         >
           <template v-for="col in assetColsDisplay" :key="col.key">
-            <el-table-column
+            <ListTableColumn
               v-if="col.key === 'brand'"
               prop="brand"
               :label="col.title"
               :width="col.width || 120"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
               v-else-if="col.key === 'model'"
               prop="model"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 140"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
+              field="archived"
+              :value="(row) => row.archivedAt ? '已归档' : '未归档'"
               v-else-if="col.key === 'archived'"
               :label="col.title"
               :width="col.width || 82"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag v-if="row.archivedAt" size="small" type="info" effect="light">已归档</el-tag>
                 <span v-else class="text-muted">—</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="serialNo"
               v-else-if="col.key === 'serialNo'"
               :label="col.title"
               :width="col.width || 150"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <span class="mono-num">{{ row.serialNo ?? '未填写' }}</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="contractNo"
               v-else-if="col.key === 'contractNo'"
               :label="col.title"
               :width="col.width || 130"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-button
@@ -564,12 +592,15 @@ async function onCreate() {
                 </el-button>
                 <span v-else class="text-muted">—</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="endUser"
+              :value="(row) => [row.endUserName, row.endUserOrganizationLabel]"
               v-else-if="col.key === 'endUser'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 160"
-              show-overflow-tooltip
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <div class="user-cell">
@@ -579,11 +610,14 @@ async function onCreate() {
                   </div>
                 </div>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="status"
+              :value="(row) => STATUS_LABELS[row.lifecycleStatus] ?? row.lifecycleStatus"
               v-else-if="col.key === 'status'"
               :label="col.title"
               :width="col.width || 100"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag
@@ -602,24 +636,26 @@ async function onCreate() {
                   {{ STATUS_LABELS[row.lifecycleStatus] ?? row.lifecycleStatus }}
                 </el-tag>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              column-type="date"
               v-else-if="col.key === 'warrantyUntil'"
               prop="warrantyUntil"
               :label="col.title"
               :width="col.width || 120"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <span class="mono-num">{{ row.warrantyUntil ?? '未填写' }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
           </template>
           <RelatedQueryColumn entity-type="asset" />
-        </el-table>
+        </ListTable>
         <div v-if="displayItems.length > 0" class="table-foot">
           <span class="table-foot__total">共 {{ totalUnits }} 台设备</span>
           <el-pagination
-            v-if="total > 20"
+            v-if="!tableViewActive && (total > 20)"
             layout="prev, pager, next"
             :total="total"
             :page-size="20"

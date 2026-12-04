@@ -1,3 +1,4 @@
+import { nextTick } from 'vue';
 import { createRouter, createWebHistory } from 'vue-router';
 import type { AccountPublic } from '@ruiding/shared';
 import { useAuthStore } from '../stores/auth';
@@ -316,5 +317,28 @@ router.beforeEach(async (to) => {
     return { path: '/' };
   }
   prefetchRoute(router, to.path);
+  return true;
+});
+
+router.beforeResolve((to, from) => {
+  if (
+    typeof document !== 'undefined' &&
+    'startViewTransition' in document &&
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches &&
+    from.matched.length > 0 &&
+    to.path !== from.path
+  ) {
+    return new Promise<boolean>((resolve) => {
+      try {
+        (document as any).startViewTransition(async () => {
+          resolve(true);
+          await nextTick();
+        });
+      } catch {
+        resolve(true);
+      }
+    });
+  }
   return true;
 });

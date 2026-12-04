@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -17,6 +20,7 @@ const {
   allColumns: supplierColsAll,
   displayColumns: supplierColsDisplay,
   savePersonalConfig: saveSupplierPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetSupplierDefault,
   saveAsSystemDefault: saveSupplierSystem,
   isSavingSystem: isSupplierSavingSystem,
@@ -77,14 +81,7 @@ async function load() {
   errorMessage.value = '';
   forbiddenEmpty.value = false;
   try {
-    const data = await listSuppliers({
-      q: q.value || undefined,
-      defaultCurrency: (defaultCurrency.value as CurrencyCode) || undefined,
-      isActive: isActive.value,
-      includeArchived: includeArchived.value || undefined,
-      page: page.value,
-      pageSize: 20,
-    });
+    const data = await requestTableRows(page.value, 20);
     items.value = data.items;
     total.value = data.total;
   } catch (error) {
@@ -216,6 +213,21 @@ async function onRestore(row: SupplierPublic) {
 function goToDetail(id: number) {
   void router.push(`/suppliers/${id}`);
 }
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listSuppliers({
+    q: q.value || undefined,
+    defaultCurrency: (defaultCurrency.value as CurrencyCode) || undefined,
+    isActive: isActive.value,
+    includeArchived: includeArchived.value || undefined,
+    page: requestedPage,
+    pageSize: requestedSize,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -300,7 +312,12 @@ function goToDetail(id: number) {
           :description="contentEmptyDescription(forbiddenEmpty, '暂无供应商数据')"
         />
 
-        <el-table
+        <ListTable
+          table-id="suppliers"
+          @update:active="tableViewActive = $event"
+          :page-size="20"
+          :load-page="loadTablePage"
+          :save-width="saveDraggedWidth"
           v-else
           ref="listTableRef"
           v-loading="loading"
@@ -309,19 +326,26 @@ function goToDetail(id: number) {
           @scroll="onTableScroll"
         >
           <template v-for="col in supplierColsDisplay" :key="col.key">
-            <el-table-column
+            <ListTableColumn
+              field="name"
               v-if="col.key === 'name'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 200"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-link type="primary" @click="goToDetail(row.id)">{{ row.name }}</el-link>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="brands"
+              :value="(row) => row.brands?.map((brand: { brand: string }) => brand.brand)"
               v-else-if="col.key === 'brands'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 200"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <div v-if="row.brands && row.brands.length > 0" class="supplier-brands-cell">
@@ -367,43 +391,50 @@ function goToDetail(id: number) {
                 </div>
                 <span v-else style="color: var(--rd-muted)">-</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
               v-else-if="col.key === 'countryRegion'"
               prop="countryRegion"
               :label="col.title"
               :width="col.width || 100"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
               v-else-if="col.key === 'contactName'"
               prop="contactName"
               :label="col.title"
               :width="col.width || 120"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">{{ row.contactName || '-' }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
               v-else-if="col.key === 'contactPhone'"
               prop="contactPhone"
               :label="col.title"
               :width="col.width || 140"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">{{ row.contactPhone || '-' }}</template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
               v-else-if="col.key === 'defaultCurrency'"
               prop="defaultCurrency"
               :label="col.title"
               :width="col.width || 100"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag size="small" type="info">{{ row.defaultCurrency }}</el-tag>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="status"
+              :value="(row) => row.archivedAt ? '已归档' : row.isActive ? '正常' : '停用'"
               v-else-if="col.key === 'status'"
               :label="col.title"
               :width="col.width || 95"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <el-tag v-if="row.archivedAt" type="info" size="small">已归档</el-tag>
@@ -411,7 +442,7 @@ function goToDetail(id: number) {
                   {{ row.isActive ? '正常' : '停用' }}
                 </el-tag>
               </template>
-            </el-table-column>
+            </ListTableColumn>
           </template>
           <el-table-column v-if="canEdit || canArchive" label="操作" width="140" fixed="right">
             <template #default="{ row }">
@@ -427,10 +458,11 @@ function goToDetail(id: number) {
             </template>
           </el-table-column>
         <RelatedQueryColumn entity-type="supplier" />
-        </el-table>
+        </ListTable>
 
         <div v-if="total > 0" class="pagination-bar">
           <el-pagination
+            v-if="!tableViewActive"
             :current-page="page"
             :page-size="20"
             :total="total"

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -347,6 +350,12 @@ async function goToEntity(item: NotificationPublic) {
   const link = entityLink(item);
   if (link) void router.push(link);
 }
+
+const tableViewActive = ref(false);
+async function loadTablePage(page: number, signal: AbortSignal) {
+  const result = await listNotifications({ ...listFilters.value, page, pageSize: TABLE_FETCH_SIZE }, signal);
+  return tablePage(result);
+}
 </script>
 
 <template>
@@ -538,7 +547,11 @@ async function goToEntity(item: NotificationPublic) {
           :description="contentEmptyDescription(forbiddenEmpty, '暂无通知')"
         />
         <template v-else>
-          <el-table
+          <ListTable
+            table-id="notifications"
+            @update:active="tableViewActive = $event"
+            :page-size="pageSize"
+            :load-page="loadTablePage"
             v-loading="listFetching"
             :data="items"
             class="notify-table"
@@ -546,27 +559,27 @@ async function goToEntity(item: NotificationPublic) {
           >
             <el-table-column type="selection" width="48" align="center" />
 
-            <el-table-column label="状态" width="84" align="center">
+            <ListTableColumn field="status" :value="(row) => row.resolvedAt ? '已解决' : row.readAt ? '已读' : '未读'" label="状态" width="84" align="center">
               <template #default="{ row }">
                 <span v-if="row.resolvedAt" class="status-pill status-pill--resolved">已解决</span>
                 <span v-else-if="!row.readAt" class="status-pill status-pill--unread">未读</span>
                 <span v-else class="status-pill status-pill--read">已读</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column label="类型" width="110">
+            <ListTableColumn field="type" :value="(row) => TYPE_LABELS[row.type] ?? row.type" label="类型" width="110">
               <template #default="{ row }">
                 <span class="type-text">{{ TYPE_LABELS[row.type] ?? row.type }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="title" label="标题" width="140" show-overflow-tooltip>
+            <ListTableColumn prop="title" label="标题" width="140">
               <template #default="{ row }">
                 <span class="title-text">{{ row.title }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column label="客户机构" width="160" show-overflow-tooltip>
+            <ListTableColumn field="organizationName" label="客户机构" width="160">
               <template #default="{ row }">
                 <router-link
                   v-if="row.organizationId && auth.canView('customer_map')"
@@ -578,28 +591,25 @@ async function goToEntity(item: NotificationPublic) {
                 </router-link>
                 <span v-else class="cell-subtle">{{ row.organizationName || '—' }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column label="联系人" width="110" show-overflow-tooltip>
+            <ListTableColumn field="contactName" label="联系人" width="110">
               <template #default="{ row }">
                 <span class="contact-text">{{ row.contactName || '—' }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="message" label="内容" min-width="260" show-overflow-tooltip>
+            <ListTableColumn prop="message" label="内容" min-width="260">
               <template #default="{ row }">
                 <span class="message-text">{{ row.message }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="remindAt" label="提醒时间" width="180">
-              <template #header>
-                <span class="sortable-header">提醒时间 <span class="sort-arrow">⇅</span></span>
-              </template>
+            <ListTableColumn column-type="date" prop="remindAt" label="提醒时间" width="180">
               <template #default="{ row }">
                 <span class="time-text">{{ row.remindAt }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
             <el-table-column label="操作" width="160" fixed="right">
               <template #default="{ row }">
@@ -658,12 +668,13 @@ async function goToEntity(item: NotificationPublic) {
               </template>
             </el-table-column>
           <RelatedQueryColumn entity-type="notification" />
-          </el-table>
+          </ListTable>
 
           <!-- Table Footer -->
           <div class="table-foot">
             <span class="table-foot__total">共 {{ total }} 条通知</span>
             <el-pagination
+              v-if="!tableViewActive"
               :current-page="page"
               :page-size="pageSize"
               :page-sizes="[10, 20, 50, 100]"
@@ -1002,7 +1013,6 @@ async function goToEntity(item: NotificationPublic) {
 .notify-table {
   width: 100%;
   --el-table-header-bg-color: transparent;
-  --el-table-border-color: #f1f5f9;
 }
 
 .notify-table :deep(th.el-table__cell) {
@@ -1010,13 +1020,11 @@ async function goToEntity(item: NotificationPublic) {
   color: var(--rd-ink-soft);
   font-size: 13px;
   padding: 10px 0;
-  border-bottom: 1px solid var(--rd-line);
 }
 
 .notify-table :deep(td.el-table__cell) {
   padding: 12px 0;
   font-size: 13px;
-  border-bottom: 1px solid #f1f5f9;
 }
 
 .status-pill {
@@ -1077,16 +1085,7 @@ async function goToEntity(item: NotificationPublic) {
   color: var(--rd-ink-soft);
 }
 
-.sortable-header {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
 
-.sort-arrow {
-  color: var(--rd-muted);
-  font-size: 12px;
-}
 
 .time-text {
   font-family: var(--rd-mono);

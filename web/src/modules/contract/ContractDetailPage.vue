@@ -426,6 +426,7 @@ function currentEditSnapshot(): string {
     actualAmountYuan: canViewActualAmount.value ? editActualAmountYuan.value : null,
     buyerOrgId: buyerOrgId.value,
     endUserOrgId: endUserOrgId.value,
+    endUserContactId: endUserContactId.value,
     opportunityId: linkedOpportunityId.value,
     warrantyStart: warrantyStart.value,
     warrantyEnd: warrantyEnd.value,
@@ -729,8 +730,10 @@ async function persistDraft(): Promise<ContractDetail> {
     });
     let rowVersion = next.rowVersion;
 
+    const keepEndUser = endUserOrgId.value > 0 && !endUserContactId.value;
     const parties = next.parties
-      .filter((party) => !['buyer', 'end_user', 'seller'].includes(party.role))
+      .filter((party) => !['buyer', 'seller'].includes(party.role))
+      .filter((party) => party.role !== 'end_user' || keepEndUser)
       .map((party) => ({
         organizationUnitId: party.organizationUnitId,
         role: party.role,
@@ -749,24 +752,14 @@ async function persistDraft(): Promise<ContractDetail> {
         contactSnapshot: null,
       });
     }
-    if (endUserOrgId.value) {
-      const contact = endUserContactId.value ? await getContact(endUserContactId.value) : null;
-      const org = await getOrg(endUserOrgId.value);
-      const name =
-        contact?.name ??
-        org.path[org.path.length - 1] ??
-        endUserOrgLabel.value.split(' — ')[0] ??
-        '';
-      // 未重新选择联系人时保留已存的联系方式快照，避免保存时被清空。
-      const existingEndUser = next.parties.find((p) => p.role === 'end_user');
+    if (endUserOrgId.value && endUserContactId.value) {
+      const contact = await getContact(endUserContactId.value);
       parties.push({
         organizationUnitId: endUserOrgId.value,
         role: 'end_user',
-        nameSnapshot: name,
+        nameSnapshot: contact.name,
         addressSnapshot: null,
-        contactSnapshot: contact
-          ? (contact.phone ?? contact.email ?? null)
-          : (existingEndUser?.contactSnapshot ?? null),
+        contactSnapshot: contact.phone ?? contact.email ?? null,
       });
     }
     next = await putParties(current.id, parties, rowVersion);
@@ -1435,7 +1428,12 @@ onUnmounted(() => {
                     >
                   </el-form-item>
                   <el-form-item v-if="canViewAmount" label="合同金额">
-                    <el-input v-if="isEditable" v-model="editAmountYuan" placeholder="可空">
+                    <el-input
+                      v-if="isEditable"
+                      v-model="editAmountYuan"
+                      inputmode="decimal"
+                      placeholder="可空"
+                    >
                       <template #append>元</template>
                     </el-input>
                     <div v-else class="static-field static-field--read-only amount-field">
@@ -1446,6 +1444,7 @@ onUnmounted(() => {
                     <el-input
                       v-if="isActualAmountEditable"
                       v-model="editActualAmountYuan"
+                      inputmode="decimal"
                       placeholder="默认与合同金额一致"
                     >
                       <template #append>元</template>

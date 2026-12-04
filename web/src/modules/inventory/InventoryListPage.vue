@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import ListColumnSettingPopover from '../../components/ListColumnSettingPopover.vue';
 import { useListColumns } from '../../composables/useListColumns';
@@ -8,6 +11,7 @@ const {
   allColumns: invColsAll,
   displayColumns: invColsDisplay,
   savePersonalConfig: saveInvPersonal,
+  saveDraggedWidth,
   resetPersonalToDefault: resetInvDefault,
   saveAsSystemDefault: saveInvSystem,
   isSavingSystem: isInvSavingSystem,
@@ -187,15 +191,7 @@ async function loadData() {
         expandedSerialProducts.value = [String(productId.value)];
       }
     } else {
-      const res = await listInventoryBatchGroups({
-        productId: productId.value,
-        page: page.value,
-        pageSize: pageSize.value,
-        q: q.value || undefined,
-        qualityStatus: qualityStatus.value ? (qualityStatus.value as InventoryBatchListQuery['qualityStatus']) : undefined,
-        custodyStatus: custodyStatus.value ? (custodyStatus.value as InventoryBatchListQuery['custodyStatus']) : undefined,
-        sellableOnly: sellableOnly.value,
-      });
+      const res = await requestTableRows(page.value, pageSize.value);
       if (request !== loadRequest) return;
       batchGroups.value = res.items;
       batchTotal.value = res.total;
@@ -252,6 +248,22 @@ async function onVerifyBatch(id: number) {
   } catch (err: any) {
     ElMessage.error(err.message || '流水核对失败');
   }
+}
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return listInventoryBatchGroups({
+    productId: productId.value,
+    page: requestedPage,
+    pageSize: requestedSize,
+    q: q.value || undefined,
+    qualityStatus: qualityStatus.value ? (qualityStatus.value as InventoryBatchListQuery['qualityStatus']) : undefined,
+    custodyStatus: custodyStatus.value ? (custodyStatus.value as InventoryBatchListQuery['custodyStatus']) : undefined,
+    sellableOnly: sellableOnly.value,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
 }
 </script>
 
@@ -403,7 +415,9 @@ async function onVerifyBatch(id: number) {
         </div>
 
         <!-- Serial Items Table: 按品牌 + 型号聚合，展开后逐台看序列号 -->
-        <el-table
+        <ListTable
+          table-id="inventory-serial"
+          :save-width="saveDraggedWidth"
           v-else-if="activeTab === 'serial'"
           ref="listTableRef"
           v-loading="loading"
@@ -516,68 +530,90 @@ async function onVerifyBatch(id: number) {
             </template>
           </el-table-column>
           <template v-for="col in invColsDisplay" :key="col.key">
-            <el-table-column
+            <ListTableColumn
+              field="brandModel"
+              :value="(row) => [row.brand, row.model, row.specification]"
               v-if="col.key === 'brandModel'"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 180"
+              :resize-min-width="col.minWidth"
             >
               <template #default="{ row }">
                 <div><strong>{{ row.brand }}</strong></div>
                 <small style="color: var(--rd-muted)">{{ row.model }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
               v-else-if="col.key === 'productName'"
               prop="productName"
               :label="col.title"
+              :width="col.draggedWidth"
               :min-width="col.width || 160"
+              :resize-min-width="col.minWidth"
             />
-            <el-table-column
+            <ListTableColumn
+              field="totalInStock"
+              :value="(row) => row.onHandCount"
               v-else-if="col.key === 'totalInStock'"
               :label="col.title"
               :width="col.width || 110"
+              :resize-min-width="col.minWidth"
               align="right"
             >
               <template #default="{ row }">
                 <strong>{{ row.onHandCount }}</strong>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="available"
+              :value="(row) => row.sellableCount"
               v-else-if="col.key === 'available'"
               :label="col.title"
               :width="col.width || 90"
+              :resize-min-width="col.minWidth"
               align="right"
             >
               <template #default="{ row }">
                 <span :style="{ color: row.sellableCount > 0 ? 'var(--rd-success-ink)' : 'var(--rd-muted)' }">{{ row.sellableCount }}</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="locked"
+              :value="(row) => row.allocatedCount"
               v-else-if="col.key === 'locked'"
               :label="col.title"
               :width="col.width || 90"
+              :resize-min-width="col.minWidth"
               align="right"
             >
               <template #default="{ row }">
                 <span :style="{ color: row.allocatedCount > 0 ? 'var(--rd-warning-ink)' : 'var(--rd-muted)' }">{{ row.allocatedCount }}</span>
               </template>
-            </el-table-column>
-            <el-table-column
+            </ListTableColumn>
+            <ListTableColumn
+              field="other"
+              :value="(row) => row.otherCount"
               v-else-if="col.key === 'other'"
               :label="col.title"
               :width="col.width || 90"
+              :resize-min-width="col.minWidth"
               align="right"
             >
               <template #default="{ row }">
                 <span style="color: var(--rd-muted)">{{ row.otherCount }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
           </template>
         <RelatedQueryColumn entity-type="product" id-field="productId" />
-        </el-table>
+        </ListTable>
 
         <!-- Products expand to batch rows; each batch expands to its contract allocations. -->
-        <el-table
+        <ListTable
+          table-id="inventory-batch"
+          @update:active="tableViewActive = $event"
+          :page-size="pageSize"
+          :load-page="loadTablePage"
           v-else
           ref="listTableRef"
           v-loading="loading"
@@ -597,34 +633,35 @@ async function onVerifyBatch(id: number) {
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="品牌 / 型号" min-width="180">
+          <ListTableColumn field="brandModel" :value="(row) => [row.brand, row.model, row.specification]" label="品牌 / 型号" min-width="180">
             <template #default="{ row }">
               <div><strong>{{ row.brand || '-' }}</strong></div>
               <small style="color: var(--rd-muted)">{{ row.model || '-' }}{{ row.specification ? ` · ${row.specification}` : '' }}</small>
             </template>
-          </el-table-column>
-          <el-table-column prop="productName" label="产品名称" min-width="160" />
-          <el-table-column label="批次数" width="90" align="right">
+          </ListTableColumn>
+          <ListTableColumn prop="productName" label="产品名称" min-width="160" />
+          <ListTableColumn field="batches" :value="(row) => row.batches.length" label="批次数" width="90" align="right">
             <template #default="{ row }">{{ row.batches.length }}</template>
-          </el-table-column>
-          <el-table-column label="在库总数" width="110" align="right">
+          </ListTableColumn>
+          <ListTableColumn field="onHandQuantity" label="在库总数" width="110" align="right">
             <template #default="{ row }">{{ row.onHandQuantity }} {{ row.productUnit || '件' }}</template>
-          </el-table-column>
-          <el-table-column label="占用总数" width="110" align="right">
+          </ListTableColumn>
+          <ListTableColumn field="allocatedQuantity" label="占用总数" width="110" align="right">
             <template #default="{ row }">{{ row.allocatedQuantity }} {{ row.productUnit || '件' }}</template>
-          </el-table-column>
-          <el-table-column label="可用总数" width="110" align="right">
+          </ListTableColumn>
+          <ListTableColumn field="availableQuantity" label="可用总数" width="110" align="right">
             <template #default="{ row }">
               <strong :style="{ color: row.availableQuantity > 0 ? 'var(--rd-success-ink)' : 'var(--rd-muted)' }">
                 {{ row.availableQuantity }} {{ row.productUnit || '件' }}
               </strong>
             </template>
-          </el-table-column>
+          </ListTableColumn>
         <RelatedQueryColumn entity-type="product" id-field="productId" />
-        </el-table>
+        </ListTable>
 
         <div v-if="activeTab === 'batch'" class="pagination-row">
           <el-pagination
+            v-if="!tableViewActive"
             :current-page="page"
             :page-size="pageSize"
             :total="batchTotal"

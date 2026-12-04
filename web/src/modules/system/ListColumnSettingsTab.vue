@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
 import { ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
@@ -123,6 +125,7 @@ async function handleSaveSystemDefault() {
     })
     .catch(() => {});
 }
+
 </script>
 
 <template>
@@ -169,23 +172,24 @@ async function handleSaveSystemDefault() {
     </div>
 
     <div class="table-container">
-      <el-table :data="editableRows" border stripe style="width: 100%">
+      <ListTable
+        table-id="list-column-settings-tab" :data="editableRows" border stripe style="width: 100%">
         <el-table-column label="顺序" width="90" align="center">
-          <template #default="{ $index }">
+          <template #default="{ row }">
             <el-button-group size="small">
               <el-button
                 link
-                :disabled="$index === 0"
+                :disabled="editableRows.indexOf(row) === 0"
                 title="上移"
-                @click="moveUp($index)"
+                @click="moveUp(editableRows.indexOf(row))"
               >
                 <el-icon><Top /></el-icon>
               </el-button>
               <el-button
                 link
-                :disabled="$index === editableRows.length - 1"
+                :disabled="editableRows.indexOf(row) === editableRows.length - 1"
                 title="下移"
-                @click="moveDown($index)"
+                @click="moveDown(editableRows.indexOf(row))"
               >
                 <el-icon><Bottom /></el-icon>
               </el-button>
@@ -193,7 +197,7 @@ async function handleSaveSystemDefault() {
           </template>
         </el-table-column>
 
-        <el-table-column label="显示" width="80" align="center">
+        <ListTableColumn field="visible" :value="(row) => row.visible ? '显示' : '隐藏'" label="显示" width="80" align="center">
           <template #default="{ row }">
             <el-switch
               v-model="row.visible"
@@ -201,9 +205,9 @@ async function handleSaveSystemDefault() {
               :disabled="row.isLocked"
             />
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <el-table-column label="原始字段名" prop="label" min-width="150">
+        <ListTableColumn label="原始字段名" prop="label" min-width="150">
           <template #default="{ row }">
             <span class="original-label">{{ row.label }}</span>
             <el-tag
@@ -216,9 +220,9 @@ async function handleSaveSystemDefault() {
               固定列
             </el-tag>
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <el-table-column label="自定义显示别名" min-width="180">
+        <ListTableColumn field="alias" label="自定义显示别名" min-width="180">
           <template #default="{ row }">
             <el-input
               v-model="row.alias"
@@ -228,9 +232,9 @@ async function handleSaveSystemDefault() {
               clearable
             />
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <el-table-column label="列宽 (px)" width="150" align="center">
+        <ListTableColumn field="width" label="列宽 (px)" width="150" align="center">
           <template #default="{ row }">
             <el-input-number
               v-model="row.width"
@@ -243,16 +247,16 @@ async function handleSaveSystemDefault() {
               style="width: 110px"
             />
           </template>
-        </el-table-column>
+        </ListTableColumn>
 
-        <el-table-column label="说明" min-width="160">
+        <ListTableColumn field="description" :value="(row) => row.isLocked ? '核心主键或关键标识，强制显示' : row.alias || '使用系统默认设置'" label="说明" min-width="160">
           <template #default="{ row }">
             <span v-if="row.isLocked" class="hint-text">核心主键或关键标识，强制显示</span>
             <span v-else-if="row.alias" class="hint-text">在列表中显示为「{{ row.alias }}」</span>
             <span v-else class="hint-text">使用系统默认设置</span>
           </template>
-        </el-table-column>
-      </el-table>
+        </ListTableColumn>
+      </ListTable>
     </div>
   </div>
 </template>

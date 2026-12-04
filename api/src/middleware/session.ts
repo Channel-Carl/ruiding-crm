@@ -56,7 +56,7 @@ export const sessionGuard = createMiddleware<AppBindings>(async (c, next) => {
     token.startsWith(ACQUISITION_MCP_PREFIX) &&
     !acquisitionMcpPathAllowed(c.req.method, c.req.path)
   )
-    throw new AppError('FORBIDDEN', '本机MCP凭据仅可上传获客结果、查询回执和读取研究资料');
+    throw new AppError('FORBIDDEN', '本机MCP凭据仅可访问获客上传、回执、研究资料和重点库存清单');
 
   const now = nowUtc();
   const tokenHash = await sha256Hex(token);

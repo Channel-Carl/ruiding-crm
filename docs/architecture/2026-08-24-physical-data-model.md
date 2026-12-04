@@ -1,5 +1,9 @@
 # 瑞顶科研仪器 CRM：物理数据库设计
 
+## 2026-11-06 增补：库存重点获客清单（用户采纳简化方案）
+
+复用 `system_setting` 的 `inventory.backlog.focus` 键，JSON保存组织共用库龄/金额门槛、版本号及按productId人工纳入/取消选择。设置更新与审计原子提交，以旧JSON快照作并发守卫；无新表、外键、字段或Migration。逐台/逐批事实与原库存写规则保持不变，详情见 [实施基线](../implementation/2026-11-06-inventory-focus-list.md)。
+
 ## 2026-10-24 增补：合同状态操作撤销（用户明确采纳）
 
 在既有 completed → performing 外，授权 performing → signed、cancelled → 作废前 draft/signed/performing、signed → draft 三项专用反向动作。沿用管理员、固定历史合同边界、来源/版本/幂等及原子审计；配套影响和有效后续检查见 [合同状态撤销实施基线](../implementation/2026-10-24-contract-status-undo.md)。不新增业务表、外键或状态枚举；新 migration 仅扩展撤销日志唯一索引。普通归档恢复不替代状态撤销，撤销签署取消/归档的配套记录不能单独恢复。
@@ -1789,6 +1793,8 @@ CREATE INDEX idx_cost_confirm_event_target ON cost_confirmation_event(target_typ
 依据用户本轮明确要求完整接入每日公开研究、保存运行/项目包轮次/证据/来源/变化历史，本次增加独立研究域。物理定义见 `migrations/0041_public_acquisition.sql`，Drizzle见 `api/src/db/schema/acquisition.ts`，共享快照校验见 `shared/src/schemas/acquisition.ts`。新增 acquisition_run / acquisition_trace / acquisition_candidate / acquisition_observation / acquisition_group / acquisition_source 六表；不改正式客户、商机、合同及其状态机。研究快照与工具轨迹采用该域专用的经校验JSON列，这是本次明确需求的局部扩展，不改变其他领域JSON限制。
 
 run.request_id唯一且active可空唯一，防重复触发与并行写；candidate.identity_key唯一、project_key用于项目计数、row_version乐观锁；observation按run/candidate/group唯一并追加保留。前后轮关系在经校验快照保存，必须有原文关系证据；不做相似机构强并。每日开关复用system_setting，写入与审计原子执行。运行/轨迹/候选字段、空值、枚举、索引及验收范围详见 `docs/implementation/2026-11-04-public-acquisition.md`。本轮仅本地与测试库已迁移，未应用Preview/生产。
+
+2026-11-08 增补：迁移 `0042_acquisition_lead_group.sql` 增加可空 `acquisition_candidate.lead_key`，供有原文依据的轮次关系和人工确认的历史归组使用。一般记录按机构、类型、包与项目号归组，无项目号时还需具体事项标题和来源吻合。每组列表显示最新收录的版本，首次发现按组内最早时间，详情读取所有成员的实际观察记录。旧候选、观察快照与外键保留。
 
 同日后续用户决定本机研究后上传：继续使用上述六表，不新增/删除表、不改外键、冻结字段/枚举或0041迁移。上传属于origin=manual，active保持NULL；run保存本机研究时间、方法与模型，real_validated固定0。trace保存重编编号后的本机记录、review_report及upload_manifest（内容SHA256和服务器上传时间）。上传审计、run、trace、候选、观察及来源状态在同一受守卫D1 batch内提交；显式分配run/trace ID前检查两表最大ID未变，候选原版本守卫继续生效。原每日开关值及历史云端记录保留但不再读取或执行。0041已应用Preview的历史回执见原交付文档，本次无新迁移。
 

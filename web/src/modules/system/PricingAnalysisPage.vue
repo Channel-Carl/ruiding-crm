@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListTable from '../../components/ListTable.vue';
+import ListTableColumn from '../../components/ListTableColumn.vue';
+import { TABLE_FETCH_SIZE, tablePage, inYuan } from '../../lib/table-view';
 import RelatedQueryColumn from '../../components/RelatedQueryColumn.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -156,17 +159,7 @@ async function loadData() {
   loading.value = true;
   errorMessage.value = '';
   try {
-    const res = await fetchPricingAnalysis({
-      productId: selectedProductId.value || undefined,
-      customerRole: selectedCustomerRole.value,
-      customerTypes: selectedCustomerType.value || undefined,
-      province: selectedProvince.value || undefined,
-      q: keyword.value.trim() || undefined,
-      startDate: dateRange.value?.[0] || undefined,
-      endDate: dateRange.value?.[1] || undefined,
-      page: page.value,
-      pageSize: pageSize.value,
-    });
+    const res = await requestTableRows(page.value, pageSize.value);
     if (requestId !== latestRequestId) return;
     result.value = res;
     if (res.page !== page.value) {
@@ -565,6 +558,24 @@ watch(
     }
   },
 );
+
+const tableViewActive = ref(false);
+function requestTableRows(requestedPage: number, requestedSize: number) {
+  return fetchPricingAnalysis({
+    productId: selectedProductId.value || undefined,
+    customerRole: selectedCustomerRole.value,
+    customerTypes: selectedCustomerType.value || undefined,
+    province: selectedProvince.value || undefined,
+    q: keyword.value.trim() || undefined,
+    startDate: dateRange.value?.[0] || undefined,
+    endDate: dateRange.value?.[1] || undefined,
+    page: requestedPage,
+    pageSize: requestedSize,
+  });
+}
+async function loadTablePage(page: number) {
+  return tablePage(await requestTableRows(page, TABLE_FETCH_SIZE));
+}
 </script>
 
 <template>
@@ -1129,34 +1140,38 @@ watch(
             </div>
           </div>
 
-          <el-table
+          <ListTable
+            table-id="pricing-analysis"
+            @update:active="tableViewActive = $event"
+            :page-size="pageSize"
+            :load-page="loadTablePage"
             :data="result.items"
             style="width: 100%"
             class="samples-table"
             empty-text="暂无匹配的成交明细记录"
           >
-            <el-table-column prop="signDate" label="成交日期" width="120">
+            <ListTableColumn column-type="date" prop="signDate" label="成交日期" width="120">
               <template #default="{ row }">
                 <span class="cell-date">{{ row.signDate || '—' }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="model" label="仪器型号" width="130">
+            <ListTableColumn :value="(row) => [row.model, row.description]" prop="model" label="仪器型号" width="130">
               <template #default="{ row }">
                 <span class="cell-model">{{ row.model }}</span>
                 <span v-if="row.description" class="cell-description" :title="row.description">
                   {{ row.description }}
                 </span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="customerName" label="客户名称" min-width="200">
+            <ListTableColumn prop="customerName" label="客户名称" min-width="200">
               <template #default="{ row }">
                 <span class="cell-customer" :title="row.customerName">{{ row.customerName }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="customerType" label="客户类型" width="100">
+            <ListTableColumn :value="(row) => customerTypeLabel(row.customerType, row.customerPartyCount)" prop="customerType" label="客户类型" width="100">
               <template #default="{ row }">
                 <el-tag
                   v-if="row.customerType || row.customerPartyCount > 1"
@@ -1169,27 +1184,27 @@ watch(
                 </el-tag>
                 <span v-else class="text-gray-400">—</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="province" label="地区" width="90">
+            <ListTableColumn prop="province" label="地区" width="90">
               <template #default="{ row }">
                 <span>{{ row.province || '—' }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="unitPriceCents" label="成交单价 (元)" width="140" align="right">
+            <ListTableColumn :value="(row) => inYuan(row.unitPriceCents)" prop="unitPriceCents" label="成交单价 (元)" width="140" align="right">
               <template #default="{ row }">
                 <span class="cell-price">¥ {{ yuan(row.unitPriceCents) }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="quantity" label="数量" width="80" align="center">
+            <ListTableColumn prop="quantity" label="数量" width="80" align="center">
               <template #default="{ row }">
                 <span>{{ row.quantity }} 台</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="relativeMedianPercent" label="相对中位价" width="120" align="center">
+            <ListTableColumn prop="relativeMedianPercent" label="相对中位价" width="120" align="center">
               <template #default="{ row }">
                 <span
                   v-if="row.relativeMedianPercent !== null"
@@ -1204,15 +1219,15 @@ watch(
                 </span>
                 <span v-else class="text-gray-400">—</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="ownerAccountName" label="销售负责人" width="110">
+            <ListTableColumn prop="ownerAccountName" label="销售负责人" width="110">
               <template #default="{ row }">
                 <span>{{ row.ownerAccountName }}</span>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
-            <el-table-column prop="contractNo" label="来源合同" width="140">
+            <ListTableColumn prop="contractNo" label="来源合同" width="140">
               <template #default="{ row }">
                 <el-link
                   type="primary"
@@ -1223,7 +1238,7 @@ watch(
                   {{ row.contractNo }}
                 </el-link>
               </template>
-            </el-table-column>
+            </ListTableColumn>
 
             <el-table-column label="操作" width="70" align="center">
               <template #default="{ row }">
@@ -1238,11 +1253,12 @@ watch(
               </template>
             </el-table-column>
           <RelatedQueryColumn entity-type="contract" id-field="contractId" />
-          </el-table>
+          </ListTable>
 
           <!-- Table Pagination -->
           <div class="table-pagination-bar">
             <el-pagination
+              v-if="!tableViewActive"
               :current-page="result.page"
               :page-size="pageSize"
               :total="result.total"

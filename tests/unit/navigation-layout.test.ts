@@ -32,15 +32,17 @@ describe('navigation-layout store', () => {
     globalThis.localStorage.clear();
   });
 
-  it('default layout covers all 21 registered sub-modules without duplicates', () => {
+  it('default layout covers all 22 registered sub-modules without duplicates', () => {
     const allRegisteredKeys = ALL_NAV_ITEMS.map((item) => item.key);
-    expect(allRegisteredKeys.length).toBe(21);
+    expect(allRegisteredKeys.length).toBe(22);
+    expect(allRegisteredKeys).toContain('inventory-aging');
 
     const keysInDefaultGroups = DEFAULT_NAV_GROUPS.flatMap((g) => g.children);
-    expect(keysInDefaultGroups.length).toBe(21);
+    expect(keysInDefaultGroups.length).toBe(22);
+    expect(keysInDefaultGroups).toContain('inventory-aging');
 
     const uniqueKeys = new Set(keysInDefaultGroups);
-    expect(uniqueKeys.size).toBe(21);
+    expect(uniqueKeys.size).toBe(22);
 
     for (const key of allRegisteredKeys) {
       expect(uniqueKeys.has(key)).toBe(true);
@@ -133,9 +135,10 @@ describe('navigation-layout store', () => {
 
     // All registered items must still be present across groups (missing ones recovered)
     const totalItems = store.groups.flatMap((g) => g.children);
-    expect(totalItems.length).toBe(21);
+    expect(totalItems.length).toBe(22);
     const set = new Set(totalItems);
-    expect(set.size).toBe(21);
+    expect(set.size).toBe(22);
+    expect(set.has('inventory-aging')).toBe(true);
   });
 
   it('adds independent entries to a saved layout without resetting user customization', () => {
@@ -155,6 +158,7 @@ describe('navigation-layout store', () => {
     expect(supplyGroup.title).toBe('我的库存采购');
     expect(supplyGroup.children).toContain('opening-balances');
     expect(supplyGroup.children).toContain('inventory-movements');
+    expect(supplyGroup.children).toContain('inventory-aging');
     expect(
       store.groups.find((group) => group.id === 'group-customer')?.children ??
         store.groups.flatMap((group) => group.children),
@@ -163,6 +167,6 @@ describe('navigation-layout store', () => {
       'products',
       'topics',
     ]);
-    expect(new Set(store.groups.flatMap((group) => group.children)).size).toBe(21);
+    expect(new Set(store.groups.flatMap((group) => group.children)).size).toBe(22);
   });
 });
