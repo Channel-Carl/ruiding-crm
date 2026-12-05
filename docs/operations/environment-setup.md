@@ -44,6 +44,8 @@ pnpm dev:web      # 仅 Vite 前端热更新（需另开 API）
 | preview | `ruiding-crm-preview` | 远程 Preview D1 |
 | production | `ruiding-crm-prod` | 远程生产 D1 |
 
+仓库里的 `wrangler.jsonc` 只保留占位 ID。本机真实账户和数据库 ID 在已忽略的 `wrangler.local.jsonc`、`backup-worker/wrangler.local.jsonc`。远程迁移、Preview/生产部署和备份 Worker 部署都读这两份文件。
+
 ### Cron
 
 - 表达式：`0 23 * * *`（北京时间每日 23:00 UTC 触发，见 Worker `scheduled()`）

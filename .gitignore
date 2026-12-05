@@ -19,6 +19,16 @@ web/dist/
 .env.*
 !.env.example
 
+# Real Cloudflare resource ids. Remote deploy/migrate reads these files.
+/wrangler.local.jsonc
+/backup-worker/wrangler.local.jsonc
+
+# Internal notes and one-off production data fixes. Kept on disk, not in Git.
+/memory/
+/对话精华.md
+/docs/implementation/2026-09-16-go-live-checklist.md
+/scripts/2026-09-28-backfill-legacy-delivery-items.sql
+
 # Local databases and backups
 *.sqlite
 *.sqlite3
